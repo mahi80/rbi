@@ -154,6 +154,110 @@ db_ha_enabled  = true
 # Upgrades to db.t3.medium + Multi-AZ automatically
 ```
 
+### Full Infrastructure Map (All Components)
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    CLIENT ENVIRONMENT                            │
+│                                                                  │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────┐  │
+│  │ AI Agent(s)  │  │ ACP Dashboard│  │ ACP Gateway          │  │
+│  │ + ACP SDK    │  │ :3000        │  │ :8080 (optional)     │  │
+│  │ govern()     │──│ React + API  │  │ MCP/A2A/HTTP proxy   │  │
+│  └──────────────┘  └──────┬───────┘  └──────────────────────┘  │
+│                           │                                      │
+│  ┌────────────────────────┴────────────────────────────┐        │
+│  │              DATA LAYER                              │        │
+│  │                                                      │        │
+│  │  ┌─────────────────┐  ┌────────────┐               │        │
+│  │  │ PostgreSQL      │  │ Redis      │               │        │
+│  │  │ 18-20 tables    │  │ Sessions   │               │        │
+│  │  │ Audit + Traces  │  │ Heartbeats │               │        │
+│  │  └─────────────────┘  └────────────┘               │        │
+│  │                                                      │        │
+│  │  ┌─────────────────┐  ┌────────────────────────┐   │        │
+│  │  │ Langfuse        │  │ Prometheus + Grafana    │   │        │
+│  │  │ (optional)      │  │ (optional)              │   │        │
+│  │  │ LLM observability│  │ System metrics + alerts │   │        │
+│  │  └─────────────────┘  └────────────────────────┘   │        │
+│  └──────────────────────────────────────────────────────┘        │
+│                                                                  │
+└──────────────────────────────────────────────────────────────────┘
+         │
+         │ License validation (daily)
+         ▼
+┌──────────────────────┐
+│ license.acpgovernance│
+│ (ACP-hosted, NOT     │
+│  in client infra)    │
+└──────────────────────┘
+```
+
+### Component-by-Component Sizing
+
+#### PostgreSQL (REQUIRED)
+
+| Option | Provider | SKU | Cost | Best For |
+|--------|----------|-----|------|----------|
+| **Azure Flexible Server** | Azure | B_Standard_B1ms (Pilot) / GP_Standard_D2s_v3 (Prod) | $15-60/mo | Indian clients (Central India region) |
+| **Azure CosmosDB for PostgreSQL** | Azure | 2 vCore Burstable | $50-100/mo | Global distribution, multi-region |
+| **AWS RDS PostgreSQL** | AWS | db.t3.micro (Pilot) / db.t3.medium (Prod) | $15-50/mo | AWS-native clients |
+| **AWS Aurora PostgreSQL** | AWS | db.r6g.large | $100-200/mo | High throughput, auto-scaling storage |
+| **Self-hosted PostgreSQL** | Docker/VM | 2 vCPU / 4 GB RAM | VM cost only | On-prem / air-gapped |
+
+**Storage estimate:** ~1 GB per agent per month (audit_log + trace_spans)
+
+#### Redis (REQUIRED)
+
+| Option | Provider | SKU | Cost | Best For |
+|--------|----------|-----|------|----------|
+| **Azure Cache for Redis** | Azure | Basic C0 (250 MB) / Standard C1 (1 GB) | $15-50/mo | Azure clients |
+| **AWS ElastiCache Redis** | AWS | cache.t3.micro / cache.t3.small | $12-25/mo | AWS clients |
+| **Self-hosted Redis** | Docker/VM | 512 MB - 2 GB | VM cost only | On-prem / air-gapped |
+
+**Memory estimate:** ~50 MB per agent (session state, cost accumulators, loop counters)
+
+#### Langfuse (OPTIONAL — for LLM quality dashboards)
+
+| Option | Provider | Cost | What It Adds |
+|--------|----------|------|-------------|
+| **Langfuse Cloud** | langfuse.com | Free tier → $59/mo Pro | Quality scoring, experiment A/B, prompt playground |
+| **Self-hosted Langfuse** | Docker | PostgreSQL + ClickHouse required | Full data ownership, ~$30/mo infra |
+| **Skip Langfuse** | — | $0 | Use built-in trace_spans table instead (covers 90% of use cases) |
+
+**When to use Langfuse:** Client wants LLM quality dashboards, prompt experiment A/B testing, human evaluation annotations. NOT needed for governance — trace_spans covers audit/compliance.
+
+#### Prometheus + Grafana (OPTIONAL — for system monitoring)
+
+| Option | Provider | Cost | What It Adds |
+|--------|----------|------|-------------|
+| **Azure Monitor** | Azure | Included with Log Analytics | Metrics, alerts, dashboards — native |
+| **AWS CloudWatch** | AWS | ~$3/mo | Metrics, alerts, logs — native |
+| **Self-hosted Prometheus + Grafana** | Docker | VM cost only | Custom dashboards, ACP-specific alerts |
+| **Skip** | — | $0 | Dashboard health endpoint + Docker logs sufficient for pilot |
+
+**ACP includes:** `infra/docker-compose/prometheus.yml` + `grafana/dashboards/acp-overview.json` + `alerts/acp-alerts.yml` — ready to deploy if client wants monitoring.
+
+#### ACP Gateway (OPTIONAL — for MCP/A2A/HTTP proxy)
+
+| When to use | When to skip |
+|-------------|-------------|
+| Client has MCP servers that need governance at network level | Client only uses LangGraph/CrewAI (SDK-level governance sufficient) |
+| Multiple teams share tool servers | Single team, single agent |
+| Need to govern HTTP tool calls without code changes | `govern()` already wraps all tools |
+
+**Resource:** 1 vCPU / 1 GB — lightweight FastAPI proxy
+
+### Total Infrastructure Cost Summary
+
+| Scale | PostgreSQL | Redis | Langfuse | Prometheus | Gateway | Dashboard VM | **Total** |
+|-------|-----------|-------|----------|-----------|---------|-------------|-----------|
+| **Pilot** (1-5 agents) | $15 | $12 | Skip | Skip | Skip | $20 | **~$47/mo** |
+| **Small** (5-25 agents) | $30 | $25 | Optional $59 | Skip | Skip | $40 | **~$95-154/mo** |
+| **Medium** (25-50 agents) | $60 | $35 | $59 | $0 (native) | Optional | $80 | **~$175-234/mo** |
+| **Large** (50-100 agents) | $100 | $50 | $59 | $0 (native) | $20 | $150 | **~$320-379/mo** |
+| **Enterprise** (100-500) | $200+replica | $100 | $59 | $0 (native) | $40 | $300 (multi) | **~$640-699/mo** |
+
 ### Database Retention & Cleanup
 
 | Table | Growth rate | Recommended retention | Cleanup |
