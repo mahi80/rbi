@@ -250,13 +250,57 @@ db_ha_enabled  = true
 
 ### Total Infrastructure Cost Summary
 
-| Scale | PostgreSQL | Redis | Langfuse | Prometheus | Gateway | Dashboard VM | **Total** |
-|-------|-----------|-------|----------|-----------|---------|-------------|-----------|
-| **Pilot** (1-5 agents) | $15 | $12 | Skip | Skip | Skip | $20 | **~$47/mo** |
-| **Small** (5-25 agents) | $30 | $25 | Optional $59 | Skip | Skip | $40 | **~$95-154/mo** |
-| **Medium** (25-50 agents) | $60 | $35 | $59 | $0 (native) | Optional | $80 | **~$175-234/mo** |
-| **Large** (50-100 agents) | $100 | $50 | $59 | $0 (native) | $20 | $150 | **~$320-379/mo** |
-| **Enterprise** (100-500) | $200+replica | $100 | $59 | $0 (native) | $40 | $300 (multi) | **~$640-699/mo** |
+#### Without Optional Components (Minimum)
+
+| Scale | PostgreSQL | Redis | Dashboard VM | **Total** |
+|-------|-----------|-------|-------------|-----------|
+| **Pilot** (1-5 agents) | $15 | $12 | $20 | **~$47/mo** |
+| **Small** (5-25 agents) | $30 | $25 | $40 | **~$95/mo** |
+| **Medium** (25-50 agents) | $60 | $35 | $80 | **~$175/mo** |
+| **Large** (50-100 agents) | $100 | $50 | $150 | **~$300/mo** |
+| **Enterprise** (100-500) | $200+replica | $100 | $300 | **~$600/mo** |
+
+#### With ALL Optional Components (Full Stack)
+
+| Scale | PostgreSQL | Redis | Langfuse | Prometheus+Grafana | Gateway | Dashboard VM | **Total** |
+|-------|-----------|-------|----------|-------------------|---------|-------------|-----------|
+| **Pilot** (1-5) | $15 | $12 | $59 (cloud) | $15 (self-hosted) | $10 | $20 | **~$131/mo** |
+| **Small** (5-25) | $30 | $25 | $59 | $15 | $15 | $40 | **~$184/mo** |
+| **Medium** (25-50) | $60 | $35 | $59 | $25 | $20 | $80 | **~$279/mo** |
+| **Large** (50-100) | $100 | $50 | $59 | $40 | $30 | $150 | **~$429/mo** |
+| **Enterprise** (100-500) | $200+replica | $100 | $59 | $60 | $50 | $300 | **~$769/mo** |
+
+#### Optional Component Sizing Detail
+
+**Langfuse (Self-Hosted):**
+
+| Scale | VM | PostgreSQL (Langfuse DB) | ClickHouse | Total |
+|-------|----|-----------------------|------------|-------|
+| Pilot | 1 vCPU / 2 GB | Shared with ACP DB | Skip | ~$15/mo |
+| Medium | 2 vCPU / 4 GB | Separate DB (t3.micro) | 2 vCPU / 4 GB | ~$50/mo |
+| Enterprise | 4 vCPU / 8 GB | Separate DB (t3.small) | 4 vCPU / 16 GB | ~$120/mo |
+
+*Langfuse Cloud ($59/mo Pro) avoids self-hosting complexity — recommended for most clients.*
+
+**Prometheus + Grafana:**
+
+| Scale | VM | Storage | Retention | Total |
+|-------|----|---------|-----------| ------|
+| Pilot | 1 vCPU / 1 GB | 5 GB | 15 days | ~$10/mo |
+| Medium | 2 vCPU / 4 GB | 20 GB | 30 days | ~$25/mo |
+| Enterprise | 2 vCPU / 8 GB | 50 GB | 90 days | ~$60/mo |
+
+*Alternative: Use Azure Monitor / AWS CloudWatch (included, $0 extra) — skip self-hosted entirely.*
+
+**ACP Gateway:**
+
+| Scale | VM | Connections | Total |
+|-------|----|-----------| ------|
+| Pilot | 0.5 vCPU / 512 MB | 1-10 concurrent | ~$10/mo |
+| Medium | 1 vCPU / 1 GB | 10-50 concurrent | ~$20/mo |
+| Enterprise | 2 vCPU / 4 GB | 50-200 concurrent | ~$50/mo |
+
+*Skip if agents use `govern()` SDK-level wrapping — Gateway only needed for network-level MCP/A2A/HTTP proxy.*
 
 ### Database Retention & Cleanup
 
