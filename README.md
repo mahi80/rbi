@@ -2,7 +2,7 @@
 
 **Enterprise AI Agent Governance Platform**
 
-24 controls | 6 regulatory frameworks | Scanner + Auto-Apply | Deploy anywhere
+24 controls | 6 regulatory frameworks | Self-evolving agents | Scanner + Auto-Apply | Deploy anywhere
 
 ---
 
@@ -34,7 +34,8 @@ ACP is a governance framework that enforces **24 runtime controls** on AI agents
 - **Autonomy Tiers** — TIER_1 (read-only), TIER_2 (supervised), TIER_3 (autonomous)
 - **Red Teaming** — OWASP LLM Top 10 attack suite with CVSS scoring
 - **Bias Detection** — Fairness monitoring across protected groups in real-time
-- **85 Tests** — 40 SDK control tests + 45 E2E tests (SQL injection, RBI compliance, consumer protection, red team)
+- **Self-Evolving Agents** — Genetic algorithm optimizes agents across generations with RLHF feedback, hard safety boundaries prevent evolution from disabling governance (Q1/Q2/Q6/Q8/Q13)
+- **85+ Tests** — 40 SDK control tests + 45 E2E tests + 12 evolution tests
 
 ---
 
@@ -121,13 +122,13 @@ graph TB
             end
 
             subgraph DASHBOARD["Governance Dashboard :3000"]
-                DASH[React 20 Pages<br/>Traces + Compliance<br/>RBI Checklist]
+                DASH[React 21 Pages<br/>Traces + Compliance<br/>RBI Checklist]
                 WS[WebSocket<br/>Real-time Events]
                 DASH --- WS
             end
 
             subgraph DATA["Data Layer"]
-                PG[(PostgreSQL<br/>18 Tables<br/>audit_log + trace_spans)]
+                PG[(PostgreSQL<br/>20 Tables<br/>audit_log + trace_spans)]
                 RD[(Redis<br/>Sessions + Cache)]
             end
 
@@ -487,7 +488,7 @@ Estimated cost: ~$43/month
 ```bash
 cd acp-dashboard
 alembic upgrade head
-# Creates all 17 tables (3 migrations)
+# Creates all 20 tables (5 migrations)
 ```
 
 ---
@@ -502,8 +503,11 @@ rbi/
 │   └── tests/            # 40 unit tests
 ├── acp-dashboard/        # Governance dashboard (FastAPI + React)
 │   ├── frontend/         # React 19 + Ant Design + Vite
-│   ├── alembic/          # Database migrations (17 tables)
+│   ├── alembic/          # Database migrations (20 tables, 5 migrations)
 │   └── app.py            # API endpoints
+├── acp-evolve/           # Genetic algorithm evolution engine (RLHF + safety constraints)
+│   ├── acp_evolve/       # GeneticEvolver, SafetyBoundary, RewardModel, acp_fitness
+│   └── tests/            # 12 evolution tests
 ├── clients/
 │   └── niveshai/         # NiveshJAI investment advisory agent (reference implementation)
 │       ├── src/          # LangGraph agent + 6 investment tools
