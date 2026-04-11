@@ -52,6 +52,14 @@ def acp_protect(agent: Any, guard: Any, framework: str | None = None) -> Any:
         return _wrap_crewai(agent, guard)
     elif fw == "openai":
         return _wrap_openai_agents(agent, guard)
+    elif fw == "mcp":
+        from .adapters.mcp import MCPAdapter
+        adapter = MCPAdapter(guard)
+        return adapter.wrap_client(agent)
+    elif fw == "a2a":
+        from .adapters.a2a import A2AAdapter
+        adapter = A2AAdapter(guard)
+        return adapter.wrap_client(agent)
     else:
         return _wrap_generic(agent, guard)
 
@@ -72,6 +80,14 @@ def _detect_framework(agent: Any) -> str:
     # OpenAI Agents SDK
     if "agents" in module and "openai" in module:
         return "openai"
+
+    # MCP: Client or Server objects
+    if "mcp" in module or cls_name in ("ClientSession", "MCPClient", "Server", "FastMCP"):
+        return "mcp"
+
+    # A2A: Agent-to-Agent protocol
+    if "a2a" in module or cls_name in ("A2AClient", "A2AServer"):
+        return "a2a"
 
     # Check for common tool patterns
     if hasattr(agent, "tools") and isinstance(getattr(agent, "tools"), (list, dict)):

@@ -96,30 +96,55 @@ graph TB
     subgraph CLIENT["Client Environment (Azure / AWS / On-Prem)"]
         subgraph VPN["Private VNet / VPC"]
             subgraph AGENT["AI Agent Layer"]
-                APP[Your AI Agent<br/>LangGraph / CrewAI / Bedrock]
-                SDK[ACP SDK<br/>govern + 24 Controls]
-                APP --> SDK
+                APP[Your AI Agent]
+                LG[LangGraph / CrewAI]
+                MCP_C[MCP Client<br/>call_tool]
+                A2A_C[A2A Client<br/>send_task]
+                APP --> LG
+                APP --> MCP_C
+                APP --> A2A_C
             end
 
-            subgraph DASHBOARD["Governance Dashboard"]
-                DASH[ACP Dashboard :3000<br/>React + FastAPI<br/>19 Pages + RBI Checklist]
+            subgraph SDK_LAYER["ACP SDK (govern)"]
+                AW[auto_wrap<br/>Framework Detection]
+                MCP_A[MCPAdapter]
+                A2A_A[A2AAdapter]
+                GUARD[ACPGuard<br/>24 Controls]
+                LG --> AW --> GUARD
+                MCP_C --> MCP_A --> GUARD
+                A2A_C --> A2A_A --> GUARD
+            end
+
+            subgraph GATEWAY["ACP Gateway :8080"]
+                GW[MCP JSON-RPC Proxy<br/>A2A Proxy<br/>HTTP Tool Proxy]
+                GW --> GUARD
+            end
+
+            subgraph DASHBOARD["Governance Dashboard :3000"]
+                DASH[React 20 Pages<br/>Traces + Compliance<br/>RBI Checklist]
                 WS[WebSocket<br/>Real-time Events]
                 DASH --- WS
             end
 
             subgraph DATA["Data Layer"]
-                PG[(PostgreSQL<br/>17 Tables<br/>Audit + Compliance)]
+                PG[(PostgreSQL<br/>18 Tables<br/>audit_log + trace_spans)]
                 RD[(Redis<br/>Sessions + Cache)]
             end
 
-            SDK -->|Heartbeat 10s<br/>Audit Events| DASH
-            SDK -->|Pre/Post Tool Checks<br/>24 Controls| APP
+            subgraph OBS["Observability (Optional)"]
+                LF[Langfuse<br/>Quality Dashboards<br/>Experiment A/B]
+            end
+
+            GUARD -->|Reporter<br/>Heartbeat 10s| DASH
+            GUARD -.->|Optional| LF
             DASH --> PG
             DASH --> RD
         end
     end
 
-    SDK -.->|License Validate<br/>Daily Phone-Home| LS
+    MCP_C -.->|MCP Server| MCP_S[External MCP<br/>Tool Servers]
+    A2A_C -.->|A2A Protocol| A2A_S[Remote A2A<br/>Agents]
+    GUARD -.->|License Validate| LS
 
     style EXTERNAL fill:#fef3c7,stroke:#d97706,color:#000
     style CLIENT fill:#eff6ff,stroke:#3b82f6,color:#000
@@ -247,6 +272,41 @@ sequenceDiagram
     Note over Agent,DB: Every 10 seconds
     Reporter->>DB: Heartbeat (metrics, controls_status, compliance_scores)
 ```
+
+---
+
+## Protocol Support
+
+ACP governs AI agents regardless of which protocol they use:
+
+| Protocol | Detection | Governance Layer | How |
+|----------|-----------|-----------------|-----|
+| **LangGraph / CrewAI** | auto_wrap detects `CompiledGraph`, `Crew` | SDK-level | `govern()` wraps all nodes |
+| **MCP** (Model Context Protocol) | Scanner detects `MCPClient`, `@server.tool` | SDK + Gateway | `MCPAdapter` wraps `call_tool()`, Gateway proxies JSON-RPC |
+| **A2A** (Agent-to-Agent, Google) | Scanner detects `A2AClient`, `send_task` | SDK + Gateway | `A2AAdapter` wraps `send_task()`, Q18 tenant + Q24 deadlock |
+| **Azure AI Foundry** | Scanner detects `AIProjectClient` | SDK-level | `AzureAIFoundryAdapter` |
+| **AWS Bedrock / Strands** | Scanner detects `strands`, `boto3` | SDK-level | `BedrockAgentCoreAdapter` |
+| **Databricks Mosaic AI** | Scanner detects `ChatAgent`, `mlflow` | SDK-level | `DatabricksAdapter` |
+| **OpenAI Agents SDK** | auto_wrap detects `Agent`, `Runner` | SDK-level | Wraps `on_invoke_tool` |
+| **Direct HTTP** | Route through gateway | Network-level | Gateway pre/post-flight checks |
+
+The universal scanner (`acp-scan`) detects **all protocols** in one scan — no need to run separate scanners.
+
+## Observability: trace_spans vs Langfuse
+
+| Capability | **trace_spans** (built-in) | **Langfuse** (optional add-on) |
+|-----------|--------------------------|-------------------------------|
+| LLM prompt/response logging | Yes (PostgreSQL) | Yes (Langfuse cloud) |
+| Token counting (prompt + completion) | Yes | Yes |
+| Cost tracking per span | Yes | Yes |
+| Parent-child trace tree | Yes | Yes |
+| Self-hosted / on-prem | Yes | No (cloud only) |
+| RBI audit export | Yes (JSON export) | No |
+| Quality scoring UI | No | Yes |
+| Experiment A/B testing | No | Yes |
+| Human evaluation annotations | No | Yes |
+
+**Recommendation:** Use `trace_spans` as the primary store (self-hosted, RBI-compliant, auditor-exportable). Add Langfuse optionally if you want quality dashboards and experiment features.
 
 ---
 

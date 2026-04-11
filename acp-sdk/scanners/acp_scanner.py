@@ -123,6 +123,13 @@ FRAMEWORK_IMPORTS = {
     "copilot": [
         "botbuilder", "microsoft.agents", "botframework",
     ],
+    "mcp": [
+        "mcp", "mcp.server", "mcp.client", "mcp.server.fastmcp",
+        "fastapi_mcp", "langchain_mcp",
+    ],
+    "a2a": [
+        "a2a", "google.adk.a2a", "a2a_sdk",
+    ],
 }
 
 FRAMEWORK_CLASSES = {
@@ -132,6 +139,8 @@ FRAMEWORK_CLASSES = {
     "databricks": {"ChatAgent", "ResponsesAgent"},
     "crewai": {"Agent", "Crew", "Task"},
     "openai_agents": {"Agent", "Runner"},
+    "mcp": {"Server", "FastMCP", "MCPServer", "ClientSession", "MCPClient"},
+    "a2a": {"A2AClient", "A2AServer", "AgentCard"},
 }
 
 FRAMEWORK_CALLS = {
@@ -166,6 +175,17 @@ FRAMEWORK_CALLS = {
     "crewai": {
         "kickoff": ("invocation", "Crew execution"),
         "execute_task": ("invocation", "Task execution"),
+    },
+    "mcp": {
+        "call_tool": ("invocation", "MCP tool call — wrap with MCPAdapter"),
+        "list_tools": ("invocation", "MCP tool discovery"),
+        "mount": ("config", "FastAPI MCP server mount"),
+    },
+    "a2a": {
+        "send_task": ("invocation", "A2A task dispatch — wrap with A2AAdapter"),
+        "send_message": ("invocation", "A2A message send"),
+        "serve_a2a": ("config", "A2A server deployment"),
+        "get_task": ("invocation", "A2A task retrieval"),
     },
 }
 
@@ -539,6 +559,8 @@ FRAMEWORK_LABELS = {
     "copilot": "Microsoft Copilot Studio",
     "crewai": "CrewAI",
     "openai_agents": "OpenAI Agents SDK",
+    "mcp": "MCP (Model Context Protocol)",
+    "a2a": "A2A (Agent-to-Agent)",
 }
 
 
