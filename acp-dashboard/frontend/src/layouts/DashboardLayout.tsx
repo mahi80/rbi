@@ -5,7 +5,7 @@ import {
   CheckCircleOutlined, MessageOutlined, SafetyCertificateOutlined,
   AuditOutlined, DollarOutlined, LineChartOutlined, FileProtectOutlined,
   BugOutlined, HistoryOutlined, ExperimentOutlined, DatabaseOutlined,
-  SettingOutlined, BellOutlined, KeyOutlined, EyeOutlined, CodeOutlined, ThunderboltOutlined,
+  SettingOutlined, BellOutlined, KeyOutlined, EyeOutlined, CodeOutlined,
 } from '@ant-design/icons';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
@@ -40,7 +40,6 @@ const menuItems = [
     { key: '/sessions', icon: <HistoryOutlined />, label: 'Sessions' },
     { key: '/evaluations', icon: <ExperimentOutlined />, label: 'Evaluations' },
     { key: '/memory', icon: <DatabaseOutlined />, label: 'Memory' },
-    { key: '/evolution', icon: <ThunderboltOutlined />, label: 'Evolution' },
   ]},
   { type: 'group' as const, label: 'ADMINISTRATION', children: [
     { key: '/policies', icon: <SettingOutlined />, label: 'Global Policies' },
