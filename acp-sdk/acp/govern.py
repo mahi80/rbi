@@ -42,6 +42,8 @@ def govern(
     agent: Any,
     name: str | None = None,
     bu: str | None = None,
+    process_name: str | None = None,
+    process_type: str | None = None,
     budget: float | None = None,
     max_iterations: int | None = None,
     tier: str | None = None,
@@ -58,6 +60,8 @@ def govern(
         agent: Your agent (LangGraph graph, CrewAI agent/crew, any Python object)
         name: Agent name (default: ACP_AGENT_NAME env or "acp-agent")
         bu: Business unit (default: ACP_BU env or "default")
+        process_name: Process name e.g. "investment-advisory" (default: ACP_PROCESS_NAME env)
+        process_type: Process type e.g. "customer-facing" (default: ACP_PROCESS_TYPE env)
         budget: Cost budget in USD per task (default: ACP_BUDGET env or 1.0)
         max_iterations: Max iterations (default: ACP_MAX_ITERATIONS env or 15)
         tier: Autonomy tier "TIER_1"|"TIER_2"|"TIER_3" (default: ACP_TIER env or "TIER_2")
@@ -72,23 +76,15 @@ def govern(
         # Minimal (all config from env vars):
         agent = govern(agent)
 
-        # With name:
-        agent = govern(agent, "procurement-bot")
+        # With BU + process:
+        agent = govern(agent, "credit-scorer", bu="sbi-retail", process_name="credit-scoring", process_type="customer-facing")
 
         # With full config:
-        agent = govern(agent, "procurement-bot", bu="hindalco", budget=2.0, tier="TIER_2")
+        agent = govern(agent, "advisor", bu="sbi-wealth", process_name="investment-advisory", budget=2.0, tier="TIER_2")
 
         # LangGraph:
         graph = builder.compile()
-        graph = govern(graph, "my-graph")
-
-        # CrewAI:
-        crew = Crew(agents=[...], tasks=[...])
-        crew = govern(crew, "my-crew")
-
-        # LangGraph Supervisor:
-        supervisor = create_supervisor(agents=[...], model=model)
-        supervisor = govern(supervisor.compile(), "my-supervisor")
+        graph = govern(graph, "my-graph", bu="my-team", process_name="my-process")
     """
     from .config import ACPConfig, LoopGuardConfig, CostConfig, AutonomyConfig, TenantConfig
     from .guard import ACPGuard
@@ -101,11 +97,19 @@ def govern(
     # Resolve config: args > env vars > defaults (use `is not None` to support 0/0.0 values)
     _name = name if name is not None else os.environ.get("ACP_AGENT_NAME", "acp-agent")
     _bu = bu if bu is not None else os.environ.get("ACP_BU", "default")
+    _process_name = process_name if process_name is not None else os.environ.get("ACP_PROCESS_NAME", "")
+    _process_type = process_type if process_type is not None else os.environ.get("ACP_PROCESS_TYPE", "")
     _budget = budget if budget is not None else float(os.environ.get("ACP_BUDGET", "1.0"))
     _max_iter = max_iterations if max_iterations is not None else int(os.environ.get("ACP_MAX_ITERATIONS", "15"))
     _tier_str = tier if tier is not None else os.environ.get("ACP_TIER", "TIER_2")
     _license = license_key if license_key is not None else os.environ.get("ACP_LICENSE_KEY", "")
     _dashboard = dashboard_url if dashboard_url is not None else os.environ.get("ACP_DASHBOARD_URL", "")
+
+    # Set process metadata in env for reporter to pick up
+    if _process_name:
+        os.environ.setdefault("ACP_PROCESS_NAME", _process_name)
+    if _process_type:
+        os.environ.setdefault("ACP_PROCESS_TYPE", _process_type)
 
     # Set dashboard URL in env so auto_wrap._auto_start_reporter() picks it up
     if _dashboard and not os.environ.get("ACP_DASHBOARD_URL"):
@@ -179,9 +183,11 @@ def govern(
     # Auto-wrap the agent
     protected = acp_protect(agent, guard, framework=framework)
 
+    _proc_info = f" | Process: {_process_name}" if _process_name else ""
+    _type_info = f" ({_process_type})" if _process_type else ""
     logger.info(
-        f"[ACP] Governed: {_name} | BU: {_bu} | Budget: ${_budget} | "
-        f"Tier: {_tier_str} | Max: {_max_iter} iterations"
+        f"[ACP] Governed: {_name} | BU: {_bu}{_proc_info}{_type_info} | "
+        f"Budget: ${_budget} | Tier: {_tier_str} | Max: {_max_iter} iterations"
     )
 
     return protected

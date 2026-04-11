@@ -67,6 +67,7 @@ class ACPDashboardReporter:
         self.framework = framework or os.environ.get("ACP_FRAMEWORK", "custom")
         self.endpoint = endpoint or os.environ.get("ACP_AGENT_ENDPOINT", "")
         self.process_name = process_name or os.environ.get("ACP_PROCESS_NAME", "")
+        self.process_type = os.environ.get("ACP_PROCESS_TYPE", "")
         self.extra_config = extra_config or {}
         self._api_key = os.environ.get("ACP_API_KEY", "")
 
@@ -188,6 +189,7 @@ class ACPDashboardReporter:
                 "autonomy_tier": config.autonomy.default_tier.value,
                 "require_approval": bool(config.autonomy.require_approval_for),
                 "process_name": self.process_name,
+                "process_type": self.process_type,
                 "license_key": os.environ.get("ACP_LICENSE_KEY", ""),
                 "org_fingerprint": self._get_org_fingerprint(),
                 **self.extra_config,

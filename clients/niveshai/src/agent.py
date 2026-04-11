@@ -211,7 +211,13 @@ def build_agent():
 
     # Compile
     compiled = graph.compile()
-    compiled = govern(compiled, "niveshai-advisor", bu="sbi-wealth", budget=2.0)
+    compiled = govern(
+        compiled, "niveshai-advisor",
+        bu="sbi-wealth",
+        process_name="investment-advisory",
+        process_type="customer-facing",
+        budget=2.0,
+    )
 
     return compiled
 
