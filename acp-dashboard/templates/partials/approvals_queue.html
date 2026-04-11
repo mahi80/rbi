@@ -1,0 +1,70 @@
+{% if approvals %}
+<div class="approvals-list">
+    {% for a in approvals %}
+    <div class="approval-card" id="approval-{{ a.id }}">
+        <div class="approval-header">
+            <div class="approval-agent">
+                <span class="status-dot green"></span>
+                <strong>{{ a.agent }}</strong>
+                <span class="badge badge-outline">{{ a.bu }}</span>
+                <span class="badge badge-orange">{{ a.tier }}</span>
+            </div>
+            <span class="approval-time">{{ a.time_ago }}</span>
+        </div>
+
+        <div class="approval-action">
+            <span class="mono" style="color:var(--accent)">{{ a.action }}</span>
+        </div>
+
+        <div class="approval-args">
+            {% for key, val in a.args.items() %}
+            <div class="approval-arg">
+                <span class="approval-arg-key">{{ key }}:</span>
+                <span class="approval-arg-val">{{ val }}</span>
+            </div>
+            {% endfor %}
+        </div>
+
+        <div class="approval-buttons">
+            <button class="approve-btn"
+                    hx-post="/api/approvals/{{ a.id }}/approve"
+                    hx-target="#approval-{{ a.id }}"
+                    hx-swap="outerHTML"
+                    hx-confirm="Approve this action?">
+                Approve
+            </button>
+            <button class="reject-btn"
+                    onclick="showRejectForm('{{ a.id }}')">
+                Reject
+            </button>
+        </div>
+
+        <div class="reject-form" id="reject-form-{{ a.id }}" style="display:none">
+            <input type="text" id="reject-reason-{{ a.id }}" placeholder="Rejection reason..." class="reject-input">
+            <button class="reject-confirm-btn"
+                    hx-post="/api/approvals/{{ a.id }}/reject"
+                    hx-target="#approval-{{ a.id }}"
+                    hx-swap="outerHTML"
+                    hx-include="#reject-reason-{{ a.id }}"
+                    onclick="this.setAttribute('hx-vals', JSON.stringify({reason: document.getElementById('reject-reason-{{ a.id }}').value}))">
+                Confirm Reject
+            </button>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+<script>
+function showRejectForm(id) {
+    var form = document.getElementById('reject-form-' + id);
+    form.style.display = form.style.display === 'none' ? 'flex' : 'none';
+}
+</script>
+
+{% else %}
+<div class="empty-state">
+    <div class="empty-icon">&#10003;</div>
+    <h3>All Clear</h3>
+    <p>No pending approvals. All agents operating within their autonomy tiers.</p>
+</div>
+{% endif %}

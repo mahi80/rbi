@@ -1,0 +1,122 @@
+<div style="max-width:1100px;">
+    <!-- Client Header -->
+    <div class="card" style="border-left: 3px solid var(--accent); margin-bottom:24px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+                <h2 style="font-size:20px; font-weight:700; margin-bottom:4px;">{{ customer_name }}</h2>
+                <span style="font-size:13px; color:var(--text-dim);">
+                    License: <span class="badge badge-blue">{{ license_tier }}</span>
+                    &middot; {{ agents_count }} agents
+                    &middot; Expires {{ expiry }}
+                </span>
+            </div>
+            <div style="text-align:right;">
+                <div style="font-size:28px; font-weight:700; color:var(--accent);">${{ "%.2f" | format(global_cost) }}</div>
+                <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase;">Total Cost</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Key Metrics -->
+    <div class="grid-4" style="margin-bottom:24px;">
+        <div class="metric-card">
+            <div class="metric-value accent">{{ agents_count }}</div>
+            <div class="metric-label">Active Agents</div>
+        </div>
+        <div class="metric-card">
+            <div class="metric-value green">{{ processes_count }}</div>
+            <div class="metric-label">Processes</div>
+        </div>
+        <div class="metric-card">
+            <div class="metric-value blue">{{ total_tool_calls }}</div>
+            <div class="metric-label">Tool Calls</div>
+        </div>
+        <div class="metric-card">
+            <div class="metric-value {% if pending_approvals > 0 %}orange{% endif %}">{{ pending_approvals }}</div>
+            <div class="metric-label">Pending Approvals</div>
+        </div>
+    </div>
+
+    <!-- Agent Summary Table -->
+    <div class="card">
+        <h3>Your Agents</h3>
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Agent</th>
+                    <th>Business Unit</th>
+                    <th>Framework</th>
+                    <th>Status</th>
+                    <th>Iterations</th>
+                    <th>Cost</th>
+                    <th>Budget</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for a in agents %}
+                <tr>
+                    <td>
+                        <strong>{{ a.name }}</strong>
+                        {% if a.get('is_workflow') %}<span class="badge badge-blue" style="font-size:9px; margin-left:4px;">Workflow</span>{% endif %}
+                    </td>
+                    <td><span class="badge badge-outline">{{ a.bu }}</span></td>
+                    <td style="font-size:12px; color:var(--text-dim);">{{ a.framework }}</td>
+                    <td>
+                        <span class="status-dot {% if a.status == 'active' %}green{% elif a.status == 'degraded' %}yellow{% else %}red{% endif %}"></span>
+                        {{ a.status }}
+                    </td>
+                    <td class="mono">{{ a.iterations }}</td>
+                    <td class="mono">${{ "%.2f" | format(a.cost_usd) }}</td>
+                    <td class="mono">${{ "%.2f" | format(a.cost_budget) }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Processes -->
+    <div class="card">
+        <h3>Your Processes</h3>
+        {% if processes %}
+        <div class="grid-3">
+            {% for p in processes %}
+            <div style="background:var(--bg); border-radius:var(--radius); padding:16px;">
+                <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
+                    <span class="status-dot {% if p.status == 'active' %}green{% elif p.status == 'degraded' %}yellow{% else %}red{% endif %}"></span>
+                    <strong>{{ p.name }}</strong>
+                </div>
+                <div style="display:flex; gap:16px; font-size:12px; color:var(--text-dim);">
+                    <span>Decisions: <strong style="color:var(--text)">{{ p.decisions_today }}</strong></span>
+                    <span>Cost: <strong style="color:var(--text)">${{ "%.2f" | format(p.cost_today) }}</strong></span>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p style="color:var(--text-dim); font-size:13px;">No processes configured yet.</p>
+        {% endif %}
+    </div>
+
+    <!-- Compliance Summary -->
+    <div class="card">
+        <h3>Compliance Status</h3>
+        <div class="grid-3">
+            {% for name, c in compliance.items() %}
+            <div style="text-align:center; padding:16px; background:var(--bg); border-radius:var(--radius);">
+                <div style="font-size:24px; font-weight:700; color:{% if c.score >= 80 %}var(--green){% elif c.score >= 60 %}var(--orange){% else %}var(--red){% endif %}">
+                    {{ c.score }}%
+                </div>
+                <div style="font-size:12px; color:var(--text-dim); margin-top:4px;">{{ name | replace('_', ' ') }}</div>
+                <div style="font-size:11px; margin-top:4px;">
+                    <span style="color:var(--green)">{{ c.compliant }} pass</span> &middot;
+                    <span style="color:var(--red)">{{ c.gaps }} gaps</span>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <div style="text-align:center; padding:16px; font-size:11px; color:var(--text-muted);">
+        Powered by ACP — Agentic Control Plan &middot; Enterprise AI Governance
+    </div>
+</div>

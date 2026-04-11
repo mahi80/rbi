@@ -1,0 +1,13 @@
+apiVersion: v2
+name: acp-gateway
+description: ACP Governance Gateway — MCP-native proxy with policy enforcement
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - acp
+  - governance
+  - mcp
+  - gateway
+maintainers:
+  - name: ACP Contributors

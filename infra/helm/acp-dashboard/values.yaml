@@ -1,0 +1,42 @@
+replicaCount: 2
+
+image:
+  repository: acp-dashboard
+  tag: "0.2.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 3000
+
+env:
+  ACP_DASHBOARD_PORT: "3000"
+  ACP_DASHBOARD_SECRET_KEY: ""  # Set via secret
+  OAUTH_REDIRECT_BASE: "https://acp.your-domain.com"
+
+oauth:
+  google:
+    enabled: false
+    clientId: ""
+    clientSecretRef: ""
+  microsoft:
+    enabled: false
+    clientId: ""
+    clientSecretRef: ""
+    tenantId: "common"
+
+webhook:
+  url: ""  # ACP_WEBHOOK_URL for approval notifications
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: acp.your-domain.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: acp-tls
+      hosts:
+        - acp.your-domain.com

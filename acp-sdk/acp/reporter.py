@@ -1,0 +1,341 @@
+"""ACPDashboardReporter — Connects any ACP-governed agent to the central dashboard.
+
+This is the bridge between an agent running anywhere (EC2, Lambda, Databricks,
+Azure, on-prem) and the ACP Dashboard that monitors it.
+
+Usage:
+    from acp import ACPConfig, ACPGuard
+    from acp.reporter import ACPDashboardReporter
+
+    config = ACPConfig(agent_name="my-agent", ...)
+    guard = ACPGuard(config)
+
+    reporter = ACPDashboardReporter(guard, dashboard_url="https://acp.company.com")
+    reporter.start()
+
+    # ... agent runs with guard.pre_tool_call / post_tool_call ...
+
+    reporter.stop()
+
+Environment variables:
+    ACP_DASHBOARD_URL — Dashboard base URL (e.g. https://acp.company.com)
+    ACP_AGENT_ID      — Pre-assigned agent ID (skip registration)
+    ACP_HEARTBEAT_SEC — Heartbeat interval in seconds (default: 10)
+"""
+
+from __future__ import annotations
+
+import atexit
+import logging
+import os
+import threading
+import time
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .guard import ACPGuard
+
+logger = logging.getLogger("acp.reporter")
+
+
+class ACPDashboardReporter:
+    """Reports agent metrics to the ACP Dashboard via heartbeat API.
+
+    Handles:
+      - One-time registration (POST /api/agents/register)
+      - Periodic heartbeat (POST /api/agents/{id}/heartbeat)
+      - Graceful shutdown with final status
+      - Auto-reconnect on network failures
+    """
+
+    def __init__(
+        self,
+        guard: ACPGuard,
+        dashboard_url: str | None = None,
+        heartbeat_sec: int | None = None,
+        framework: str | None = None,
+        endpoint: str | None = None,
+        process_name: str | None = None,
+        extra_config: dict[str, Any] | None = None,
+    ):
+        self.guard = guard
+        self.dashboard_url = (
+            dashboard_url
+            or os.environ.get("ACP_DASHBOARD_URL", "")
+        ).rstrip("/")
+        self.heartbeat_sec = heartbeat_sec or int(os.environ.get("ACP_HEARTBEAT_SEC", "10"))
+        self.framework = framework or os.environ.get("ACP_FRAMEWORK", "custom")
+        self.endpoint = endpoint or os.environ.get("ACP_AGENT_ENDPOINT", "")
+        self.process_name = process_name or os.environ.get("ACP_PROCESS_NAME", "")
+        self.extra_config = extra_config or {}
+        self._api_key = os.environ.get("ACP_API_KEY", "")
+
+        self.agent_id: str | None = os.environ.get("ACP_AGENT_ID")
+        self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+        self._registered = False
+        self._pending_audit: list[dict] = []
+        self._audit_lock = threading.Lock()
+
+    def start(self) -> str | None:
+        """Register with dashboard and start background heartbeat.
+
+        Returns the agent_id on success, None if dashboard is unreachable.
+        """
+        if not self.dashboard_url:
+            logger.warning("[Reporter] ACP_DASHBOARD_URL not set — heartbeat disabled")
+            return None
+
+        # Register if no agent_id
+        if not self.agent_id:
+            self.agent_id = self._register()
+
+        if not self.agent_id:
+            logger.warning("[Reporter] Registration failed — heartbeat disabled")
+            return None
+
+        self._registered = True
+        self._session_id = None
+
+        # Register as event handler to capture tool call events for audit log
+        self.guard.on_event(self._on_acp_event)
+
+        # Create session in dashboard
+        self._create_session()
+
+        # Start background heartbeat thread
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._heartbeat_loop,
+            name=f"acp-heartbeat-{self.guard.config.agent_name}",
+            daemon=True,
+        )
+        self._thread.start()
+
+        # Send final heartbeat on process exit
+        atexit.register(self._shutdown)
+
+        logger.info(
+            f"[Reporter] Started: {self.guard.config.agent_name} → "
+            f"{self.dashboard_url} (every {self.heartbeat_sec}s)"
+        )
+        return self.agent_id
+
+    def stop(self, status: str = "stopped") -> None:
+        """Stop heartbeat and send final status."""
+        self._stop_event.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=5)
+
+        # Close session with final metrics
+        if self._registered:
+            self._close_session(status)
+
+        # Final heartbeat with stopped status
+        if self._registered and self.agent_id:
+            self._send_heartbeat(status_override=status)
+            logger.info(f"[Reporter] Stopped: {self.agent_id}")
+
+    def _on_acp_event(self, event: Any) -> None:
+        """Capture tool call events for audit log."""
+        if event.event_type in ("tool_call_start", "tool_call_end"):
+            entry = {
+                "agent_id": self.agent_id or "",
+                "tool_name": event.data.get("tool", ""),
+                "bu": self.guard.config.tenant.business_unit,
+                "user_role": "default",
+                "allowed": event.data.get("success", True) if event.event_type == "tool_call_end" else True,
+                "reason": event.data.get("error", "") or "",
+                "cost_usd": event.data.get("cost_usd", 0) or event.data.get("total_cost", 0) or 0,
+                "tokens": event.data.get("tokens", 0) or event.data.get("tokens_used", 0) or 0,
+                "timestamp": event.timestamp,
+            }
+            with self._audit_lock:
+                self._pending_audit.append(entry)
+
+    def _flush_audit(self) -> None:
+        """Send buffered audit entries to dashboard."""
+        with self._audit_lock:
+            if not self._pending_audit:
+                return
+            batch = self._pending_audit[:]
+            self._pending_audit.clear()
+
+        try:
+            import httpx
+            with httpx.Client(timeout=5, headers={"X-API-Key": self._api_key}) as client:
+                client.post(
+                    f"{self.dashboard_url}/api/audit/batch",
+                    json=batch,
+                )
+        except Exception as e:
+            logger.debug(f"[Reporter] Audit flush failed: {e}")
+
+    def _register(self) -> str | None:
+        """POST /api/agents/register to get an agent_id."""
+        try:
+            import httpx
+
+            config = self.guard.config
+            payload = {
+                "name": config.agent_name,
+                "bu": config.tenant.business_unit,
+                "framework": self.framework,
+                "endpoint": self.endpoint,
+                "max_iterations": config.loop_guard.max_iterations,
+                "cost_budget": config.cost.budget_per_task_usd,
+                "token_budget": config.loop_guard.token_budget,
+                "autonomy_tier": config.autonomy.default_tier.value,
+                "require_approval": bool(config.autonomy.require_approval_for),
+                "process_name": self.process_name,
+                "license_key": os.environ.get("ACP_LICENSE_KEY", ""),
+                "org_fingerprint": self._get_org_fingerprint(),
+                **self.extra_config,
+            }
+
+            with httpx.Client(timeout=10, headers={"X-API-Key": self._api_key}) as client:
+                resp = client.post(
+                    f"{self.dashboard_url}/api/agents/register",
+                    data=payload,  # form-encoded (dashboard expects form data)
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                agent_id = data.get("agent_id")
+                if agent_id:
+                    logger.info(f"[Reporter] Registered: {config.agent_name} → {agent_id}")
+                    return agent_id
+                else:
+                    logger.error(f"[Reporter] Registration response missing agent_id: {data}")
+                    return None
+
+        except ImportError:
+            logger.error("[Reporter] httpx not installed. pip install httpx")
+            return None
+        except Exception as e:
+            logger.error(f"[Reporter] Registration failed: {e}")
+            return None
+
+    def _heartbeat_loop(self) -> None:
+        """Background thread: send heartbeat every N seconds."""
+        while not self._stop_event.is_set():
+            self._send_heartbeat()
+            self._flush_audit()
+            self._stop_event.wait(self.heartbeat_sec)
+
+    def _send_heartbeat(self, status_override: str | None = None) -> bool:
+        """POST /api/agents/{id}/heartbeat with current metrics."""
+        if not self.agent_id or not self.dashboard_url:
+            return False
+
+        try:
+            import httpx
+
+            config = self.guard.config
+            metrics = self.guard.get_metrics()
+            controls_status = metrics.pop("controls_status", {})
+
+            payload = {
+                "status": status_override or metrics.get("status", "active"),
+                "iterations": metrics.get("iterations", 0),
+                "cost_usd": round(metrics.get("cost_usd", 0), 4),
+                "tool_calls": metrics.get("tool_calls", 0),
+                "override_rate": round(metrics.get("override_rate", 0), 4),
+                "accuracy": 0,  # computed externally
+                "pending_approvals": 0,
+                # Include agent metadata for auto-registration (if agent_id not in dashboard)
+                "agent_name": config.agent_name,
+                "bu": config.tenant.business_unit,
+                "framework": self.framework,
+                "max_iterations": config.loop_guard.max_iterations,
+                "cost_budget": config.cost.budget_per_task_usd,
+                "token_budget": config.loop_guard.token_budget,
+                "autonomy_tier": config.autonomy.default_tier.value if hasattr(config.autonomy.default_tier, "value") else str(config.autonomy.default_tier),
+                "is_workflow": bool(self.extra_config.get("is_workflow")),
+                "sub_agents": self.extra_config.get("sub_agents", []),
+                "org_fingerprint": self._get_org_fingerprint(),
+                # Control-specific metrics from wired controls
+                "controls_status": controls_status,
+            }
+
+            with httpx.Client(timeout=5, headers={"X-API-Key": self._api_key}) as client:
+                resp = client.post(
+                    f"{self.dashboard_url}/api/agents/{self.agent_id}/heartbeat",
+                    json=payload,
+                )
+                if resp.status_code == 200:
+                    return True
+                else:
+                    logger.warning(f"[Reporter] Heartbeat {resp.status_code}: {resp.text[:100]}")
+                    return False
+
+        except ImportError:
+            return False
+        except Exception as e:
+            logger.debug(f"[Reporter] Heartbeat error: {e}")
+            return False
+
+    def _create_session(self) -> None:
+        """Create a session in the dashboard when agent starts."""
+        if not self.dashboard_url or not self.agent_id:
+            return
+        try:
+            import httpx
+            config = self.guard.config
+            with httpx.Client(timeout=5, headers={"X-API-Key": self._api_key}) as client:
+                resp = client.post(
+                    f"{self.dashboard_url}/api/sessions",
+                    json={
+                        "agent_id": self.agent_id,
+                        "agent_name": config.agent_name,
+                        "bu": config.tenant.business_unit,
+                    },
+                )
+                data = resp.json()
+                self._session_id = data.get("session_id")
+                logger.info(f"[Reporter] Session created: {self._session_id}")
+        except Exception as e:
+            logger.debug(f"[Reporter] Session create error: {e}")
+
+    def _close_session(self, status: str = "completed") -> None:
+        """Close the session with final metrics."""
+        if not self.dashboard_url or not self._session_id:
+            return
+        try:
+            import httpx
+            metrics = self.guard.get_metrics()
+            with httpx.Client(timeout=5, headers={"X-API-Key": self._api_key}) as client:
+                client.post(
+                    f"{self.dashboard_url}/api/sessions/{self._session_id}/close",
+                    json={
+                        "status": status,
+                        "iterations": metrics.get("iterations", 0),
+                        "cost_usd": metrics.get("cost_usd", 0),
+                        "tokens_used": metrics.get("tokens_used", 0),
+                        "tool_calls": metrics.get("tool_calls", 0),
+                        "decisions_count": metrics.get("decisions", 0),
+                        "override_rate": metrics.get("override_rate", 0),
+                    },
+                )
+                logger.info(f"[Reporter] Session closed: {self._session_id} ({status})")
+        except Exception as e:
+            logger.debug(f"[Reporter] Session close error: {e}")
+
+    def _shutdown(self) -> None:
+        """atexit handler — send final heartbeat."""
+        if self._registered and not self._stop_event.is_set():
+            self.stop(status="stopped")
+
+    @property
+    def is_connected(self) -> bool:
+        """True if registered and heartbeat thread is running."""
+        return self._registered and self._thread is not None and self._thread.is_alive()
+
+    def _get_org_fingerprint(self) -> str:
+        """Get org fingerprint from license client if available."""
+        try:
+            lc = getattr(self.guard, "_license_client", None)
+            if lc and hasattr(lc, "_org_fingerprint"):
+                return lc._org_fingerprint
+        except Exception:
+            pass
+        return ""

@@ -1,0 +1,84 @@
+<div class="grid-2">
+    <div class="card" style="border-left: 3px solid {% if license.valid %}var(--green){% else %}var(--red){% endif %};">
+        <h3>License Status</h3>
+        <div style="display:flex; align-items:center; gap:12px; margin-bottom:20px;">
+            <span class="status-dot {% if license.valid %}green{% else %}red{% endif %}" style="width:12px;height:12px;"></span>
+            <span style="font-size:20px; font-weight:700; color:{% if license.valid %}var(--green){% else %}var(--red){% endif %}">
+                {% if license.valid %}ACTIVE{% else %}INVALID{% endif %}
+            </span>
+        </div>
+        {% if license.valid %}
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+            <div><span class="detail-label">License ID</span><strong class="mono">{{ license.license_id }}</strong></div>
+            <div><span class="detail-label">Customer</span><strong>{{ license.customer }}</strong></div>
+            <div><span class="detail-label">Tier</span><span class="badge badge-blue">{{ license.tier }}</span></div>
+            <div><span class="detail-label">Max Agents</span><strong>{{ license.max_agents }}</strong></div>
+            <div><span class="detail-label">Expiry</span><strong>{{ license.expiry[:10] if license.expiry else 'N/A' }}</strong></div>
+            <div><span class="detail-label">Days Remaining</span>
+                <strong style="color:{% if license.days_remaining > 90 %}var(--green){% elif license.days_remaining > 30 %}var(--orange){% else %}var(--red){% endif %}">
+                    {{ license.days_remaining }}
+                </strong>
+            </div>
+        </div>
+        {% else %}
+        <p style="color:var(--red); margin-top:12px;">{{ license.error or 'License validation failed' }}</p>
+        <p style="color:var(--text-dim); font-size:13px; margin-top:8px;">
+            Set <code>ACP_LICENSE_KEY</code> environment variable or generate a key from the license server.
+        </p>
+        {% endif %}
+    </div>
+
+    <div class="card">
+        <h3>Usage</h3>
+        <div class="grid-2" style="gap:16px;">
+            <div class="stat-box">
+                <div class="stat-value accent">{{ agents_registered }}</div>
+                <div class="stat-label">Agents Registered</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-value">{{ license.max_agents or 0 }}</div>
+                <div class="stat-label">Max Allowed</div>
+            </div>
+        </div>
+        {% if license.valid %}
+        <div style="margin-top:16px;">
+            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;">
+                <span>{{ agents_registered }} / {{ license.max_agents }} agents</span>
+                <span>{{ ((agents_registered / license.max_agents) * 100) | int if license.max_agents else 0 }}%</span>
+            </div>
+            <div class="progress-bar" style="height:8px;">
+                <div class="progress-fill {% if agents_registered / (license.max_agents or 1) > 0.9 %}red{% elif agents_registered / (license.max_agents or 1) > 0.7 %}yellow{% else %}green{% endif %}"
+                     style="width:{{ ((agents_registered / (license.max_agents or 1)) * 100) | int }}%"></div>
+            </div>
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+{% if license.valid %}
+<div class="card" style="margin-top:0;">
+    <h3>Features</h3>
+    <div style="display:flex; flex-wrap:wrap; gap:8px;">
+        {% for feature in license.features %}
+        <span class="badge badge-green">{{ feature | replace('_', ' ') | title }}</span>
+        {% endfor %}
+    </div>
+</div>
+
+<div class="card">
+    <h3>Allowed Business Units</h3>
+    <div style="display:flex; flex-wrap:wrap; gap:8px;">
+        {% for bu in license.allowed_bus %}
+        <span class="badge badge-blue">{{ bu }}</span>
+        {% endfor %}
+    </div>
+</div>
+
+<div class="card">
+    <h3>License Server</h3>
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; font-size:13px;">
+        <div><span class="detail-label">Server</span><span class="mono">{{ license_server }}</span></div>
+        <div><span class="detail-label">Encryption</span><span>RSA-4096 + AES-256-GCM + HMAC-SHA512</span></div>
+    </div>
+</div>
+{% endif %}

@@ -1,0 +1,18 @@
+# Azure AKS values override
+acp-gateway:
+  replicaCount: 3
+  service:
+    type: LoadBalancer
+    annotations:
+      service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+  postgresql:
+    host: acp-db.postgres.database.azure.com
+    existingSecret: acp-azure-db-credentials
+  redis:
+    host: acp-cache.redis.cache.windows.net
+
+acp-dashboard:
+  ingress:
+    className: azure-application-gateway
+    annotations:
+      appgw.ingress.kubernetes.io/ssl-redirect: "true"

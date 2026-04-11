@@ -1,0 +1,20 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  group_by: ['alertname', 'severity']
+  group_wait: 10s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: 'default'
+
+receivers:
+  - name: 'default'
+    # Uncomment and configure your preferred channel:
+    # slack_configs:
+    #   - api_url: 'https://hooks.slack.com/services/xxx'
+    #     channel: '#acp-alerts'
+    # email_configs:
+    #   - to: 'admin@example.com'
+    #     from: 'acp-alerts@example.com'
+    #     smarthost: 'smtp.example.com:587'

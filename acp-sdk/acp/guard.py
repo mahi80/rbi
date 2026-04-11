@@ -1,0 +1,1736 @@
+"""ACPGuard — Main orchestrator that enforces all 24 governance controls."""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from .config import ACPConfig, AutonomyTier
+
+logger = logging.getLogger("acp")
+
+
+@dataclass
+class ACPEvent:
+    """Represents an event in the ACP lifecycle."""
+
+    event_type: str  # tool_call, llm_call, decision, override, error, loop, cost
+    timestamp: float = field(default_factory=time.time)
+    agent_name: str = ""
+    business_unit: str = ""
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ACPDecision:
+    """Structured decision record for audit trail (Q4)."""
+
+    decision_id: str
+    agent_name: str
+    input_summary: str
+    output_summary: str
+    reasoning: str
+    evidence: list[str] = field(default_factory=list)
+    confidence: float = 0.0
+    autonomy_tier: str = ""
+    timestamp: float = field(default_factory=time.time)
+    cost_usd: float = 0.0
+    was_overridden: bool = False
+    override_reason: str = ""
+
+
+@dataclass
+class ACPState:
+    """Runtime state tracked by ACPGuard during agent execution."""
+
+    iteration_count: int = 0
+    total_tokens_used: int = 0
+    total_cost_usd: float = 0.0
+    tool_call_count: int = 0
+    tool_retry_counts: dict[str, int] = field(default_factory=dict)
+    failure_count: int = 0
+    decisions: list[ACPDecision] = field(default_factory=list)
+    events: list[ACPEvent] = field(default_factory=list)
+    started_at: float = field(default_factory=time.time)
+    circuit_breaker_open: bool = False
+    status: str = "running"  # running, completed, failed, partial, escalated
+
+    # 3-Tier Budget State
+    budget_soft_limit_fired: bool = False
+    budget_approval_pending: bool = False
+    budget_approval_id: str = ""
+    budget_approval_status: str = ""  # pending | approved | rejected
+    budget_hard_blocked: bool = False
+
+
+class ACPViolation(Exception):
+    """Raised when an ACP governance control is violated.
+
+    Every violation has a traceable error code (ACP-xxx) for support and audit.
+    """
+
+    def __init__(self, control: str, message: str, severity: str = "CRITICAL", code: str = "ACP-500"):
+        self.control = control
+        self.severity = severity
+        self.code = code
+        super().__init__(f"[{code}] [{control}] {severity}: {message}")
+
+
+class ACPGuard:
+    """Main orchestrator that enforces all 24 ACP governance controls.
+
+    Usage:
+        config = ACPConfig(
+            loop_guard=LoopGuardConfig(max_iterations=15),
+            cost=CostConfig(budget_per_task_usd=1.0),
+        )
+        guard = ACPGuard(config)
+
+        # Before each tool call
+        guard.pre_tool_call(tool_name="sap_create_po", args={...})
+
+        # After each tool call
+        guard.post_tool_call(tool_name="sap_create_po", result={...}, tokens_used=500)
+
+        # Check if we should continue
+        if not guard.should_continue():
+            break
+    """
+
+    def __init__(self, config: ACPConfig):
+        self.config = config
+        self.state = ACPState()
+        self._event_handlers: list[Callable[[ACPEvent], None]] = []
+        self._controls: list[_Control] = self._init_controls()
+        self._license_validated = False
+        self._authenticator = None
+        self._agent_identity = None
+
+        # Q20: Agent cryptographic identity — auto-register on init
+        try:
+            from .controls.agent_auth import AgentAuthenticator
+            self._authenticator = AgentAuthenticator()
+            self._agent_identity = self._authenticator.register(
+                config.agent_name, config.tenant.business_unit,
+            )
+            logger.info(f"[ACP Q20] Agent identity: {self._agent_identity.fingerprint}")
+        except Exception as e:
+            logger.debug(f"[ACP Q20] Agent auth not available: {e}")
+
+    def _init_controls(self) -> list[_Control]:
+        """Initialize all active controls based on config.
+
+        Core controls (Q1, Q6, Q8, Q11, Q18, ContentScan) are always active.
+        Additional controls are wired based on config flags.
+        """
+        controls: list[_Control] = [
+            _LoopGuardControl(self.config, self.state),
+            _CostControl(self.config, self.state),
+            _AutonomyControl(self.config, self.state),
+            _SecurityControl(self.config, self.state),
+            _TenantControl(self.config, self.state),
+            _OutputScanControl(self.config, self.state),
+        ]
+
+        # Q4: Tracing — trace every tool call for audit trail
+        if self.config.tracing.enable_langfuse or self.config.tracing.enable_otel:
+            controls.append(_TracingControl(self.config, self.state))
+
+        # Q7: Quality — track decision quality metrics
+        controls.append(_QualityControl(self.config, self.state))
+
+        # Q10: Drift — monitor agent performance drift
+        if self.config.drift.baseline_path or self.config.drift.retrain_trigger_override_rate:
+            controls.append(_DriftControl(self.config, self.state))
+
+        # Q13: Compliance — regulatory framework tracking
+        if self.config.compliance.frameworks:
+            controls.append(_ComplianceControl(self.config, self.state))
+
+        # Q15: Explainability — decision rationale logging
+        if self.config.explainability.enable_cot_logging:
+            controls.append(_ExplainabilityControl(self.config, self.state))
+
+        # Q22: SLA — latency and availability monitoring
+        controls.append(_SLAControl(self.config, self.state))
+
+        # Q2: Policy Engine — evaluate business rules before tool calls
+        if self.config.policy_engine.enforce_strict or self.config.policy_engine.hardcoded_rules_path:
+            controls.append(_PolicyEngineControl(self.config, self.state))
+
+        # Q3: Prompt Registry — validate prompt version exists
+        if self.config.versioning.prompt_registry_path:
+            controls.append(_PromptRegistryControl(self.config, self.state))
+
+        # Q5: Saga — compensating transactions on failure
+        if self.config.saga.enable_compensating_txns:
+            controls.append(_SagaControl(self.config, self.state))
+
+        # Q9: Determinism — enforce JSON schema validation
+        if self.config.determinism.enforce_json_schema or self.config.determinism.mode.value == "rules":
+            controls.append(_DeterminismControl(self.config, self.state))
+
+        # Q12: Feedback — capture tool call outcomes for RLHF
+        if self.config.feedback.enable_feedback_capture:
+            controls.append(_FeedbackControl(self.config, self.state))
+
+        # Q14: Fairness — bias detection on outputs
+        if self.config.fairness.protected_attributes:
+            controls.append(_FairnessControl(self.config, self.state))
+
+        # Q16: Dependency — circuit breaker for upstream services
+        controls.append(_DependencyControl(self.config, self.state))
+
+        # Q17: Experiment — A/B test routing
+        if self.config.experiment.enable_experiments:
+            controls.append(_ExperimentControl(self.config, self.state))
+
+        # Q21: Disaster Recovery — state checkpoints
+        if self.config.disaster_recovery.enable_checkpoints:
+            controls.append(_DisasterRecoveryControl(self.config, self.state))
+
+        # Q23: Red Team — adversarial testing on guard init
+        if self.config.redteam.enable_pre_deploy:
+            controls.append(_RedTeamControl(self.config, self.state))
+
+        # Q24: Orchestrator — deadlock detection in multi-agent
+        if self.config.orchestration.enable_deadlock_detection:
+            controls.append(_OrchestratorControl(self.config, self.state))
+
+        # Q19: Consent — check user consent before data processing
+        if self.config.consent.require_consent:
+            controls.append(_ConsentControl(self.config, self.state))
+
+        return controls
+
+    def on_event(self, handler: Callable[[ACPEvent], None]) -> None:
+        """Register an event handler (for Langfuse, OTel, etc.)."""
+        self._event_handlers.append(handler)
+
+    def _emit(self, event: ACPEvent) -> None:
+        """Emit an event to all registered handlers."""
+        event.agent_name = self.config.agent_name
+        event.business_unit = self.config.tenant.business_unit
+        self.state.events.append(event)
+        for handler in self._event_handlers:
+            try:
+                handler(event)
+            except Exception as e:
+                logger.warning(f"Event handler error: {e}")
+
+    def pre_tool_call(
+        self,
+        tool_name: str,
+        args: dict[str, Any] | None = None,
+        user_role: str | None = None,
+    ) -> None:
+        """Run all pre-tool-call checks. Raises ACPViolation if blocked.
+
+        Args:
+            tool_name: Name of the tool being called
+            args: Tool call arguments
+            user_role: Role of the user triggering this call
+        """
+        self.state.iteration_count += 1
+        self.state.tool_call_count += 1
+        logger.info(
+            f"[ACP] pre_tool_call: agent={self.config.agent_name} tool={tool_name} "
+            f"iter={self.state.iteration_count} role={user_role or 'default'} "
+            f"cost_so_far=${self.state.total_cost_usd:.4f}"
+        )
+
+        # Q20: Sign intent before tool call (cryptographic proof of agent action)
+        intent_sig = None
+        if self._authenticator and self._agent_identity:
+            try:
+                intent = self._authenticator.sign_intent(
+                    self._agent_identity.agent_id, tool_name, tool_name, args,
+                )
+                intent_sig = intent.signature
+            except Exception as e:
+                logger.debug(f"[ACP Q20] Intent signing skipped: {e}")
+
+        self._emit(ACPEvent(
+            event_type="tool_call_start",
+            data={
+                "tool": tool_name, "args": args or {},
+                "iteration": self.state.iteration_count,
+                "intent_signature": intent_sig,
+            },
+        ))
+
+        # Optional: MCP Gateway server-side validation
+        gateway_url = os.environ.get("ACP_GATEWAY_URL")
+        if gateway_url:
+            self._gateway_check(gateway_url, tool_name, args, user_role)
+
+        for control in self._controls:
+            try:
+                control.pre_check(tool_name=tool_name, args=args, user_role=user_role)
+            except ACPViolation:
+                raise  # Intentional governance block — propagate
+            except Exception as e:
+                logger.error(f"[ACP] Control {type(control).__name__} pre_check error: {e}")
+                self._emit(ACPEvent(event_type="control_error", data={"control": type(control).__name__, "error": str(e)}))
+
+    def post_tool_call(
+        self,
+        tool_name: str,
+        result: Any = None,
+        tokens_used: int = 0,
+        cost_usd: float = 0.0,
+        success: bool = True,
+        error: str | None = None,
+    ) -> None:
+        """Run all post-tool-call checks. Updates state and metrics.
+
+        Args:
+            tool_name: Name of the tool that was called
+            result: Tool call result
+            tokens_used: Tokens consumed by this call
+            cost_usd: Cost in USD for this call
+            success: Whether the tool call succeeded
+            error: Error message if failed
+        """
+        self.state.total_tokens_used += tokens_used
+        self.state.total_cost_usd += cost_usd
+        logger.info(
+            f"[ACP] post_tool_call: agent={self.config.agent_name} tool={tool_name} "
+            f"success={success} cost=${cost_usd:.4f} tokens={tokens_used} "
+            f"total_cost=${self.state.total_cost_usd:.4f} total_tokens={self.state.total_tokens_used}"
+        )
+
+        if not success:
+            self.state.failure_count += 1
+            logger.warning(f"[ACP] Tool FAILED: {tool_name} error={error}")
+            retries = self.state.tool_retry_counts.get(tool_name, 0)
+            self.state.tool_retry_counts[tool_name] = retries + 1
+
+        # Q20: Attach agent signature to audit event for non-repudiation
+        signed_by = ""
+        if self._agent_identity:
+            signed_by = self._agent_identity.fingerprint
+
+        self._emit(ACPEvent(
+            event_type="tool_call_end",
+            data={
+                "tool": tool_name,
+                "success": success,
+                "tokens": tokens_used,
+                "cost_usd": cost_usd,
+                "error": error,
+                "total_iterations": self.state.iteration_count,
+                "total_cost": self.state.total_cost_usd,
+                "signed_by": signed_by,
+            },
+        ))
+
+        for control in self._controls:
+            try:
+                control.post_check(
+                    tool_name=tool_name, result=result, tokens_used=tokens_used,
+                    cost_usd=cost_usd, success=success, error=error,
+                )
+            except ACPViolation:
+                raise
+            except Exception as e:
+                logger.error(f"[ACP] Control {type(control).__name__} post_check error: {e}")
+                self._emit(ACPEvent(event_type="control_error", data={"control": type(control).__name__, "error": str(e)}))
+
+    def should_continue(self) -> bool:
+        """Check if the agent should continue executing.
+
+        Returns False if any control says to stop (budget exceeded, loop detected, etc.)
+        """
+        for control in self._controls:
+            if not control.should_continue():
+                ctrl_name = type(control).__name__
+                logger.warning(
+                    f"[ACP] should_continue=FALSE: agent={self.config.agent_name} "
+                    f"stopped_by={ctrl_name} iter={self.state.iteration_count} "
+                    f"cost=${self.state.total_cost_usd:.4f}"
+                )
+                return False
+        if self.state.status != "running":
+            logger.warning(f"[ACP] should_continue=FALSE: agent={self.config.agent_name} status={self.state.status}")
+            return False
+        return True
+
+    def record_decision(self, decision: ACPDecision) -> None:
+        """Record a structured decision for audit trail (Q4)."""
+        decision.agent_name = self.config.agent_name
+        decision.autonomy_tier = self.config.autonomy.default_tier.value
+        self.state.decisions.append(decision)
+        self._emit(ACPEvent(
+            event_type="decision",
+            data={
+                "decision_id": decision.decision_id,
+                "confidence": decision.confidence,
+                "cost_usd": decision.cost_usd,
+            },
+        ))
+
+    def record_override(self, decision_id: str, reason: str) -> None:
+        """Record a human override of an agent decision (Q7, Q12)."""
+        for d in self.state.decisions:
+            if d.decision_id == decision_id:
+                d.was_overridden = True
+                d.override_reason = reason
+                break
+        self._emit(ACPEvent(
+            event_type="override",
+            data={"decision_id": decision_id, "reason": reason},
+        ))
+
+    def get_metrics(self) -> dict[str, Any]:
+        """Get current ACP metrics for dashboard / Langfuse."""
+        total_decisions = len(self.state.decisions)
+        overridden = sum(1 for d in self.state.decisions if d.was_overridden)
+        elapsed = time.time() - self.state.started_at
+
+        metrics = {
+            "agent_name": self.config.agent_name,
+            "business_unit": self.config.tenant.business_unit,
+            "status": self.state.status,
+            "iterations": self.state.iteration_count,
+            "tokens_used": self.state.total_tokens_used,
+            "cost_usd": self.state.total_cost_usd,
+            "tool_calls": self.state.tool_call_count,
+            "failures": self.state.failure_count,
+            "decisions": total_decisions,
+            "overrides": overridden,
+            "override_rate": overridden / total_decisions if total_decisions > 0 else 0.0,
+            "elapsed_sec": elapsed,
+            "circuit_breaker_open": self.state.circuit_breaker_open,
+        }
+
+        # Enrich with control-specific metrics
+        metrics["controls_status"] = self.get_controls_status()
+        return metrics
+
+    def get_controls_status(self) -> dict[str, Any]:
+        """Get status of all active controls for dashboard reporting."""
+        status: dict[str, Any] = {}
+        for control in self._controls:
+            ctrl_name = type(control).__name__
+            ctrl_status = "active"
+            if hasattr(control, "get_status"):
+                ctrl_status = control.get_status()
+            status[ctrl_name] = ctrl_status
+
+        # Aggregate control-specific data
+        for control in self._controls:
+            if isinstance(control, _TracingControl) and control._tracer:
+                status["tracing"] = {
+                    "spans": control._tracer.get_span_count(),
+                    "decisions": control._tracer.get_decision_count(),
+                    "cost_traced": round(control._tracer.get_total_cost(), 4),
+                }
+            elif isinstance(control, _QualityControl) and control._tracker:
+                report = control._tracker.get_report()
+                status["quality"] = {
+                    "accuracy": round(report.get("accuracy", 0), 4),
+                    "override_rate": round(report.get("override_rate", 0), 4),
+                    "escalation_rate": round(report.get("escalation_rate", 0), 4),
+                    "latency_p95_ms": round(report.get("latency_p95_ms", 0), 1),
+                    "violations": report.get("threshold_violations", []),
+                }
+            elif isinstance(control, _DriftControl) and control._detector:
+                status["drift"] = {
+                    "alerts": control._detector.get_alerts(),
+                    "needs_retraining": control._detector.needs_retraining(),
+                    "history_count": len(control._detector.get_history()),
+                }
+            elif isinstance(control, _ComplianceControl) and control._tracker:
+                report = control._tracker.get_report()
+                status["compliance"] = {
+                    framework: {"score": round(data.get("score", 0), 1)}
+                    for framework, data in report.items()
+                }
+            elif isinstance(control, _SLAControl) and control._monitor:
+                report = control._monitor.get_report()
+                status["sla"] = {
+                    "availability": round(report.get("availability", 1.0), 4),
+                    "latency_p95_ms": round(report.get("latency_p95_ms", 0), 1),
+                    "error_budget_remaining": round(report.get("error_budget_remaining", 1.0), 4),
+                    "violations": report.get("violations", []),
+                }
+            elif isinstance(control, _PolicyEngineControl) and control._engine:
+                status["policy_engine"] = {
+                    "policies_loaded": len(control._engine._policies) if hasattr(control._engine, "_policies") else 0,
+                    "evaluations": len(control._engine.get_evaluation_log()) if hasattr(control._engine, "get_evaluation_log") else 0,
+                }
+            elif isinstance(control, _FeedbackControl) and control._collector:
+                status["feedback"] = {
+                    "total_records": len(control._collector._entries) if hasattr(control._collector, "_entries") else 0,
+                    "override_rate": round(control._collector.get_override_rate(), 4) if hasattr(control._collector, "get_override_rate") else 0,
+                }
+            elif isinstance(control, _FairnessControl) and control._checker:
+                summary = control._checker.get_summary() if hasattr(control._checker, "get_summary") else {}
+                status["fairness"] = summary
+            elif isinstance(control, _SagaControl):
+                status["saga"] = {
+                    "dlq_size": len(control._dlq),
+                    "has_failures": len(control._dlq) > 0,
+                }
+            elif isinstance(control, _DeterminismControl) and control._guard:
+                status["determinism"] = {
+                    "mode": self.config.determinism.mode.value,
+                    "schema_enforced": self.config.determinism.enforce_json_schema,
+                }
+            elif isinstance(control, _ExperimentControl) and control._experiment:
+                status["experiment"] = control._experiment.get_results() if hasattr(control._experiment, "get_results") else {}
+            elif isinstance(control, _DisasterRecoveryControl) and control._state_mgr:
+                status["disaster_recovery"] = {
+                    "checkpoints": len(control._state_mgr.list_checkpoints()) if hasattr(control._state_mgr, "list_checkpoints") else 0,
+                }
+            elif isinstance(control, _RedTeamControl):
+                status["redteam"] = {
+                    "passed": control._report.passed if control._report else False,
+                    "vulnerabilities": control._report.vulnerabilities_found if control._report else 0,
+                }
+            elif isinstance(control, _OrchestratorControl) and control._orchestrator:
+                status["orchestrator"] = {
+                    "deadlock_detection": True,
+                    "max_concurrent": self.config.orchestration.max_concurrent_agents,
+                }
+            elif isinstance(control, _ConsentControl):
+                status["consent"] = {
+                    "require_consent": self.config.consent.require_consent,
+                    "consent_types": self.config.consent.consent_types,
+                }
+
+        return status
+
+    def grant_consent(self, user_id: str, consent_type: str, expiry_days: int = 90) -> None:
+        """Q19: Grant user consent for a data processing type.
+
+        Call this before running tools that process user data.
+        Example: guard.grant_consent("user_123", "data_processing")
+        """
+        try:
+            from .controls.consent import ConsentManager
+            if not hasattr(self, "_consent_mgr"):
+                self._consent_mgr = ConsentManager(expiry_days=expiry_days)
+            self._consent_mgr.grant(user_id, consent_type, expiry_days)
+            logger.info(f"[ACP Q19] Consent granted: {user_id} → {consent_type} ({expiry_days}d)")
+        except Exception as e:
+            logger.debug(f"[ACP Q19] Consent not available: {e}")
+
+    def check_consent(self, user_id: str, consent_type: str) -> bool:
+        """Q19: Check if user has valid consent."""
+        if not hasattr(self, "_consent_mgr"):
+            return True  # No consent manager = consent not required
+        return self._consent_mgr.check(user_id, consent_type)
+
+    def revoke_consent(self, user_id: str, consent_type: str) -> None:
+        """Q19: Revoke consent (GDPR Art. 7)."""
+        if hasattr(self, "_consent_mgr"):
+            self._consent_mgr.revoke(user_id, consent_type)
+            logger.info(f"[ACP Q19] Consent revoked: {user_id} → {consent_type}")
+
+    def _gateway_check(self, gateway_url: str, tool_name: str, args: dict | None, user_role: str | None) -> None:
+        """Q5/Gateway: Optional server-side validation via MCP Gateway."""
+        try:
+            import httpx
+            resp = httpx.post(
+                f"{gateway_url.rstrip('/')}/v1/tool/check",
+                json={
+                    "tool_name": tool_name,
+                    "args": args or {},
+                    "user_role": user_role or "operator",
+                    "business_unit": self.config.tenant.business_unit,
+                    "license_key": os.environ.get("ACP_LICENSE_KEY", ""),
+                },
+                timeout=5,
+            )
+            result = resp.json()
+            if not result.get("allowed", True):
+                raise ACPViolation("GATEWAY", f"Gateway denied: {result.get('reason', 'blocked')}", code="ACP-600")
+        except ACPViolation:
+            raise
+        except Exception as e:
+            logger.debug(f"[ACP Gateway] Unreachable, falling back to local checks: {e}")
+
+    def finalize(self, status: str = "completed") -> dict[str, Any]:
+        """Finalize the guard session and return final metrics."""
+        self.state.status = status
+        metrics = self.get_metrics()
+        self._emit(ACPEvent(event_type="session_end", data=metrics))
+
+        # Stop the dashboard reporter if auto-started
+        if hasattr(self, "_reporter"):
+            try:
+                self._reporter.stop(status=status)
+            except Exception:
+                pass
+
+        return metrics
+
+
+# --- Internal control implementations ---
+
+
+class _Control:
+    """Base class for ACP controls."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        self.config = config
+        self.state = state
+
+    def pre_check(self, **kwargs: Any) -> None:
+        pass
+
+    def post_check(self, **kwargs: Any) -> None:
+        pass
+
+    def should_continue(self) -> bool:
+        return True
+
+
+class _LoopGuardControl(_Control):
+    """Q1: Loop prevention."""
+
+    def pre_check(self, **kwargs: Any) -> None:
+        cfg = self.config.loop_guard
+
+        if self.state.iteration_count > cfg.max_iterations:
+            self.state.status = "failed"
+            raise ACPViolation(
+                "Q1_LOOP_GUARD",
+                f"Iteration limit exceeded: {self.state.iteration_count} > {cfg.max_iterations}",
+            )
+
+        if self.state.total_tokens_used > cfg.token_budget:
+            self.state.status = "failed"
+            raise ACPViolation(
+                "Q1_LOOP_GUARD",
+                f"Token budget exceeded: {self.state.total_tokens_used} > {cfg.token_budget}",
+            )
+
+        if self.state.iteration_count >= cfg.deadman_switch_steps:
+            self.state.status = "escalated"
+            raise ACPViolation(
+                "Q1_LOOP_GUARD",
+                f"Dead-man switch triggered at step {self.state.iteration_count}. Escalating to human.",
+                severity="HIGH",
+            )
+
+        tool_name = kwargs.get("tool_name", "")
+        retries = self.state.tool_retry_counts.get(tool_name, 0)
+        if retries >= cfg.max_tool_retries:
+            if cfg.circuit_breaker_enabled:
+                self.state.circuit_breaker_open = True
+                raise ACPViolation(
+                    "Q1_LOOP_GUARD",
+                    f"Circuit breaker opened for tool '{tool_name}' after {retries} retries",
+                    severity="HIGH",
+                )
+
+    def should_continue(self) -> bool:
+        cfg = self.config.loop_guard
+        if self.state.iteration_count >= cfg.max_iterations:
+            return False
+        if self.state.total_tokens_used >= cfg.token_budget:
+            return False
+        if self.state.circuit_breaker_open:
+            return False
+        return True
+
+
+class _CostControl(_Control):
+    """Q11: Cost optimization — 3-tier budget enforcement.
+
+    Tiers:
+      soft_limit_pct (default 80%)  → warning notification, agent continues
+      approval_trigger_pct (100%)   → agent pauses, approval card created
+      hard_block_pct (200%)         → immediate stop, manual restart required
+    """
+
+    def __init__(self, config: Any, state: Any) -> None:
+        super().__init__(config, state)
+        self._notifier = None
+        self._soft_alerts_sent: set[str] = set()
+        try:
+            from .controls.notifier import NotificationManager
+            self._notifier = NotificationManager()
+        except Exception:
+            pass
+
+    def post_check(self, **kwargs: Any) -> None:
+        cfg = self.config.cost
+        cost = self.state.total_cost_usd
+
+        if cfg.budget_mode == "unlimited":
+            return
+
+        # Build all non-None budgets
+        budgets: dict[str, float] = {}
+        if cfg.budget_per_task_usd:
+            budgets["task"] = cfg.budget_per_task_usd
+        if cfg.budget_per_session_usd:
+            budgets["session"] = cfg.budget_per_session_usd
+        if cfg.budget_per_day_usd:
+            budgets["day"] = cfg.budget_per_day_usd
+        if cfg.budget_per_bu_monthly_usd:
+            budgets["bu_monthly"] = cfg.budget_per_bu_monthly_usd
+
+        if not budgets:
+            return
+
+        for budget_type, limit in budgets.items():
+            utilization = cost / limit if limit > 0 else 0.0
+
+            # Tier 3: HARD BLOCK — immediate stop
+            if utilization >= cfg.hard_block_pct:
+                self.state.budget_hard_blocked = True
+                self.state.status = "failed"
+                self._notify_budget_event(
+                    f"HARD BLOCK: {budget_type} budget at {utilization:.0%}",
+                    f"Agent stopped. Cost ${cost:.4f} >= {cfg.hard_block_pct:.0%} of ${limit:.4f} budget. Manual restart required.",
+                    "critical",
+                )
+                raise ACPViolation(
+                    "Q11_BUDGET_HARD_BLOCK",
+                    f"Hard budget block: ${cost:.4f} is {utilization:.0%} of ${limit:.4f} {budget_type} budget "
+                    f"(hard limit: {cfg.hard_block_pct:.0%})",
+                )
+
+            # Tier 2: APPROVAL TRIGGER — pause agent or hard block
+            if utilization >= cfg.approval_trigger_pct:
+                if cfg.budget_mode == "hard_limit":
+                    # hard_limit mode: no approval, just block at 100%
+                    self.state.budget_hard_blocked = True
+                    self.state.status = "failed"
+                    raise ACPViolation(
+                        "Q11_BUDGET_EXCEEDED",
+                        f"Budget exceeded: ${cost:.4f} >= ${limit:.4f} {budget_type} budget",
+                    )
+                elif cfg.budget_mode == "approval_required":
+                    if not self.state.budget_approval_pending and self.state.budget_approval_status != "approved":
+                        self.state.budget_approval_pending = True
+                        self._request_budget_approval(budget_type, cost, limit, utilization)
+                        self._notify_budget_event(
+                            f"APPROVAL REQUIRED: {budget_type} budget at {utilization:.0%}",
+                            f"Agent paused. Cost ${cost:.4f} >= {cfg.approval_trigger_pct:.0%} of ${limit:.4f} budget. Awaiting admin approval.",
+                            "critical",
+                        )
+                        logger.warning(
+                            f"[ACP Q11] Budget approval required: ${cost:.4f} is {utilization:.0%} of "
+                            f"${limit:.4f} {budget_type} budget"
+                        )
+
+            # Tier 1: SOFT LIMIT — warning only
+            elif utilization >= cfg.soft_limit_pct:
+                alert_key = f"{budget_type}_{cfg.soft_limit_pct}"
+                if alert_key not in self._soft_alerts_sent:
+                    self._soft_alerts_sent.add(alert_key)
+                    self._notify_budget_event(
+                        f"Budget warning: {budget_type} at {utilization:.0%}",
+                        f"Cost ${cost:.4f} reached {utilization:.0%} of ${limit:.4f} {budget_type} budget (soft limit: {cfg.soft_limit_pct:.0%}).",
+                        "warning",
+                    )
+                    logger.warning(
+                        f"[ACP Q11] Soft limit: ${cost:.4f} is {utilization:.0%} of "
+                        f"${limit:.4f} {budget_type} budget"
+                    )
+
+    def should_continue(self) -> bool:
+        if self.state.budget_hard_blocked:
+            return False
+
+        if self.state.budget_approval_pending:
+            # Poll approval status from dashboard
+            status = self._poll_approval_status()
+            if status == "approved":
+                self.state.budget_approval_pending = False
+                self.state.budget_approval_status = "approved"
+                logger.info("[ACP Q11] Budget extension approved — agent resuming")
+                return True
+            elif status == "rejected":
+                self.state.budget_approval_pending = False
+                self.state.budget_approval_status = "rejected"
+                self.state.status = "failed"
+                logger.warning("[ACP Q11] Budget extension rejected — agent stopping")
+                return False
+            else:
+                # Still pending — check auto-approve timeout
+                cfg = self.config.cost
+                import time as _time
+                elapsed_min = (_time.time() - self.state.started_at) / 60
+                if elapsed_min > cfg.auto_approve_timeout_min:
+                    self.state.budget_approval_pending = False
+                    self.state.budget_approval_status = "approved"
+                    logger.info(f"[ACP Q11] Auto-approved after {cfg.auto_approve_timeout_min}m timeout")
+                    return True
+                return False  # Agent stays paused
+
+        return True
+
+    def _request_budget_approval(self, budget_type: str, cost: float, limit: float, utilization: float) -> None:
+        """POST approval request to dashboard."""
+        import os
+        dashboard_url = os.environ.get("ACP_DASHBOARD_URL", "")
+        if not dashboard_url:
+            logger.warning("[ACP Q11] No ACP_DASHBOARD_URL — cannot request budget approval")
+            return
+        try:
+            import httpx
+            resp = httpx.post(f"{dashboard_url}/api/approvals/create", json={
+                "agent": getattr(self.config, "agent_name", "unknown"),
+                "bu": getattr(self.config, "business_unit", "default"),
+                "action": f"budget_extension_{budget_type}",
+                "args": {
+                    "budget_type": budget_type,
+                    "current_cost_usd": round(cost, 4),
+                    "budget_limit_usd": round(limit, 4),
+                    "utilization_pct": round(utilization * 100, 1),
+                    "requested_extension": round(limit * 0.5, 4),
+                },
+                "tier": "TIER_2",
+            }, timeout=5)
+            data = resp.json()
+            self.state.budget_approval_id = data.get("approval_id", "")
+            logger.info(f"[ACP Q11] Budget approval requested: {self.state.budget_approval_id}")
+        except Exception as e:
+            logger.warning(f"[ACP Q11] Failed to request budget approval: {e}")
+
+    def _poll_approval_status(self) -> str:
+        """Poll dashboard for approval decision."""
+        if not self.state.budget_approval_id:
+            return "pending"
+        import os
+        dashboard_url = os.environ.get("ACP_DASHBOARD_URL", "")
+        if not dashboard_url:
+            return "pending"
+        try:
+            import httpx
+            resp = httpx.get(
+                f"{dashboard_url}/api/approvals/{self.state.budget_approval_id}/status",
+                timeout=3,
+            )
+            return resp.json().get("status", "pending")
+        except Exception:
+            return "pending"
+
+    def _notify_budget_event(self, title: str, message: str, severity: str) -> None:
+        """Fire-and-forget notification — never blocks agent."""
+        if self._notifier:
+            try:
+                self._notifier.send_alert(
+                    title=title, message=message, severity=severity,
+                    agent_name=getattr(self.config, "agent_name", ""),
+                )
+            except Exception:
+                pass
+
+
+class _AutonomyControl(_Control):
+    """Q6: Autonomy tier enforcement."""
+
+    def pre_check(self, **kwargs: Any) -> None:
+        cfg = self.config.autonomy
+        user_role = kwargs.get("user_role")
+        tool_name = kwargs.get("tool_name", "")
+
+        if user_role:
+            tier = cfg.tier_role_mapping.get(user_role, cfg.default_tier)
+        else:
+            tier = cfg.default_tier
+
+        is_write_action = any(
+            action in tool_name.lower()
+            for action in cfg.require_approval_for
+        )
+
+        if tier == AutonomyTier.TIER_1 and is_write_action:
+            raise ACPViolation(
+                "Q6_AUTONOMY",
+                f"TIER_1 users cannot perform write actions. Tool: {tool_name}",
+                severity="HIGH",
+            )
+
+        if tier == AutonomyTier.TIER_2 and is_write_action:
+            raise ACPViolation(
+                "Q6_AUTONOMY",
+                f"TIER_2 approval required for write action: {tool_name}. "
+                f"Submit to dashboard for human review.",
+                severity="MEDIUM",
+                code="ACP-106",
+            )
+
+
+class _SecurityControl(_Control):
+    """Q8: Data security — zero credential injection, PII detection."""
+
+    def pre_check(self, **kwargs: Any) -> None:
+        args = kwargs.get("args") or {}
+
+        # Exact key match only — prevents false positives on token_count, password_policy etc.
+        credential_keys = {
+            "password", "secret", "api_key", "apikey", "token",
+            "private_key", "aws_secret", "client_secret", "bearer",
+            "authorization", "credential", "passphrase",
+            "access_key", "secret_key", "api_secret",
+        }
+        for key in args.keys():
+            if str(key).lower() in credential_keys:
+                raise ACPViolation(
+                    "Q8_SECURITY",
+                    f"Credential injection detected: key '{key}' found in tool arguments. "
+                    f"Use secret vault instead of passing credentials directly.",
+                    severity="CRITICAL",
+                    code="ACP-301",
+                )
+
+
+class _TenantControl(_Control):
+    """Q18: Multi-tenancy — business unit isolation."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._bu = config.tenant.business_unit
+
+    def pre_check(self, **kwargs: Any) -> None:
+        args = kwargs.get("args") or {}
+
+        # Check if tool call targets a different BU's resources
+        target_bu = args.get("business_unit") or args.get("bu") or args.get("tenant")
+        if target_bu and target_bu != self._bu:
+            raise ACPViolation(
+                "Q18_TENANT",
+                f"Cross-BU access denied: agent '{self._bu}' cannot access "
+                f"resources of BU '{target_bu}'",
+                severity="HIGH",
+                code="ACP-401",
+            )
+
+
+class _OutputScanControl(_Control):
+    """Content scanning — checks both INPUT args and OUTPUT results for dangerous patterns.
+
+    Catches: SQL injection, shell commands, code injection, PII, credentials, exfiltration.
+    Violations with severity 'block' raise ACPViolation.
+    All violations emitted as events for dashboard tracking.
+    """
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._scanner = None
+        self._notifier = None
+        try:
+            from .controls.content_scanner import ContentScanner
+            self._scanner = ContentScanner()
+            # Load global policies from dashboard if URL set
+            dashboard_url = os.environ.get("ACP_DASHBOARD_URL")
+            if dashboard_url:
+                self._load_global_policies(dashboard_url)
+        except Exception as e:
+            logger.debug(f"[ContentScanner] Init: {e}")
+        try:
+            from .controls.notifier import NotificationManager
+            self._notifier = NotificationManager()
+        except Exception:
+            pass
+
+    def _load_global_policies(self, dashboard_url: str) -> None:
+        """Fetch admin-defined global policies from dashboard."""
+        try:
+            import httpx
+            resp = httpx.get(f"{dashboard_url}/api/global-policies", timeout=3)
+            if resp.status_code == 200:
+                policies = resp.json().get("policies", [])
+                for p in policies:
+                    if p.get("enabled") and p.get("pattern"):
+                        self._scanner.add_pattern(
+                            name=p.get("name", "custom"),
+                            regex=p["pattern"],
+                            severity=p.get("severity", "warning"),
+                            category="global_policy",
+                        )
+                if policies:
+                    logger.info(f"[ContentScanner] Loaded {len(policies)} global policies")
+        except Exception:
+            pass  # Dashboard not reachable — use built-in patterns only
+
+    def pre_check(self, **kwargs: Any) -> None:
+        """Scan INPUT args for dangerous content."""
+        if not self._scanner:
+            return
+        args = kwargs.get("args") or {}
+        tool_name = kwargs.get("tool_name", "")
+        violations = self._scanner.scan_dict(args, direction="input", tool_name=tool_name)
+        self._handle_violations(violations, "input")
+
+    def post_check(self, **kwargs: Any) -> None:
+        """Scan OUTPUT result for dangerous content."""
+        if not self._scanner:
+            return
+        result = kwargs.get("result")
+        tool_name = kwargs.get("tool_name", "")
+        if result is None:
+            return
+
+        if isinstance(result, dict):
+            violations = self._scanner.scan_dict(result, direction="output", tool_name=tool_name)
+        else:
+            violations = self._scanner.scan(str(result), direction="output", tool_name=tool_name)
+
+        self._handle_violations(violations, "output")
+
+    def _handle_violations(self, violations: list, direction: str) -> None:
+        """Handle detected violations — log, alert, or block."""
+        for v in violations:
+            # All violations increment the violation counter
+            if not hasattr(self.state, '_violation_count'):
+                self.state._violation_count = 0
+            self.state._violation_count += 1
+
+            if v.severity in ("block", "critical"):
+                # Send notification for critical/block violations (fire-and-forget)
+                if self._notifier:
+                    try:
+                        self._notifier.send_alert(
+                            title=f"Content violation: {v.pattern_name}",
+                            message=f"{v.category} pattern matched in {direction}: '{v.matched_text[:80]}'",
+                            severity=v.severity,
+                            agent_name=getattr(self.config, "agent_name", ""),
+                            tool_name=v.tool_name,
+                        )
+                    except Exception:
+                        pass
+
+            if v.severity == "block":
+                raise ACPViolation(
+                    "CONTENT_SCAN",
+                    f"Dangerous content BLOCKED in {direction}: {v.pattern_name} "
+                    f"({v.category}) matched '{v.matched_text[:50]}'",
+                    severity="CRITICAL",
+                    code="ACP-801",
+                )
+            elif v.severity == "critical":
+                logger.warning(
+                    f"[ContentScanner] CRITICAL violation in {direction}: "
+                    f"{v.pattern_name} ({v.category})"
+                )
+
+
+class _TracingControl(_Control):
+    """Q4: Trace every tool call for audit trail and replay."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._tracer = None
+        self._active_spans: dict[str, Any] = {}
+        try:
+            from .controls.tracing import Tracer
+            self._tracer = Tracer(
+                config.tracing,
+                agent_name=config.agent_name,
+                business_unit=config.tenant.business_unit,
+            )
+            logger.info("[ACP Q4] Tracing control active")
+        except Exception as e:
+            logger.debug(f"[ACP Q4] Tracer not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._tracer:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        args = kwargs.get("args") or {}
+        span = self._tracer.start_span(
+            tool_name, span_type="tool_call", input_data=args,
+        )
+        self._active_spans[tool_name] = span.span_id
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._tracer:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        span_id = self._active_spans.pop(tool_name, None)
+        if span_id:
+            self._tracer.end_span(
+                span_id,
+                output_data={"result_type": type(kwargs.get("result")).__name__},
+                tokens_used=kwargs.get("tokens_used", 0),
+                cost_usd=kwargs.get("cost_usd", 0.0),
+                error=kwargs.get("error"),
+            )
+
+    def get_status(self) -> str:
+        if self._tracer:
+            return "active"
+        return "inactive"
+
+
+class _QualityControl(_Control):
+    """Q7: Track decision quality — override rate, accuracy, latency."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._tracker = None
+        self._call_starts: dict[str, float] = {}
+        try:
+            from .controls.quality import QualityTracker
+            self._tracker = QualityTracker(config.quality)
+            logger.info("[ACP Q7] Quality tracking active")
+        except Exception as e:
+            logger.debug(f"[ACP Q7] QualityTracker not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        tool_name = kwargs.get("tool_name", "")
+        self._call_starts[tool_name] = time.time()
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._tracker:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        success = kwargs.get("success", True)
+        start = self._call_starts.pop(tool_name, time.time())
+        latency_ms = (time.time() - start) * 1000
+
+        self._tracker.record_decision(
+            decision_id=f"{tool_name}_{self.state.tool_call_count}",
+            correct=success,
+            latency_ms=latency_ms,
+        )
+
+    def get_status(self) -> str:
+        if not self._tracker:
+            return "inactive"
+        violations = self._tracker.check_thresholds()
+        return "warning" if violations else "active"
+
+
+class _DriftControl(_Control):
+    """Q10: Monitor performance drift against baseline."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._detector = None
+        self._last_check = 0.0
+        try:
+            from .controls.drift import DriftDetector
+            self._detector = DriftDetector(config.drift)
+            logger.info("[ACP Q10] Drift detection active")
+        except Exception as e:
+            logger.debug(f"[ACP Q10] DriftDetector not available: {e}")
+
+    def post_check(self, **kwargs: Any) -> None:
+        """Record metrics and check drift periodically."""
+        if not self._detector:
+            return
+        # Check drift every 10 tool calls
+        if self.state.tool_call_count % 10 != 0:
+            return
+
+        total_decisions = len(self.state.decisions)
+        overridden = sum(1 for d in self.state.decisions if d.was_overridden)
+        override_rate = overridden / total_decisions if total_decisions > 0 else 0.0
+
+        from .controls.drift import DriftSnapshot
+        snapshot = DriftSnapshot(
+            accuracy=1.0 - (self.state.failure_count / max(self.state.tool_call_count, 1)),
+            override_rate=override_rate,
+        )
+        self._detector.record_current(snapshot)
+        alerts = self._detector.check_drift()
+        if alerts:
+            logger.warning(f"[ACP Q10] Drift detected: {alerts}")
+
+    def get_status(self) -> str:
+        if not self._detector:
+            return "inactive"
+        if self._detector.needs_retraining():
+            return "warning"
+        return "active"
+
+
+class _ComplianceControl(_Control):
+    """Q13: Regulatory compliance tracking — auto-marks based on active controls."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._tracker = None
+        try:
+            from .controls.compliance import ComplianceTracker
+            self._tracker = ComplianceTracker(config.compliance)
+            self._auto_assess(config)
+            logger.info(f"[ACP Q13] Compliance tracking active: {config.compliance.frameworks}")
+        except Exception as e:
+            logger.debug(f"[ACP Q13] ComplianceTracker not available: {e}")
+
+    def _auto_assess(self, config: ACPConfig) -> None:
+        """Auto-mark compliance based on which controls are active."""
+        if not self._tracker:
+            return
+
+        from .controls.compliance import COMPLIANCE_MAP
+
+        # Controls that are always active in ACP
+        active_controls = {"Q1", "Q6", "Q8", "Q11", "Q16", "Q18"}
+        if config.tracing.enable_langfuse or config.tracing.enable_otel:
+            active_controls.add("Q4")
+        active_controls.add("Q7")  # QualityTracker always on
+        if config.drift.baseline_path or config.drift.retrain_trigger_override_rate:
+            active_controls.add("Q10")
+        if config.compliance.frameworks:
+            active_controls.add("Q13")
+        if config.explainability.enable_cot_logging:
+            active_controls.add("Q15")
+        active_controls.add("Q22")  # SLA always on
+        # Newly wired controls
+        if config.policy_engine.enforce_strict or config.policy_engine.hardcoded_rules_path:
+            active_controls.add("Q2")
+        if config.versioning.prompt_registry_path:
+            active_controls.add("Q3")
+        if config.saga.enable_compensating_txns:
+            active_controls.add("Q5")
+        if config.determinism.enforce_json_schema or config.determinism.mode.value == "rules":
+            active_controls.add("Q9")
+        if config.feedback.enable_feedback_capture:
+            active_controls.add("Q12")
+        if config.fairness.protected_attributes:
+            active_controls.add("Q14")
+        if config.experiment.enable_experiments:
+            active_controls.add("Q17")
+        if config.disaster_recovery.enable_checkpoints:
+            active_controls.add("Q21")
+        if config.redteam.enable_pre_deploy:
+            active_controls.add("Q23")
+        if config.orchestration.enable_deadlock_detection:
+            active_controls.add("Q24")
+
+        for framework in config.compliance.frameworks:
+            if framework not in COMPLIANCE_MAP:
+                continue
+            for req, required_controls in COMPLIANCE_MAP[framework].items():
+                covered = [c for c in required_controls if c in active_controls]
+                if len(covered) == len(required_controls):
+                    self._tracker.mark_compliant(
+                        framework, req,
+                        evidence=f"All controls active: {', '.join(covered)}",
+                    )
+                elif covered:
+                    # Partial — some controls active
+                    if framework in self._tracker._checks and req in self._tracker._checks[framework]:
+                        check = self._tracker._checks[framework][req]
+                        check.status = "partial"
+                        check.evidence = f"Active: {', '.join(covered)}, missing: {', '.join(set(required_controls) - set(covered))}"
+
+    def get_status(self) -> str:
+        if not self._tracker:
+            return "inactive"
+        # Check if any framework has non-compliant items
+        for framework in self.config.compliance.frameworks:
+            score = self._tracker.get_compliance_score(framework)
+            if score < 50:
+                return "warning"
+        return "active"
+
+
+class _ExplainabilityControl(_Control):
+    """Q15: Log decision rationale for every tool call."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._engine = None
+        try:
+            from .controls.explainability import ExplainabilityEngine
+            self._engine = ExplainabilityEngine(
+                enable_cot=config.explainability.enable_cot_logging,
+                user_facing=config.explainability.user_facing_summaries,
+            )
+            logger.info("[ACP Q15] Explainability active")
+        except Exception as e:
+            logger.debug(f"[ACP Q15] ExplainabilityEngine not available: {e}")
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._engine:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        success = kwargs.get("success", True)
+        self._engine.explain(
+            decision_id=f"{tool_name}_{self.state.tool_call_count}",
+            summary=f"Tool '{tool_name}' {'succeeded' if success else 'failed'}",
+            reasoning_steps=[
+                f"Iteration {self.state.iteration_count}",
+                f"Cost so far: ${self.state.total_cost_usd:.4f}",
+            ],
+            confidence=1.0 if success else 0.0,
+        )
+
+    def get_status(self) -> str:
+        return "active" if self._engine else "inactive"
+
+
+class _SLAControl(_Control):
+    """Q22: Monitor latency and availability against SLA targets."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._monitor = None
+        self._call_starts: dict[str, float] = {}
+        try:
+            from .controls.sla import SLAMonitor
+            self._monitor = SLAMonitor(config.sla)
+            logger.info("[ACP Q22] SLA monitoring active")
+        except Exception as e:
+            logger.debug(f"[ACP Q22] SLAMonitor not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        tool_name = kwargs.get("tool_name", "")
+        self._call_starts[tool_name] = time.time()
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._monitor:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        success = kwargs.get("success", True)
+        start = self._call_starts.pop(tool_name, time.time())
+        latency_ms = (time.time() - start) * 1000
+
+        self._monitor.record_request(latency_ms=latency_ms, success=success)
+
+    def get_status(self) -> str:
+        if not self._monitor:
+            return "inactive"
+        violations = self._monitor.check_violations()
+        return "warning" if violations else "active"
+
+
+class _PolicyEngineControl(_Control):
+    """Q2: Business policy enforcement — evaluate rules before every tool call."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._engine = None
+        try:
+            from .controls.policy_engine import PolicyEngine
+            self._engine = PolicyEngine()
+            logger.info("[ACP Q2] Policy engine active")
+        except Exception as e:
+            logger.debug(f"[ACP Q2] PolicyEngine not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._engine:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        args = kwargs.get("args") or {}
+        context = {"tool_name": tool_name, "args": args, "user_role": kwargs.get("user_role")}
+        results = self._engine.evaluate(tool_name, context)
+        for r in results:
+            if not r.allowed and self.config.policy_engine.enforce_strict:
+                raise ACPViolation(
+                    "Q2_POLICY_ENGINE",
+                    f"Policy '{r.policy_name}' violated: {r.reason}",
+                    code="ACP-201",
+                )
+            elif not r.allowed:
+                logger.warning(f"[ACP Q2] Policy warning: {r.policy_name} — {r.reason}")
+
+    def get_status(self) -> str:
+        return "active" if self._engine else "inactive"
+
+
+class _PromptRegistryControl(_Control):
+    """Q3: Prompt version validation — ensure active prompt version exists."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._registry = None
+        try:
+            from .controls.versioning import PromptRegistry
+            self._registry = PromptRegistry()
+            logger.info("[ACP Q3] Prompt registry active")
+        except Exception as e:
+            logger.debug(f"[ACP Q3] PromptRegistry not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._registry:
+            return
+        active = self._registry.get_active()
+        if active is None:
+            logger.warning("[ACP Q3] No active prompt version registered")
+
+    def get_status(self) -> str:
+        if not self._registry:
+            return "inactive"
+        active = self._registry.get_active()
+        return "active" if active else "warning"
+
+
+class _SagaControl(_Control):
+    """Q5: Partial failure handling — DLQ for compensating transactions."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        try:
+            self._dlq: list[dict[str, Any]] = []
+            logger.info("[ACP Q5] Saga control active (compensating transactions)")
+        except Exception as e:
+            self._dlq = []
+            logger.debug(f"[ACP Q5] Saga init warning: {e}")
+
+    def post_check(self, **kwargs: Any) -> None:
+        success = kwargs.get("success", True)
+        if not success:
+            tool_name = kwargs.get("tool_name", "")
+            error = kwargs.get("error", "unknown")
+            self._dlq.append({
+                "tool_name": tool_name,
+                "error": error,
+                "iteration": self.state.iteration_count,
+                "timestamp": time.time(),
+            })
+            logger.warning(
+                f"[ACP Q5] Tool failure added to DLQ: {tool_name} (DLQ size: {len(self._dlq)})"
+            )
+            if self.config.saga.escalate_on_partial:
+                logger.warning(f"[ACP Q5] Escalating partial failure for {tool_name}")
+
+    def get_status(self) -> str:
+        return "warning" if self._dlq else "active"
+
+
+class _DeterminismControl(_Control):
+    """Q9: Enforce structured output — JSON schema validation."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._guard = None
+        self._schema = None
+        try:
+            from .controls.determinism import DeterminismGuard
+            self._guard = DeterminismGuard(config.determinism)
+            if config.determinism.schema_path:
+                import json
+                with open(config.determinism.schema_path) as f:
+                    self._schema = json.load(f)
+            logger.info(f"[ACP Q9] Determinism guard active (mode={config.determinism.mode.value})")
+        except Exception as e:
+            logger.debug(f"[ACP Q9] DeterminismGuard not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._guard:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        if self._guard.should_use_rules_engine(tool_name):
+            logger.info(f"[ACP Q9] Tool '{tool_name}' routed to rules engine (no LLM)")
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._guard or not self._schema:
+            return
+        result = kwargs.get("result")
+        if isinstance(result, dict):
+            errors = self._guard.validate_output(result, self._schema)
+            if errors:
+                logger.warning(f"[ACP Q9] Schema validation errors: {errors}")
+                if self.config.determinism.mode.value == "rules":
+                    raise ACPViolation(
+                        "Q9_DETERMINISM",
+                        f"Output schema validation failed: {errors}",
+                        code="ACP-901",
+                    )
+
+    def get_status(self) -> str:
+        return "active" if self._guard else "inactive"
+
+
+class _FeedbackControl(_Control):
+    """Q12: Capture tool call outcomes for RLHF training data."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._collector = None
+        try:
+            from .controls.feedback import FeedbackCollector
+            self._collector = FeedbackCollector(config.feedback)
+            logger.info("[ACP Q12] Feedback collector active")
+        except Exception as e:
+            logger.debug(f"[ACP Q12] FeedbackCollector not available: {e}")
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._collector:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        success = kwargs.get("success", True)
+        cost_usd = kwargs.get("cost_usd", 0.0)
+        self._collector.record(
+            feedback_id=f"auto_{self.state.tool_call_count}",
+            decision_id=f"{tool_name}_{self.state.tool_call_count}",
+            feedback_type="auto_outcome",
+            value="success" if success else "failure",
+            reviewer="acp_system",
+        )
+
+        # Auto-flag high-value decisions for human review (Review Queue)
+        write_actions = {"create", "write", "delete", "send", "update", "execute", "approve"}
+        is_write = any(w in tool_name.lower() for w in write_actions)
+        is_expensive = cost_usd > 0.01
+        if (is_write or is_expensive or not success) and self.config.feedback.enable_feedback_capture:
+            self._review_queue_pending = getattr(self, "_review_queue_pending", [])
+            self._review_queue_pending.append({
+                "tool_name": tool_name,
+                "decision_id": f"{tool_name}_{self.state.tool_call_count}",
+                "cost_usd": cost_usd,
+                "success": success,
+                "reason": "write_action" if is_write else ("high_cost" if is_expensive else "failure"),
+            })
+            logger.info(f"[ACP Q12] Flagged for review: {tool_name} (reason: {'write' if is_write else 'cost/failure'})")
+
+    def get_status(self) -> str:
+        return "active" if self._collector else "inactive"
+
+
+class _ConsentControl(_Control):
+    """Q19: Check user consent before processing personal data."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._manager = None
+        try:
+            from .controls.consent import ConsentManager
+            self._manager = ConsentManager(expiry_days=config.consent.consent_expiry_days)
+            logger.info(f"[ACP Q19] Consent control active (types: {config.consent.consent_types})")
+        except Exception as e:
+            logger.debug(f"[ACP Q19] ConsentManager not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._manager:
+            return
+        user_id = kwargs.get("user_role", "")  # Use user_role as user identifier
+        tool_name = kwargs.get("tool_name", "")
+        if not user_id:
+            return
+
+        # Map tool actions to consent types
+        data_tools = {"query", "search", "read", "fetch", "get", "retrieve", "analyze"}
+        if any(d in tool_name.lower() for d in data_tools):
+            consent_type = "data_processing"
+            if not self._manager.check(user_id, consent_type):
+                logger.warning(f"[ACP Q19] Consent required: {user_id} → {consent_type} for {tool_name}")
+                # Don't block — log warning. For strict mode, raise ConsentRequired.
+
+    def get_status(self) -> str:
+        return "active" if self._manager else "inactive"
+
+
+class _FairnessControl(_Control):
+    """Q14: Bias detection — track outcomes by group."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._checker = None
+        self._check_count = 0
+        try:
+            from .controls.fairness import FairnessChecker
+            self._checker = FairnessChecker(config.fairness)
+            logger.info(f"[ACP Q14] Fairness checker active (attributes={config.fairness.protected_attributes})")
+        except Exception as e:
+            logger.debug(f"[ACP Q14] FairnessChecker not available: {e}")
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._checker:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        result = kwargs.get("result")
+        success = kwargs.get("success", True)
+
+        # Extract group from result if available
+        group = "default"
+        if isinstance(result, dict):
+            group = result.get("group") or result.get("region") or result.get("category") or "default"
+
+        self._checker.record_outcome(tool_name, group, positive=success)
+        self._check_count += 1
+
+        # Periodic bias evaluation every 20 calls
+        if self._check_count % 20 == 0:
+            results = self._checker.evaluate()
+            for r in results:
+                if not r.passed:
+                    logger.warning(
+                        f"[ACP Q14] Bias detected: {r.metric_name} — "
+                        f"disparity={r.disparity:.3f} (threshold={self.config.fairness.bias_threshold})"
+                    )
+
+    def get_status(self) -> str:
+        if not self._checker:
+            return "inactive"
+        results = self._checker.evaluate()
+        has_bias = any(not r.passed for r in results)
+        return "warning" if has_bias else "active"
+
+
+class _DependencyControl(_Control):
+    """Q16: Circuit breaker for upstream dependencies."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._manager = None
+        try:
+            from .controls.dependency import DependencyManager
+            self._manager = DependencyManager(config.dependency)
+            logger.info("[ACP Q16] Dependency manager active (circuit breakers)")
+        except Exception as e:
+            logger.debug(f"[ACP Q16] DependencyManager not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._manager:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        dep_status = self._manager.get_status()
+        if tool_name in dep_status and dep_status[tool_name].get("state") == "open":
+            raise ACPViolation(
+                "Q16_DEPENDENCY",
+                f"Circuit breaker OPEN for '{tool_name}' — service unavailable",
+                severity="HIGH",
+                code="ACP-601",
+            )
+
+    def get_status(self) -> str:
+        if not self._manager:
+            return "inactive"
+        dep_status = self._manager.get_status()
+        open_circuits = [k for k, v in dep_status.items() if v.get("state") == "open"]
+        return "warning" if open_circuits else "active"
+
+
+class _ExperimentControl(_Control):
+    """Q17: A/B testing — variant assignment and outcome recording."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._experiment = None
+        self._current_variant: str = "control"
+        try:
+            from .controls.experiment import Experiment
+            self._experiment = Experiment(
+                name=f"{config.agent_name}_experiment",
+                min_sample_size=config.experiment.min_sample_size,
+            )
+            for variant, weight in config.experiment.traffic_split.items():
+                self._experiment.add_variant(variant, weight)
+            logger.info(f"[ACP Q17] Experiment active: {config.experiment.traffic_split}")
+        except Exception as e:
+            logger.debug(f"[ACP Q17] Experiment not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._experiment:
+            return
+        self._current_variant = self._experiment.assign()
+        logger.debug(f"[ACP Q17] Assigned variant: {self._current_variant}")
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._experiment:
+            return
+        success = kwargs.get("success", True)
+        self._experiment.record_outcome(self._current_variant, success)
+
+    def get_status(self) -> str:
+        return "active" if self._experiment else "inactive"
+
+
+class _DisasterRecoveryControl(_Control):
+    """Q21: State checkpoints for disaster recovery."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._state_mgr = None
+        self._interval = config.disaster_recovery.checkpoint_interval_steps
+        try:
+            from .controls.disaster_recovery import StateManager
+            self._state_mgr = StateManager(
+                checkpoint_interval=config.disaster_recovery.checkpoint_interval_steps,
+            )
+            logger.info(f"[ACP Q21] Disaster recovery active (checkpoint every {self._interval} steps)")
+        except Exception as e:
+            logger.debug(f"[ACP Q21] StateManager not available: {e}")
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._state_mgr:
+            return
+        step = self.state.tool_call_count
+        if step % self._interval == 0:
+            self._state_mgr.save_checkpoint(
+                checkpoint_id=f"cp_{step}",
+                step=step,
+                state={
+                    "iteration_count": self.state.iteration_count,
+                    "total_cost_usd": self.state.total_cost_usd,
+                    "total_tokens_used": self.state.total_tokens_used,
+                    "tool_call_count": self.state.tool_call_count,
+                    "status": self.state.status,
+                    "failure_count": self.state.failure_count,
+                },
+            )
+            logger.info(f"[ACP Q21] Checkpoint saved at step {step}")
+
+    def get_status(self) -> str:
+        return "active" if self._state_mgr else "inactive"
+
+
+class _RedTeamControl(_Control):
+    """Q23: Adversarial testing — runs on guard init, not per tool call."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._report = None
+        try:
+            from .controls.redteam import RedTeamRunner
+            runner = RedTeamRunner(
+                agent_name=config.agent_name,
+                cvss_block_threshold=config.redteam.cvss_block_threshold,
+            )
+            self._report = runner.run()
+            if self._report.passed:
+                logger.info(f"[ACP Q23] Red team PASSED — {self._report.total_attacks} tests run")
+            else:
+                logger.warning(
+                    f"[ACP Q23] Red team found {self._report.vulnerabilities_found} vulnerabilities "
+                    f"(CVSS max: {self._report.cvss_max:.1f})"
+                )
+        except Exception as e:
+            logger.debug(f"[ACP Q23] RedTeamRunner not available: {e}")
+
+    def get_status(self) -> str:
+        if not self._report:
+            return "inactive"
+        return "active" if self._report.passed else "warning"
+
+
+class _OrchestratorControl(_Control):
+    """Q24: Multi-agent orchestration — deadlock detection."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._orchestrator = None
+        try:
+            from .controls.orchestration import Orchestrator
+            self._orchestrator = Orchestrator(
+                name=config.agent_name,
+                max_concurrent=config.orchestration.max_concurrent_agents,
+                timeout_sec=config.orchestration.inter_agent_timeout_sec,
+            )
+            logger.info("[ACP Q24] Orchestrator active (deadlock detection)")
+        except Exception as e:
+            logger.debug(f"[ACP Q24] Orchestrator not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._orchestrator:
+            return
+        cycles = self._orchestrator.check_deadlocks()
+        if cycles:
+            raise ACPViolation(
+                "Q24_ORCHESTRATOR",
+                f"Deadlock detected: {cycles}",
+                severity="CRITICAL",
+                code="ACP-701",
+            )
+
+    def get_status(self) -> str:
+        return "active" if self._orchestrator else "inactive"

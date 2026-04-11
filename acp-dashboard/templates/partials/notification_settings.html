@@ -1,0 +1,152 @@
+<div class="grid-3" style="margin-bottom:24px;">
+    <div class="metric-card">
+        <div class="metric-value accent">{{ config.critical_channels.split(',') | length if config.critical_channels else 0 }}</div>
+        <div class="metric-label">Critical Channels</div>
+    </div>
+    <div class="metric-card">
+        <div class="metric-value">{{ config.warning_channels.split(',') | length if config.warning_channels else 0 }}</div>
+        <div class="metric-label">Warning Channels</div>
+    </div>
+    <div class="metric-card">
+        <div class="metric-value {% if config.flag_off_hours %}red{% endif %}">{{ 'ON' if config.flag_off_hours else 'OFF' }}</div>
+        <div class="metric-label">Off-Hours Flag</div>
+    </div>
+</div>
+
+<!-- Notification Channel Configuration -->
+<div class="card" style="margin-bottom:24px; border-left:3px solid var(--accent);">
+    <h3>Notification Channels</h3>
+    <p style="font-size:12px; color:var(--text-dim); margin-bottom:16px;">
+        Configure channels for real-time alerts. Leave blank to disable a channel. Dashboard alerts are always active.
+    </p>
+    <form id="notif-form" onsubmit="saveNotificationConfig(event)">
+        <div class="config-grid" style="margin-bottom:16px;">
+            <label>Slack Webhook URL
+                <input id="notif-slack" class="config-input" type="text" placeholder="https://hooks.slack.com/services/..."
+                    value="{{ config.slack_webhook_url or '' }}">
+            </label>
+            <label>MS Teams Webhook URL
+                <input id="notif-teams" class="config-input" type="text" placeholder="https://outlook.office.com/webhook/..."
+                    value="{{ config.teams_webhook_url or '' }}">
+            </label>
+        </div>
+        <div class="config-grid" style="margin-bottom:16px;">
+            <label>Telegram Bot Token
+                <input id="notif-tg-token" class="config-input" type="text" placeholder="123456:ABC-..."
+                    value="{{ config.telegram_bot_token or '' }}">
+            </label>
+            <label>Telegram Chat ID
+                <input id="notif-tg-chat" class="config-input" type="text" placeholder="-1001234567890"
+                    value="{{ config.telegram_chat_id or '' }}">
+            </label>
+        </div>
+
+        <h4 style="margin-top:20px; margin-bottom:12px;">Email (SMTP)</h4>
+        <div class="config-grid" style="margin-bottom:16px;">
+            <label>SMTP Host
+                <input id="notif-smtp-host" class="config-input" type="text" placeholder="smtp.gmail.com"
+                    value="{{ config.smtp_host or '' }}">
+            </label>
+            <label>SMTP Port
+                <input id="notif-smtp-port" class="config-input" type="number" value="{{ config.smtp_port or 587 }}">
+            </label>
+            <label>SMTP User
+                <input id="notif-smtp-user" class="config-input" type="text" placeholder="alerts@company.com"
+                    value="{{ config.smtp_user or '' }}">
+            </label>
+            <label>SMTP Password
+                <input id="notif-smtp-pass" class="config-input" type="password" placeholder="app password"
+                    value="{{ config.smtp_pass or '' }}">
+            </label>
+        </div>
+
+        <h4 style="margin-top:20px; margin-bottom:12px;">Admin Contact</h4>
+        <div class="config-grid" style="margin-bottom:16px;">
+            <label>Admin Email
+                <input id="notif-admin-email" class="config-input" type="email" placeholder="admin@company.com"
+                    value="{{ config.admin_email or '' }}">
+            </label>
+            <label>Admin Phone
+                <input id="notif-admin-phone" class="config-input" type="tel" placeholder="+91 9876543210"
+                    value="{{ config.admin_phone or '' }}">
+            </label>
+            <label>CC Emails (comma-separated)
+                <input id="notif-cc" class="config-input" type="text" placeholder="cdo@company.com, security@company.com"
+                    value="{{ config.cc_emails or '' }}">
+            </label>
+        </div>
+
+        <h4 style="margin-top:20px; margin-bottom:12px;">Business Hours & Off-Hours Detection</h4>
+        <div class="config-grid" style="margin-bottom:16px;">
+            <label>Business Hours Start (0-23)
+                <input id="notif-bh-start" class="config-input" type="number" min="0" max="23"
+                    value="{{ config.business_hours_start if config.business_hours_start is not none else 9 }}">
+            </label>
+            <label>Business Hours End (0-23)
+                <input id="notif-bh-end" class="config-input" type="number" min="0" max="23"
+                    value="{{ config.business_hours_end if config.business_hours_end is not none else 18 }}">
+            </label>
+        </div>
+        <div style="margin-bottom:16px;">
+            <label style="display:flex; align-items:center; gap:8px;">
+                <input id="notif-flag-off" type="checkbox" {% if config.flag_off_hours %}checked{% endif %}>
+                <span>Flag any agent activity outside business hours as CRITICAL</span>
+            </label>
+        </div>
+
+        <h4 style="margin-top:20px; margin-bottom:12px;">Channels per Severity</h4>
+        <div class="config-grid" style="margin-bottom:16px;">
+            <label>Critical Event Channels (comma-separated)
+                <input id="notif-critical-ch" class="config-input" type="text"
+                    value="{{ config.critical_channels or 'dashboard,slack,email' }}"
+                    placeholder="dashboard,slack,email,sms,telegram">
+            </label>
+            <label>Warning Event Channels (comma-separated)
+                <input id="notif-warning-ch" class="config-input" type="text"
+                    value="{{ config.warning_channels or 'dashboard,slack' }}"
+                    placeholder="dashboard,slack">
+            </label>
+        </div>
+
+        <button type="submit" class="approve-btn">Save Notification Settings</button>
+        <span id="notif-result" style="margin-left:12px; font-size:12px;"></span>
+    </form>
+</div>
+
+<script>
+function saveNotificationConfig(e) {
+    e.preventDefault();
+    var data = {
+        slack_webhook_url: document.getElementById('notif-slack').value,
+        teams_webhook_url: document.getElementById('notif-teams').value,
+        telegram_bot_token: document.getElementById('notif-tg-token').value,
+        telegram_chat_id: document.getElementById('notif-tg-chat').value,
+        smtp_host: document.getElementById('notif-smtp-host').value,
+        smtp_port: parseInt(document.getElementById('notif-smtp-port').value) || 587,
+        smtp_user: document.getElementById('notif-smtp-user').value,
+        smtp_pass: document.getElementById('notif-smtp-pass').value,
+        admin_email: document.getElementById('notif-admin-email').value,
+        admin_phone: document.getElementById('notif-admin-phone').value,
+        cc_emails: document.getElementById('notif-cc').value,
+        business_hours_start: parseInt(document.getElementById('notif-bh-start').value) || 9,
+        business_hours_end: parseInt(document.getElementById('notif-bh-end').value) || 18,
+        flag_off_hours: document.getElementById('notif-flag-off').checked,
+        critical_channels: document.getElementById('notif-critical-ch').value,
+        warning_channels: document.getElementById('notif-warning-ch').value,
+    };
+    fetch('/api/notification-config', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(data)
+    }).then(function(r) { return r.json(); }).then(function(d) {
+        var el = document.getElementById('notif-result');
+        if (d.status === 'updated') {
+            el.textContent = 'Settings saved!';
+            el.style.color = 'var(--green)';
+        } else {
+            el.textContent = 'Error: ' + (d.error || 'unknown');
+            el.style.color = 'var(--red)';
+        }
+        setTimeout(function() { el.textContent = ''; }, 3000);
+    });
+}
+</script>

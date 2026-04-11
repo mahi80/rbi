@@ -1,0 +1,84 @@
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ConfigProvider } from 'antd';
+import DashboardLayout from './layouts/DashboardLayout';
+import Overview from './pages/Overview';
+import AgentManagement from './pages/AgentManagement';
+import AuditLog from './pages/AuditLog';
+import Controls from './pages/Controls';
+import { lazy, Suspense } from 'react';
+import { Spin } from 'antd';
+
+// Lazy load non-critical pages
+const Approvals = lazy(() => import('./pages/Approvals'));
+const GlobalPolicies = lazy(() => import('./pages/GlobalPolicies'));
+const Sessions = lazy(() => import('./pages/Sessions'));
+const AddAgent = lazy(() => import('./pages/AddAgent'));
+const Processes = lazy(() => import('./pages/Processes'));
+const ReviewQueue = lazy(() => import('./pages/ReviewQueue'));
+const CostCenter = lazy(() => import('./pages/CostCenter'));
+const DriftMonitor = lazy(() => import('./pages/DriftMonitor'));
+const Compliance = lazy(() => import('./pages/Compliance'));
+const RedTeam = lazy(() => import('./pages/RedTeam'));
+const Evaluations = lazy(() => import('./pages/Evaluations'));
+const Memory = lazy(() => import('./pages/Memory'));
+const Notifications = lazy(() => import('./pages/Notifications'));
+const License = lazy(() => import('./pages/License'));
+const ClientView = lazy(() => import('./pages/ClientView'));
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 5000,
+      retry: 1,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+const Loading = () => (
+  <div style={{ display: 'flex', justifyContent: 'center', padding: 48 }}>
+    <Spin size="large" />
+  </div>
+);
+
+export default function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ConfigProvider
+        theme={{
+          token: {
+            colorPrimary: '#1890ff',
+            borderRadius: 6,
+          },
+        }}
+      >
+        <BrowserRouter>
+          <Routes>
+            <Route element={<DashboardLayout />}>
+              <Route index element={<Overview />} />
+              <Route path="agents" element={<AgentManagement />} />
+              <Route path="agents/add" element={<Suspense fallback={<Loading />}><AddAgent /></Suspense>} />
+              <Route path="processes" element={<Suspense fallback={<Loading />}><Processes /></Suspense>} />
+              <Route path="approvals" element={<Suspense fallback={<Loading />}><Approvals /></Suspense>} />
+              <Route path="review" element={<Suspense fallback={<Loading />}><ReviewQueue /></Suspense>} />
+              <Route path="controls" element={<Controls />} />
+              <Route path="audit" element={<AuditLog />} />
+              <Route path="cost" element={<Suspense fallback={<Loading />}><CostCenter /></Suspense>} />
+              <Route path="drift" element={<Suspense fallback={<Loading />}><DriftMonitor /></Suspense>} />
+              <Route path="compliance" element={<Suspense fallback={<Loading />}><Compliance /></Suspense>} />
+              <Route path="redteam" element={<Suspense fallback={<Loading />}><RedTeam /></Suspense>} />
+              <Route path="sessions" element={<Suspense fallback={<Loading />}><Sessions /></Suspense>} />
+              <Route path="evaluations" element={<Suspense fallback={<Loading />}><Evaluations /></Suspense>} />
+              <Route path="memory" element={<Suspense fallback={<Loading />}><Memory /></Suspense>} />
+              <Route path="policies" element={<Suspense fallback={<Loading />}><GlobalPolicies /></Suspense>} />
+              <Route path="notifications" element={<Suspense fallback={<Loading />}><Notifications /></Suspense>} />
+              <Route path="license" element={<Suspense fallback={<Loading />}><License /></Suspense>} />
+              <Route path="client-view" element={<Suspense fallback={<Loading />}><ClientView /></Suspense>} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </ConfigProvider>
+    </QueryClientProvider>
+  );
+}

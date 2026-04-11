@@ -1,0 +1,23 @@
+<div class="grid-5" style="margin-bottom:20px">
+    <div class="metric-card clickable" hx-get="/partials/metric-detail/tool_calls" hx-target="#metric-drill" hx-swap="innerHTML">
+        <div class="metric-value accent">{{ "{:,}".format(metrics.get('global_tool_calls', 0)|int) }}</div>
+        <div class="metric-label">Tool Calls</div>
+    </div>
+    <div class="metric-card clickable" hx-get="/partials/metric-detail/cost" hx-target="#metric-drill" hx-swap="innerHTML">
+        <div class="metric-value blue">${{ "%.2f"|format(metrics.get('global_cost', 0)|float) }}</div>
+        <div class="metric-label">Total Cost</div>
+    </div>
+    <div class="metric-card clickable" hx-get="/partials/metric-detail/blocked" hx-target="#metric-drill" hx-swap="innerHTML">
+        <div class="metric-value red">{{ metrics.get('total_pending', 0) }}</div>
+        <div class="metric-label">Blocked</div>
+    </div>
+    <div class="metric-card clickable" hx-get="/partials/metric-detail/accuracy" hx-target="#metric-drill" hx-swap="innerHTML">
+        <div class="metric-value green">{{ "%.1f"|format((1.0 - metrics.get('avg_override_rate', 0)|float) * 100) }}%</div>
+        <div class="metric-label">Accuracy</div>
+    </div>
+    <div class="metric-card clickable" hx-get="/partials/metric-detail/sessions" hx-target="#metric-drill" hx-swap="innerHTML">
+        <div class="metric-value orange">{{ metrics.get('active', 0) }}</div>
+        <div class="metric-label">Active Sessions</div>
+    </div>
+</div>
+<div id="metric-drill"></div>

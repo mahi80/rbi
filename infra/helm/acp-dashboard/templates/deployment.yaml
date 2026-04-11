@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-dashboard
+  labels:
+    app: acp-dashboard
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app: acp-dashboard
+  template:
+    metadata:
+      labels:
+        app: acp-dashboard
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ .Values.service.port }}"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+        - name: dashboard
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          ports:
+            - containerPort: {{ .Values.service.port }}
+          env:
+            - name: ACP_DASHBOARD_PORT
+              value: "{{ .Values.env.ACP_DASHBOARD_PORT }}"
+            - name: OAUTH_REDIRECT_BASE
+              value: "{{ .Values.env.OAUTH_REDIRECT_BASE }}"
+            {{- if .Values.oauth.google.enabled }}
+            - name: GOOGLE_CLIENT_ID
+              value: "{{ .Values.oauth.google.clientId }}"
+            - name: GOOGLE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.oauth.google.clientSecretRef }}
+                  key: client-secret
+            {{- end }}
+            {{- if .Values.oauth.microsoft.enabled }}
+            - name: MICROSOFT_CLIENT_ID
+              value: "{{ .Values.oauth.microsoft.clientId }}"
+            - name: MICROSOFT_TENANT_ID
+              value: "{{ .Values.oauth.microsoft.tenantId }}"
+            - name: MICROSOFT_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.oauth.microsoft.clientSecretRef }}
+                  key: client-secret
+            {{- end }}
+            {{- if .Values.webhook.url }}
+            - name: ACP_WEBHOOK_URL
+              value: "{{ .Values.webhook.url }}"
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.service.port }}
+            initialDelaySeconds: 5

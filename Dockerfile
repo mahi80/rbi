@@ -1,0 +1,97 @@
+# ACP Governance Platform — Unified Docker Image
+# Dashboard (3000) + Gateway (8080) + License Server (4000)
+# External: PostgreSQL + Redis (client provides)
+#
+# Build:
+#   docker build -t acpgovernance/acp:latest .
+#
+# Run:
+#   docker run -p 3000:3000 -p 8080:8080 -p 4000:4000 \
+#     -e ACP_DATABASE_URL=postgresql://user:pass@host:5432/acp \
+#     -e ACP_REDIS_URL=redis://host:6379/0 \
+#     acpgovernance/acp:latest
+
+FROM python:3.12-slim AS base
+
+# Install system deps + supervisord
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    supervisor curl libpq-dev gcc libxml2-dev libxmlsec1-dev pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# ── Install Python dependencies (cached layer) ──
+# Merge all requirements into one install for layer caching
+COPY acp-sdk/pyproject.toml /app/acp-sdk/pyproject.toml
+COPY acp-dashboard/requirements.txt /app/requirements-dashboard.txt
+COPY acp-gateway/requirements.txt /app/requirements-gateway.txt
+COPY acp-license-server/requirements.txt /app/requirements-license.txt
+
+RUN pip install --no-cache-dir \
+    -r /app/requirements-dashboard.txt \
+    -r /app/requirements-gateway.txt \
+    -r /app/requirements-license.txt \
+    supervisor redis python3-saml authlib httpx cython \
+    && pip install --no-cache-dir /app/acp-sdk/
+
+# ── Copy application code ──
+
+# SDK (installed as package, then Cython-compile critical files)
+COPY acp-sdk/ /app/acp-sdk/
+
+# Compile guard, licensing, integrity, swarm to binary (.so)
+# Removes .py source for these files — clients cannot reverse-engineer license logic
+RUN cd /app/acp-sdk && \
+    python setup_cython.py build_ext --inplace 2>/dev/null && \
+    rm -f acp/guard.py acp/licensing.py acp/integrity.py acp/controls/swarm.py && \
+    echo "[ACP] Critical modules compiled to binary" || \
+    echo "[ACP] Cython compilation skipped — shipping source"
+
+# Evolution engine
+COPY acp-evolve/ /app/acp-evolve/
+
+# Dashboard
+COPY acp-dashboard/app.py /app/acp-dashboard/app.py
+COPY acp-dashboard/db.py /app/acp-dashboard/db.py
+COPY acp-dashboard/default_policies.py /app/acp-dashboard/default_policies.py
+COPY acp-dashboard/metrics.py /app/acp-dashboard/metrics.py
+COPY acp-dashboard/templates/ /app/acp-dashboard/templates/
+COPY acp-dashboard/static/ /app/acp-dashboard/static/
+COPY acp-dashboard/alembic.ini /app/acp-dashboard/alembic.ini
+COPY acp-dashboard/alembic/ /app/acp-dashboard/alembic/
+
+# Gateway
+COPY acp-gateway/ /app/acp-gateway/
+
+# License Server
+COPY acp-license-server/app.py /app/acp-license-server/app.py
+COPY acp-license-server/crypto.py /app/acp-license-server/crypto.py
+COPY acp-license-server/admin_dashboard.py /app/acp-license-server/admin_dashboard.py
+
+# ── Configuration ──
+COPY supervisord.conf /etc/supervisord.conf
+COPY docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
+
+# Create keys directory (can be overridden by volume mount)
+RUN mkdir -p /app/acp-license-server/keys
+
+# ── Environment defaults ──
+ENV PYTHONPATH="/app/acp-sdk:/app/acp-evolve:/app"
+ENV PYTHONUNBUFFERED=1
+ENV ACP_WORKERS=2
+
+# ── Ports ──
+EXPOSE 3000 4000 4001 8080
+
+# ── Health check (all 3 services) ──
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD curl -sf http://localhost:3000/health && \
+        curl -sf http://localhost:8080/health && \
+        curl -sf http://localhost:4000/health || exit 1
+
+# ── Volume for license keys ──
+VOLUME /app/acp-license-server/keys
+
+# ── Entrypoint ──
+ENTRYPOINT ["/app/docker-entrypoint.sh"]

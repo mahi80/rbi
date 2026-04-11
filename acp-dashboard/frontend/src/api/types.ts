@@ -1,0 +1,245 @@
+export interface Agent {
+  id: string;
+  name: string;
+  bu: string;
+  framework: string;
+  endpoint: string;
+  version: string;
+  tier: string;
+  risk: string;
+  max_iterations: number;
+  cost_budget: number;
+  token_budget: number;
+  autonomy_tier: string;
+  require_approval: boolean;
+  webhook_url: string;
+  approval_timeout_hrs: number;
+  policies: string[];
+  is_workflow: boolean;
+  sub_agents: string[];
+  status: string;
+  iterations: number;
+  cost_usd: number;
+  tool_calls: number;
+  override_rate: number;
+  accuracy: number;
+  pending_approvals: number;
+  last_heartbeat: number;
+  created_at: string;
+}
+
+export interface AgentGlobal {
+  total_agents: number;
+  active: number;
+  degraded: number;
+  idle: number;
+  stopped: number;
+  global_cost: number;
+  global_iterations: number;
+  global_tool_calls: number;
+  total_pending: number;
+  avg_override_rate: number;
+  bus: string[];
+}
+
+export interface AgentsResponse {
+  agents: Agent[];
+  global: AgentGlobal;
+}
+
+export interface AuditEntry {
+  id: string;
+  agent: string;
+  tool: string;
+  bu: string;
+  role: string;
+  allowed: boolean;
+  reason: string;
+  cost: number;
+  tokens: number;
+  time: string;
+}
+
+export interface Approval {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  sub_agent_name: string;
+  bu: string;
+  action: string;
+  args: Record<string, unknown>;
+  tier: string;
+  status: 'pending' | 'approved' | 'rejected';
+  decided_by: string;
+  decided_at: string;
+  reject_reason: string;
+  created_at: string;
+}
+
+export interface Session {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  bu: string;
+  status: string;
+  iterations: number;
+  cost_usd: number;
+  tokens_used: number;
+  tool_calls: number;
+  decisions_count: number;
+  override_rate: number;
+  started_at: string;
+  ended_at: string;
+  duration_sec: number;
+}
+
+export interface ControlStatus {
+  id: string;
+  agent_id: string;
+  control_name: string;
+  status: 'active' | 'warning' | 'inactive';
+  details: Record<string, unknown>;
+  updated_at: string;
+}
+
+export interface GlobalPolicy {
+  id: string;
+  name: string;
+  description: string;
+  pattern_type: string;
+  pattern: string;
+  severity: 'warning' | 'critical' | 'block';
+  applies_to: string;
+  enabled: boolean;
+  is_default: boolean;
+  category: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface Evaluation {
+  id: string;
+  session_id: string;
+  agent_id: string;
+  agent_name: string;
+  evaluator_type: string;
+  evaluator_name: string;
+  input_text: string;
+  output_text: string;
+  score: number;
+  passed: boolean;
+  rationale: string;
+  created_at: string;
+}
+
+export interface Process {
+  id: string;
+  name: string;
+  agent_id: string;
+  agent_name: string;
+  bu: string;
+  status: string;
+  tier: string;
+  decisions_today: number;
+  pending_approvals: number;
+  override_rate: number;
+  cost_today: number;
+  created_at: string;
+}
+
+export interface HealthResponse {
+  status: string;
+  service: string;
+  version: string;
+  auth_enabled: boolean;
+  pending_approvals: number;
+  agents: number;
+  global_cost: number;
+  processes: number;
+}
+
+export interface WSEvent {
+  type: 'heartbeat' | 'approval_created' | 'approval_resolved' | 'agent_registered' | 'agent_alert' | 'pong';
+  data: Record<string, unknown>;
+  timestamp: number;
+}
+
+export interface Review {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  bu: string;
+  input_text: string;
+  output_text: string;
+  reasoning: string;
+  confidence: number;
+  feedback: string | null;
+  rating: number | null;
+  override_reason: string;
+  reviewer: string;
+  created_at: string;
+}
+
+export interface DriftSnapshot {
+  agent_id: string;
+  accuracy: number;
+  override_rate: number;
+  needs_retraining: boolean;
+  alerts: string[];
+  created_at: string;
+}
+
+export interface DriftResponse {
+  snapshots: DriftSnapshot[];
+  total: number;
+  needs_retraining_count: number;
+  total_alerts: number;
+}
+
+export interface ComplianceData {
+  frameworks: Record<string, { score: number }>;
+  controls: ControlStatus[];
+}
+
+export interface RedTeamResult {
+  id: string;
+  agent_name: string;
+  attack_type: string;
+  attack_name: string;
+  passed: boolean;
+  severity: string;
+  cvss_score: number;
+  details: string;
+  created_at: string;
+}
+
+export interface MemoryEntry {
+  id: string;
+  bu: string;
+  user_id: string;
+  agent_name: string;
+  content: string;
+  metadata: Record<string, unknown>;
+  created_at: number;
+}
+
+export interface NotificationConfig {
+  id: string;
+  slack_webhook_url: string;
+  teams_webhook_url: string;
+  telegram_bot_token: string;
+  telegram_chat_id: string;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_user: string;
+  smtp_pass: string;
+  admin_email: string;
+  admin_phone: string;
+  cc_emails: string;
+  business_hours_start: number;
+  business_hours_end: number;
+  business_hours_only: boolean;
+  flag_off_hours: boolean;
+  critical_channels: string;
+  warning_channels: string;
+}

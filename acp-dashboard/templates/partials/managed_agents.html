@@ -1,0 +1,47 @@
+<!-- Global Agent Metrics -->
+<div class="grid-5" style="margin-bottom:20px">
+    <div class="metric-card"><div class="metric-value accent">{{ global.total_agents }}</div><div class="metric-label">Total Agents</div></div>
+    <div class="metric-card"><div class="metric-value green">{{ global.active }}</div><div class="metric-label">Active</div></div>
+    <div class="metric-card"><div class="metric-value orange">{{ global.degraded }}</div><div class="metric-label">Degraded</div></div>
+    <div class="metric-card"><div class="metric-value blue">${{ "%.2f"|format(global.global_cost) }}</div><div class="metric-label">Global Cost</div></div>
+    <div class="metric-card"><div class="metric-value red">{{ global.total_pending }}</div><div class="metric-label">Pending Approvals</div></div>
+</div>
+
+<!-- Agent Cards -->
+<div class="managed-agent-list">
+{% for a in agents %}
+<div class="managed-agent-card" hx-get="/partials/agent-detail/{{ a.id }}" hx-target="#agent-detail-panel" hx-swap="innerHTML" style="cursor:pointer">
+    <div class="ma-header">
+        <span class="status-dot {% if a.status == 'active' %}green{% elif a.status == 'degraded' %}yellow{% elif a.status == 'idle' %}blue{% else %}red{% endif %}"></span>
+        <strong>{{ a.name }}</strong>
+        {% if a.get('is_workflow') %}<span class="badge" style="background:rgba(99,102,241,.15);color:var(--accent)">Workflow</span>{% endif %}
+        <span class="badge badge-outline">{{ a.bu }}</span>
+        <span class="badge badge-blue">{{ a.autonomy_tier }}</span>
+        <span class="badge {% if a.framework == 'Bedrock AgentCore' %}badge-orange{% elif a.framework == 'LangGraph' %}badge-green{% elif a.framework == 'Databricks' %}badge-red{% else %}badge-outline{% endif %}">{{ a.framework }}</span>
+    </div>
+    {% if a.get('sub_agents') %}
+    <div class="workflow-flow">
+        {% for sa in a.sub_agents %}
+        <span class="workflow-node {% if sa.status == 'completed' %}completed{% elif sa.status == 'active' %}active{% elif sa.status == 'waiting_approval' %}waiting{% else %}pending{% endif %}">{{ sa.name }}</span>
+        {% if not loop.last %}<span class="workflow-arrow">&rarr;</span>{% endif %}
+        {% endfor %}
+    </div>
+    {% endif %}
+    <div class="ma-stats">
+        <span>Calls: <strong>{{ a.tool_calls }}</strong></span>
+        <span>Cost: <strong>${{ "%.2f"|format(a.cost_usd) }}</strong> / ${{ "%.2f"|format(a.cost_budget) }}</span>
+        <span>Override: <strong class="{% if a.override_rate > 0.20 %}red{% elif a.override_rate > 0.10 %}orange{% else %}green{% endif %}">{{ "%.0f"|format(a.override_rate * 100) }}%</strong></span>
+        <span>Pending: <strong class="{% if a.pending_approvals > 0 %}orange{% endif %}">{{ a.pending_approvals }}</strong></span>
+        {% if a.get('sub_agents') %}<span>Agents: <strong>{{ a.sub_agents|length }}</strong></span>{% endif %}
+    </div>
+</div>
+{% endfor %}
+</div>
+
+{% if not agents %}
+<div class="empty-state">
+    <div class="empty-icon">+</div>
+    <h3>No agents registered</h3>
+    <p>Click "Add Agent" to register your first agent.</p>
+</div>
+{% endif %}

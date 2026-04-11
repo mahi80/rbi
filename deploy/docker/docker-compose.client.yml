@@ -1,0 +1,58 @@
+version: "3.9"
+
+# ACP Dashboard — client deployment (uses external managed database)
+# Usage: docker compose -f docker-compose.client.yml up -d
+
+services:
+  acp-dashboard:
+    image: acpgovernance/acp:latest
+    container_name: acp-dashboard
+    ports:
+      - "3000:3000"   # Dashboard UI + API
+      - "8080:8080"   # MCP Gateway (optional)
+    environment:
+      # Database (required — use managed PostgreSQL)
+      - ACP_DATABASE_URL=${ACP_DATABASE_URL}
+
+      # Security
+      - ACP_API_KEY=${ACP_API_KEY:-sk-client-acp-2026}
+      - ACP_SECRET_KEY=${ACP_SECRET_KEY:-change-me-in-production}
+
+      # License
+      - ACP_LICENSE_KEY=${ACP_LICENSE_KEY:-}
+      - ACP_MAX_AGENTS=${ACP_MAX_AGENTS:-100}
+
+      # Auth (set to 'oauth' and provide Google/Microsoft credentials for SSO)
+      - ACP_AUTH_MODE=${ACP_AUTH_MODE:-none}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
+      - OAUTH_REDIRECT_BASE=${OAUTH_REDIRECT_BASE:-http://localhost:3000}
+
+      # CORS
+      - ACP_CORS_ORIGINS=${ACP_CORS_ORIGINS:-*}
+
+      # Workers
+      - ACP_WORKERS=${ACP_WORKERS:-2}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Optional: nginx reverse proxy with SSL
+  nginx:
+    image: nginx:alpine
+    container_name: acp-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro  # Mount certbot certs
+    depends_on:
+      acp-dashboard:
+        condition: service_healthy
+    restart: unless-stopped
+    profiles: ["ssl"]  # Only starts with: docker compose --profile ssl up

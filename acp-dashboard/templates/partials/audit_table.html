@@ -1,0 +1,48 @@
+<div class="card">
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th>Time</th>
+                <th>Tool</th>
+                <th>BU</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th>Reason</th>
+                <th>Cost</th>
+                <th>Tokens</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for log in logs %}
+            <tr class="clickable-row" hx-get="/partials/audit-detail/{{ log.id }}" hx-target="this" hx-swap="afterend" hx-trigger="click" style="cursor:pointer">
+                <td class="mono" style="font-size:11px">{{ log.time_str }}</td>
+                <td class="mono">{{ log.tool }}</td>
+                <td><span class="badge badge-outline">{{ log.bu }}</span></td>
+                <td>{{ log.role }}</td>
+                <td>
+                    {% if log.allowed %}
+                    <span class="badge badge-green">ALLOWED</span>
+                    {% else %}
+                    <span class="badge badge-red">BLOCKED</span>
+                    {% endif %}
+                </td>
+                <td style="font-size:12px;color:var(--text-dim)">{{ log.reason }}</td>
+                <td class="mono">${{ "%.4f"|format(log.cost or 0) }}</td>
+                <td class="mono">{{ log.tokens }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <div class="pagination">
+        <span>Page {{ page }} of {{ total_pages }} ({{ total }} entries) — click any row to expand</span>
+        <div style="display:flex;gap:8px">
+            {% if page > 1 %}
+            <button class="page-btn" hx-get="/partials/audit?bu={{ bu }}&page={{ page-1 }}" hx-target="#audit-content" hx-swap="innerHTML">Prev</button>
+            {% endif %}
+            {% if page < total_pages %}
+            <button class="page-btn" hx-get="/partials/audit?bu={{ bu }}&page={{ page+1 }}" hx-target="#audit-content" hx-swap="innerHTML">Next</button>
+            {% endif %}
+        </div>
+    </div>
+</div>

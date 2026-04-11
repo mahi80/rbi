@@ -1,0 +1,61 @@
+<div class="card">
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th>Agent</th>
+                <th>BU</th>
+                <th>Framework</th>
+                <th>Tier</th>
+                <th>Risk</th>
+                <th>Cost / Budget</th>
+                <th>Tool Calls</th>
+                <th>Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for a in agents %}
+            <tr hx-get="/partials/agent-detail/{{ a.id }}" hx-target="#detail-panel" hx-swap="innerHTML" style="cursor:pointer">
+                <td class="mono">
+                    {{ a.name }}
+                    {% if a.is_workflow %}<span class="badge badge-outline" style="font-size:0.65rem;margin-left:4px">workflow</span>{% endif %}
+                </td>
+                <td><span class="badge badge-outline">{{ a.bu }}</span></td>
+                <td class="mono" style="font-size:0.8rem">{{ a.framework or '-' }}</td>
+                <td><span class="badge badge-blue">{{ a.tier }}</span></td>
+                <td>
+                    <span class="badge {% if a.risk == 'CRITICAL' %}badge-red{% elif a.risk == 'HIGH' %}badge-orange{% elif a.risk == 'MEDIUM' %}badge-yellow{% else %}badge-green{% endif %}">
+                        {{ a.risk }}
+                    </span>
+                </td>
+                <td class="mono">${{ "%.2f"|format(a.cost_usd or 0) }} / ${{ "%.2f"|format(a.cost_budget or 0) }}</td>
+                <td class="mono">{{ a.tool_calls or 0 }}</td>
+                <td>
+                    <span class="status-dot {% if a.status == 'active' %}green{% elif a.status == 'degraded' %}yellow{% else %}red{% endif %}"></span>
+                    {{ a.status }}
+                </td>
+            </tr>
+            {% if a.is_workflow and a.sub_agents %}
+            {% for sub in a.sub_agents %}
+            <tr style="background:var(--bg-dim,#f8f9fa)">
+                <td class="mono" style="padding-left:30px">&#8627; {{ sub.name }}</td>
+                <td></td>
+                <td class="mono" style="font-size:0.75rem;color:var(--text-dim)">{{ sub.role or '-' }}</td>
+                <td><span class="badge badge-blue" style="font-size:0.65rem">{{ sub.tier or 'TIER_1' }}</span></td>
+                <td></td>
+                <td class="mono">${{ "%.2f"|format(sub.cost or 0) }} / ${{ "%.2f"|format(sub.budget or 0) }}</td>
+                <td class="mono">{{ sub.calls or 0 }}</td>
+                <td>
+                    <span class="status-dot {% if sub.status == 'active' %}green{% elif sub.status == 'running' %}green{% else %}yellow{% endif %}"></span>
+                    {{ sub.status or 'pending' }}
+                </td>
+            </tr>
+            {% endfor %}
+            {% endif %}
+            {% endfor %}
+        </tbody>
+    </table>
+    {% if not agents %}
+    <p style="text-align:center;color:var(--text-dim);padding:20px">No agents registered. Run a governed agent or register via API.</p>
+    {% endif %}
+</div>
+<div id="detail-panel"></div>

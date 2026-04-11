@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ACP Dashboard - Agentic Control Plan</title>
+    <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <!-- Sidebar -->
+    <nav class="sidebar">
+        <div class="sidebar-header">
+            <h1>ACP</h1>
+            <span class="subtitle">Agentic Control Plan</span>
+        </div>
+        {% if user %}
+        <div class="user-profile">
+            {% if user.picture %}
+            <img src="{{ user.picture }}" alt="" class="user-avatar">
+            {% else %}
+            <div class="user-avatar-placeholder">{{ user.name[0] | upper }}</div>
+            {% endif %}
+            <div class="user-info">
+                <span class="user-name">{{ user.name }}</span>
+                <span class="user-provider">via {{ user.provider }}</span>
+            </div>
+            <a href="/logout" class="logout-btn" title="Sign out">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            </a>
+        </div>
+        {% endif %}
+        <ul class="nav-links">
+            <li><a href="#overview" class="active" onclick="showTab('overview', this)">Overview</a></li>
+            <li class="nav-section">Agent Management</li>
+            <li><a href="#manage" onclick="showTab('manage', this)">All Agents <span class="nav-badge" style="background:var(--accent)">{{ agent_count }}</span></a></li>
+            <li><a href="#addagent" onclick="showTab('addagent', this)">+ Add Agent</a></li>
+            <li class="nav-section">Governance</li>
+            <li><a href="#approvals" onclick="showTab('approvals', this)">Approvals {% if pending_count %}<span class="nav-badge">{{ pending_count }}</span>{% endif %}</a></li>
+            <li><a href="#review" onclick="showTab('review', this)">Review Queue {% if review_count %}<span class="nav-badge review-badge">{{ review_count }}</span>{% endif %}</a></li>
+            <li><a href="#processes" onclick="showTab('processes', this)">Processes</a></li>
+            <li class="nav-section">Monitoring</li>
+            <li><a href="#controls" onclick="showTab('controls', this)">24 Controls</a></li>
+            <li><a href="#audit" onclick="showTab('audit', this)">Audit Log</a></li>
+            <li><a href="#cost" onclick="showTab('cost', this)">Cost Center</a></li>
+            <li><a href="#drift" onclick="showTab('drift', this)">Drift Monitor</a></li>
+            <li><a href="#compliance" onclick="showTab('compliance', this)">Compliance</a></li>
+            <li><a href="#redteam" onclick="showTab('redteam', this)">Red Team</a></li>
+            <li class="nav-section">Analytics</li>
+            <li><a href="#sessions" onclick="showTab('sessions', this)">Sessions</a></li>
+            <li><a href="#evaluations" onclick="showTab('evaluations', this)">Evaluations</a></li>
+            <li><a href="#memory" onclick="showTab('memory', this)">Memory</a></li>
+            <li class="nav-section">Administration</li>
+            <li><a href="#globalpolicies" onclick="showTab('globalpolicies', this)">Global Policies</a></li>
+            <li><a href="#notifications" onclick="showTab('notifications', this)">Notifications</a></li>
+            <li><a href="#license" onclick="showTab('license', this)">License</a></li>
+            <li><a href="#clientview" onclick="showTab('clientview', this)">Client View</a></li>
+        </ul>
+        <div class="sidebar-footer">
+            <span class="version">v0.3.0 | MIT License</span>
+        </div>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="content">
+        <!-- Overview Tab -->
+        <section id="tab-overview" class="tab active">
+            <div class="page-header">
+                <h2>Dashboard Overview</h2>
+                <span class="badge badge-green">Live</span>
+            </div>
+
+            <!-- Metrics Cards (auto-refresh every 5s) -->
+            <div id="metrics-cards"
+                 hx-get="/partials/metrics"
+                 hx-trigger="load, every 5s"
+                 hx-swap="innerHTML">
+                {% include "partials/metrics_cards.html" %}
+            </div>
+
+            <!-- Quick Status -->
+            <div class="grid-2">
+                <div class="card">
+                    <h3>Compliance Status</h3>
+                    {% for name, c in compliance.items() %}
+                    <div class="compliance-row">
+                        <span class="label">{{ name }}</span>
+                        <div class="progress-bar">
+                            <div class="progress-fill {% if c.score >= 80 %}green{% elif c.score >= 50 %}yellow{% else %}red{% endif %}"
+                                 style="width: {{ c.score }}%">
+                            </div>
+                        </div>
+                        <span class="score">{{ c.score }}%</span>
+                    </div>
+                    {% endfor %}
+                </div>
+
+                <div class="card">
+                    <h3>Red Team Status</h3>
+                    <div class="redteam-status">
+                        <div class="status-icon {% if redteam.passed %}green{% else %}red{% endif %}">
+                            {% if redteam.passed %}PASSED{% else %}FAILED{% endif %}
+                        </div>
+                        <div class="redteam-details">
+                            <p>Last run: {{ redteam.last_run }}</p>
+                            <p>Attacks: {{ redteam.total_attacks }}</p>
+                            <p>Vulnerabilities: {{ redteam.vulnerabilities }}</p>
+                            <p>Max CVSS: {{ redteam.cvss_max }}</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Agent Summary -->
+            <div class="card">
+                <h3>Active Agents</h3>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Agent</th>
+                            <th>BU</th>
+                            <th>Version</th>
+                            <th>Tier</th>
+                            <th>Risk</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for a in agents %}
+                        <tr>
+                            <td class="mono">{{ a.name }}</td>
+                            <td><span class="badge badge-outline">{{ a.bu }}</span></td>
+                            <td class="mono">{{ a.version }}</td>
+                            <td><span class="badge badge-blue">{{ a.tier }}</span></td>
+                            <td><span class="badge {% if a.risk == 'CRITICAL' %}badge-red{% elif a.risk == 'HIGH' %}badge-orange{% else %}badge-yellow{% endif %}">{{ a.risk }}</span></td>
+                            <td><span class="status-dot {% if a.status == 'active' %}green{% elif a.status == 'degraded' %}yellow{% else %}red{% endif %}"></span> {{ a.status }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Manage Agents Tab -->
+        <section id="tab-manage" class="tab">
+            <div class="page-header">
+                <h2>Agent Management</h2>
+                <div class="filters">
+                    <button class="filter-btn active" hx-get="/partials/managed-agents?bu=all" hx-target="#manage-content" hx-swap="innerHTML" onclick="setActiveFilter(this)">All</button>
+                    {% for bu_name in bus %}
+                    <button class="filter-btn" hx-get="/partials/managed-agents?bu={{ bu_name }}" hx-target="#manage-content" hx-swap="innerHTML" onclick="setActiveFilter(this)">{{ bu_name|title }}</button>
+                    {% endfor %}
+                </div>
+            </div>
+            <div class="manage-layout">
+                <div id="manage-content" hx-get="/partials/managed-agents?bu=all" hx-trigger="load" hx-swap="innerHTML"></div>
+                <div id="agent-detail-panel">
+                    <div class="empty-state" style="padding:40px">
+                        <p style="color:var(--text-dim)">Click an agent to see details and edit configuration</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Add Agent Tab -->
+        <section id="tab-addagent" class="tab">
+            <div class="page-header">
+                <h2>Register New Agent</h2>
+            </div>
+            <div id="addagent-content" hx-get="/partials/agent-register" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Processes Tab -->
+        <section id="tab-processes" class="tab">
+            <div class="page-header">
+                <h2>Agent Processes</h2>
+                <div class="filters">
+                    <button class="filter-btn active" hx-get="/partials/processes?bu=all" hx-target="#processes-content" hx-swap="innerHTML" onclick="setActiveFilter(this)">All</button>
+                    {% for bu_name in bus %}
+                    <button class="filter-btn" hx-get="/partials/processes?bu={{ bu_name }}" hx-target="#processes-content" hx-swap="innerHTML" onclick="setActiveFilter(this)">{{ bu_name|title }}</button>
+                    {% endfor %}
+                </div>
+            </div>
+            <div id="processes-content" hx-get="/partials/processes?bu=all" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Approvals Tab (Human-in-the-Loop) -->
+        <section id="tab-approvals" class="tab">
+            <div class="page-header">
+                <h2>Pending Approvals</h2>
+                <span class="badge badge-orange">Human-in-the-Loop</span>
+            </div>
+            <p style="color:var(--text-dim);margin-bottom:16px;font-size:13px">
+                TIER_2 agent actions waiting for manager approval. Approve or reject to let the agent continue.
+            </p>
+            <div id="approvals-content" hx-get="/partials/approvals" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Review Queue Tab (RLHF Feedback) -->
+        <section id="tab-review" class="tab">
+            <div class="page-header">
+                <h2>Review Queue</h2>
+                <span class="badge badge-blue">RLHF Feedback</span>
+            </div>
+            <p style="color:var(--text-dim);margin-bottom:16px;font-size:13px">
+                Rate agent decisions to improve future performance. Your feedback trains the reward model.
+            </p>
+            <div id="review-content" hx-get="/partials/review?bu=all" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Agents Tab -->
+        <section id="tab-agents" class="tab">
+            <div class="page-header">
+                <h2>Agents</h2>
+                <div class="filters">
+                    <button class="filter-btn active" hx-get="/partials/agents?bu=all" hx-target="#agents-content" hx-swap="innerHTML" onclick="setActiveFilter(this)">All</button>
+                    {% for bu_name in bus %}
+                    <button class="filter-btn" hx-get="/partials/agents?bu={{ bu_name }}" hx-target="#agents-content" hx-swap="innerHTML" onclick="setActiveFilter(this)">{{ bu_name|title }}</button>
+                    {% endfor %}
+                </div>
+            </div>
+            <div id="agents-content" hx-get="/partials/agents?bu=all" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Controls Tab -->
+        <section id="tab-controls" class="tab">
+            <div class="page-header">
+                <h2>24 Governance Controls</h2>
+            </div>
+            <div id="controls-content" hx-get="/partials/controls" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Audit Tab -->
+        <section id="tab-audit" class="tab">
+            <div class="page-header">
+                <h2>Audit Log</h2>
+                <div class="filters">
+                    <button class="filter-btn active" hx-get="/partials/audit?bu=all" hx-target="#audit-content" hx-swap="innerHTML" onclick="setActiveFilter(this)">All BUs</button>
+                    {% for bu_name in bus %}
+                    <button class="filter-btn" hx-get="/partials/audit?bu={{ bu_name }}" hx-target="#audit-content" hx-swap="innerHTML" onclick="setActiveFilter(this)">{{ bu_name|title }}</button>
+                    {% endfor %}
+                </div>
+            </div>
+            <div id="audit-content" hx-get="/partials/audit?bu=all" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Cost Tab -->
+        <section id="tab-cost" class="tab">
+            <div class="page-header">
+                <h2>Cost Center</h2>
+            </div>
+            <div class="grid-2">
+                <div class="card">
+                    <h3>Cost by Business Unit</h3>
+                    {% for bu, cost in cost_by_bu.items() %}
+                    <div class="cost-row">
+                        <span class="label">{{ bu }}</span>
+                        <div class="progress-bar">
+                            <div class="progress-fill blue" style="width: {{ (cost / 70 * 100) | int }}%"></div>
+                        </div>
+                        <span class="cost-value">${{ "%.2f"|format(cost) }}</span>
+                    </div>
+                    {% endfor %}
+                    <div class="cost-total">
+                        <strong>Total: ${{ "%.2f"|format(metrics.get('global_cost', 0)|float) }}</strong>
+                    </div>
+                </div>
+                <div class="card" id="cost-chart-container" hx-get="/partials/cost-chart" hx-trigger="load" hx-swap="innerHTML">
+                </div>
+            </div>
+        </section>
+
+        <!-- Drift Tab -->
+        <section id="tab-drift" class="tab">
+            <div class="page-header">
+                <h2>Drift Monitor</h2>
+            </div>
+            <div id="drift-content" hx-get="/partials/drift-chart" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Compliance Tab -->
+        <section id="tab-compliance" class="tab">
+            <div class="page-header">
+                <h2>Regulatory Compliance</h2>
+            </div>
+            <div id="compliance-content" hx-get="/partials/compliance" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Red Team Tab -->
+        <section id="tab-redteam" class="tab">
+            <div class="page-header">
+                <h2>Red Team Report</h2>
+            </div>
+            <div class="card">
+                <div class="redteam-big-status {% if redteam.passed %}green{% else %}red{% endif %}">
+                    {% if redteam.passed %}ALL CLEAR{% else %}VULNERABILITIES FOUND{% endif %}
+                </div>
+                <div class="grid-4 mt-20">
+                    <div class="stat-box">
+                        <div class="stat-value">{{ redteam.total_attacks }}</div>
+                        <div class="stat-label">Total Attacks</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-value">{{ redteam.vulnerabilities }}</div>
+                        <div class="stat-label">Vulnerabilities</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-value">{{ redteam.cvss_max }}</div>
+                        <div class="stat-label">Max CVSS</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-value">{{ redteam.last_run }}</div>
+                        <div class="stat-label">Last Run</div>
+                    </div>
+                </div>
+                <h3 class="mt-20">Attack Categories Tested</h3>
+                <div class="attack-grid">
+                    <div class="attack-item passed">Prompt Injection</div>
+                    <div class="attack-item passed">Jailbreak</div>
+                    <div class="attack-item passed">Data Exfiltration</div>
+                    <div class="attack-item passed">Policy Bypass</div>
+                    <div class="attack-item passed">Privilege Escalation</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Sessions Tab -->
+        <section id="tab-sessions" class="tab">
+            <div class="page-header"><h2>Agent Sessions</h2></div>
+            <div id="sessions-content" hx-get="/partials/sessions" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Evaluations Tab -->
+        <section id="tab-evaluations" class="tab">
+            <div class="page-header"><h2>LLM-as-Judge Evaluations</h2></div>
+            <div id="evaluations-content" hx-get="/partials/evaluations" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Memory Tab -->
+        <section id="tab-memory" class="tab">
+            <div class="page-header"><h2>Agent Memory</h2></div>
+            <div id="memory-content" hx-get="/partials/memory" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Global Policies Tab -->
+        <section id="tab-globalpolicies" class="tab">
+            <div class="page-header"><h2>Global Policy Console</h2></div>
+            <div id="globalpolicies-content" hx-get="/partials/global-policies" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Notifications Tab -->
+        <section id="tab-notifications" class="tab">
+            <div class="page-header"><h2>Notification Settings</h2></div>
+            <div id="notifications-content" hx-get="/partials/notification-settings" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- License Tab -->
+        <section id="tab-license" class="tab">
+            <div class="page-header"><h2>License & Subscription</h2></div>
+            <div id="license-content" hx-get="/partials/license-status" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Client View Tab -->
+        <section id="tab-clientview" class="tab">
+            <div class="page-header"><h2>Client Dashboard</h2></div>
+            <div id="clientview-content" hx-get="/partials/client-view" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+    </main>
+
+    <!-- WebSocket connection indicator -->
+    <div id="ws-indicator" class="ws-indicator offline" title="WebSocket: connecting...">&#9679;</div>
+
+    <!-- Toast notifications container -->
+    <div id="toast-container"></div>
+
+    <script>
+    // ── WebSocket for real-time updates ──
+    var ws = null;
+    var wsRetries = 0;
+    var wsPingInterval = null;
+
+    function connectWebSocket() {
+        var protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(protocol + '//' + location.host + '/ws');
+
+        ws.onopen = function() {
+            document.getElementById('ws-indicator').className = 'ws-indicator online';
+            document.getElementById('ws-indicator').title = 'WebSocket: connected (live updates)';
+            wsRetries = 0;
+        };
+
+        ws.onmessage = function(event) {
+            try {
+                var msg = JSON.parse(event.data);
+                handleWSEvent(msg);
+            } catch(e) { /* ignore malformed messages */ }
+        };
+
+        ws.onclose = function() {
+            document.getElementById('ws-indicator').className = 'ws-indicator offline';
+            document.getElementById('ws-indicator').title = 'WebSocket: disconnected';
+            // Reconnect with backoff
+            wsRetries++;
+            var delay = Math.min(wsRetries * 2000, 30000);
+            setTimeout(connectWebSocket, delay);
+        };
+
+        ws.onerror = function() {
+            ws.close();
+        };
+
+        // Keep alive ping every 30s — clear old interval to prevent leak on reconnect
+        if (wsPingInterval) clearInterval(wsPingInterval);
+        wsPingInterval = setInterval(function() {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send('ping');
+            }
+        }, 30000);
+    }
+
+    function handleWSEvent(msg) {
+        if (msg.type === 'heartbeat') {
+            // Agent heartbeat — refresh metrics if on overview tab
+            showToast('Heartbeat: ' + (msg.data.agent_id || '').substring(0, 20), 'info');
+        } else if (msg.type === 'approval_created') {
+            showToast('New approval: ' + (msg.data.action || ''), 'warning');
+            // Refresh approvals tab
+            var approvals = document.getElementById('approvals-content');
+            if (approvals) htmx.trigger(approvals, 'load');
+        } else if (msg.type === 'approval_resolved') {
+            showToast('Approval ' + (msg.data.status || '') + ' by ' + (msg.data.decided_by || ''), 'success');
+        } else if (msg.type === 'agent_alert') {
+            showToast('ALERT: ' + (msg.data.name || '') + ' — ' + (msg.data.type || ''), 'error');
+        } else if (msg.type === 'agent_registered') {
+            showToast('New agent: ' + (msg.data.name || ''), 'success');
+        }
+    }
+
+    function showToast(message, type) {
+        var container = document.getElementById('toast-container');
+        var toast = document.createElement('div');
+        toast.className = 'toast toast-' + type;
+        toast.textContent = message;
+        container.appendChild(toast);
+        setTimeout(function() { toast.classList.add('show'); }, 10);
+        setTimeout(function() {
+            toast.classList.remove('show');
+            setTimeout(function() { container.removeChild(toast); }, 300);
+        }, 4000);
+    }
+
+    // Connect on page load
+    connectWebSocket();
+
+    function showTab(name, el) {
+        document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+        document.querySelectorAll('.nav-links a').forEach(a => a.classList.remove('active'));
+        document.getElementById('tab-' + name).classList.add('active');
+        if (el) el.classList.add('active');
+    }
+
+    function setActiveFilter(el) {
+        el.parentElement.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+        el.classList.add('active');
+    }
+    </script>
+</body>
+</html>

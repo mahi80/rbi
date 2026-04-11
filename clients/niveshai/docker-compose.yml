@@ -1,0 +1,80 @@
+version: "3.8"
+
+services:
+  # ── NiveshJAI Agent ──
+  niveshai-api:
+    build:
+      context: ../../
+      dockerfile: clients/niveshai/Dockerfile
+    ports:
+      - "5001:5001"
+    environment:
+      - PORT=5001
+      - ACP_DASHBOARD_URL=http://acp-dashboard:3000
+      - ACP_API_KEY=${ACP_API_KEY:-sk-sbi-acp-2026}
+      - ACP_LICENSE_KEY=${ACP_LICENSE_KEY:-}
+      - ACP_BU=sbi-wealth
+      - ACP_BUDGET=2.0
+      - ACP_TIER=TIER_2
+      - ACP_AGENT_NAME=niveshai-advisor
+    depends_on:
+      acp-dashboard:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── ACP Dashboard ──
+  acp-dashboard:
+    build:
+      context: ../../
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - ACP_DATABASE_URL=postgresql://acp:acp_secure_2026@postgres:5432/acp
+      - ACP_API_KEY=${ACP_API_KEY:-sk-sbi-acp-2026}
+      - ACP_LICENSE_KEY=${ACP_LICENSE_KEY:-}
+      - ACP_LICENSE_SERVER=${ACP_LICENSE_SERVER:-https://license.acpgovernance.com}
+      - ACP_DASHBOARD_SECRET_KEY=${ACP_DASHBOARD_SECRET_KEY:-dev-niveshai-secret-key-2026}
+      - ACP_REDIS_URL=redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ── PostgreSQL ──
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: acp
+      POSTGRES_PASSWORD: acp_secure_2026
+      POSTGRES_DB: acp
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U acp"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ── Redis ──
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  pgdata:

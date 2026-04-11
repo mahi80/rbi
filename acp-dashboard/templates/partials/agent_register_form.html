@@ -1,0 +1,93 @@
+<div class="card" style="max-width:700px">
+    <h3>Register New Agent</h3>
+    <form hx-post="/api/agents/register" hx-target="#register-result" hx-swap="innerHTML">
+        <div class="form-section">
+            <h4>Agent Identity</h4>
+            <div class="config-grid">
+                <label>Agent Name <span class="required">*</span><input type="text" name="name" placeholder="finops-agent" class="config-input" required></label>
+                <label>Business Unit
+                    <select name="bu" class="config-input">
+                        <option value="hindalco">Hindalco</option>
+                        <option value="ultratech">UltraTech</option>
+                        <option value="abcl">ABCL</option>
+                        <option value="finops">FinOps</option>
+                        <option value="research">Research</option>
+                        <option value="corporate">Corporate</option>
+                    </select>
+                </label>
+                <label>Framework
+                    <select name="framework" class="config-input">
+                        <option value="LangGraph">LangGraph</option>
+                        <option value="CrewAI">CrewAI</option>
+                        <option value="Bedrock AgentCore">AWS Bedrock AgentCore</option>
+                        <option value="Azure AI Foundry">Azure AI Foundry</option>
+                        <option value="Databricks">Databricks Mosaic AI</option>
+                        <option value="Copilot Studio">Microsoft Copilot Studio</option>
+                    </select>
+                </label>
+                <label>Endpoint URL<input type="text" name="endpoint" placeholder="https://agent.internal:8080" class="config-input"></label>
+            </div>
+        </div>
+
+        <div class="form-section">
+            <h4>Governance Settings</h4>
+            <div class="config-grid">
+                <label>Max Iterations<input type="number" name="max_iterations" value="15" class="config-input"></label>
+                <label>Cost Budget ($)<input type="number" name="cost_budget" value="1.00" step="0.1" class="config-input"></label>
+                <label>Token Budget<input type="number" name="token_budget" value="50000" class="config-input"></label>
+                <label>Autonomy Tier
+                    <select name="autonomy_tier" class="config-input">
+                        <option value="TIER_1">TIER_1 (Read-only)</option>
+                        <option value="TIER_2" selected>TIER_2 (Supervised)</option>
+                        <option value="TIER_3">TIER_3 (Autonomous)</option>
+                    </select>
+                </label>
+            </div>
+        </div>
+
+        <div class="form-section">
+            <h4>Human-in-the-Loop</h4>
+            <label style="font-size:13px"><input type="checkbox" name="require_approval" checked> Require human approval for write actions</label>
+            <div class="config-grid">
+                <label>Webhook URL<input type="text" name="webhook_url" placeholder="https://hooks.slack.com/services/..." class="config-input"></label>
+                <label>Approval Timeout (hours)<input type="number" name="approval_timeout_hrs" value="24" class="config-input"></label>
+            </div>
+        </div>
+
+        <div class="form-section">
+            <h4>Workflow / Sub-Agents</h4>
+            <label style="font-size:13px; margin-bottom:12px; display:block;">
+                <input type="checkbox" id="is-workflow-toggle" onchange="document.getElementById('sub-agents-section').style.display = this.checked ? 'block' : 'none'">
+                This is a workflow with multiple sub-agents
+            </label>
+            <div id="sub-agents-section" style="display:none">
+                <div id="sub-agent-rows">
+                    <!-- Sub-agent rows added dynamically -->
+                </div>
+                <button type="button" class="filter-btn" onclick="addSubAgentRow()" style="margin-top:8px">+ Add Sub-Agent</button>
+            </div>
+        </div>
+
+        <button type="submit" class="approve-btn" style="margin-top:16px;width:100%">Register Agent</button>
+    </form>
+    <div id="register-result" style="margin-top:12px"></div>
+</div>
+
+<script>
+var subAgentCount = 0;
+function addSubAgentRow() {
+    subAgentCount++;
+    var row = document.createElement('div');
+    row.className = 'sub-agent-form-row';
+    row.id = 'sub-row-' + subAgentCount;
+    row.innerHTML = '<div class="config-grid" style="margin-bottom:8px;">' +
+        '<label>Name<input type="text" name="sub_name_' + subAgentCount + '" placeholder="rag-bot" class="config-input"></label>' +
+        '<label>Tier<select name="sub_tier_' + subAgentCount + '" class="config-input">' +
+        '<option value="TIER_1">TIER_1</option><option value="TIER_2">TIER_2</option></select></label>' +
+        '<label>Budget ($)<input type="number" name="sub_budget_' + subAgentCount + '" value="0.50" step="0.1" class="config-input"></label>' +
+        '<label>Role<div style="display:flex;gap:4px;"><input type="text" name="sub_role_' + subAgentCount + '" placeholder="Searches docs" class="config-input" style="flex:1">' +
+        '<button type="button" class="reject-btn" style="padding:6px 10px;font-size:11px;" onclick="document.getElementById(\'sub-row-' + subAgentCount + '\').remove()">X</button></div></label>' +
+        '</div>';
+    document.getElementById('sub-agent-rows').appendChild(row);
+}
+</script>

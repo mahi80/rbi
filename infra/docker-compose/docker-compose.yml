@@ -1,0 +1,191 @@
+version: "3.9"
+
+services:
+  # ACP Dashboard — Governance command center with real-time monitoring
+  acp-dashboard:
+    build:
+      context: ../../acp-dashboard
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - ACP_DASHBOARD_PORT=3000
+      - ACP_DASHBOARD_SECRET_KEY=${ACP_DASHBOARD_SECRET_KEY:-change-me-in-production}
+      - ACP_DATABASE_URL=postgresql://acp:${POSTGRES_PASSWORD:-changeme}@postgres:5432/acp
+      - ACP_LICENSE_SERVER=http://acp-license:4000
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
+      - MICROSOFT_CLIENT_ID=${MICROSOFT_CLIENT_ID:-}
+      - MICROSOFT_CLIENT_SECRET=${MICROSOFT_CLIENT_SECRET:-}
+      - OAUTH_REDIRECT_BASE=${OAUTH_REDIRECT_BASE:-http://localhost:3000}
+      - ACP_WEBHOOK_URL=${ACP_WEBHOOK_URL:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # ACP Gateway — MCP-native governance proxy
+  acp-gateway:
+    build:
+      context: ../../acp-gateway
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      - ACP_GATEWAY_HOST=0.0.0.0
+      - ACP_GATEWAY_PORT=8080
+      - ACP_DATABASE_URL=postgresql://acp:${POSTGRES_PASSWORD:-changeme}@postgres:5432/acp
+      - ACP_REDIS_URL=redis://redis:6379/0
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
+      - LANGFUSE_HOST=${LANGFUSE_HOST:-https://cloud.langfuse.com}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - AZURE_OPENAI_API_KEY=${AZURE_OPENAI_API_KEY:-}
+      - AZURE_OPENAI_ENDPOINT=${AZURE_OPENAI_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # ACP License Server — License validation and management
+  acp-license:
+    build:
+      context: ../../acp-license-server
+      dockerfile: Dockerfile
+    ports:
+      - "4000:4000"
+      - "4001:4001"
+    environment:
+      - ACP_LICENSE_DB_URL=postgresql://acp:${POSTGRES_PASSWORD:-changeme}@postgres:5432/acp_licenses
+      - ACP_LICENSE_SECRET=${ACP_LICENSE_SECRET:-change-me-in-production}
+      - ACP_ADMIN_KEY=${ACP_ADMIN_KEY:-change-me-in-production}
+      - ACP_LICENSE_PORT=4000
+      - ADMIN_DASHBOARD_PORT=4001
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # PostgreSQL — Audit logs, consent records, assessments
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=acp
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-changeme}
+      - POSTGRES_DB=acp
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U acp"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # Redis — Loop counts, session state, cost accumulators
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # Langfuse — LLM observability (self-hosted, optional)
+  # Uncomment to run Langfuse locally
+  # langfuse:
+  #   image: langfuse/langfuse:latest
+  #   ports:
+  #     - "3000:3000"
+  #   environment:
+  #     - DATABASE_URL=postgresql://acp:acp_secret@postgres:5432/langfuse
+  #     - NEXTAUTH_SECRET=change-me
+  #     - NEXTAUTH_URL=http://localhost:3000
+  #   depends_on:
+  #     - postgres
+
+  # Qdrant — Vector database for Mem0 memory
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # Prometheus — Metrics collection and alerting (OSS)
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts:/etc/prometheus/alerts:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - acp-dashboard
+      - acp-gateway
+    restart: unless-stopped
+
+  # Grafana — Metrics dashboards (OSS, port 3001 to avoid conflict with dashboard)
+  grafana:
+    image: grafana/grafana-oss:latest
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # Alertmanager — Alert routing and deduplication (OSS)
+  alertmanager:
+    image: prom/alertmanager:latest
+    ports:
+      - "9093:9093"
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:
+  prometheus_data:
+  grafana_data:

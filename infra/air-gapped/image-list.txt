@@ -1,0 +1,18 @@
+# ACP Container Images — Pull these in a connected environment
+# Then transfer to air-gapped network
+
+# ACP Services
+acp-gateway:0.1.0
+acp-dashboard:0.2.0
+acp-license-server:0.1.0
+
+# Dependencies
+postgres:16-alpine
+redis:7-alpine
+qdrant/qdrant:latest
+
+# Optional: Langfuse (self-hosted observability)
+# langfuse/langfuse:latest
+
+# Optional: OPA (Open Policy Agent)
+# openpolicyagent/opa:latest

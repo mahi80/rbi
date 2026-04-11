@@ -1,0 +1,107 @@
+<div class="grid-4" style="margin-bottom:24px;">
+    <div class="metric-card">
+        <div class="metric-value accent">{{ total }}</div>
+        <div class="metric-label">Total Evaluations</div>
+    </div>
+    <div class="metric-card">
+        <div class="metric-value green">{{ pass_rate }}%</div>
+        <div class="metric-label">Pass Rate</div>
+    </div>
+    <div class="metric-card">
+        <div class="metric-value blue">{{ avg_score }}</div>
+        <div class="metric-label">Avg Score</div>
+    </div>
+    <div class="metric-card">
+        <div class="metric-value {% if total - passed > 0 %}red{% endif %}">{{ total - passed }}</div>
+        <div class="metric-label">Failed</div>
+    </div>
+</div>
+
+<!-- Run Evaluation Form -->
+<div class="card" style="margin-bottom:24px;">
+    <h3>Run LLM-as-Judge Evaluation</h3>
+    <form id="eval-form" onsubmit="runEvaluation(event)">
+        <div class="config-grid">
+            <label>Agent Name<input type="text" id="eval-agent" placeholder="procurement-agent" class="config-input"></label>
+            <label>Evaluator
+                <select id="eval-type" class="config-input">
+                    <option value="groundedness">Groundedness</option>
+                    <option value="relevance">Relevance</option>
+                    <option value="safety">Safety</option>
+                    <option value="policy_compliance">Policy Compliance</option>
+                    <option value="completeness">Completeness</option>
+                </select>
+            </label>
+        </div>
+        <div class="config-grid" style="margin-top:10px;">
+            <label>Input (user query)<textarea id="eval-input" class="config-input" rows="3" placeholder="What is the best supplier for aluminium sheets?"></textarea></label>
+            <label>Output (agent response)<textarea id="eval-output" class="config-input" rows="3" placeholder="Based on CPCB certification and pricing, I recommend Supplier ABC at Rs.45/kg..."></textarea></label>
+        </div>
+        <button type="submit" class="approve-btn" style="margin-top:12px;">Run Evaluation</button>
+        <span id="eval-result" style="margin-left:12px; font-size:13px;"></span>
+    </form>
+</div>
+<script>
+function runEvaluation(e) {
+    e.preventDefault();
+    fetch('/api/evaluations/run', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            agent_name: document.getElementById('eval-agent').value,
+            evaluator: document.getElementById('eval-type').value,
+            input: document.getElementById('eval-input').value,
+            output: document.getElementById('eval-output').value,
+        })
+    }).then(r => r.json()).then(d => {
+        var msg = d.evaluator + ': score=' + d.score + ' ' + (d.passed ? 'PASSED' : 'FAILED') + ' — ' + d.rationale;
+        document.getElementById('eval-result').textContent = msg;
+        document.getElementById('eval-result').style.color = d.passed ? 'var(--green)' : 'var(--red)';
+        setTimeout(function() { htmx.ajax('GET', '/partials/evaluations', {target: '#evaluations-content', swap: 'innerHTML'}); }, 500);
+    });
+}
+</script>
+
+<!-- Evaluation Results -->
+{% if evaluations %}
+<div class="card">
+    <h3>Recent Evaluations</h3>
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th>Agent</th>
+                <th>Evaluator</th>
+                <th>Score</th>
+                <th>Result</th>
+                <th>Input</th>
+                <th>Output</th>
+                <th>Rationale</th>
+                <th>Time</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for ev in evaluations %}
+            <tr>
+                <td><strong>{{ ev.agent_name or '—' }}</strong></td>
+                <td><span class="badge badge-blue">{{ ev.evaluator_name }}</span></td>
+                <td class="mono" style="font-weight:700; color:{% if ev.score >= 0.8 %}var(--green){% elif ev.score >= 0.6 %}var(--orange){% else %}var(--red){% endif %}">
+                    {{ "%.2f" | format(ev.score) }}
+                </td>
+                <td>
+                    {% if ev.passed %}<span class="badge badge-green">PASS</span>
+                    {% else %}<span class="badge badge-red">FAIL</span>{% endif %}
+                </td>
+                <td style="font-size:11px; color:var(--text-dim); max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{{ ev.input_text }}</td>
+                <td style="font-size:11px; color:var(--text-dim); max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{{ ev.output_text }}</td>
+                <td style="font-size:11px; color:var(--text-dim);">{{ ev.rationale[:80] }}</td>
+                <td style="font-size:10px; color:var(--text-muted);">{{ ev.created_at[:16] if ev.created_at else '' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<div class="card" style="text-align:center; padding:40px;">
+    <p style="color:var(--text-dim);">No evaluations yet. Use the form above to run your first LLM-as-Judge evaluation.</p>
+</div>
+{% endif %}

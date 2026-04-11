@@ -1,0 +1,24 @@
+# Client Configuration
+client_name       = "acme-corp"
+location          = "centralindia"
+
+# Database: "flexible" (PostgreSQL Flexible, cheaper) or "cosmosdb" (globally distributed)
+database_type     = "flexible"
+db_admin_password = "CHANGE_ME_strong_password_2026!"
+
+# ACP Configuration
+acp_api_key       = "sk-acme-acp-2026"
+acp_license_key   = ""  # Paste from https://admin.acpgovernance.com
+acp_max_agents    = 100
+acp_image         = "acpgovernance/acp:latest"
+
+# Custom domain (optional)
+custom_domain     = ""  # e.g., "dashboard.acme.com"
+
+# Tags
+tags = {
+  project     = "acp-governance"
+  client      = "acme-corp"
+  environment = "production"
+  managedBy   = "terraform"
+}

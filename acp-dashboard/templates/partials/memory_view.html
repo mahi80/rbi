@@ -1,0 +1,121 @@
+<div class="grid-3" style="margin-bottom:24px;">
+    <div class="metric-card">
+        <div class="metric-value accent">{{ total }}</div>
+        <div class="metric-label">Total Memories</div>
+    </div>
+    <div class="metric-card">
+        <div class="metric-value blue">{{ stats | length }}</div>
+        <div class="metric-label">Business Units</div>
+    </div>
+    <div class="metric-card">
+        <div class="metric-value green">90 days</div>
+        <div class="metric-label">Retention Policy</div>
+    </div>
+</div>
+
+<!-- Store Memory Form -->
+<div class="card" style="margin-bottom:24px;">
+    <h3>Store Agent Memory</h3>
+    <form id="memory-form" onsubmit="storeMemory(event)">
+        <div class="config-grid">
+            <label>Agent Name<input type="text" id="mem-agent" placeholder="procurement-agent" class="config-input"></label>
+            <label>Business Unit
+                <select id="mem-bu" class="config-input">
+                    <option value="research">Research</option>
+                    <option value="hindalco">Hindalco</option>
+                    <option value="ultratech">UltraTech</option>
+                    <option value="abcl">ABCL</option>
+                    <option value="finops">FinOps</option>
+                </select>
+            </label>
+            <label>User ID<input type="text" id="mem-user" value="system" class="config-input"></label>
+            <label>Content<input type="text" id="mem-content" placeholder="User prefers Supplier ABC at Rs.45/kg" class="config-input"></label>
+        </div>
+        <button type="submit" class="approve-btn" style="margin-top:12px;">Store Memory</button>
+        <span id="mem-result" style="margin-left:12px;font-size:12px;"></span>
+    </form>
+</div>
+
+<!-- GDPR Erasure -->
+<div class="card" style="margin-bottom:24px;">
+    <h3>GDPR Erasure (Q19)</h3>
+    <form id="erasure-form" onsubmit="eraseUser(event)" style="display:flex;gap:12px;align-items:flex-end;">
+        <label>User ID<input type="text" id="erase-user" placeholder="operator_123" class="config-input"></label>
+        <label>Business Unit<input type="text" id="erase-bu" value="research" class="config-input"></label>
+        <button type="submit" class="reject-btn" style="height:38px;">Erase All User Data</button>
+        <span id="erase-result" style="font-size:12px;"></span>
+    </form>
+</div>
+
+<script>
+function storeMemory(e) {
+    e.preventDefault();
+    fetch('/api/memory/add', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            agent_name: document.getElementById('mem-agent').value,
+            bu: document.getElementById('mem-bu').value,
+            user_id: document.getElementById('mem-user').value,
+            content: document.getElementById('mem-content').value,
+        })
+    }).then(r => r.json()).then(d => {
+        document.getElementById('mem-result').textContent = d.status === 'stored' ? 'Stored: ' + d.memory_id : 'Error';
+        document.getElementById('mem-result').style.color = d.status === 'stored' ? 'var(--green)' : 'var(--red)';
+        setTimeout(function() { htmx.ajax('GET', '/partials/memory', {target: '#memory-content', swap: 'innerHTML'}); }, 300);
+    });
+}
+function eraseUser(e) {
+    e.preventDefault();
+    var uid = document.getElementById('erase-user').value;
+    var bu = document.getElementById('erase-bu').value;
+    fetch('/api/memory/user/' + uid + '?bu=' + bu, {method: 'DELETE'})
+    .then(r => r.json()).then(d => {
+        document.getElementById('erase-result').textContent = 'Deleted ' + d.deleted + ' memories for ' + uid;
+        document.getElementById('erase-result').style.color = 'var(--green)';
+        setTimeout(function() { htmx.ajax('GET', '/partials/memory', {target: '#memory-content', swap: 'innerHTML'}); }, 300);
+    });
+}
+</script>
+
+<!-- Memory by BU -->
+{% if stats %}
+<div class="card" style="margin-bottom:24px;">
+    <h3>Memories by Business Unit</h3>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;">
+        {% for bu, count in stats.items() %}
+        <div style="background:var(--bg); padding:16px 24px; border-radius:var(--radius); text-align:center; min-width:120px;">
+            <div style="font-size:22px; font-weight:700; color:var(--accent);">{{ count }}</div>
+            <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase;">{{ bu }}</div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% endif %}
+
+<!-- Recent Memories -->
+{% if memories %}
+<div class="card">
+    <h3>Recent Memories</h3>
+    <table class="data-table">
+        <thead>
+            <tr><th>ID</th><th>Agent</th><th>BU</th><th>Content</th><th>User</th><th>Time</th></tr>
+        </thead>
+        <tbody>
+            {% for m in memories %}
+            <tr>
+                <td class="mono" style="font-size:10px;">{{ m.id }}</td>
+                <td><strong>{{ m.agent_name or '—' }}</strong></td>
+                <td><span class="badge badge-outline">{{ m.bu }}</span></td>
+                <td style="max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{{ m.content }}</td>
+                <td style="font-size:12px; color:var(--text-dim);">{{ m.user_id }}</td>
+                <td style="font-size:11px; color:var(--text-muted);">{{ m.time_ago }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<div class="card" style="text-align:center; padding:40px;">
+    <p style="color:var(--text-dim);">No memories stored yet. Use the form above or agents will store memories during execution.</p>
+</div>
+{% endif %}

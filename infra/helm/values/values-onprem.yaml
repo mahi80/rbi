@@ -1,0 +1,18 @@
+# On-premises K8s/K3s values override
+acp-gateway:
+  replicaCount: 2
+  service:
+    type: NodePort
+    nodePort: 30080
+  postgresql:
+    host: postgresql.acp.svc.cluster.local
+    existingSecret: acp-local-db-credentials
+  redis:
+    host: redis.acp.svc.cluster.local
+
+acp-dashboard:
+  ingress:
+    enabled: false  # Use NodePort or MetalLB instead
+  service:
+    type: NodePort
+    nodePort: 30000

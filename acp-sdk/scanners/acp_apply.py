@@ -1,0 +1,595 @@
+#!/usr/bin/env python3
+"""ACP Auto-Apply — Reads a scanner report and applies govern() integration to client code.
+
+Takes the JSON output from acp_scanner.py and automatically:
+  1. Inserts govern() calls at detected integration points
+  2. Adds 'from acp import govern' imports
+  3. Generates .env.acp with recommended configuration
+  4. Adds acp-sdk dependency to requirements.txt / pyproject.toml
+
+Usage:
+    python acp_apply.py report.json --bu jindal --budget 3.0 --dashboard-url http://20.198.71.19
+    python acp_apply.py report.json --dry-run                   # Preview changes only
+    python acp_apply.py report.json --backup --bu acme          # Create .bak files
+
+Requirements: Python 3.8+ (stdlib only — zero external dependencies)
+
+Copyright (c) 2026 ACP Governance Platform — onecontrol.ai
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+# ═══════════════════════════════════════════════════════════
+# CORE APPLY LOGIC
+# ═══════════════════════════════════════════════════════════
+
+IMPORT_LINE = "from acp import govern"
+
+
+def load_report(path: str) -> Dict[str, Any]:
+    """Load scanner JSON report."""
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def validate_report(report: Dict[str, Any]) -> List[str]:
+    """Validate report has required fields. Returns list of errors."""
+    errors = []
+    if "integration_points" not in report:
+        errors.append("Missing 'integration_points' in report")
+    if "project_root" not in report:
+        errors.append("Missing 'project_root' in report")
+    if "recommended_config" not in report:
+        errors.append("Missing 'recommended_config' in report")
+    return errors
+
+
+def file_already_governed(lines: List[str]) -> bool:
+    """Check if a file already has govern() calls."""
+    for line in lines:
+        stripped = line.strip()
+        if "govern(" in stripped and not stripped.startswith("#"):
+            return True
+    return False
+
+
+def find_import_insert_position(lines: List[str]) -> int:
+    """Find the best line to insert the ACP import (after last import block)."""
+    last_import = -1
+    in_docstring = False
+    docstring_char = None
+
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+
+        # Track docstrings
+        if not in_docstring:
+            if stripped.startswith('"""') or stripped.startswith("'''"):
+                docstring_char = stripped[:3]
+                if stripped.count(docstring_char) >= 2:
+                    continue  # Single-line docstring
+                in_docstring = True
+                continue
+        else:
+            if docstring_char and docstring_char in stripped:
+                in_docstring = False
+            continue
+
+        # Track imports
+        if stripped.startswith("import ") or stripped.startswith("from "):
+            last_import = i
+        elif stripped and not stripped.startswith("#") and last_import >= 0:
+            # Hit non-import, non-comment, non-blank line after imports
+            break
+
+    return last_import + 1 if last_import >= 0 else 0
+
+
+def has_acp_import(lines: List[str]) -> bool:
+    """Check if file already has the ACP import."""
+    for line in lines:
+        if IMPORT_LINE in line:
+            return True
+    return False
+
+
+def build_govern_code(ip: Dict[str, Any], bu: str, budget: float, tier: str) -> str:
+    """Build the govern() call with actual values (not placeholders)."""
+    code = ip.get("code_to_add", "")
+    # Strip the import line from code_to_add (we add it separately)
+    lines = code.split("\n")
+    govern_lines = [l for l in lines if not l.strip().startswith("from acp import")]
+
+    # Replace placeholder values with actual CLI args
+    result = "\n".join(govern_lines)
+    result = result.replace('bu="your-bu"', f'bu="{bu}"')
+    result = result.replace("bu=\"your-bu\"", f'bu="{bu}"')
+    result = result.replace('bu="{{ACP_BU}}"', f'bu="{bu}"')
+    result = result.replace("budget=3.0", f"budget={budget}")
+    result = result.replace("budget={{ACP_BUDGET}}", f"budget={budget}")
+
+    return result.strip()
+
+
+def get_indentation(line: str) -> str:
+    """Extract leading whitespace from a line."""
+    return line[: len(line) - len(line.lstrip())]
+
+
+def apply_integration_point(
+    project_root: str,
+    ip: Dict[str, Any],
+    bu: str,
+    budget: float,
+    tier: str,
+    dry_run: bool,
+    backup: bool,
+) -> Dict[str, Any]:
+    """Apply a single integration point. Returns change record."""
+    rel_file = ip.get("file", "")
+    target_line = ip.get("line", 0)
+    current_code = ip.get("current_code", "")
+    insert_after = ip.get("insert_after", True)
+    framework = ip.get("framework", "unknown")
+
+    file_path = os.path.join(project_root, rel_file)
+    change = {
+        "file": rel_file,
+        "line": target_line,
+        "framework": framework,
+        "status": "pending",
+        "details": "",
+    }
+
+    # Validate file exists
+    if not os.path.isfile(file_path):
+        change["status"] = "skipped"
+        change["details"] = f"File not found: {file_path}"
+        return change
+
+    with open(file_path, "r", encoding="utf-8") as f:
+        lines = f.readlines()
+
+    # Check if already governed
+    if file_already_governed(lines):
+        change["status"] = "skipped"
+        change["details"] = "File already has govern() — skipping to avoid double-wrap"
+        return change
+
+    # Validate the target line matches expected code
+    if target_line > 0 and target_line <= len(lines):
+        actual_line = lines[target_line - 1].strip()
+        if current_code and current_code.strip() not in actual_line:
+            change["status"] = "warning"
+            change["details"] = (
+                f"Code drift detected — expected '{current_code.strip()}' "
+                f"at line {target_line}, found '{actual_line}'. "
+                f"Re-run scanner to get updated line numbers."
+            )
+            return change
+
+    # Build the govern() code with proper indentation
+    indent = get_indentation(lines[target_line - 1]) if target_line <= len(lines) else ""
+    govern_code = build_govern_code(ip, bu, budget, tier)
+    # Apply indentation to each line of govern code
+    indented_lines = []
+    for gl in govern_code.split("\n"):
+        if gl.strip():
+            indented_lines.append(indent + gl.strip())
+        else:
+            indented_lines.append("")
+    govern_block = "\n".join(indented_lines) + "\n"
+
+    # Determine insert position
+    if insert_after:
+        insert_at = target_line  # After the current line (0-indexed: target_line)
+    else:
+        insert_at = target_line - 1  # Before the current line
+
+    if dry_run:
+        change["status"] = "would_apply"
+        change["details"] = (
+            f"Would insert after line {target_line}:\n"
+            f"  {govern_block.strip()}"
+        )
+        return change
+
+    # Backup
+    if backup:
+        shutil.copy2(file_path, file_path + ".bak")
+
+    # Insert govern() call
+    lines.insert(insert_at, govern_block)
+
+    # Add import if not present
+    import_added = False
+    if not has_acp_import(lines):
+        import_pos = find_import_insert_position(lines)
+        lines.insert(import_pos, IMPORT_LINE + "\n")
+        import_added = True
+
+    # Write back
+    with open(file_path, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+
+    change["status"] = "applied"
+    change["details"] = f"govern() inserted at line {target_line + 1}"
+    if import_added:
+        change["details"] += f", import added"
+    if backup:
+        change["details"] += f", backup at {rel_file}.bak"
+
+    return change
+
+
+# ═══════════════════════════════════════════════════════════
+# ENV & DEPENDENCY GENERATION
+# ═══════════════════════════════════════════════════════════
+
+def generate_env_file(
+    project_root: str,
+    report: Dict[str, Any],
+    bu: str,
+    budget: float,
+    tier: str,
+    dashboard_url: str,
+    api_key: str,
+    dry_run: bool,
+) -> str:
+    """Generate .env.acp in the project root."""
+    config = report.get("recommended_config", {})
+    agent_name = config.get("agent_name", "acp-agent")
+    max_iterations = config.get("max_iterations", 15)
+
+    content = (
+        "# ACP Governance Configuration\n"
+        f"# Generated by acp_apply for: {agent_name}\n"
+        f"# Framework: {report.get('primary_framework', 'unknown')}\n"
+        f"# Wrapping strategy: {report.get('sdk_requirements', {}).get('wrapping_strategy', 'auto')}\n"
+        "\n"
+        f"ACP_AGENT_NAME={agent_name}\n"
+        f"ACP_BU={bu}\n"
+        f"ACP_BUDGET={budget}\n"
+        f"ACP_TIER={tier}\n"
+        f"ACP_MAX_ITERATIONS={max_iterations}\n"
+        f"ACP_HEARTBEAT_SEC=10\n"
+    )
+
+    if dashboard_url:
+        content += f"ACP_DASHBOARD_URL={dashboard_url}\n"
+    if api_key:
+        content += f"ACP_API_KEY={api_key}\n"
+
+    env_path = os.path.join(project_root, ".env.acp")
+
+    if dry_run:
+        return f"Would create {env_path}:\n{content}"
+
+    with open(env_path, "w", encoding="utf-8") as f:
+        f.write(content)
+
+    return f"Created {env_path}"
+
+
+def add_sdk_dependency(project_root: str, dry_run: bool) -> str:
+    """Add acp-sdk to requirements.txt or pyproject.toml."""
+    dep = "acp-sdk>=0.1.0"
+
+    # Check requirements.txt
+    req_path = os.path.join(project_root, "requirements.txt")
+    if os.path.isfile(req_path):
+        with open(req_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        if "acp-sdk" in content or "acp_sdk" in content:
+            return "acp-sdk already in requirements.txt"
+        if dry_run:
+            return f"Would add '{dep}' to requirements.txt"
+        with open(req_path, "a", encoding="utf-8") as f:
+            f.write(f"\n{dep}\n")
+        return f"Added '{dep}' to requirements.txt"
+
+    # Check pyproject.toml
+    pyp_path = os.path.join(project_root, "pyproject.toml")
+    if os.path.isfile(pyp_path):
+        with open(pyp_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        if "acp-sdk" in content or "acp_sdk" in content:
+            return "acp-sdk already in pyproject.toml"
+        if dry_run:
+            return f"Would add '{dep}' to pyproject.toml dependencies"
+        # Simple append to dependencies list
+        if "[project]" in content and "dependencies" in content:
+            content = content.replace(
+                "dependencies = [",
+                f'dependencies = [\n    "{dep}",',
+            )
+            with open(pyp_path, "w", encoding="utf-8") as f:
+                f.write(content)
+            return f"Added '{dep}' to pyproject.toml"
+
+    return "No requirements.txt or pyproject.toml found — install manually: pip install acp-sdk"
+
+
+# ═══════════════════════════════════════════════════════════
+# AGENT AUTO-REGISTRATION
+# ═══════════════════════════════════════════════════════════
+
+def register_discovered_agents(
+    report: Dict[str, Any],
+    bu: str,
+    budget: float,
+    tier: str,
+    dashboard_url: str,
+    api_key: str,
+) -> str:
+    """Register discovered agents with the ACP dashboard.
+
+    Agents appear as 'discovered' status in the dashboard before the
+    client app even starts — pre-populated from scanner results.
+    """
+    try:
+        import httpx
+    except ImportError:
+        return "httpx not installed — skip agent registration (pip install httpx)"
+
+    agents = report.get("agents", [])
+    config = report.get("recommended_config", {})
+    reqs = report.get("sdk_requirements", {})
+    framework = report.get("primary_framework", "unknown")
+
+    # If no agents detected, register one using recommended config
+    if not agents:
+        agents = [{
+            "name": config.get("agent_name", "acp-agent"),
+            "framework": framework,
+            "agent_type": "agent",
+            "node_count": reqs.get("node_count", 0),
+            "tool_count": reqs.get("tool_count", 0),
+        }]
+
+    headers = {}
+    if api_key:
+        headers["X-API-Key"] = api_key
+
+    registered = 0
+    for agent in agents:
+        try:
+            payload = {
+                "name": agent.get("name", config.get("agent_name", "acp-agent")),
+                "bu": bu,
+                "framework": agent.get("framework", framework),
+                "status": "discovered",
+                "max_iterations": config.get("max_iterations", 15),
+                "cost_budget": budget,
+                "autonomy_tier": tier,
+            }
+            resp = httpx.post(
+                f"{dashboard_url.rstrip('/')}/api/agents/register",
+                data=payload,
+                headers=headers,
+                timeout=10,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                agent_id = data.get("agent_id", "?")
+                print(f"   [+] {payload['name']} → {agent_id}")
+                registered += 1
+            else:
+                print(f"   [!] {payload['name']} — {resp.status_code}: {resp.text[:80]}")
+        except Exception as e:
+            print(f"   [!] {agent.get('name', '?')} — {e}")
+
+    return f"Registered {registered}/{len(agents)} agent(s)"
+
+
+# ═══════════════════════════════════════════════════════════
+# MAIN
+# ═══════════════════════════════════════════════════════════
+
+def apply_report(
+    report_path: str,
+    bu: str = "default",
+    budget: float = 3.0,
+    tier: str = "TIER_2",
+    dashboard_url: str = "",
+    api_key: str = "",
+    dry_run: bool = False,
+    backup: bool = False,
+) -> None:
+    """Main entry point — load report and apply all changes."""
+    report = load_report(report_path)
+
+    errors = validate_report(report)
+    if errors:
+        print("Report validation failed:")
+        for e in errors:
+            print(f"  - {e}")
+        sys.exit(1)
+
+    project_root = report["project_root"]
+    integration_points = report.get("integration_points", [])
+    config = report.get("recommended_config", {})
+    reqs = report.get("sdk_requirements", {})
+
+    mode = "DRY RUN" if dry_run else "APPLY"
+
+    print()
+    print("=" * 64)
+    print(f"   ACP Auto-Apply ({mode})")
+    print("   onecontrol.ai")
+    print("=" * 64)
+    print()
+    print(f"   Project:    {project_root}")
+    print(f"   Framework:  {report.get('primary_framework', 'unknown')}")
+    print(f"   Strategy:   {reqs.get('wrapping_strategy', 'auto')}")
+    print(f"   BU:         {bu}")
+    print(f"   Budget:     ${budget}")
+    print(f"   Tier:       {tier}")
+    print(f"   Points:     {len(integration_points)} integration point(s)")
+    print()
+
+    if not integration_points:
+        print("   No integration points found — nothing to apply.")
+        print("   Re-run the scanner or check if govern() is already integrated.")
+        return
+
+    # Step 1: Apply integration points
+    print("─" * 64)
+    print("   Step 1: Insert govern() calls")
+    print("─" * 64)
+    changes = []
+    for ip in integration_points:
+        change = apply_integration_point(
+            project_root, ip, bu, budget, tier, dry_run, backup
+        )
+        changes.append(change)
+        status_icon = {
+            "applied": "+",
+            "would_apply": "~",
+            "skipped": "-",
+            "warning": "!",
+        }.get(change["status"], "?")
+        print(f"   [{status_icon}] {change['file']}:{change['line']} — {change['details']}")
+
+    # Step 2: Generate .env.acp
+    print()
+    print("─" * 64)
+    print("   Step 2: Generate .env.acp")
+    print("─" * 64)
+    env_result = generate_env_file(
+        project_root, report, bu, budget, tier, dashboard_url, api_key, dry_run
+    )
+    print(f"   {env_result}")
+
+    # Step 3: Add SDK dependency
+    print()
+    print("─" * 64)
+    print("   Step 3: Add SDK dependency")
+    print("─" * 64)
+    dep_result = add_sdk_dependency(project_root, dry_run)
+    print(f"   {dep_result}")
+
+    # Step 4: Auto-register discovered agents with dashboard
+    if dashboard_url and not dry_run:
+        print()
+        print("─" * 64)
+        print("   Step 4: Register agents with dashboard")
+        print("─" * 64)
+        reg_result = register_discovered_agents(
+            report, bu, budget, tier, dashboard_url, api_key
+        )
+        print(f"   {reg_result}")
+    elif dashboard_url and dry_run:
+        agents = report.get("agents", [])
+        agent_name = config.get("agent_name", "acp-agent")
+        count = len(agents) if agents else 1
+        print()
+        print("─" * 64)
+        print("   Step 4: Register agents with dashboard")
+        print("─" * 64)
+        print(f"   Would register {count} agent(s) with {dashboard_url}")
+
+    # Summary
+    applied = sum(1 for c in changes if c["status"] == "applied")
+    would = sum(1 for c in changes if c["status"] == "would_apply")
+    skipped = sum(1 for c in changes if c["status"] == "skipped")
+    warnings = sum(1 for c in changes if c["status"] == "warning")
+
+    print()
+    print("=" * 64)
+    print("   Summary")
+    print("=" * 64)
+    if dry_run:
+        print(f"   Would apply:  {would} file(s)")
+        print(f"   Skipped:      {skipped} file(s)")
+        if warnings:
+            print(f"   Warnings:     {warnings} file(s) — re-run scanner")
+    else:
+        print(f"   Applied:      {applied} file(s)")
+        print(f"   Skipped:      {skipped} file(s)")
+        if warnings:
+            print(f"   Warnings:     {warnings} file(s) — re-run scanner")
+
+    # Next steps
+    print()
+    print("─" * 64)
+    print("   Next Steps")
+    print("─" * 64)
+    if dry_run:
+        print("   1. Review the changes above")
+        print("   2. Re-run without --dry-run to apply")
+    else:
+        print("   1. Install SDK:  pip install acp-sdk")
+        print("   2. Load env:     source .env.acp  (or add to docker-compose)")
+        if dashboard_url:
+            print(f"   3. Start app and verify agent appears at {dashboard_url}")
+        else:
+            print("   3. Set ACP_DASHBOARD_URL and start your app")
+        print("   4. Check dashboard for heartbeats and audit events")
+    print()
+
+
+def main():
+    """CLI entry point."""
+    args = sys.argv[1:]
+
+    if not args or "-h" in args or "--help" in args:
+        print(__doc__)
+        sys.exit(0)
+
+    report_path = args[0]
+    if not os.path.isfile(report_path):
+        print(f"Error: Report file not found: {report_path}")
+        sys.exit(1)
+
+    # Parse CLI flags
+    bu = "default"
+    budget = 3.0
+    tier = "TIER_2"
+    dashboard_url = ""
+    api_key = ""
+    dry_run = False
+    backup = False
+
+    i = 1
+    while i < len(args):
+        arg = args[i]
+        if arg == "--bu" and i + 1 < len(args):
+            bu = args[i + 1]
+            i += 2
+        elif arg == "--budget" and i + 1 < len(args):
+            budget = float(args[i + 1])
+            i += 2
+        elif arg == "--tier" and i + 1 < len(args):
+            tier = args[i + 1]
+            i += 2
+        elif arg == "--dashboard-url" and i + 1 < len(args):
+            dashboard_url = args[i + 1]
+            i += 2
+        elif arg == "--api-key" and i + 1 < len(args):
+            api_key = args[i + 1]
+            i += 2
+        elif arg == "--dry-run":
+            dry_run = True
+            i += 1
+        elif arg == "--backup":
+            backup = True
+            i += 1
+        else:
+            print(f"Unknown argument: {arg}")
+            sys.exit(1)
+
+    apply_report(report_path, bu, budget, tier, dashboard_url, api_key, dry_run, backup)
+
+
+if __name__ == "__main__":
+    main()

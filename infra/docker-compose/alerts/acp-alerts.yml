@@ -1,0 +1,51 @@
+groups:
+  - name: acp-governance
+    rules:
+      - alert: ACPDashboardDown
+        expr: up{job="acp-dashboard"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ACP Dashboard is down"
+
+      - alert: ACPGatewayDown
+        expr: up{job="acp-gateway"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ACP Gateway is down"
+
+      - alert: ACPHighCostUSD
+        expr: acp_cost_total_usd > 500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ACP total cost exceeded $500"
+          description: "Current cost: {{ $value }} USD"
+
+      - alert: ACPTooManyViolations
+        expr: rate(acp_content_violations_total[5m]) > 1
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High content violation rate detected"
+
+      - alert: ACPHighBlockRate
+        expr: rate(acp_gateway_blocked_requests_total[5m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High rate of blocked gateway requests"
+
+      - alert: ACPNoActiveAgents
+        expr: acp_agents_active == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No active agents registered"

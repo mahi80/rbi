@@ -1,0 +1,204 @@
+<div class="card" style="border-left:4px solid var(--accent)">
+    <div class="ma-header" style="margin-bottom:16px">
+        <span class="status-dot {% if agent.status == 'active' %}green{% elif agent.status == 'degraded' %}yellow{% else %}red{% endif %}"></span>
+        <strong style="font-size:18px">{{ agent.name }}</strong>
+        <span class="badge badge-outline">{{ agent.bu }}</span>
+        <span class="badge badge-blue">{{ agent.autonomy_tier }}</span>
+        <span style="font-size:11px;color:var(--text-dim);margin-left:auto">Heartbeat: {{ agent.heartbeat_ago }}</span>
+    </div>
+
+    <div class="grid-4" style="margin-bottom:16px">
+        <div class="stat-box"><div class="stat-value">{{ agent.iterations }}</div><div class="stat-label">Iterations</div></div>
+        <div class="stat-box"><div class="stat-value">${{ "%.2f"|format(agent.cost_usd) }}</div><div class="stat-label">Cost / ${{ "%.2f"|format(agent.cost_budget) }}</div></div>
+        <div class="stat-box"><div class="stat-value">{{ agent.tool_calls }}</div><div class="stat-label">Tool Calls</div></div>
+        <div class="stat-box"><div class="stat-value {% if agent.override_rate > 0.20 %}red{% elif agent.override_rate > 0.10 %}orange{% else %}green{% endif %}">{{ "%.0f"|format(agent.override_rate * 100) }}%</div><div class="stat-label">Override Rate</div></div>
+    </div>
+
+    <h3>Configuration</h3>
+    <form hx-post="/api/agents/{{ agent.id }}/config" hx-swap="none" style="margin-bottom:16px">
+        <div class="config-grid">
+            <label>Max Iterations<input type="number" name="max_iterations" value="{{ agent.max_iterations }}" class="config-input"></label>
+            <label>Cost Budget ($)<input type="number" name="cost_budget" value="{{ agent.cost_budget }}" step="0.1" class="config-input"></label>
+            <label>Token Budget<input type="number" name="token_budget" value="{{ agent.token_budget }}" class="config-input"></label>
+            <label>Autonomy Tier
+                <select name="autonomy_tier" class="config-input">
+                    <option value="TIER_1" {% if agent.autonomy_tier == 'TIER_1' %}selected{% endif %}>TIER_1 (Read-only)</option>
+                    <option value="TIER_2" {% if agent.autonomy_tier == 'TIER_2' %}selected{% endif %}>TIER_2 (Supervised)</option>
+                    <option value="TIER_3" {% if agent.autonomy_tier == 'TIER_3' %}selected{% endif %}>TIER_3 (Autonomous)</option>
+                </select>
+            </label>
+            <label>Webhook URL<input type="text" name="webhook_url" value="{{ agent.webhook_url }}" class="config-input" placeholder="https://hooks.slack.com/..."></label>
+            <label>Approval Timeout (hrs)<input type="number" name="approval_timeout_hrs" value="{{ agent.approval_timeout_hrs }}" class="config-input"></label>
+        </div>
+        <div style="margin-top:8px">
+            <label style="font-size:13px"><input type="checkbox" name="require_approval" {% if agent.require_approval %}checked{% endif %}> Require human approval for write actions</label>
+        </div>
+        <button type="submit" class="approve-btn small" style="margin-top:12px">Save Configuration</button>
+    </form>
+
+    <h3>Policies ({{ agent.policies|length }})</h3>
+    {% if agent.policies %}
+    <div class="policy-list">
+        {% for p in agent.policies %}
+        <div class="policy-item">
+            <strong>{{ p.name }}</strong>
+            <span class="mono" style="font-size:11px;color:var(--text-dim)">{{ p.rule }}</span>
+            <span class="badge badge-outline">{{ p.applies_to }}</span>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p style="color:var(--text-dim);font-size:13px">No policies configured.</p>
+    {% endif %}
+
+    {% if agent.get('sub_agents') %}
+    {% set subs = agent.sub_agents %}
+    {% set completed = subs|selectattr('status','equalto','completed')|list|length %}
+    {% set running = subs|selectattr('status','equalto','active')|list|length %}
+    {% set waiting = subs|selectattr('status','equalto','waiting_approval')|list|length %}
+    {% set failed = subs|selectattr('status','equalto','failed')|list|length %}
+    {% set pending_count = subs|length - completed - running - waiting - failed %}
+    {% set total_cost = subs|map(attribute='cost')|sum %}
+    {% set total_calls = subs|map(attribute='calls')|sum %}
+
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3>Sub-Agents ({{ subs|length }})</h3>
+        <button class="filter-btn" onclick="document.getElementById('add-sub-form').style.display = document.getElementById('add-sub-form').style.display === 'none' ? 'block' : 'none'">+ Add Sub-Agent</button>
+    </div>
+
+    <div id="add-sub-form" style="display:none; margin-bottom:12px; padding:16px; background:var(--bg-elevated); border-radius:var(--radius);">
+        <div class="config-grid">
+            <label>Name<input type="text" id="new-sub-name" placeholder="rag-bot" class="config-input"></label>
+            <label>Tier<select id="new-sub-tier" class="config-input"><option value="TIER_1">TIER_1</option><option value="TIER_2">TIER_2</option></select></label>
+            <label>Budget ($)<input type="number" id="new-sub-budget" value="0.50" step="0.1" class="config-input"></label>
+            <label>Role<input type="text" id="new-sub-role" placeholder="Searches docs" class="config-input"></label>
+        </div>
+        <button class="approve-btn small" style="margin-top:8px" onclick="addSubAgent()">Add</button>
+        <span id="add-sub-result" style="margin-left:8px;font-size:12px;"></span>
+    </div>
+    <script>
+    function addSubAgent() {
+        fetch('/api/agents/{{ agent.id }}/sub-agents', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                name: document.getElementById('new-sub-name').value,
+                tier: document.getElementById('new-sub-tier').value,
+                budget: parseFloat(document.getElementById('new-sub-budget').value),
+                role: document.getElementById('new-sub-role').value,
+            })
+        }).then(r => r.json()).then(d => {
+            document.getElementById('add-sub-result').textContent = d.status === 'added' ? 'Added!' : 'Error';
+            document.getElementById('add-sub-result').style.color = d.status === 'added' ? 'var(--green)' : 'var(--red)';
+            if (d.status === 'added') htmx.ajax('GET', '/partials/agent-detail/{{ agent.id }}', {target: '#agent-detail', swap: 'innerHTML'});
+        });
+    }
+    function removeSubAgent(name) {
+        fetch('/api/agents/{{ agent.id }}/sub-agents/' + name, {method: 'DELETE'})
+        .then(r => r.json()).then(d => {
+            if (d.status === 'removed') htmx.ajax('GET', '/partials/agent-detail/{{ agent.id }}', {target: '#agent-detail', swap: 'innerHTML'});
+        });
+    }
+    </script>
+
+    <!-- Status Summary — scales to 2000 agents -->
+    <div class="grid-5" style="margin-bottom:12px">
+        <div class="stat-box"><div class="stat-value green">{{ completed }}</div><div class="stat-label">Completed</div></div>
+        <div class="stat-box"><div class="stat-value blue">{{ running }}</div><div class="stat-label">Running</div></div>
+        <div class="stat-box"><div class="stat-value orange">{{ waiting }}</div><div class="stat-label">Approval</div></div>
+        <div class="stat-box"><div class="stat-value">{{ pending_count }}</div><div class="stat-label">Pending</div></div>
+        <div class="stat-box"><div class="stat-value {% if failed > 0 %}red{% endif %}">{{ failed }}</div><div class="stat-label">Failed</div></div>
+    </div>
+
+    <!-- Filter buttons — show only problem agents -->
+    <div class="filters" style="margin-bottom:10px">
+        <button class="filter-btn active" onclick="filterSubs(this,'all')">All ({{ subs|length }})</button>
+        <button class="filter-btn" onclick="filterSubs(this,'waiting_approval')">Needs Approval ({{ waiting }})</button>
+        <button class="filter-btn" onclick="filterSubs(this,'failed')">Failed ({{ failed }})</button>
+        <button class="filter-btn" onclick="filterSubs(this,'active')">Running ({{ running }})</button>
+    </div>
+
+    <!-- Search for 2000+ agents -->
+    {% if subs|length > 20 %}
+    <input type="text" placeholder="Search sub-agents..." class="config-input" style="margin-bottom:10px"
+           oninput="searchSubs(this.value)">
+    {% endif %}
+
+    <!-- Sub-agent cards (paginated: show first 20, load more button) -->
+    <div class="sub-agent-list" id="sub-agent-list">
+        {% for sa in subs[:20] %}
+        <div class="sub-agent-card" data-status="{{ sa.status }}" data-name="{{ sa.name|lower }}">
+            <div class="sa-header">
+                <span class="status-dot {% if sa.status == 'completed' %}green{% elif sa.status == 'active' %}blue{% elif sa.status == 'waiting_approval' %}orange{% elif sa.status == 'failed' %}red{% else %}{% endif %}"></span>
+                <strong>{{ sa.name }}</strong>
+                <span class="badge badge-blue" style="font-size:9px">{{ sa.tier }}</span>
+                <span class="sa-status">{{ sa.status }}</span>
+                <button class="reject-btn" style="margin-left:auto;padding:2px 6px;font-size:9px;" onclick="removeSubAgent('{{ sa.name }}')">x</button>
+            </div>
+            <div class="sa-details"><span>{{ sa.role }}</span></div>
+            <div class="sa-stats">
+                <span>Calls: {{ sa.calls }}</span>
+                <span>Cost: ${{ "%.3f"|format(sa.cost) }} / ${{ "%.2f"|format(sa.budget) }}</span>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+
+    {% if subs|length > 20 %}
+    <button class="btn btn-sm btn-primary" style="margin-top:8px;width:100%"
+            onclick="this.style.display='none';document.getElementById('sub-agent-overflow').style.display='block'">
+        Show All {{ subs|length }} Sub-Agents
+    </button>
+    <div id="sub-agent-overflow" style="display:none">
+        {% for sa in subs[20:] %}
+        <div class="sub-agent-card" data-status="{{ sa.status }}" data-name="{{ sa.name|lower }}" style="margin-top:4px">
+            <div class="sa-header">
+                <span class="status-dot {% if sa.status == 'completed' %}green{% elif sa.status == 'active' %}blue{% elif sa.status == 'waiting_approval' %}orange{% elif sa.status == 'failed' %}red{% endif %}"></span>
+                <strong>{{ sa.name }}</strong>
+                <span class="badge badge-blue" style="font-size:9px">{{ sa.tier }}</span>
+                <span class="sa-status">{{ sa.status }}</span>
+            </div>
+            <div class="sa-stats">
+                <span>Calls: {{ sa.calls }}</span>
+                <span>Cost: ${{ "%.3f"|format(sa.cost) }} / ${{ "%.2f"|format(sa.budget) }}</span>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- Workflow flow (only show for < 20 sub-agents, skip for 2000) -->
+    {% if subs|length <= 20 %}
+    <h3 style="margin-top:16px">Workflow Flow</h3>
+    <div class="workflow-flow" style="padding:12px 0">
+        {% for sa in subs %}
+        <span class="workflow-node {% if sa.status == 'completed' %}completed{% elif sa.status == 'active' %}active{% elif sa.status == 'waiting_approval' %}waiting{% else %}pending{% endif %}">{{ sa.name }}</span>
+        {% if not loop.last %}<span class="workflow-arrow">&rarr;</span>{% endif %}
+        {% endfor %}
+    </div>
+    {% else %}
+    <p style="color:var(--text-dim);font-size:12px;margin-top:12px">Flow visualization hidden for {{ subs|length }} agents. Use filters above.</p>
+    {% endif %}
+
+    <script>
+    function filterSubs(btn, status) {
+        btn.parentElement.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        document.querySelectorAll('.sub-agent-card').forEach(card => {
+            card.style.display = (status === 'all' || card.dataset.status === status) ? '' : 'none';
+        });
+    }
+    function searchSubs(query) {
+        query = query.toLowerCase();
+        document.querySelectorAll('.sub-agent-card').forEach(card => {
+            card.style.display = card.dataset.name.includes(query) ? '' : 'none';
+        });
+    }
+    </script>
+    {% endif %}
+
+    <div style="margin-top:16px;font-size:12px;color:var(--text-dim)">
+        Framework: {{ agent.framework }} | Endpoint: {{ agent.endpoint[:50] }}...
+        | ID: <span class="mono">{{ agent.id }}</span>
+    </div>
+</div>

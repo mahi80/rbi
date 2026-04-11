@@ -1,0 +1,17 @@
+# GCP GKE values override
+acp-gateway:
+  replicaCount: 3
+  service:
+    type: LoadBalancer
+    annotations:
+      cloud.google.com/l4-rbs: "enabled"
+      networking.gke.io/load-balancer-type: Internal
+  postgresql:
+    host: /cloudsql/project:region:acp-db
+    existingSecret: acp-cloudsql-credentials
+  redis:
+    host: acp-cache.xxx.us-central1.redis.cloud.goog
+
+acp-dashboard:
+  ingress:
+    className: gce

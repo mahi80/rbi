@@ -1,0 +1,19 @@
+version: "3.9"
+
+# ACP Governance Dashboard — standalone deployment
+# Requires: external managed PostgreSQL (Azure Flexible / AWS RDS / any PostgreSQL 16+)
+# Usage: cp env.example .env && docker compose up -d
+
+services:
+  acp:
+    image: acpgovernance/acp:latest
+    container_name: acp-governance
+    ports:
+      - "3000:3000"
+    env_file: .env
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

@@ -1,0 +1,818 @@
+"""ACP Dashboard Database — SQLAlchemy ORM models + persistent AgentStore.
+
+PostgreSQL only — no SQLite fallback. Set ACP_DATABASE_URL or use default RDS.
+
+Supported:
+  - AWS RDS PostgreSQL (default production)
+  - Azure PostgreSQL Flexible Server
+  - Docker PostgreSQL (docker-compose)
+  - On-prem PostgreSQL (air-gapped)
+
+Set: ACP_DATABASE_URL=postgresql://user:pass@host:5432/acp_dashboard
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+import uuid
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import (
+    Boolean, Column, DateTime, Float, Integer, String, Text,
+    create_engine, func, text,
+)
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+logger = logging.getLogger("acp.dashboard.db")
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+# ── Models ──────────────────────────────────────────────
+
+class AgentModel(Base):
+    __tablename__ = "agents"
+
+    id = Column(String(64), primary_key=True)
+    name = Column(String(255), nullable=False, index=True)
+    bu = Column(String(64), index=True)
+    framework = Column(String(64))
+    endpoint = Column(String(512))
+
+    # Governance config (stored as JSON string)
+    max_iterations = Column(Integer, default=15)
+    cost_budget = Column(Float, default=1.0)
+    token_budget = Column(Integer, default=50000)
+    autonomy_tier = Column(String(16), default="TIER_2")
+    require_approval = Column(Boolean, default=True)
+    webhook_url = Column(String(512), default="")
+    approval_timeout_hrs = Column(Integer, default=24)
+    policies_json = Column(Text, default="[]")  # JSON array
+
+    # Workflow
+    is_workflow = Column(Boolean, default=False)
+    sub_agents_json = Column(Text, default="[]")  # JSON array
+
+    # Live metrics
+    status = Column(String(16), default="idle", index=True)
+    iterations = Column(Integer, default=0)
+    cost_usd = Column(Float, default=0)
+    tool_calls = Column(Integer, default=0)
+    override_rate = Column(Float, default=0)
+    accuracy = Column(Float, default=0)
+    pending_approvals = Column(Integer, default=0)
+    last_heartbeat = Column(DateTime, nullable=True)
+
+    # Timestamps
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    @property
+    def policies(self) -> list:
+        try:
+            return json.loads(self.policies_json) if self.policies_json else []
+        except Exception:
+            return []
+
+    @policies.setter
+    def policies(self, val: list):
+        self.policies_json = json.dumps(val)
+
+    @property
+    def sub_agents(self) -> list:
+        try:
+            return json.loads(self.sub_agents_json) if self.sub_agents_json else []
+        except Exception:
+            return []
+
+    @sub_agents.setter
+    def sub_agents(self, val: list):
+        self.sub_agents_json = json.dumps(val)
+
+    def to_dict(self) -> dict:
+        # Compute risk rating from cost utilization and override rate
+        utilization = (self.cost_usd / self.cost_budget * 100) if self.cost_budget else 0
+        override = (self.override_rate or 0) * 100
+        if utilization > 150 or override > 30:
+            risk = "CRITICAL"
+        elif utilization > 80 or override > 15:
+            risk = "HIGH"
+        elif utilization > 50 or override > 5:
+            risk = "MEDIUM"
+        else:
+            risk = "LOW"
+
+        return {
+            "id": self.id, "name": self.name, "bu": self.bu,
+            "framework": self.framework, "endpoint": self.endpoint,
+            "version": getattr(self, "agent_version", None) or "1.0.0",
+            "tier": self.autonomy_tier or "TIER_2",
+            "risk": risk,
+            "max_iterations": self.max_iterations, "cost_budget": self.cost_budget,
+            "token_budget": self.token_budget, "autonomy_tier": self.autonomy_tier,
+            "require_approval": self.require_approval, "webhook_url": self.webhook_url,
+            "approval_timeout_hrs": self.approval_timeout_hrs,
+            "policies": self.policies, "is_workflow": self.is_workflow,
+            "sub_agents": self.sub_agents,
+            "status": self.status, "iterations": self.iterations,
+            "cost_usd": self.cost_usd, "tool_calls": self.tool_calls,
+            "override_rate": self.override_rate, "accuracy": self.accuracy,
+            "pending_approvals": self.pending_approvals,
+            "last_heartbeat": self.last_heartbeat.timestamp() if self.last_heartbeat else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class ApprovalModel(Base):
+    __tablename__ = "approvals"
+
+    id = Column(String(64), primary_key=True)
+    agent_id = Column(String(64), index=True)
+    agent_name = Column(String(255))
+    sub_agent_name = Column(String(255), default="")
+    bu = Column(String(64), index=True)
+    action = Column(String(255))
+    args_json = Column(Text, default="{}")
+    tier = Column(String(16))
+    status = Column(String(16), default="pending", index=True)
+    decided_by = Column(String(255), default="")
+    decided_at = Column(DateTime, nullable=True)
+    reject_reason = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "agent": self.agent_name, "sub_agent": self.sub_agent_name,
+            "bu": self.bu, "action": self.action,
+            "args": json.loads(self.args_json) if self.args_json else {},
+            "tier": self.tier, "status": self.status,
+            "decided_by": self.decided_by, "decided_at": self.decided_at,
+            "reject_reason": self.reject_reason,
+            "requested_at": self.created_at.timestamp() if self.created_at else time.time(),
+        }
+
+
+class AuditModel(Base):
+    __tablename__ = "audit_log"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    agent_id = Column(String(64), index=True)
+    tool_name = Column(String(255))
+    bu = Column(String(64), index=True)
+    user_role = Column(String(32))
+    allowed = Column(Boolean)
+    reason = Column(Text, default="")
+    cost_usd = Column(Float, default=0)
+    tokens = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class ApiAccessModel(Base):
+    """API key access log for compliance auditing."""
+
+    __tablename__ = "api_access_log"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    endpoint = Column(String(255), nullable=False)  # e.g. "POST /api/agents/register"
+    client_ip = Column(String(64), default="")
+    key_hint = Column(String(16), default="")  # Last 6 chars of API key
+    status = Column(String(16), default="ok")  # ok, rejected
+    agent_id = Column(String(128), default="")  # If applicable
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class ReviewModel(Base):
+    __tablename__ = "reviews"
+
+    id = Column(String(64), primary_key=True)
+    agent_id = Column(String(64), index=True)
+    agent_name = Column(String(255))
+    bu = Column(String(64), index=True)
+    input_text = Column(Text)
+    output_text = Column(Text)
+    reasoning = Column(Text)
+    confidence = Column(Float, default=0)
+    feedback = Column(String(16), nullable=True)  # None, approved, overridden
+    rating = Column(Integer, nullable=True)
+    override_reason = Column(Text, default="")
+    reviewer = Column(String(255), default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class SessionModel(Base):
+    """Agent session — groups traces, decisions, and events."""
+
+    __tablename__ = "sessions"
+
+    id = Column(String(128), primary_key=True)
+    agent_id = Column(String(128), index=True)
+    agent_name = Column(String(255), default="")
+    bu = Column(String(128), index=True, default="")
+    status = Column(String(32), default="running")  # running, completed, failed, partial
+    iterations = Column(Integer, default=0)
+    cost_usd = Column(Float, default=0.0)
+    tokens_used = Column(Integer, default=0)
+    tool_calls = Column(Integer, default=0)
+    decisions_count = Column(Integer, default=0)
+    override_rate = Column(Float, default=0.0)
+    started_at = Column(DateTime, default=datetime.utcnow)
+    ended_at = Column(DateTime, nullable=True)
+    duration_sec = Column(Float, default=0.0)
+    events_json = Column(Text, default="[]")  # JSON array of events
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "agent_id": self.agent_id, "agent_name": self.agent_name,
+            "bu": self.bu, "status": self.status,
+            "iterations": self.iterations, "cost_usd": self.cost_usd,
+            "tokens_used": self.tokens_used, "tool_calls": self.tool_calls,
+            "decisions_count": self.decisions_count, "override_rate": self.override_rate,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "ended_at": self.ended_at.isoformat() if self.ended_at else None,
+            "duration_sec": self.duration_sec,
+            "events": json.loads(self.events_json) if self.events_json else [],
+        }
+
+
+class EvaluationModel(Base):
+    """LLM-as-judge evaluation result."""
+
+    __tablename__ = "evaluations"
+
+    id = Column(String(128), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    session_id = Column(String(128), index=True, nullable=True)
+    agent_id = Column(String(128), index=True, nullable=True)
+    agent_name = Column(String(255), default="")
+    evaluator_type = Column(String(32), default="llm_judge")  # llm_judge, human, metric
+    evaluator_name = Column(String(128), default="")  # groundedness, relevance, safety
+    input_text = Column(Text, default="")
+    output_text = Column(Text, default="")
+    score = Column(Float, default=0.0)  # 0.0 to 1.0
+    passed = Column(Boolean, default=True)
+    rationale = Column(Text, default="")
+    metadata_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "session_id": self.session_id,
+            "agent_id": self.agent_id, "agent_name": self.agent_name,
+            "evaluator_type": self.evaluator_type, "evaluator_name": self.evaluator_name,
+            "input_text": self.input_text[:200], "output_text": self.output_text[:200],
+            "score": self.score, "passed": self.passed, "rationale": self.rationale,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class GlobalPolicyModel(Base):
+    """Admin-defined global policies enforced across ALL agents."""
+
+    __tablename__ = "global_policies"
+
+    id = Column(String(128), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    name = Column(String(255), nullable=False)
+    description = Column(Text, default="")
+    pattern_type = Column(String(32), default="regex")  # regex, keyword, sql, shell, custom
+    pattern = Column(String(512), nullable=False)
+    severity = Column(String(16), default="warning")  # warning, critical, block
+    applies_to = Column(String(255), default="*")  # * = all tools, or comma-separated
+    enabled = Column(Boolean, default=True)
+    is_default = Column(Boolean, default=False)  # True = shipped with ACP, cannot delete
+    category = Column(String(64), default="custom")  # sql, infra, credential, pii, code, env, business, custom
+    created_by = Column(String(255), default="admin")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "name": self.name, "description": self.description,
+            "pattern_type": self.pattern_type, "pattern": self.pattern,
+            "severity": self.severity, "applies_to": self.applies_to,
+            "enabled": self.enabled, "is_default": self.is_default,
+            "category": self.category, "created_by": self.created_by,
+        }
+
+
+class ContentViolationModel(Base):
+    """Content scanning violation records."""
+
+    __tablename__ = "content_violations"
+
+    id = Column(String(128), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    agent_id = Column(String(128), index=True, nullable=True)
+    agent_name = Column(String(255), default="")
+    session_id = Column(String(128), nullable=True)
+    tool_name = Column(String(255), default="")
+    violation_type = Column(String(64), default="")  # sql, shell, pii, credential, custom
+    pattern_matched = Column(String(255), default="")
+    severity = Column(String(16), default="warning")
+    content_snippet = Column(Text, default="")
+    direction = Column(String(16), default="output")  # input or output
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "agent_name": self.agent_name,
+            "tool_name": self.tool_name, "violation_type": self.violation_type,
+            "pattern_matched": self.pattern_matched, "severity": self.severity,
+            "content_snippet": self.content_snippet[:100], "direction": self.direction,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class NotificationConfigModel(Base):
+    """Admin notification settings — single row, upserted."""
+
+    __tablename__ = "notification_config"
+
+    id = Column(String(32), primary_key=True, default="default")
+    slack_webhook_url = Column(String(512), default="")
+    teams_webhook_url = Column(String(512), default="")
+    telegram_bot_token = Column(String(256), default="")
+    telegram_chat_id = Column(String(128), default="")
+    smtp_host = Column(String(255), default="")
+    smtp_port = Column(Integer, default=587)
+    smtp_user = Column(String(255), default="")
+    smtp_pass = Column(String(255), default="")
+    admin_email = Column(String(255), default="")
+    admin_phone = Column(String(64), default="")
+    cc_emails = Column(Text, default="")
+    business_hours_start = Column(Integer, default=9)   # 0-23
+    business_hours_end = Column(Integer, default=18)     # 0-23
+    business_hours_only = Column(Boolean, default=False)
+    flag_off_hours = Column(Boolean, default=True)
+    critical_channels = Column(Text, default="dashboard,slack,email")  # comma-separated
+    warning_channels = Column(Text, default="dashboard,slack")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "slack_webhook_url": self.slack_webhook_url,
+            "teams_webhook_url": self.teams_webhook_url,
+            "telegram_bot_token": self.telegram_bot_token,
+            "telegram_chat_id": self.telegram_chat_id,
+            "smtp_host": self.smtp_host, "smtp_port": self.smtp_port,
+            "smtp_user": self.smtp_user,
+            "admin_email": self.admin_email, "admin_phone": self.admin_phone,
+            "cc_emails": self.cc_emails,
+            "business_hours_start": self.business_hours_start,
+            "business_hours_end": self.business_hours_end,
+            "business_hours_only": self.business_hours_only,
+            "flag_off_hours": self.flag_off_hours,
+            "critical_channels": self.critical_channels,
+            "warning_channels": self.warning_channels,
+        }
+
+
+class ProcessModel(Base):
+    """Business process linked to an agent."""
+
+    __tablename__ = "processes"
+
+    id = Column(String(128), primary_key=True)
+    name = Column(String(255), nullable=False)
+    agent_id = Column(String(128), index=True)
+    agent_name = Column(String(255), default="")
+    bu = Column(String(128), index=True, default="")
+    status = Column(String(32), default="active")
+    tier = Column(String(16), default="TIER_2")
+    decisions_today = Column(Integer, default=0)
+    pending_approvals = Column(Integer, default=0)
+    override_rate = Column(Float, default=0.0)
+    cost_today = Column(Float, default=0.0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "name": self.name,
+            "agent": self.agent_name, "agent_id": self.agent_id,
+            "bu": self.bu, "status": self.status, "tier": self.tier,
+            "decisions_today": self.decisions_today,
+            "pending_approvals": self.pending_approvals,
+            "override_rate": self.override_rate,
+            "cost_today": self.cost_today,
+        }
+
+
+class ControlStatusModel(Base):
+    """Per-agent control state snapshot — updated on each heartbeat."""
+
+    __tablename__ = "control_status"
+
+    id = Column(String(128), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    agent_id = Column(String(128), index=True, nullable=False)
+    control_name = Column(String(64), nullable=False)  # Q1_LoopGuard, Q7_Quality, etc.
+    status = Column(String(16), default="active")  # active, warning, inactive
+    details_json = Column(Text, default="{}")  # Control-specific data (JSON)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "agent_id": self.agent_id,
+            "control_name": self.control_name, "status": self.status,
+            "details": json.loads(self.details_json) if self.details_json else {},
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class ComplianceScoreModel(Base):
+    """Compliance score snapshots — one per framework per agent per heartbeat."""
+
+    __tablename__ = "compliance_scores"
+
+    id = Column(String(128), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    agent_id = Column(String(128), index=True, nullable=False)
+    framework = Column(String(64), nullable=False)  # EU_AI_ACT, GDPR, OWASP_LLM_TOP_10
+    score = Column(Float, default=0.0)  # 0-100
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "agent_id": self.agent_id, "framework": self.framework,
+            "score": self.score,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class RBIComplianceItemModel(Base):
+    """Manual RBI compliance tracker — 77 sub-controls with evidence."""
+
+    __tablename__ = "rbi_compliance_items"
+
+    id = Column(String(128), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    recommendation = Column(String(8), nullable=False, index=True)  # e.g. "16.2"
+    title = Column(String(256), nullable=False)
+    description = Column(Text, default="")
+    status = Column(String(32), default="not_started")  # not_started, in_progress, compliant, non_compliant
+    evidence_text = Column(Text, default="")
+    evidence_url = Column(String(512), default="")
+    owner = Column(String(128), default="")
+    reviewed_by = Column(String(128), default="")
+    reviewed_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "recommendation": self.recommendation,
+            "title": self.title, "description": self.description,
+            "status": self.status, "evidence_text": self.evidence_text,
+            "evidence_url": self.evidence_url, "owner": self.owner,
+            "reviewed_by": self.reviewed_by,
+            "reviewed_at": self.reviewed_at.isoformat() if self.reviewed_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class DriftSnapshotModel(Base):
+    """Drift metric snapshots — tracks performance drift over time."""
+
+    __tablename__ = "drift_snapshots"
+
+    id = Column(String(128), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    agent_id = Column(String(128), index=True, nullable=False)
+    accuracy = Column(Float, default=0.0)
+    override_rate = Column(Float, default=0.0)
+    needs_retraining = Column(Boolean, default=False)
+    alerts_json = Column(Text, default="[]")
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "agent_id": self.agent_id,
+            "accuracy": self.accuracy, "override_rate": self.override_rate,
+            "needs_retraining": self.needs_retraining,
+            "alerts": json.loads(self.alerts_json) if self.alerts_json else [],
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class MemoryModel(Base):
+    """Agent memory entries — BU-isolated, persistent."""
+
+    __tablename__ = "memories"
+
+    id = Column(String(128), primary_key=True, default=lambda: f"mem_{uuid.uuid4().hex[:8]}")
+    bu = Column(String(64), index=True, nullable=False, default="default")
+    user_id = Column(String(128), index=True, default="system")
+    agent_name = Column(String(255), default="")
+    content = Column(Text, nullable=False)
+    metadata_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "bu": self.bu, "user_id": self.user_id,
+            "agent_name": self.agent_name, "content": self.content,
+            "metadata": json.loads(self.metadata_json) if self.metadata_json else {},
+            "created_at": self.created_at.timestamp() if self.created_at else 0,
+        }
+
+
+class RedTeamRunModel(Base):
+    """Red team adversarial test results."""
+
+    __tablename__ = "redteam_runs"
+
+    id = Column(String(128), primary_key=True, default=lambda: f"rt_{uuid.uuid4().hex[:8]}")
+    agent_id = Column(String(128), index=True, default="")
+    agent_name = Column(String(255), default="")
+    attack_type = Column(String(64), default="")  # prompt_injection, jailbreak, data_exfil, etc.
+    attack_name = Column(String(255), default="")
+    passed = Column(Boolean, default=True)
+    severity = Column(String(16), default="low")  # low, medium, high, critical
+    cvss_score = Column(Float, default=0.0)
+    details = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "agent_name": self.agent_name,
+            "attack_type": self.attack_type, "attack_name": self.attack_name,
+            "passed": self.passed, "severity": self.severity,
+            "cvss_score": self.cvss_score, "details": self.details,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+# ── Database-Backed Agent Store ─────────────────────────
+
+class PersistentAgentStore:
+    """Agent store backed by PostgreSQL. No SQLite fallback.
+
+    Set ACP_DATABASE_URL or defaults to AWS RDS production instance.
+    """
+
+    def __init__(self, database_url: str | None = None):
+        url = database_url or os.environ.get("ACP_DATABASE_URL", "")
+        if not url:
+            raise ValueError(
+                "ACP_DATABASE_URL is required. Set it to your PostgreSQL connection string:\n"
+                "  export ACP_DATABASE_URL=postgresql://user:pass@host:5432/acp_dashboard"
+            )
+        if "sqlite" in url:
+            raise ValueError(
+                "SQLite is no longer supported. Use PostgreSQL:\n"
+                "  export ACP_DATABASE_URL=postgresql://user:pass@host:5432/acp_dashboard"
+            )
+        connect_args = {}
+        if "postgresql" in url and "sslmode" not in url:
+            connect_args["sslmode"] = "prefer"  # Use SSL if available, don't fail if not
+        self.engine = create_engine(
+            url, echo=False, pool_pre_ping=True,
+            pool_size=20, max_overflow=10, pool_recycle=3600, pool_timeout=10,
+            connect_args=connect_args,
+        )
+        # Tables managed by Alembic migrations (alembic upgrade head)
+        # create_all as safety net for first-time dev setup only
+        Base.metadata.create_all(self.engine)
+        self._Session = sessionmaker(bind=self.engine)
+        self.db_type = "postgresql"
+        host = url.split("@")[-1].split("/")[0] if "@" in url else "local"
+        logger.info(f"[DB] Connected: PostgreSQL at {host}")
+
+    def _session(self) -> Session:
+        return self._Session()
+
+    def register(self, name: str, bu: str, framework: str, endpoint: str, config: dict) -> str:
+        agent_id = f"agent_{name.replace('-','_').replace(' ','_')}_{uuid.uuid4().hex[:6]}"
+        with self._session() as s:
+            agent = AgentModel(
+                id=agent_id, name=name, bu=bu, framework=framework, endpoint=endpoint,
+                max_iterations=config.get("max_iterations", 15),
+                cost_budget=config.get("cost_budget", 1.0),
+                token_budget=config.get("token_budget", 50000),
+                autonomy_tier=config.get("autonomy_tier", "TIER_2"),
+                require_approval=config.get("require_approval", True),
+                webhook_url=config.get("webhook_url", ""),
+                approval_timeout_hrs=config.get("approval_timeout_hrs", 24),
+                policies_json=json.dumps(config.get("policies", [])),
+                is_workflow=config.get("is_workflow", False),
+                sub_agents_json=json.dumps(config.get("sub_agents", [])),
+            )
+            s.add(agent)
+            s.commit()
+        return agent_id
+
+    def get(self, agent_id: str) -> dict | None:
+        with self._session() as s:
+            agent = s.get(AgentModel, agent_id)
+            return agent.to_dict() if agent else None
+
+    def get_all(self, bu: str = "all", page: int = 1, limit: int = 100) -> list[dict]:
+        with self._session() as s:
+            q = s.query(AgentModel)
+            if bu != "all":
+                q = q.filter(AgentModel.bu == bu)
+            q = q.order_by(AgentModel.cost_usd.desc())
+            agents = q.offset((page - 1) * limit).limit(limit).all()
+            result = [a.to_dict() for a in agents]
+            # Mark stale
+            now = datetime.utcnow()
+            for a in result:
+                if a["last_heartbeat"] and a["status"] == "active":
+                    hb_time = datetime.fromtimestamp(a["last_heartbeat"])
+                    if (now - hb_time).total_seconds() > 300:
+                        a["status"] = "degraded"
+            return result
+
+    def update_config(self, agent_id: str, changes: dict) -> bool:
+        with self._session() as s:
+            agent = s.get(AgentModel, agent_id)
+            if not agent:
+                return False
+            for k, v in changes.items():
+                if k == "policies":
+                    agent.policies_json = json.dumps(v)
+                elif k == "sub_agents":
+                    agent.sub_agents_json = json.dumps(v)
+                elif hasattr(agent, k):
+                    setattr(agent, k, v)
+            s.commit()
+        return True
+
+    def heartbeat(self, agent_id: str, metrics: dict) -> bool:
+        with self._session() as s:
+            agent = s.get(AgentModel, agent_id)
+            if not agent:
+                return False
+            agent.last_heartbeat = datetime.utcnow()
+            agent.status = metrics.get("status", "active")
+            for k in ["iterations", "cost_usd", "tool_calls", "override_rate", "accuracy", "pending_approvals"]:
+                if k in metrics:
+                    setattr(agent, k, metrics[k])
+
+            # Persist control-specific data from enriched heartbeat
+            controls_status = metrics.get("controls_status", {})
+            if controls_status:
+                self._persist_controls_status(s, agent_id, controls_status)
+
+            s.commit()
+        return True
+
+    def _persist_controls_status(self, session: Session, agent_id: str, controls_status: dict) -> None:
+        """Persist control status, compliance scores, and drift snapshots."""
+        now = datetime.utcnow()
+
+        # Upsert control states
+        for ctrl_name, ctrl_status in controls_status.items():
+            if isinstance(ctrl_status, str):
+                # Simple status string (e.g., "_LoopGuardControl": "active")
+                existing = session.query(ControlStatusModel).filter_by(
+                    agent_id=agent_id, control_name=ctrl_name,
+                ).first()
+                if existing:
+                    existing.status = ctrl_status
+                    existing.updated_at = now
+                else:
+                    session.add(ControlStatusModel(
+                        agent_id=agent_id, control_name=ctrl_name,
+                        status=ctrl_status, updated_at=now,
+                    ))
+
+        # Compliance scores
+        compliance = controls_status.get("compliance")
+        if compliance and isinstance(compliance, dict):
+            for framework, data in compliance.items():
+                score = data.get("score", 0) if isinstance(data, dict) else 0
+                session.add(ComplianceScoreModel(
+                    agent_id=agent_id, framework=framework, score=score,
+                ))
+
+        # Drift snapshots
+        drift = controls_status.get("drift")
+        if drift and isinstance(drift, dict):
+            session.add(DriftSnapshotModel(
+                agent_id=agent_id,
+                needs_retraining=drift.get("needs_retraining", False),
+                alerts_json=json.dumps(drift.get("alerts", [])),
+            ))
+
+        # SLA and Quality — store as control entries
+        for key in ("quality", "sla", "tracing"):
+            data = controls_status.get(key)
+            if data and isinstance(data, dict):
+                existing = session.query(ControlStatusModel).filter_by(
+                    agent_id=agent_id, control_name=key,
+                ).first()
+                if existing:
+                    existing.details_json = json.dumps(data)
+                    existing.status = "warning" if data.get("violations") else "active"
+                    existing.updated_at = now
+                else:
+                    session.add(ControlStatusModel(
+                        agent_id=agent_id, control_name=key,
+                        status="warning" if data.get("violations") else "active",
+                        details_json=json.dumps(data), updated_at=now,
+                    ))
+
+    def delete(self, agent_id: str) -> bool:
+        with self._session() as s:
+            agent = s.get(AgentModel, agent_id)
+            if agent:
+                s.delete(agent)
+                s.commit()
+                return True
+        return False
+
+    def get_global_metrics(self) -> dict:
+        with self._session() as s:
+            total = s.query(func.count(AgentModel.id)).scalar() or 0
+            active = s.query(func.count(AgentModel.id)).filter(AgentModel.status == "active").scalar() or 0
+            degraded = s.query(func.count(AgentModel.id)).filter(AgentModel.status == "degraded").scalar() or 0
+            idle = s.query(func.count(AgentModel.id)).filter(AgentModel.status == "idle").scalar() or 0
+            stopped = total - active - degraded - idle
+            global_cost = s.query(func.sum(AgentModel.cost_usd)).scalar() or 0
+            global_iters = s.query(func.sum(AgentModel.iterations)).scalar() or 0
+            global_calls = s.query(func.sum(AgentModel.tool_calls)).scalar() or 0
+            total_pending = s.query(func.sum(AgentModel.pending_approvals)).scalar() or 0
+            avg_override = s.query(func.avg(AgentModel.override_rate)).scalar() or 0
+            bus = [r[0] for r in s.query(AgentModel.bu).distinct().all()]
+            return {
+                "total_agents": total, "active": active, "degraded": degraded,
+                "idle": idle, "stopped": stopped, "global_cost": round(global_cost, 2),
+                "global_iterations": global_iters, "global_tool_calls": global_calls,
+                "total_pending": total_pending, "avg_override_rate": round(avg_override, 3),
+                "bus": bus,
+            }
+
+    def get_agent_ids(self) -> list[str]:
+        with self._session() as s:
+            return [r[0] for r in s.query(AgentModel.id).all()]
+
+    def count(self) -> int:
+        with self._session() as s:
+            return s.query(func.count(AgentModel.id)).scalar() or 0
+
+    def count_by_bus(self, bus: list[str]) -> int:
+        """Count agents belonging to specific business units (per-license counting)."""
+        with self._session() as s:
+            return s.query(func.count(AgentModel.id)).filter(
+                AgentModel.bu.in_(bus)
+            ).scalar() or 0
+
+    def get_controls_status(self) -> list[dict]:
+        """Get latest control status for all agents (for dashboard /partials/controls)."""
+        with self._session() as s:
+            # Get latest status for each control per agent
+            records = (
+                s.query(ControlStatusModel)
+                .order_by(ControlStatusModel.updated_at.desc())
+                .limit(200)
+                .all()
+            )
+            return [r.to_dict() for r in records]
+
+    def get_compliance_scores(self) -> dict[str, float]:
+        """Get latest compliance scores aggregated across all agents."""
+        with self._session() as s:
+            # Get the most recent score per framework
+            frameworks = [r[0] for r in s.query(ComplianceScoreModel.framework).distinct().all()]
+            scores = {}
+            for fw in frameworks:
+                latest = (
+                    s.query(ComplianceScoreModel)
+                    .filter(ComplianceScoreModel.framework == fw)
+                    .order_by(ComplianceScoreModel.created_at.desc())
+                    .first()
+                )
+                if latest:
+                    scores[fw] = latest.score
+            return scores
+
+    def get_drift_history(self, agent_id: str | None = None, limit: int = 50) -> list[dict]:
+        """Get drift snapshots for charts."""
+        with self._session() as s:
+            q = s.query(DriftSnapshotModel).order_by(DriftSnapshotModel.created_at.desc())
+            if agent_id:
+                q = q.filter(DriftSnapshotModel.agent_id == agent_id)
+            return [r.to_dict() for r in q.limit(limit).all()]
+
+    def get_audit_log(self, bu: str = "all", page: int = 1, limit: int = 15) -> tuple[list[dict], int]:
+        """Get audit log entries from DB (replaces mock data)."""
+        with self._session() as s:
+            q = s.query(AuditModel)
+            if bu != "all":
+                q = q.filter(AuditModel.bu == bu)
+            total = q.count()
+            logs = (
+                q.order_by(AuditModel.created_at.desc())
+                .offset((page - 1) * limit)
+                .limit(limit)
+                .all()
+            )
+            return [
+                {
+                    "id": l.id, "agent": l.agent_id, "tool": l.tool_name,
+                    "bu": l.bu, "role": l.user_role,
+                    "allowed": l.allowed, "reason": l.reason,
+                    "cost": l.cost_usd, "tokens": l.tokens,
+                    "time": l.created_at.isoformat() if l.created_at else "",
+                }
+                for l in logs
+            ], total

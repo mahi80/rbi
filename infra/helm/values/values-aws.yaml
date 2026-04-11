@@ -1,0 +1,20 @@
+# AWS EKS values override
+acp-gateway:
+  replicaCount: 3
+  service:
+    type: LoadBalancer
+    annotations:
+      service.beta.kubernetes.io/aws-load-balancer-type: nlb
+      service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+  postgresql:
+    host: acp-db.cluster-xxx.us-east-1.rds.amazonaws.com
+    existingSecret: acp-rds-credentials
+  redis:
+    host: acp-cache.xxx.use1.cache.amazonaws.com
+
+acp-dashboard:
+  ingress:
+    className: alb
+    annotations:
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-1:xxx:certificate/xxx

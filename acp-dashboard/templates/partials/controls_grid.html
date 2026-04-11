@@ -1,0 +1,13 @@
+<div class="card">
+    <div class="grid-3">
+        {% for c in controls %}
+        <div class="control-card clickable" hx-get="/partials/control-detail/{{ c.id }}" hx-target="#control-drill" hx-swap="innerHTML">
+            <span class="control-id">{{ c.id }}</span>
+            <span class="control-name">{{ c.name }}</span>
+            <span class="status-dot {% if c.status == 'active' %}green{% elif c.status == 'warning' %}yellow{% else %}red{% endif %}"></span>
+            <span class="control-status" style="color:var(--text-dim)">{{ c.last_triggered }}</span>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+<div id="control-drill"></div>

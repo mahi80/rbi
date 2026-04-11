@@ -1,0 +1,65 @@
+<div class="grid-3" style="margin-bottom: 24px;">
+{% for name, c in compliance.items() %}
+    <div class="card clickable" hx-get="/partials/compliance-gaps/{{ name }}" hx-target="#compliance-drill-{{ loop.index }}" hx-swap="innerHTML" style="cursor:pointer; text-align:center;">
+        <h3>{{ name | replace('_', ' ') }}</h3>
+        <div style="position:relative; height:160px; margin: 8px auto;">
+            <canvas id="compChart{{ loop.index }}"></canvas>
+        </div>
+        <div style="display:flex; justify-content:center; gap:20px; margin-top:8px; font-size:12px;">
+            <span><strong style="color:var(--green)">{{ c.compliant }}</strong> compliant</span>
+            <span><strong style="color:var(--red)">{{ c.gaps }}</strong> gaps</span>
+        </div>
+        <p style="font-size:11px; color:var(--text-muted); margin-top:8px;">Click for gap details</p>
+    </div>
+{% endfor %}
+</div>
+{% for name, c in compliance.items() %}
+<div id="compliance-drill-{{ loop.index }}"></div>
+{% endfor %}
+<script>
+(function() {
+    var comps = [
+        {% for name, c in compliance.items() %}
+        {id: 'compChart{{ loop.index }}', score: {{ c.score }}, compliant: {{ c.compliant }}, gaps: {{ c.gaps }} }{% if not loop.last %},{% endif %}
+        {% endfor %}
+    ];
+    comps.forEach(function(c) {
+        var color = c.score >= 80 ? '#16a34a' : c.score >= 60 ? '#ca8a04' : '#dc2626';
+        new Chart(document.getElementById(c.id).getContext('2d'), {
+            type: 'doughnut',
+            data: {
+                labels: ['Compliant', 'Gaps'],
+                datasets: [{
+                    data: [c.compliant, c.gaps],
+                    backgroundColor: [color, '#e2e5ed'],
+                    borderWidth: 0,
+                    borderRadius: 4,
+                }]
+            },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                cutout: '70%',
+                plugins: {
+                    legend: { display: false },
+                    tooltip: { enabled: true },
+                },
+            },
+            plugins: [{
+                id: 'centerText',
+                afterDraw: function(chart) {
+                    var ctx = chart.ctx;
+                    ctx.save();
+                    ctx.font = 'bold 24px Inter';
+                    ctx.fillStyle = color;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    var x = chart.width / 2;
+                    var y = chart.height / 2;
+                    ctx.fillText(c.score + '%', x, y);
+                    ctx.restore();
+                }
+            }]
+        });
+    });
+})();
+</script>

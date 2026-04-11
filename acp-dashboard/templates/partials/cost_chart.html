@@ -1,0 +1,47 @@
+<div style="position:relative; height:280px; margin-bottom:16px;">
+    <canvas id="costChart"></canvas>
+</div>
+<script>
+(function() {
+    var ctx = document.getElementById('costChart').getContext('2d');
+    var labels = [{% for day in cost_daily %}"{{ day.date }}"{% if not loop.last %},{% endif %}{% endfor %}];
+    var data = [{% for day in cost_daily %}{{ day.cost }}{% if not loop.last %},{% endif %}{% endfor %}];
+    new Chart(ctx, {
+        type: 'bar',
+        data: {
+            labels: labels,
+            datasets: [{
+                label: 'Daily Cost ($)',
+                data: data,
+                backgroundColor: 'rgba(99,102,241,0.6)',
+                borderColor: 'rgba(99,102,241,1)',
+                borderWidth: 1,
+                borderRadius: 4,
+                hoverBackgroundColor: 'rgba(99,102,241,0.9)',
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    callbacks: { label: function(c) { return '$' + c.raw.toFixed(2); } }
+                }
+            },
+            scales: {
+                y: { beginAtZero: true, grid: { color: 'rgba(0,0,0,0.06)' },
+                     ticks: { callback: function(v) { return '$' + v; }, color: '#9096ab' } },
+                x: { grid: { display: false }, ticks: { color: '#9096ab', maxRotation: 45 } }
+            },
+            onClick: function(e, elements) {
+                if (elements.length > 0) {
+                    var idx = elements[0].index;
+                    htmx.ajax('GET', '/partials/cost-detail/' + idx, {target: '#cost-drill', swap: 'innerHTML'});
+                }
+            }
+        }
+    });
+})();
+</script>
+<div id="cost-drill"></div>

@@ -1,0 +1,238 @@
+"""ACP Govern — The simplest possible way to add governance to any AI agent.
+
+ONE LINE integration:
+    from acp import govern
+    agent = govern(agent)                          # Defaults from env vars
+    agent = govern(agent, "my-agent")              # With name
+    agent = govern(agent, "my-agent", budget=1.0)  # With budget
+
+Or as a DECORATOR (zero-change to existing code):
+    from acp import governed
+
+    @governed("my-agent", budget=1.0)
+    def run_agent():
+        ...
+
+Or ZERO CODE via environment:
+    ACP_ENABLED=true
+    ACP_AGENT_NAME=my-agent
+    ACP_BU=hindalco
+    ACP_BUDGET=1.0
+    ACP_DASHBOARD_URL=https://acpgovernance.com
+
+    # Then in code:
+    from acp import govern
+    agent = govern(agent)   # All config from env vars
+
+Works with: LangGraph, CrewAI, OpenAI Agents SDK, Azure AI Agent SDK,
+AWS Bedrock AgentCore, LangGraph Supervisor, and any Python agent.
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import os
+from typing import Any, Callable
+
+logger = logging.getLogger("acp.govern")
+
+
+def govern(
+    agent: Any,
+    name: str | None = None,
+    bu: str | None = None,
+    budget: float | None = None,
+    max_iterations: int | None = None,
+    tier: str | None = None,
+    framework: str | None = None,
+    license_key: str | None = None,
+    dashboard_url: str | None = None,
+    **kwargs: Any,
+) -> Any:
+    """Govern any AI agent with ACP in 1 line.
+
+    All parameters are optional — reads from environment variables if not provided.
+
+    Args:
+        agent: Your agent (LangGraph graph, CrewAI agent/crew, any Python object)
+        name: Agent name (default: ACP_AGENT_NAME env or "acp-agent")
+        bu: Business unit (default: ACP_BU env or "default")
+        budget: Cost budget in USD per task (default: ACP_BUDGET env or 1.0)
+        max_iterations: Max iterations (default: ACP_MAX_ITERATIONS env or 15)
+        tier: Autonomy tier "TIER_1"|"TIER_2"|"TIER_3" (default: ACP_TIER env or "TIER_2")
+        framework: Force framework detection (default: auto-detect)
+        license_key: License key (default: ACP_LICENSE_KEY env)
+        dashboard_url: Dashboard URL (default: ACP_DASHBOARD_URL env)
+
+    Returns:
+        The same agent, now governed by ACP.
+
+    Examples:
+        # Minimal (all config from env vars):
+        agent = govern(agent)
+
+        # With name:
+        agent = govern(agent, "procurement-bot")
+
+        # With full config:
+        agent = govern(agent, "procurement-bot", bu="hindalco", budget=2.0, tier="TIER_2")
+
+        # LangGraph:
+        graph = builder.compile()
+        graph = govern(graph, "my-graph")
+
+        # CrewAI:
+        crew = Crew(agents=[...], tasks=[...])
+        crew = govern(crew, "my-crew")
+
+        # LangGraph Supervisor:
+        supervisor = create_supervisor(agents=[...], model=model)
+        supervisor = govern(supervisor.compile(), "my-supervisor")
+    """
+    from .config import ACPConfig, LoopGuardConfig, CostConfig, AutonomyConfig, TenantConfig
+    from .guard import ACPGuard
+    from .auto_wrap import acp_protect
+
+    # Validate input
+    if agent is None:
+        raise ValueError("govern() received None — pass an agent object (LangGraph graph, CrewAI crew, etc.)")
+
+    # Resolve config: args > env vars > defaults (use `is not None` to support 0/0.0 values)
+    _name = name if name is not None else os.environ.get("ACP_AGENT_NAME", "acp-agent")
+    _bu = bu if bu is not None else os.environ.get("ACP_BU", "default")
+    _budget = budget if budget is not None else float(os.environ.get("ACP_BUDGET", "1.0"))
+    _max_iter = max_iterations if max_iterations is not None else int(os.environ.get("ACP_MAX_ITERATIONS", "15"))
+    _tier_str = tier if tier is not None else os.environ.get("ACP_TIER", "TIER_2")
+    _license = license_key if license_key is not None else os.environ.get("ACP_LICENSE_KEY", "")
+    _dashboard = dashboard_url if dashboard_url is not None else os.environ.get("ACP_DASHBOARD_URL", "")
+
+    # Set dashboard URL in env so auto_wrap._auto_start_reporter() picks it up
+    if _dashboard and not os.environ.get("ACP_DASHBOARD_URL"):
+        os.environ["ACP_DASHBOARD_URL"] = _dashboard
+
+    # Map tier string to enum
+    from .config import AutonomyTier
+    tier_map = {"TIER_1": AutonomyTier.TIER_1, "TIER_2": AutonomyTier.TIER_2, "TIER_3": AutonomyTier.TIER_3}
+    _tier = tier_map.get(_tier_str.upper(), AutonomyTier.TIER_2)
+
+    # Create config — enable all 24 controls by default for enterprise governance
+    from .config import (
+        PolicyEngineConfig, VersioningConfig, TracingConfig, SagaConfig,
+        DeterminismConfig, FeedbackConfig, FairnessConfig, ExplainabilityConfig,
+        ExperimentConfig, ConsentConfig, AgentAuthConfig, DisasterRecoveryConfig,
+        RedTeamConfig, OrchestrationConfig,
+    )
+
+    _enable_all = os.environ.get("ACP_ENABLE_ALL_CONTROLS", "true").lower() == "true"
+
+    config = ACPConfig(
+        agent_name=_name,
+        license_key=_license,
+        loop_guard=LoopGuardConfig(
+            max_iterations=_max_iter,
+            token_budget=int(os.environ.get("ACP_TOKEN_BUDGET", "50000")),
+        ),
+        cost=CostConfig(
+            budget_per_task_usd=_budget,
+            soft_limit_pct=float(os.environ.get("ACP_SOFT_LIMIT", "0.80")),
+            approval_trigger_pct=float(os.environ.get("ACP_APPROVAL_TRIGGER", "1.00")),
+            hard_block_pct=float(os.environ.get("ACP_HARD_BLOCK", "2.00")),
+            budget_mode=os.environ.get("ACP_BUDGET_MODE", "approval_required"),
+        ),
+        autonomy=AutonomyConfig(default_tier=_tier),
+        tenant=TenantConfig(business_unit=_bu),
+        # Enable all 24 controls for full enterprise governance
+        policy_engine=PolicyEngineConfig(enforce_strict=_enable_all),
+        versioning=VersioningConfig(enable_shadow_deploy=False, prompt_registry_path="acp_prompts" if _enable_all else ""),
+        tracing=TracingConfig(enable_langfuse=_enable_all, enable_otel=_enable_all),
+        saga=SagaConfig(enable_compensating_txns=_enable_all),
+        determinism=DeterminismConfig(enforce_json_schema=_enable_all),
+        feedback=FeedbackConfig(enable_feedback_capture=_enable_all),
+        fairness=FairnessConfig(protected_attributes=["plant", "region", "department"] if _enable_all else []),
+        explainability=ExplainabilityConfig(enable_cot_logging=_enable_all),
+        experiment=ExperimentConfig(enable_experiments=_enable_all),
+        consent=ConsentConfig(require_consent=_enable_all),
+        agent_auth=AgentAuthConfig(enable_agent_identity=_enable_all, enable_intent_signing=_enable_all),
+        disaster_recovery=DisasterRecoveryConfig(enable_checkpoints=_enable_all),
+        redteam=RedTeamConfig(enable_pre_deploy=_enable_all),
+        orchestration=OrchestrationConfig(enable_deadlock_detection=_enable_all),
+    )
+
+    guard = ACPGuard(config)
+
+    # Validate license if key provided
+    if _license:
+        try:
+            from .licensing import LicenseClient
+            lc = LicenseClient(
+                license_key=_license,
+                server_url=os.environ.get("ACP_LICENSE_SERVER", "https://license.acpgovernance.com"),
+            )
+            guard._license_client = lc
+            guard._license_validated = lc.is_valid()
+            if lc.is_valid():
+                logger.info(f"[ACP] License valid: {lc.tier} | {lc.max_agents} agents")
+        except Exception as e:
+            logger.debug(f"[ACP] License check skipped: {e}")
+
+    # Auto-wrap the agent
+    protected = acp_protect(agent, guard, framework=framework)
+
+    logger.info(
+        f"[ACP] Governed: {_name} | BU: {_bu} | Budget: ${_budget} | "
+        f"Tier: {_tier_str} | Max: {_max_iter} iterations"
+    )
+
+    return protected
+
+
+def governed(
+    name: str | None = None,
+    bu: str | None = None,
+    budget: float | None = None,
+    max_iterations: int | None = None,
+    tier: str | None = None,
+    **kwargs: Any,
+) -> Callable:
+    """Decorator to govern an agent-building function.
+
+    Use when your agent is built inside a function:
+
+        @governed("procurement-bot", bu="hindalco", budget=2.0)
+        def build_agent():
+            graph = StateGraph(...)
+            ...
+            return graph.compile()
+
+        agent = build_agent()  # Returns governed agent
+
+    Or on the run function:
+
+        @governed("procurement-bot")
+        def run():
+            # Your existing agent code
+            crew = Crew(agents=[...], tasks=[...])
+            result = crew.kickoff()
+            return result
+
+        run()  # All tools governed automatically
+    """
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kw: Any) -> Any:
+            result = func(*args, **kw)
+            # If the function returns an agent-like object, govern it
+            if result is not None and not isinstance(result, (str, int, float, bool, list, dict)):
+                return govern(result, name=name, bu=bu, budget=budget,
+                             max_iterations=max_iterations, tier=tier, **kwargs)
+            return result
+        return wrapper
+    return decorator
+
+
+# ── Convenience aliases ──
+
+def protect(agent: Any, **kwargs: Any) -> Any:
+    """Alias for govern(). Use whichever reads better in your code."""
+    return govern(agent, **kwargs)
