@@ -33,6 +33,12 @@ variable "acp_max_agents" {
   default     = 100
 }
 
+variable "redis_url" {
+  description = "Redis connection URL (ElastiCache or self-hosted)"
+  type        = string
+  default     = "redis://localhost:6379/0"
+}
+
 variable "acp_image" {
   description = "Docker image for ACP dashboard"
   type        = string

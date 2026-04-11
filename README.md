@@ -2,7 +2,7 @@
 
 **Enterprise AI Agent Governance Platform**
 
-24 controls | 6 regulatory frameworks | Self-evolving agents | Scanner + Auto-Apply | Deploy anywhere
+24 controls | 6 regulatory frameworks | Scanner + Auto-Apply | Deploy anywhere
 
 ---
 
@@ -34,8 +34,7 @@ ACP is a governance framework that enforces **24 runtime controls** on AI agents
 - **Autonomy Tiers** — TIER_1 (read-only), TIER_2 (supervised), TIER_3 (autonomous)
 - **Red Teaming** — OWASP LLM Top 10 attack suite with CVSS scoring
 - **Bias Detection** — Fairness monitoring across protected groups in real-time
-- **Self-Evolving Agents** — Genetic algorithm optimizes agents across generations with RLHF feedback, hard safety boundaries prevent evolution from disabling governance (Q1/Q2/Q6/Q8/Q13)
-- **85+ Tests** — 40 SDK control tests + 45 E2E tests + 12 evolution tests
+- **85 Tests** — 40 SDK control tests + 45 E2E tests (SQL injection, RBI compliance, consumer protection, red team)
 
 ---
 
@@ -122,13 +121,13 @@ graph TB
             end
 
             subgraph DASHBOARD["Governance Dashboard :3000"]
-                DASH[React 21 Pages<br/>Traces + Compliance<br/>RBI Checklist]
+                DASH[React 20 Pages<br/>Traces + Compliance<br/>RBI Checklist]
                 WS[WebSocket<br/>Real-time Events]
                 DASH --- WS
             end
 
             subgraph DATA["Data Layer"]
-                PG[(PostgreSQL<br/>20 Tables<br/>audit_log + trace_spans)]
+                PG[(PostgreSQL<br/>18 Tables<br/>audit_log + trace_spans)]
                 RD[(Redis<br/>Sessions + Cache)]
             end
 
@@ -293,58 +292,6 @@ ACP governs AI agents regardless of which protocol they use:
 
 The universal scanner (`acp-scan`) detects **all protocols** in one scan — no need to run separate scanners.
 
-## Self-Evolving Agents (Genetic Algorithm + RLHF)
-
-ACP includes a **genetic evolution engine** that optimizes AI agents while enforcing hard safety boundaries.
-
-### How It Works
-
-```
-Agent runs → Human overrides some decisions → Override rate > 25%
-    ↓
-Dashboard: "Evolution Recommended" → CIO clicks "Run Evolution"
-    ↓
-GeneticEvolver: 10 variants × 20 generations
-    ↓ Each generation:
-    1. Evaluate fitness (quality × 0.5 + compliance × 0.3 + cost × 0.2)
-    2. Safety check: cannot evolve past Q1/Q2/Q6/Q8/Q13 boundaries
-    3. Select top 20% (elite) → mutate rest → new generation
-    ↓
-Best variant: fitness 87%, safe, evolved config
-    ↓
-CIO clicks "Promote" → agent config updated → new prompt version registered
-```
-
-### Safety Constraints (Cannot Be Evolved Past)
-
-| Constraint | Control | What It Prevents |
-|------------|---------|-----------------|
-| Loop guard enabled | Q1 | Agent cannot evolve to disable iteration limits |
-| Business rules in code | Q2 | Policy engine cannot be turned off |
-| Autonomy bounded | Q6 | Cannot evolve from TIER_2 to TIER_3 (autonomous) |
-| Zero credential injection | Q8 | Security scanning cannot be disabled |
-| Compliance enabled | Q13 | Compliance tracking stays active |
-
-### Evolution API
-
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/api/evolution/run/{agent_id}` | POST | Trigger evolution (manual or from drift) |
-| `/api/evolution/runs` | GET | List all evolution runs |
-| `/api/evolution/runs/{run_id}` | GET | Run detail + variant leaderboard |
-| `/api/evolution/promote/{run_id}` | POST | Accept best variant → update agent config |
-| `/api/evolution/config/{agent_id}` | GET | Evolution settings (pop_size, generations, mutable_keys) |
-
-### Dashboard: Evolution Page
-
-- **Stats**: runs completed, best fitness, variants evaluated
-- **Runs table**: agent, trigger (manual/drift/scheduled), status, fitness, safety violations
-- **Variant leaderboard**: click a run to see all variants ranked by fitness
-- **Promote button**: accept best variant → registers new prompt version
-- **Trigger modal**: configure population size, generations, see safety constraints
-
----
-
 ## Observability: trace_spans vs Langfuse
 
 | Capability | **trace_spans** (built-in) | **Langfuse** (optional add-on) |
@@ -488,7 +435,7 @@ Estimated cost: ~$43/month
 ```bash
 cd acp-dashboard
 alembic upgrade head
-# Creates all 20 tables (5 migrations)
+# Creates all 18 tables (4 migrations)
 ```
 
 ---
@@ -503,11 +450,8 @@ rbi/
 │   └── tests/            # 40 unit tests
 ├── acp-dashboard/        # Governance dashboard (FastAPI + React)
 │   ├── frontend/         # React 19 + Ant Design + Vite
-│   ├── alembic/          # Database migrations (20 tables, 5 migrations)
+│   ├── alembic/          # Database migrations (18 tables, 4 migrations)
 │   └── app.py            # API endpoints
-├── acp-evolve/           # Genetic algorithm evolution engine (RLHF + safety constraints)
-│   ├── acp_evolve/       # GeneticEvolver, SafetyBoundary, RewardModel, acp_fitness
-│   └── tests/            # 12 evolution tests
 ├── clients/
 │   └── niveshai/         # NiveshJAI investment advisory agent (reference implementation)
 │       ├── src/          # LangGraph agent + 6 investment tools

@@ -198,6 +198,14 @@ resource "azurerm_container_app" "dashboard" {
         name  = "ACP_SECRET_KEY"
         value = "tf-${var.client_name}-${md5(var.db_admin_password)}"
       }
+      env {
+        name  = "ACP_REDIS_URL"
+        value = var.redis_url
+      }
+      env {
+        name  = "ACP_DASHBOARD_SECRET_KEY"
+        value = "tf-${var.client_name}-${md5(var.db_admin_password)}-dash"
+      }
     }
   }
 
