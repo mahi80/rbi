@@ -51,7 +51,9 @@ body {
     height: 100vh;
     z-index: 10;
     overflow-y: auto;
-    overflow-x: hidden;
+    overflow-x: auto;
+    max-width: calc(100vw - 250px);
+    box-sizing: border-box;
 }
 .sidebar::-webkit-scrollbar { width: 4px; }
 .sidebar::-webkit-scrollbar-track { background: transparent; }
@@ -166,7 +168,9 @@ body {
     padding: 32px 40px;
     flex: 1;
     min-height: 100vh;
-    overflow-x: hidden;
+    overflow-x: auto;
+    max-width: calc(100vw - 250px);
+    box-sizing: border-box;
 }
 
 /* Tabs */
@@ -202,7 +206,7 @@ body {
 
 /* Grid */
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 24px; }
-.grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
 .grid-4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 20px; }
 .grid-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; }
 
