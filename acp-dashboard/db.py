@@ -54,6 +54,7 @@ class AgentModel(Base):
     webhook_url = Column(String(512), default="")
     approval_timeout_hrs = Column(Integer, default=24)
     policies_json = Column(Text, default="[]")  # JSON array
+    governance_config_json = Column(Text, default="{}")  # Full 24-control config
 
     # Workflow
     is_workflow = Column(Boolean, default=False)
@@ -95,6 +96,17 @@ class AgentModel(Base):
     def sub_agents(self, val: list):
         self.sub_agents_json = json.dumps(val)
 
+    @property
+    def governance_config(self) -> dict:
+        try:
+            return json.loads(self.governance_config_json) if self.governance_config_json else {}
+        except Exception:
+            return {}
+
+    @governance_config.setter
+    def governance_config(self, val: dict):
+        self.governance_config_json = json.dumps(val)
+
     def to_dict(self) -> dict:
         # Compute risk rating from cost utilization and override rate
         utilization = (self.cost_usd / self.cost_budget * 100) if self.cost_budget else 0
@@ -118,8 +130,8 @@ class AgentModel(Base):
             "token_budget": self.token_budget, "autonomy_tier": self.autonomy_tier,
             "require_approval": self.require_approval, "webhook_url": self.webhook_url,
             "approval_timeout_hrs": self.approval_timeout_hrs,
-            "policies": self.policies, "is_workflow": self.is_workflow,
-            "sub_agents": self.sub_agents,
+            "policies": self.policies, "governance_config": self.governance_config,
+            "is_workflow": self.is_workflow, "sub_agents": self.sub_agents,
             "status": self.status, "iterations": self.iterations,
             "cost_usd": self.cost_usd, "tool_calls": self.tool_calls,
             "override_rate": self.override_rate, "accuracy": self.accuracy,
@@ -645,6 +657,7 @@ class PersistentAgentStore:
                 webhook_url=config.get("webhook_url", ""),
                 approval_timeout_hrs=config.get("approval_timeout_hrs", 24),
                 policies_json=json.dumps(config.get("policies", [])),
+                governance_config_json=json.dumps(config.get("governance_config", {})),
                 is_workflow=config.get("is_workflow", False),
                 sub_agents_json=json.dumps(config.get("sub_agents", [])),
             )
@@ -682,6 +695,8 @@ class PersistentAgentStore:
             for k, v in changes.items():
                 if k == "policies":
                     agent.policies_json = json.dumps(v)
+                elif k == "governance_config":
+                    agent.governance_config_json = json.dumps(v)
                 elif k == "sub_agents":
                     agent.sub_agents_json = json.dumps(v)
                 elif hasattr(agent, k):

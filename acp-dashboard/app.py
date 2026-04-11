@@ -2905,6 +2905,25 @@ async def register_agent(request: Request):
     except (ValueError, TypeError) as e:
         return {"error": f"Invalid numeric field: {e}. Check max_iterations, cost_budget, token_budget, approval_timeout_hrs."}
 
+    # ── Governance config: preset or custom ──
+    preset_name = str(body.get("governance_preset", "")).strip()
+    if preset_name in GOVERNANCE_PRESETS:
+        gc = {k: v for k, v in GOVERNANCE_PRESETS[preset_name].items() if k != "_label"}
+        # Sync top-level fields from preset
+        if "loop_guard" in gc:
+            config["max_iterations"] = gc["loop_guard"].get("max_iterations", config["max_iterations"])
+            config["token_budget"] = gc["loop_guard"].get("token_budget", config["token_budget"])
+        if "cost" in gc:
+            config["cost_budget"] = gc["cost"].get("budget_per_task_usd", config["cost_budget"])
+        if "autonomy" in gc:
+            config["autonomy_tier"] = gc["autonomy"].get("default_tier", config["autonomy_tier"])
+        config["governance_config"] = gc
+    elif body.get("governance_config"):
+        gc_raw = body["governance_config"]
+        config["governance_config"] = gc_raw if isinstance(gc_raw, dict) else json.loads(gc_raw)
+    else:
+        config["governance_config"] = {}
+
     # Handle sub-agents from body (workflow registration)
     sub_agents_raw = body.get("sub_agents")
     sub_agents = []
@@ -3019,6 +3038,100 @@ async def update_agent_config(agent_id: str, request: Request):
                 changes[key] = val.strip()
     changes["require_approval"] = form.get("require_approval") in ("on", "True", "true", "1")
     agent_store.update_config(agent_id, changes)
+    return {"status": "updated", "agent_id": agent_id}
+
+
+# ── Governance Presets ──────────────────────────────────
+
+GOVERNANCE_PRESETS = {
+    "strict": {
+        "_label": "Strict — Financial / Regulated",
+        "loop_guard": {"max_iterations": 15, "token_budget": 50000, "deadman_switch_steps": 20, "circuit_breaker_enabled": True},
+        "cost": {"budget_per_task_usd": 1.0, "soft_limit_pct": 0.75, "approval_trigger_pct": 0.90, "hard_block_pct": 1.5, "budget_mode": "approval_required"},
+        "autonomy": {"default_tier": "TIER_2", "require_approval_for": ["write", "delete", "execute"]},
+        "security": {"data_classification": "CONFIDENTIAL", "zero_credential_injection": True},
+        "determinism": {"mode": "STRUCTURED", "temperature": 0.0},
+        "drift": {"retrain_trigger_accuracy_drop": 0.05, "retrain_trigger_override_rate": 0.15, "check_interval_hours": 24},
+        "fairness": {"bias_threshold": 0.05, "check_interval_hours": 24},
+        "quality": {"escalation_rate_target": 0.10, "override_rate_target": 0.15, "latency_p95_sec": 5.0},
+        "sla": {"latency_target_sec": 5.0, "availability_target": 0.999, "accuracy_target": 0.90},
+        "compliance": {"frameworks": ["EU_AI_ACT", "GDPR", "OWASP_LLM_TOP_10", "RBI_FREE_AI", "NIST_AI_RMF", "UK_AI_FRAMEWORK"], "high_risk_classification": True},
+        "redteam": {"enable_pre_deploy": True, "cvss_block_threshold": 5.0},
+        "explainability": {"enable_cot_logging": True, "user_facing_summaries": True},
+        "tracing": {"trace_retention_days": 365, "deterministic_replay": True},
+        "consent": {"require_consent": True, "consent_expiry_days": 365},
+        "orchestration": {"max_concurrent_agents": 5, "enable_deadlock_detection": True},
+    },
+    "moderate": {
+        "_label": "Moderate — General Enterprise",
+        "loop_guard": {"max_iterations": 25, "token_budget": 100000, "deadman_switch_steps": 30},
+        "cost": {"budget_per_task_usd": 5.0, "soft_limit_pct": 0.80, "budget_mode": "approval_required"},
+        "autonomy": {"default_tier": "TIER_2"},
+        "security": {"data_classification": "INTERNAL", "zero_credential_injection": True},
+        "determinism": {"mode": "GROUNDED", "temperature": 0.3},
+        "drift": {"retrain_trigger_accuracy_drop": 0.10, "check_interval_hours": 168},
+        "fairness": {"bias_threshold": 0.10},
+        "quality": {"escalation_rate_target": 0.15, "override_rate_target": 0.20, "latency_p95_sec": 10.0},
+        "sla": {"latency_target_sec": 10.0, "availability_target": 0.995, "accuracy_target": 0.85},
+        "compliance": {"frameworks": ["EU_AI_ACT", "GDPR", "OWASP_LLM_TOP_10"]},
+        "redteam": {"enable_pre_deploy": False, "cvss_block_threshold": 7.0},
+        "tracing": {"trace_retention_days": 90},
+    },
+    "minimal": {
+        "_label": "Minimal — Dev / Testing",
+        "loop_guard": {"max_iterations": 100, "token_budget": 500000, "deadman_switch_steps": 100},
+        "cost": {"budget_per_task_usd": 50.0, "budget_mode": "hard_limit"},
+        "autonomy": {"default_tier": "TIER_3"},
+        "security": {"data_classification": "PUBLIC"},
+        "determinism": {"mode": "FLEXIBLE", "temperature": 0.7},
+        "drift": {"check_interval_hours": 720},
+        "fairness": {"bias_threshold": 0.20},
+        "quality": {"latency_p95_sec": 30.0},
+        "sla": {"latency_target_sec": 30.0, "availability_target": 0.99, "accuracy_target": 0.70},
+        "compliance": {"frameworks": []},
+        "redteam": {"enable_pre_deploy": False},
+        "tracing": {"trace_retention_days": 30},
+    },
+}
+
+
+@app.get("/api/governance-presets")
+async def get_governance_presets():
+    return {"presets": {k: v for k, v in GOVERNANCE_PRESETS.items()}}
+
+
+@app.get("/api/agents/{agent_id}/governance-config", dependencies=[Depends(require_api_key)])
+async def get_agent_governance_config(agent_id: str):
+    agent = agent_store.get(agent_id)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+    gc = agent.get("governance_config", {})
+    # Merge with basic fields for backward compat
+    gc.setdefault("loop_guard", {}).update({"max_iterations": agent["max_iterations"], "token_budget": agent["token_budget"]})
+    gc.setdefault("cost", {}).update({"budget_per_task_usd": agent["cost_budget"]})
+    gc.setdefault("autonomy", {}).update({"default_tier": agent["autonomy_tier"]})
+    return {"agent_id": agent_id, "governance_config": gc}
+
+
+@app.post("/api/agents/{agent_id}/governance-config", dependencies=[Depends(require_api_key)])
+async def update_agent_governance_config(agent_id: str, request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    gc = body.get("governance_config", body)
+    # Also sync top-level fields
+    if "loop_guard" in gc:
+        lg = gc["loop_guard"]
+        if "max_iterations" in lg:
+            agent_store.update_config(agent_id, {"max_iterations": lg["max_iterations"]})
+        if "token_budget" in lg:
+            agent_store.update_config(agent_id, {"token_budget": lg["token_budget"]})
+    if "cost" in gc and "budget_per_task_usd" in gc["cost"]:
+        agent_store.update_config(agent_id, {"cost_budget": gc["cost"]["budget_per_task_usd"]})
+    if "autonomy" in gc and "default_tier" in gc["autonomy"]:
+        agent_store.update_config(agent_id, {"autonomy_tier": gc["autonomy"]["default_tier"]})
+    agent_store.update_config(agent_id, {"governance_config": gc})
     return {"status": "updated", "agent_id": agent_id}
 
 

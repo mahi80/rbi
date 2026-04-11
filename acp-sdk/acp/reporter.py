@@ -233,6 +233,16 @@ class ACPDashboardReporter:
             import httpx
 
             config = self.guard.config
+            # Build governance_config from current guard config
+            gc = {}
+            gc["loop_guard"] = {"max_iterations": config.loop_guard.max_iterations, "token_budget": config.loop_guard.token_budget}
+            gc["cost"] = {"budget_per_task_usd": config.cost.budget_per_task_usd, "budget_mode": config.cost.budget_mode}
+            gc["autonomy"] = {"default_tier": config.autonomy.default_tier.value}
+            if hasattr(config, "security"):
+                gc["security"] = {"data_classification": getattr(config.security, "data_classification", "INTERNAL")}
+            if hasattr(config, "sla"):
+                gc["sla"] = {"latency_target_sec": config.sla.latency_p95_sec if hasattr(config.sla, "latency_p95_sec") else 5.0}
+
             payload = {
                 "name": config.agent_name,
                 "bu": config.tenant.business_unit,
@@ -247,13 +257,14 @@ class ACPDashboardReporter:
                 "process_type": self.process_type,
                 "license_key": os.environ.get("ACP_LICENSE_KEY", ""),
                 "org_fingerprint": self._get_org_fingerprint(),
+                "governance_config": gc,
                 **self.extra_config,
             }
 
             with httpx.Client(timeout=10, headers={"X-API-Key": self._api_key}) as client:
                 resp = client.post(
                     f"{self.dashboard_url}/api/agents/register",
-                    data=payload,  # form-encoded (dashboard expects form data)
+                    json=payload,  # JSON to support governance_config dict
                 )
                 resp.raise_for_status()
                 data = resp.json()
