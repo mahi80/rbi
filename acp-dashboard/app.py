@@ -1734,20 +1734,20 @@ async def rbi_compliance_report():
                     "framework": a.framework, "autonomy_tier": a.autonomy_tier,
                     "status": a.status, "cost_budget": a.cost_budget,
                     "registered_at": a.created_at.isoformat() if a.created_at else None,
-                    "last_heartbeat": a.last_heartbeat.isoformat() if a.last_heartbeat else None,
+                    "last_heartbeat": a.last_heartbeat.isoformat() if hasattr(a.last_heartbeat, 'isoformat') and a.last_heartbeat else str(a.last_heartbeat) if a.last_heartbeat else None,
                 })
 
             # Incident Summary (Rec 22) — BLOCKED events from audit log
             incidents = []
             blocked_events = s.query(AuditModel).filter(
-                AuditModel.decision == "BLOCKED"
-            ).order_by(AuditModel.timestamp.desc()).limit(50).all()
+                AuditModel.allowed == False
+            ).order_by(AuditModel.created_at.desc()).limit(50).all()
             for evt in blocked_events:
                 incidents.append({
                     "id": evt.id, "agent_id": evt.agent_id,
-                    "tool_name": evt.tool_name, "decision": evt.decision,
+                    "tool_name": evt.tool_name, "decision": "BLOCKED",
                     "reason": evt.reason,
-                    "timestamp": evt.timestamp.isoformat() if evt.timestamp else None,
+                    "timestamp": evt.created_at.isoformat() if evt.created_at else None,
                     "severity": "high" if "violation" in (evt.reason or "").lower() else "medium",
                 })
 
