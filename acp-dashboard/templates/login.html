@@ -103,25 +103,7 @@
         .local-btn:hover { background: #3a3a32; }
         .login-footer { margin-top: 32px; font-size: 12px; color: var(--text-dim); }
 
-        /* ── Control detail panel ── */
-        .control-panel {
-            position: absolute; bottom: 24px; left: 24px; right: 24px;
-            background: #ffffffee; border: 1px solid #d8d8d0; border-radius: 12px;
-            padding: 20px 24px; z-index: 10; display: none;
-            backdrop-filter: blur(8px); max-height: 220px; overflow-y: auto;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.08);
-        }
-        .control-panel.active { display: block; animation: slideUp 0.3s ease; }
-        @keyframes slideUp { from { opacity:0; transform:translateY(20px); } to { opacity:1; transform:translateY(0); } }
-        .cp-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-        .cp-title { font-size: 15px; font-weight: 700; }
-        .cp-close { cursor: pointer; color: var(--text-dim); font-size: 18px; padding: 4px 8px; border-radius: 4px; }
-        .cp-close:hover { background: #eeeee8; }
-        .cp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
-        .cp-item { display: flex; gap: 8px; align-items: baseline; font-size: 12px; line-height: 1.5; }
-        .cp-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; margin-top: 4px; }
-        .cp-label { color: var(--text-dim); }
-        .cp-value { color: var(--text-primary); }
+        /* (control detail shown via D3 sub-circles + tooltips) */
 
         /* ── Responsive ── */
         @media (max-width: 900px) {
@@ -140,41 +122,47 @@
         <div id="controls-viz"></div>
         <div class="viz-hint">Click a framework to explore controls</div>
         <div class="d3-tooltip" id="tooltip"></div>
-        <div class="control-panel" id="control-panel">
-            <div class="cp-header">
-                <span class="cp-title" id="cp-title"></span>
-                <span class="cp-close" onclick="closePanel()">&times;</span>
-            </div>
-            <div class="cp-grid" id="cp-grid"></div>
-        </div>
     </div>
 
     <!-- RIGHT: Login Card -->
     <div class="page-right">
         <div class="login-card">
             <div class="aegis-logo">
-                <svg viewBox="0 0 340 100" xmlns="http://www.w3.org/2000/svg">
-                    <g transform="translate(10, 5) scale(0.9)">
-                        <line x1="12" y1="8" x2="88" y2="8" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
-                        <path d="M20 8 L20 55 Q20 75 50 92 Q80 75 80 55 L80 8" fill="none" stroke="currentColor" stroke-width="2.2"/>
-                        <polygon points="50,22 66,32 66,52 50,62 34,52 34,32" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.7"/>
-                        <circle cx="50" cy="42" r="3.5" fill="currentColor"/>
-                        <circle cx="50" cy="22" r="2.5" fill="currentColor"/>
-                        <circle cx="66" cy="32" r="2.5" fill="currentColor"/>
-                        <circle cx="66" cy="52" r="2.5" fill="currentColor"/>
-                        <circle cx="50" cy="62" r="2.5" fill="currentColor"/>
-                        <circle cx="34" cy="52" r="2.5" fill="currentColor"/>
-                        <circle cx="34" cy="32" r="2.5" fill="currentColor"/>
-                        <line x1="50" y1="42" x2="50" y2="22" stroke="currentColor" stroke-width="1.2"/>
-                        <line x1="50" y1="42" x2="66" y2="32" stroke="currentColor" stroke-width="1.2"/>
-                        <line x1="50" y1="42" x2="66" y2="52" stroke="currentColor" stroke-width="1.2"/>
-                        <line x1="50" y1="42" x2="50" y2="62" stroke="currentColor" stroke-width="1.2"/>
-                        <line x1="50" y1="42" x2="34" y2="52" stroke="currentColor" stroke-width="1.2"/>
-                        <line x1="50" y1="42" x2="34" y2="32" stroke="currentColor" stroke-width="1.2"/>
+                <svg viewBox="0 0 380 105" xmlns="http://www.w3.org/2000/svg">
+                    <g transform="translate(5, 3)">
+                        <!-- Top bar — clean thick horizontal line -->
+                        <line x1="10" y1="5" x2="95" y2="5" stroke="currentColor" stroke-width="4" stroke-linecap="square"/>
+                        <!-- Shield — straight sides curving to rounded point -->
+                        <path d="M18 5 L18 55 C18 70, 30 82, 52 95 C74 82, 86 70, 86 55 L86 5"
+                              fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
+                        <!-- Hexagon outline (subtle) -->
+                        <polygon points="52,22 70,33 70,55 52,66 34,55 34,33"
+                                 fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.45"/>
+                        <!-- Center node (larger) -->
+                        <circle cx="52" cy="44" r="4.5" fill="currentColor"/>
+                        <!-- 6 outer nodes on hexagon vertices -->
+                        <circle cx="52" cy="22" r="3" fill="currentColor"/>
+                        <circle cx="70" cy="33" r="3" fill="currentColor"/>
+                        <circle cx="70" cy="55" r="3" fill="currentColor"/>
+                        <circle cx="52" cy="66" r="3" fill="currentColor"/>
+                        <circle cx="34" cy="55" r="3" fill="currentColor"/>
+                        <circle cx="34" cy="33" r="3" fill="currentColor"/>
+                        <!-- Spokes — center to each vertex -->
+                        <line x1="52" y1="44" x2="52" y2="22" stroke="currentColor" stroke-width="1.3"/>
+                        <line x1="52" y1="44" x2="70" y2="33" stroke="currentColor" stroke-width="1.3"/>
+                        <line x1="52" y1="44" x2="70" y2="55" stroke="currentColor" stroke-width="1.3"/>
+                        <line x1="52" y1="44" x2="52" y2="66" stroke="currentColor" stroke-width="1.3"/>
+                        <line x1="52" y1="44" x2="34" y2="55" stroke="currentColor" stroke-width="1.3"/>
+                        <line x1="52" y1="44" x2="34" y2="33" stroke="currentColor" stroke-width="1.3"/>
                     </g>
-                    <text x="115" y="55" font-family="system-ui, -apple-system, sans-serif" font-size="44" font-weight="800" letter-spacing="12" fill="currentColor">AEGIS</text>
-                    <line x1="115" y1="65" x2="330" y2="65" stroke="currentColor" stroke-width="1.5"/>
-                    <text x="117" y="82" font-family="system-ui, -apple-system, sans-serif" font-size="10.5" letter-spacing="4" fill="currentColor" opacity="0.6">AI GOVERNANCE · RUNTIME ENFORCEMENT</text>
+                    <!-- AEGIS text — bold, wide-spaced -->
+                    <text x="120" y="55" font-family="system-ui, -apple-system, sans-serif"
+                          font-size="46" font-weight="900" letter-spacing="16" fill="currentColor">AEGIS</text>
+                    <!-- Underline -->
+                    <line x1="120" y1="66" x2="365" y2="66" stroke="currentColor" stroke-width="2"/>
+                    <!-- Tagline -->
+                    <text x="122" y="84" font-family="system-ui, -apple-system, sans-serif"
+                          font-size="11" letter-spacing="5" fill="currentColor" opacity="0.45">AI GOVERNANCE · RUNTIME ENFORCEMENT</text>
                 </svg>
             </div>
 
@@ -236,7 +224,7 @@
 
     const controls = [
         {
-            id: "c1", name: "Model Governance", acp: "Q3, Q16",
+            id: "c1", name: "Model Governance", shortName: "Model Gov", acp: "Q3, Q16",
             rbi: "Model Inventory, AI Register, Use Case Mapping",
             eu: "Technical Documentation, Quality Mgmt System",
             uk: "Appropriate transparency, Model cards",
@@ -244,7 +232,7 @@
             iso: "AI system docs, Change mgmt, System inventory"
         },
         {
-            id: "c2", name: "Bias & Fairness", acp: "Q14, Q7",
+            id: "c2", name: "Bias & Fairness", shortName: "Fairness", acp: "Q14, Q7",
             rbi: "Bias Detection, Fairness Evaluation",
             eu: "Bias examination, Detection measures",
             uk: "Fairness principle, Equality Act, Consumer Duty",
@@ -252,7 +240,7 @@
             iso: "Data quality, Bias assessment, Impact assessment"
         },
         {
-            id: "c3", name: "Human Oversight", acp: "Q6, Q1, Q12",
+            id: "c3", name: "Human Oversight", shortName: "Oversight", acp: "Q6, Q1, Q12",
             rbi: "Safeguards & Oversight, Kill Switch, Fallback",
             eu: "Human Oversight, Interrupt/stop capability",
             uk: "Contestability & redress, Human oversight",
@@ -260,7 +248,7 @@
             iso: "Human oversight, Override capability, Leadership"
         },
         {
-            id: "c4", name: "Data Privacy", acp: "Q8, Q19, Q18",
+            id: "c4", name: "Data Privacy", shortName: "Privacy", acp: "Q8, Q19, Q18",
             rbi: "Data Lifecycle, Data Quality, Data Poisoning",
             eu: "Data Governance, GDPR Data protection",
             uk: "UK GDPR, Safety/security principle, DPIA",
@@ -268,7 +256,7 @@
             iso: "Data provenance, Data quality, Data management"
         },
         {
-            id: "c5", name: "Cybersecurity", acp: "Q23, Q8",
+            id: "c5", name: "Cybersecurity", shortName: "Security", acp: "Q23, Q8",
             rbi: "Threat ID, Prompt Injection, Red Teaming",
             eu: "Accuracy & Robustness, Resilience, Redundancy",
             uk: "NCSC AI Security Guidelines, Safety/security",
@@ -276,7 +264,7 @@
             iso: "AI security, Adversarial robustness, Security assessment"
         },
         {
-            id: "c6", name: "Transparency", acp: "Q15, Q4",
+            id: "c6", name: "Transparency", shortName: "Transparency", acp: "Q15, Q4",
             rbi: "Explainability, Disclosures",
             eu: "Transparency, AI interaction notice, Right to explanation",
             uk: "Appropriate transparency, Right to explanation",
@@ -284,7 +272,7 @@
             iso: "Transparency, Explainability, Communication"
         },
         {
-            id: "c7", name: "Incident Reporting", acp: "Q4, Q10",
+            id: "c7", name: "Incident Reporting", shortName: "Incidents", acp: "Q4, Q10",
             rbi: "Incident Definition, Prompt Reporting, Reporting Form",
             eu: "Serious incident reporting (15 days), Market surveillance",
             uk: "Cross-regulator sharing, Incident reporting",
@@ -292,7 +280,7 @@
             iso: "Nonconformity, Incident response, Improvement"
         },
         {
-            id: "c8", name: "Audit & Assurance", acp: "Q4, Q13",
+            id: "c8", name: "Audit & Assurance", shortName: "Audit", acp: "Q4, Q13",
             rbi: "Audit types, Risk-proportionate, Internal/External",
             eu: "Quality Mgmt, Conformity Assessment, Post-market",
             uk: "AI audit framework, Extended audit for AI",
@@ -300,7 +288,7 @@
             iso: "Internal audit, Mgmt review, Monitoring"
         },
         {
-            id: "c9", name: "Consumer Protection", acp: "Q19, Q15",
+            id: "c9", name: "Consumer Protection", shortName: "Consumer", acp: "Q19, Q15",
             rbi: "AI Disclosure, Human Escalation, Grievance Redressal",
             eu: "AI disclosure, Right to explanation, Decision rights",
             uk: "Consumer Duty, Contestability & redress",
@@ -308,7 +296,7 @@
             iso: "Communication, Complaints, Customer focus"
         },
         {
-            id: "c10", name: "Risk Categorization", acp: "Q6, Q7",
+            id: "c10", name: "Risk Categorization", shortName: "Risk", acp: "Q6, Q7",
             rbi: "AI Policy (risk classes), Risk Categorisation",
             eu: "High-risk classification, Risk Mgmt System",
             uk: "Context-dependent assessment, CDEI risk framework",
@@ -316,7 +304,7 @@
             iso: "Risk mgmt, Risk assessment, Risk treatment"
         },
         {
-            id: "c11", name: "Vendor / Third-Party", acp: "Q16, Q20",
+            id: "c11", name: "Vendor / Third-Party", shortName: "Vendor", acp: "Q16, Q20",
             rbi: "Dependency Mapping, External Validation",
             eu: "Distributor obligations, Value chain, Provider obligations",
             uk: "Third-party AI risk, Vendor model risk",
@@ -324,7 +312,7 @@
             iso: "Supplier mgmt, Third-party AI, Supply chain"
         },
         {
-            id: "c12", name: "Continuous Monitoring", acp: "Q10, Q22",
+            id: "c12", name: "Continuous Monitoring", shortName: "Monitoring", acp: "Q10, Q22",
             rbi: "Performance Monitoring, Silent Failure, Self-Declaration",
             eu: "Continuous monitoring, Post-market monitoring",
             uk: "Outcomes monitoring, Model performance",
@@ -332,7 +320,7 @@
             iso: "Monitoring, Performance, Improvement"
         },
         {
-            id: "c13", name: "Cost Control", acp: "Q11",
+            id: "c13", name: "Cost Control", shortName: "Cost", acp: "Q11",
             rbi: "Not explicit in FREE-AI",
             eu: "Not addressed",
             uk: "Not addressed",
@@ -340,7 +328,7 @@
             iso: "Resource mgmt"
         },
         {
-            id: "c14", name: "Multi-Agent", acp: "Q24, Q5",
+            id: "c14", name: "Multi-Agent", shortName: "Multi-Agent", acp: "Q24, Q5",
             rbi: "A2A Coverage, Autonomous Safeguards",
             eu: "Foreseeable A2A misuse, Multi-component",
             uk: "Not yet addressed",
@@ -402,9 +390,9 @@
     // Force simulation
     const simulation = d3.forceSimulation(nodes)
         .force("link", d3.forceLink(links).id(d => d.id).distance(fwRadius).strength(0.3))
-        .force("charge", d3.forceManyBody().strength(-200))
+        .force("charge", d3.forceManyBody().strength(-150))
         .force("center", d3.forceCenter(centerX, centerY))
-        .force("collision", d3.forceCollide().radius(d => d.r + 8))
+        .force("collision", d3.forceCollide().radius(d => d.r + 4))
         .alphaDecay(0.02);
 
     // Render links
@@ -493,74 +481,62 @@
         if (d.type !== "center") { d.fx = null; d.fy = null; }
     }
 
-    // ── Toggle framework: show/hide control nodes ──
+    // ── Toggle framework: show/hide control nodes with sub-circles ──
     function toggleFramework(fw) {
-        const panel = document.getElementById("control-panel");
-        const panelTitle = document.getElementById("cp-title");
-        const panelGrid = document.getElementById("cp-grid");
-
         if (activeFramework === fw.id) {
-            // Collapse
             removeControlNodes();
             activeFramework = null;
-            panel.classList.remove("active");
             return;
         }
 
-        // Remove previous
         removeControlNodes();
         activeFramework = fw.id;
 
-        // Show control panel
-        panelTitle.textContent = fw.fullName;
-        panelTitle.style.color = fw.color;
-        panelGrid.innerHTML = "";
-
-        const fwKey = fw.id;
-        controls.forEach(ctrl => {
-            const req = ctrl[fwKey] || "—";
-            const item = document.createElement("div");
-            item.className = "cp-item";
-            item.innerHTML = `
-                <div class="cp-dot" style="background:${fw.color}"></div>
-                <div>
-                    <span class="cp-value">${ctrl.name}</span><br>
-                    <span class="cp-label">${req}</span>
-                </div>
-            `;
-            panelGrid.appendChild(item);
-        });
-        panel.classList.add("active");
-
-        // Add control nodes to graph
         const fwNode = nodes.find(n => n.id === fw.id);
-        const ctrlR = Math.min(W, H) * 0.18;
+        const ctrlR = Math.min(W, H) * 0.22;
 
         controls.forEach((ctrl, i) => {
             const angle = (i / controls.length) * Math.PI * 2 - Math.PI / 2;
+            const detail = ctrl[fw.id] || "—";
+            // Split requirements into sub-items
+            const subItems = detail.split(",").map(s => s.trim()).filter(Boolean);
             const newNode = {
-                id: `ctrl-${ctrl.id}`, name: ctrl.name.split(" ")[0], fullName: ctrl.name,
-                type: "control", r: 14, color: fw.color,
+                id: `ctrl-${ctrl.id}`, name: ctrl.name, shortName: ctrl.shortName, fullName: ctrl.name,
+                type: "control", r: 20, color: fw.color,
                 x: fwNode.x + Math.cos(angle) * ctrlR,
                 y: fwNode.y + Math.sin(angle) * ctrlR,
-                acp: ctrl.acp, detail: ctrl[fwKey],
+                acp: ctrl.acp, detail: detail, subItems: subItems,
             };
             nodes.push(newNode);
             links.push({ source: fw.id, target: newNode.id });
+
+            // Add sub-requirement circles around this control node
+            subItems.forEach((sub, j) => {
+                const subAngle = (j / subItems.length) * Math.PI * 2 - Math.PI / 2;
+                const subR = 38;
+                const subNode = {
+                    id: `sub-${ctrl.id}-${j}`, name: sub.length > 12 ? sub.slice(0, 11) + "." : sub,
+                    fullName: sub, type: "sub",
+                    r: 8, color: fw.color,
+                    x: fwNode.x + Math.cos(angle) * ctrlR + Math.cos(subAngle) * subR,
+                    y: fwNode.y + Math.sin(angle) * ctrlR + Math.sin(subAngle) * subR,
+                };
+                nodes.push(subNode);
+                links.push({ source: newNode.id, target: subNode.id });
+            });
         });
 
         updateGraph();
-        simulation.alpha(0.5).restart();
+        simulation.alpha(0.6).restart();
     }
 
     function removeControlNodes() {
         for (let i = nodes.length - 1; i >= 0; i--) {
-            if (nodes[i].type === "control") nodes.splice(i, 1);
+            if (nodes[i].type === "control" || nodes[i].type === "sub") nodes.splice(i, 1);
         }
         for (let i = links.length - 1; i >= 0; i--) {
-            const src = typeof links[i].source === "object" ? links[i].source.id : links[i].source;
             const tgt = typeof links[i].target === "object" ? links[i].target.id : links[i].target;
-            if (tgt.startsWith("ctrl-")) links.splice(i, 1);
+            if (tgt.startsWith("ctrl-") || tgt.startsWith("sub-")) links.splice(i, 1);
         }
         updateGraph();
         simulation.alpha(0.3).restart();
@@ -593,17 +569,27 @@
 
         enter.transition().duration(300).attr("opacity", 1);
 
-        enter.append("circle")
-            .attr("r", d => d.r)
-            .attr("fill", d => d.color + "15")
-            .attr("stroke", d => d.color + "66")
-            .attr("stroke-width", 1);
+        // Control nodes — larger with label (no Q codes)
+        enter.filter(d => d.type === "control").each(function(d) {
+            const g = d3.select(this);
+            g.append("circle").attr("r", d.r)
+                .attr("fill", d.color + "18").attr("stroke", d.color + "88").attr("stroke-width", 1.5);
+            g.append("text").attr("text-anchor", "middle").attr("dy", "0.35em")
+                .attr("font-size", "6.5px").attr("font-weight", "700").attr("fill", d.color)
+                .text(d.shortName);
+        });
 
-        enter.append("text")
-            .attr("text-anchor", "middle").attr("dy", "0.35em")
-            .attr("font-size", "7px").attr("font-weight", "600")
-            .attr("fill", d => d.color)
-            .text(d => d.name.length > 8 ? d.name.slice(0, 7) + "." : d.name);
+        // Sub-requirement nodes — small circles
+        enter.filter(d => d.type === "sub").each(function(d) {
+            const g = d3.select(this);
+            g.append("circle").attr("r", d.r)
+                .attr("fill", d.color + "20").attr("stroke", d.color + "55").attr("stroke-width", 0.8);
+        });
+
+        // Fallback circle for non-control/non-sub (framework nodes re-added)
+        enter.filter(d => d.type !== "control" && d.type !== "sub" && d.type !== "center").each(function(d) {
+            // Already rendered in initial draw
+        });
 
         // Tooltip for control nodes
         enter.filter(d => d.type === "control")
@@ -619,6 +605,24 @@
                 tooltip.style.left = (event.pageX + 12) + "px";
                 tooltip.style.top = (event.pageY - 20) + "px";
                 d3.select(this).select("circle").transition().duration(150).attr("r", d.r + 3);
+            })
+            .on("mousemove", function(event) {
+                tooltip.style.left = (event.pageX + 12) + "px";
+                tooltip.style.top = (event.pageY - 20) + "px";
+            })
+            .on("mouseleave", function(event, d) {
+                tooltip.style.opacity = 0;
+                d3.select(this).select("circle").transition().duration(150).attr("r", d.r);
+            });
+
+        // Tooltip for sub-requirement nodes
+        enter.filter(d => d.type === "sub")
+            .on("mouseenter", function(event, d) {
+                tooltip.innerHTML = `<div class="tt-title" style="color:${d.color}">${d.fullName}</div>`;
+                tooltip.style.opacity = 1;
+                tooltip.style.left = (event.pageX + 12) + "px";
+                tooltip.style.top = (event.pageY - 20) + "px";
+                d3.select(this).select("circle").transition().duration(150).attr("r", d.r + 2);
             })
             .on("mousemove", function(event) {
                 tooltip.style.left = (event.pageX + 12) + "px";
@@ -646,15 +650,12 @@
         simulation.force("link").links(links);
     }
 
-    function closePanel() {
-        document.getElementById("control-panel").classList.remove("active");
-        removeControlNodes();
-        activeFramework = null;
-    }
-
-    // Click background to close
+    // Click background to collapse
     svg.on("click", () => {
-        if (activeFramework) closePanel();
+        if (activeFramework) {
+            removeControlNodes();
+            activeFramework = null;
+        }
     });
     </script>
 </body>
