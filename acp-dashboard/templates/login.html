@@ -3,67 +3,189 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ACP - Sign In</title>
+    <title>AEGIS - Sign In</title>
     <link rel="stylesheet" href="/static/style.css">
+    <script src="https://d3js.org/d3.v7.min.js"></script>
     <style>
-        body { display: flex; align-items: center; justify-content: center; min-height: 100vh; background: var(--bg); }
-        .login-container {
-            width: 100%; max-width: 420px; padding: 40px;
+        :root {
+            --login-bg: #0a0a0f;
+            --card-bg: #12121a;
+            --card-border: #1e1e2e;
+            --text-primary: #e4e4e7;
+            --text-dim: #71717a;
+            --accent: #6366f1;
         }
-        .login-card {
-            background: var(--bg-card); border: 1px solid var(--border);
-            border-radius: 16px; padding: 48px 40px; text-align: center;
-            box-shadow: 0 4px 24px rgba(0,0,0,0.4);
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            display: flex; min-height: 100vh; background: var(--login-bg);
+            font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+            color: var(--text-primary);
         }
-        .login-logo {
-            font-size: 42px; font-weight: 900; letter-spacing: 4px;
-            background: linear-gradient(135deg, #6366f1, #a78bfa, #818cf8);
-            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-            margin-bottom: 8px;
+
+        /* ── Split layout ── */
+        .page-left {
+            flex: 1; display: flex; flex-direction: column;
+            align-items: center; justify-content: center;
+            padding: 40px; position: relative; overflow: hidden;
+            background: linear-gradient(135deg, #0a0a0f 0%, #0f0f1a 50%, #0a0a0f 100%);
         }
-        .login-subtitle {
-            color: var(--text-dim); font-size: 14px; margin-bottom: 36px;
+        .page-left::before {
+            content: ''; position: absolute; inset: 0;
+            background: radial-gradient(ellipse at 50% 50%, rgba(99,102,241,0.06) 0%, transparent 70%);
+        }
+        .page-right {
+            width: 420px; display: flex; align-items: center; justify-content: center;
+            padding: 40px; border-left: 1px solid var(--card-border);
+            background: var(--card-bg);
+        }
+
+        /* ── Viz section ── */
+        .viz-header { text-align: center; margin-bottom: 16px; position: relative; z-index: 1; }
+        .viz-header h2 {
+            font-size: 14px; font-weight: 600; letter-spacing: 3px;
+            color: var(--text-dim); text-transform: uppercase;
+        }
+        #controls-viz { position: relative; z-index: 1; }
+        #controls-viz svg { cursor: default; }
+        .viz-hint {
+            text-align: center; margin-top: 12px; font-size: 12px;
+            color: var(--text-dim); position: relative; z-index: 1;
+            animation: pulse-hint 2s ease-in-out infinite;
+        }
+        @keyframes pulse-hint { 0%,100% { opacity: 0.5; } 50% { opacity: 1; } }
+
+        /* D3 tooltip */
+        .d3-tooltip {
+            position: absolute; padding: 10px 14px; background: #1a1a2e;
+            border: 1px solid #2a2a3e; border-radius: 8px; font-size: 12px;
+            color: var(--text-primary); pointer-events: none; opacity: 0;
+            transition: opacity 0.2s; max-width: 280px; z-index: 100;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+        }
+        .d3-tooltip .tt-title { font-weight: 700; margin-bottom: 4px; font-size: 13px; }
+        .d3-tooltip .tt-items { line-height: 1.6; }
+        .d3-tooltip .tt-item { display: flex; gap: 6px; align-items: baseline; }
+        .d3-tooltip .tt-bullet { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; margin-top: 5px; }
+
+        /* ── Login card ── */
+        .login-card { width: 100%; text-align: center; }
+        .aegis-logo { margin-bottom: 32px; }
+        .aegis-logo svg { width: 260px; height: auto; color: var(--text-primary); }
+        .error-msg {
+            background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.3);
+            color: #ef4444; border-radius: 8px; padding: 12px 16px;
+            font-size: 13px; margin-bottom: 20px;
         }
         .oauth-btn {
             display: flex; align-items: center; justify-content: center; gap: 12px;
             width: 100%; padding: 14px 20px; border-radius: 10px;
             font-size: 15px; font-weight: 600; cursor: pointer;
-            transition: all 0.2s; text-decoration: none; margin-bottom: 14px;
-            border: none;
+            transition: all 0.2s; text-decoration: none; margin-bottom: 14px; border: none;
         }
         .oauth-btn svg { width: 20px; height: 20px; }
-        .oauth-google {
-            background: #ffffff; color: #1f1f1f;
-            border: 1px solid #dadce0;
-        }
+        .oauth-google { background: #fff; color: #1f1f1f; border: 1px solid #dadce0; }
         .oauth-google:hover { background: #f7f8f8; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
-        .oauth-microsoft {
-            background: #2f2f2f; color: #ffffff;
-            border: 1px solid #3f3f3f;
-        }
+        .oauth-microsoft { background: #2f2f2f; color: #fff; border: 1px solid #3f3f3f; }
         .oauth-microsoft:hover { background: #404040; box-shadow: 0 2px 8px rgba(0,0,0,0.2); }
+        .oauth-microsoft.placeholder { opacity: 0.5; cursor: default; }
+        .oauth-microsoft.placeholder:hover { background: #2f2f2f; box-shadow: none; }
+        .enterprise-badge {
+            font-size: 10px; font-weight: 700; letter-spacing: 1px;
+            background: rgba(99,102,241,0.15); color: #818cf8;
+            padding: 2px 8px; border-radius: 4px; margin-left: 8px;
+        }
         .divider {
             display: flex; align-items: center; gap: 16px;
             margin: 24px 0; color: var(--text-dim); font-size: 12px;
         }
-        .divider::before, .divider::after {
-            content: ''; flex: 1; height: 1px; background: var(--border);
+        .divider::before, .divider::after { content:''; flex:1; height:1px; background:var(--card-border); }
+        .local-btn { background: var(--accent); color: white; border: none; }
+        .local-btn:hover { opacity: 0.9; }
+        .login-footer { margin-top: 32px; font-size: 12px; color: var(--text-dim); }
+
+        /* ── Control detail panel ── */
+        .control-panel {
+            position: absolute; bottom: 24px; left: 24px; right: 24px;
+            background: #12121aee; border: 1px solid #2a2a3e; border-radius: 12px;
+            padding: 20px 24px; z-index: 10; display: none;
+            backdrop-filter: blur(8px); max-height: 220px; overflow-y: auto;
         }
-        .local-btn {
-            background: var(--accent); color: white; border: none;
+        .control-panel.active { display: block; animation: slideUp 0.3s ease; }
+        @keyframes slideUp { from { opacity:0; transform:translateY(20px); } to { opacity:1; transform:translateY(0); } }
+        .cp-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+        .cp-title { font-size: 15px; font-weight: 700; }
+        .cp-close { cursor: pointer; color: var(--text-dim); font-size: 18px; padding: 4px 8px; border-radius: 4px; }
+        .cp-close:hover { background: #2a2a3e; }
+        .cp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
+        .cp-item { display: flex; gap: 8px; align-items: baseline; font-size: 12px; line-height: 1.5; }
+        .cp-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; margin-top: 4px; }
+        .cp-label { color: var(--text-dim); }
+        .cp-value { color: var(--text-primary); }
+
+        /* ── Responsive ── */
+        @media (max-width: 900px) {
+            body { flex-direction: column; }
+            .page-left { min-height: 50vh; padding: 24px; }
+            .page-right { width: 100%; border-left: none; border-top: 1px solid var(--card-border); }
         }
-        .local-btn:hover { background: var(--accent-dim); }
-        .login-footer {
-            margin-top: 32px; font-size: 12px; color: var(--text-dim);
-        }
-        .login-footer a { color: var(--accent); text-decoration: none; }
     </style>
 </head>
 <body>
-    <div class="login-container">
+    <!-- LEFT: Interactive Controls Visualization -->
+    <div class="page-left">
+        <div class="viz-header">
+            <h2>Governance Controls Framework</h2>
+        </div>
+        <div id="controls-viz"></div>
+        <div class="viz-hint">Click a framework to explore controls</div>
+        <div class="d3-tooltip" id="tooltip"></div>
+        <div class="control-panel" id="control-panel">
+            <div class="cp-header">
+                <span class="cp-title" id="cp-title"></span>
+                <span class="cp-close" onclick="closePanel()">&times;</span>
+            </div>
+            <div class="cp-grid" id="cp-grid"></div>
+        </div>
+    </div>
+
+    <!-- RIGHT: Login Card -->
+    <div class="page-right">
         <div class="login-card">
-            <div class="login-logo">ACP</div>
-            <p class="login-subtitle">Agentic Control Plan Dashboard</p>
+            <div class="aegis-logo">
+                <svg viewBox="0 0 340 100" xmlns="http://www.w3.org/2000/svg">
+                    <g transform="translate(10, 5) scale(0.9)">
+                        <line x1="12" y1="8" x2="88" y2="8" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+                        <path d="M20 8 L20 55 Q20 75 50 92 Q80 75 80 55 L80 8" fill="none" stroke="currentColor" stroke-width="2.2"/>
+                        <polygon points="50,22 66,32 66,52 50,62 34,52 34,32" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.7"/>
+                        <circle cx="50" cy="42" r="3.5" fill="currentColor"/>
+                        <circle cx="50" cy="22" r="2.5" fill="currentColor"/>
+                        <circle cx="66" cy="32" r="2.5" fill="currentColor"/>
+                        <circle cx="66" cy="52" r="2.5" fill="currentColor"/>
+                        <circle cx="50" cy="62" r="2.5" fill="currentColor"/>
+                        <circle cx="34" cy="52" r="2.5" fill="currentColor"/>
+                        <circle cx="34" cy="32" r="2.5" fill="currentColor"/>
+                        <line x1="50" y1="42" x2="50" y2="22" stroke="currentColor" stroke-width="1.2"/>
+                        <line x1="50" y1="42" x2="66" y2="32" stroke="currentColor" stroke-width="1.2"/>
+                        <line x1="50" y1="42" x2="66" y2="52" stroke="currentColor" stroke-width="1.2"/>
+                        <line x1="50" y1="42" x2="50" y2="62" stroke="currentColor" stroke-width="1.2"/>
+                        <line x1="50" y1="42" x2="34" y2="52" stroke="currentColor" stroke-width="1.2"/>
+                        <line x1="50" y1="42" x2="34" y2="32" stroke="currentColor" stroke-width="1.2"/>
+                    </g>
+                    <text x="115" y="55" font-family="system-ui, -apple-system, sans-serif" font-size="44" font-weight="800" letter-spacing="12" fill="currentColor">AEGIS</text>
+                    <line x1="115" y1="65" x2="330" y2="65" stroke="currentColor" stroke-width="1.5"/>
+                    <text x="117" y="82" font-family="system-ui, -apple-system, sans-serif" font-size="10.5" letter-spacing="4" fill="currentColor" opacity="0.6">AI GOVERNANCE · RUNTIME ENFORCEMENT</text>
+                </svg>
+            </div>
+
+            {% if error %}
+            <div class="error-msg">
+                {% if error == 'unauthorized' %}
+                    Access denied. Your account is not authorized to use this dashboard.
+                {% else %}
+                    Authentication failed. Please try again.
+                {% endif %}
+            </div>
+            {% endif %}
 
             {% if google_enabled %}
             <a href="/auth/google" class="oauth-btn oauth-google">
@@ -77,6 +199,12 @@
                 <svg viewBox="0 0 21 21"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
                 Sign in with Microsoft
             </a>
+            {% elif google_enabled %}
+            <div class="oauth-btn oauth-microsoft placeholder" title="Available for enterprise customers">
+                <svg viewBox="0 0 21 21"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
+                Sign in with Microsoft
+                <span class="enterprise-badge">ENTERPRISE</span>
+            </div>
             {% endif %}
 
             {% if not auth_enabled %}
@@ -90,10 +218,418 @@
             {% endif %}
 
             <div class="login-footer">
-                <p>Enterprise AI Agent Governance</p>
-                <p style="margin-top:4px">24 Controls | 6 Frameworks | <a href="https://github.com/mahi80/ACP_governance_framework-">GitHub</a></p>
+                <p>24 Controls | 6 Frameworks | Runtime Enforcement</p>
             </div>
         </div>
     </div>
+
+    <script>
+    // ── Framework & Controls Data (from ACP_Governance_Controls_Framework_Mapping) ──
+    const frameworks = [
+        { id: "rbi",  name: "RBI FREE-AI",  short: "RBI",  color: "#f97316", country: "India" },
+        { id: "eu",   name: "EU AI Act",     short: "EU",   color: "#3b82f6", country: "Europe" },
+        { id: "uk",   name: "UK Framework",  short: "UK",   color: "#ef4444", country: "United Kingdom" },
+        { id: "nist", name: "US NIST AI RMF",short: "US",   color: "#06b6d4", country: "United States" },
+        { id: "iso",  name: "ISO 42001",     short: "ISO",  color: "#22c55e", country: "International" },
+    ];
+
+    const controls = [
+        {
+            id: "c1", name: "Model Governance", acp: "Q3, Q16",
+            rbi: "Model Inventory, AI Register, Use Case Mapping",
+            eu: "Technical Documentation, Quality Mgmt System",
+            uk: "Appropriate transparency, Model cards",
+            nist: "Legal reqs, Purpose documented, Capabilities benchmarked",
+            iso: "AI system docs, Change mgmt, System inventory"
+        },
+        {
+            id: "c2", name: "Bias & Fairness", acp: "Q14, Q7",
+            rbi: "Bias Detection, Fairness Evaluation",
+            eu: "Bias examination, Detection measures",
+            uk: "Fairness principle, Equality Act, Consumer Duty",
+            nist: "Bias identification, Bias testing, Mitigation",
+            iso: "Data quality, Bias assessment, Impact assessment"
+        },
+        {
+            id: "c3", name: "Human Oversight", acp: "Q6, Q1, Q12",
+            rbi: "Safeguards & Oversight, Kill Switch, Fallback",
+            eu: "Human Oversight, Interrupt/stop capability",
+            uk: "Contestability & redress, Human oversight",
+            nist: "Accountability, Oversight, Human involvement",
+            iso: "Human oversight, Override capability, Leadership"
+        },
+        {
+            id: "c4", name: "Data Privacy", acp: "Q8, Q19, Q18",
+            rbi: "Data Lifecycle, Data Quality, Data Poisoning",
+            eu: "Data Governance, GDPR Data protection",
+            uk: "UK GDPR, Safety/security principle, DPIA",
+            nist: "Data requirements, Data quality, Privacy",
+            iso: "Data provenance, Data quality, Data management"
+        },
+        {
+            id: "c5", name: "Cybersecurity", acp: "Q23, Q8",
+            rbi: "Threat ID, Prompt Injection, Red Teaming",
+            eu: "Accuracy & Robustness, Resilience, Redundancy",
+            uk: "NCSC AI Security Guidelines, Safety/security",
+            nist: "Threat modeling, Testing, Monitoring",
+            iso: "AI security, Adversarial robustness, Security assessment"
+        },
+        {
+            id: "c6", name: "Transparency", acp: "Q15, Q4",
+            rbi: "Explainability, Disclosures",
+            eu: "Transparency, AI interaction notice, Right to explanation",
+            uk: "Appropriate transparency, Right to explanation",
+            nist: "Transparency, Explainability, Interpretability",
+            iso: "Transparency, Explainability, Communication"
+        },
+        {
+            id: "c7", name: "Incident Reporting", acp: "Q4, Q10",
+            rbi: "Incident Definition, Prompt Reporting, Reporting Form",
+            eu: "Serious incident reporting (15 days), Market surveillance",
+            uk: "Cross-regulator sharing, Incident reporting",
+            nist: "Incident plan, Tracking, Post-analysis",
+            iso: "Nonconformity, Incident response, Improvement"
+        },
+        {
+            id: "c8", name: "Audit & Assurance", acp: "Q4, Q13",
+            rbi: "Audit types, Risk-proportionate, Internal/External",
+            eu: "Quality Mgmt, Conformity Assessment, Post-market",
+            uk: "AI audit framework, Extended audit for AI",
+            nist: "Audit, Measurement, Audit plan",
+            iso: "Internal audit, Mgmt review, Monitoring"
+        },
+        {
+            id: "c9", name: "Consumer Protection", acp: "Q19, Q15",
+            rbi: "AI Disclosure, Human Escalation, Grievance Redressal",
+            eu: "AI disclosure, Right to explanation, Decision rights",
+            uk: "Consumer Duty, Contestability & redress",
+            nist: "Stakeholder engagement, Affected parties, Reporting",
+            iso: "Communication, Complaints, Customer focus"
+        },
+        {
+            id: "c10", name: "Risk Categorization", acp: "Q6, Q7",
+            rbi: "AI Policy (risk classes), Risk Categorisation",
+            eu: "High-risk classification, Risk Mgmt System",
+            uk: "Context-dependent assessment, CDEI risk framework",
+            nist: "Risk mapping, Risk categorization, Risk tolerance",
+            iso: "Risk mgmt, Risk assessment, Risk treatment"
+        },
+        {
+            id: "c11", name: "Vendor / Third-Party", acp: "Q16, Q20",
+            rbi: "Dependency Mapping, External Validation",
+            eu: "Distributor obligations, Value chain, Provider obligations",
+            uk: "Third-party AI risk, Vendor model risk",
+            nist: "Vendor policies, Third-party risk, Supply chain",
+            iso: "Supplier mgmt, Third-party AI, Supply chain"
+        },
+        {
+            id: "c12", name: "Continuous Monitoring", acp: "Q10, Q22",
+            rbi: "Performance Monitoring, Silent Failure, Self-Declaration",
+            eu: "Continuous monitoring, Post-market monitoring",
+            uk: "Outcomes monitoring, Model performance",
+            nist: "Metrics, Risk monitoring, Continuous",
+            iso: "Monitoring, Performance, Improvement"
+        },
+        {
+            id: "c13", name: "Cost Control", acp: "Q11",
+            rbi: "Not explicit in FREE-AI",
+            eu: "Not addressed",
+            uk: "Not addressed",
+            nist: "Not addressed",
+            iso: "Resource mgmt"
+        },
+        {
+            id: "c14", name: "Multi-Agent", acp: "Q24, Q5",
+            rbi: "A2A Coverage, Autonomous Safeguards",
+            eu: "Foreseeable A2A misuse, Multi-component",
+            uk: "Not yet addressed",
+            nist: "System interaction, Cross-functional",
+            iso: "Not yet addressed"
+        }
+    ];
+
+    // ── D3 Force-Directed Graph ──
+    const vizEl = document.getElementById("controls-viz");
+    const W = Math.min(vizEl.parentElement.clientWidth - 80, 620);
+    const H = Math.min(window.innerHeight - 180, 520);
+    const centerX = W / 2, centerY = H / 2;
+
+    const svg = d3.select("#controls-viz")
+        .append("svg").attr("width", W).attr("height", H)
+        .attr("viewBox", `0 0 ${W} ${H}`);
+
+    // Glow filter
+    const defs = svg.append("defs");
+    const filter = defs.append("filter").attr("id", "glow");
+    filter.append("feGaussianBlur").attr("stdDeviation", "3").attr("result", "blur");
+    filter.append("feMerge").selectAll("feMergeNode")
+        .data(["blur", "SourceGraphic"]).enter()
+        .append("feMergeNode").attr("in", d => d);
+
+    const tooltip = document.getElementById("tooltip");
+    let activeFramework = null;
+
+    // Build initial nodes: center + 5 frameworks
+    const fwRadius = Math.min(W, H) * 0.32;
+    const nodes = [
+        { id: "center", name: "AEGIS", type: "center", r: 36, x: centerX, y: centerY, fx: centerX, fy: centerY, color: "#6366f1" }
+    ];
+    const links = [];
+
+    frameworks.forEach((fw, i) => {
+        const angle = (i / frameworks.length) * Math.PI * 2 - Math.PI / 2;
+        nodes.push({
+            id: fw.id, name: fw.short, fullName: fw.name, type: "framework",
+            r: 28, color: fw.color, country: fw.country,
+            x: centerX + Math.cos(angle) * fwRadius,
+            y: centerY + Math.sin(angle) * fwRadius,
+        });
+        links.push({ source: "center", target: fw.id });
+    });
+
+    // Force simulation
+    const simulation = d3.forceSimulation(nodes)
+        .force("link", d3.forceLink(links).id(d => d.id).distance(fwRadius).strength(0.3))
+        .force("charge", d3.forceManyBody().strength(-200))
+        .force("center", d3.forceCenter(centerX, centerY))
+        .force("collision", d3.forceCollide().radius(d => d.r + 8))
+        .alphaDecay(0.02);
+
+    // Render links
+    const linkGroup = svg.append("g");
+    let linkEls = linkGroup.selectAll("line")
+        .data(links).enter().append("line")
+        .attr("stroke", "#2a2a3e").attr("stroke-width", 1.5)
+        .attr("stroke-dasharray", "4,4");
+
+    // Render nodes
+    const nodeGroup = svg.append("g");
+    let nodeEls = nodeGroup.selectAll("g")
+        .data(nodes, d => d.id).enter().append("g")
+        .attr("cursor", d => d.type === "framework" ? "pointer" : "default")
+        .call(d3.drag().on("start", dragStart).on("drag", dragged).on("end", dragEnd));
+
+    // Node circles
+    nodeEls.append("circle")
+        .attr("r", d => d.r)
+        .attr("fill", d => d.type === "center" ? d.color + "22" : d.color + "18")
+        .attr("stroke", d => d.color)
+        .attr("stroke-width", d => d.type === "center" ? 2.5 : 2)
+        .attr("filter", d => d.type === "center" ? "url(#glow)" : null);
+
+    // Node labels
+    nodeEls.append("text")
+        .attr("text-anchor", "middle").attr("dy", d => d.type === "center" ? "0.35em" : "0.35em")
+        .attr("font-size", d => d.type === "center" ? "13px" : "11px")
+        .attr("font-weight", "700").attr("fill", d => d.color)
+        .attr("letter-spacing", d => d.type === "center" ? "3px" : "1px")
+        .text(d => d.name);
+
+    // Country label for frameworks
+    nodeEls.filter(d => d.type === "framework")
+        .append("text")
+        .attr("text-anchor", "middle").attr("dy", "1.8em")
+        .attr("font-size", "8px").attr("fill", "#71717a")
+        .text(d => d.country);
+
+    // Framework click handler
+    nodeEls.filter(d => d.type === "framework").on("click", function(event, d) {
+        event.stopPropagation();
+        toggleFramework(d);
+    });
+
+    // Hover on frameworks
+    nodeEls.filter(d => d.type === "framework")
+        .on("mouseenter", function(event, d) {
+            d3.select(this).select("circle")
+                .transition().duration(200)
+                .attr("r", d.r + 4).attr("fill", d.color + "30");
+        })
+        .on("mouseleave", function(event, d) {
+            d3.select(this).select("circle")
+                .transition().duration(200)
+                .attr("r", d.r).attr("fill", d.color + "18");
+        });
+
+    simulation.on("tick", () => {
+        linkEls
+            .attr("x1", d => d.source.x).attr("y1", d => d.source.y)
+            .attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+        nodeEls.attr("transform", d => `translate(${d.x},${d.y})`);
+    });
+
+    function dragStart(event, d) {
+        if (!event.active) simulation.alphaTarget(0.3).restart();
+        d.fx = d.x; d.fy = d.y;
+    }
+    function dragged(event, d) { d.fx = event.x; d.fy = event.y; }
+    function dragEnd(event, d) {
+        if (!event.active) simulation.alphaTarget(0);
+        if (d.type !== "center") { d.fx = null; d.fy = null; }
+    }
+
+    // ── Toggle framework: show/hide control nodes ──
+    function toggleFramework(fw) {
+        const panel = document.getElementById("control-panel");
+        const panelTitle = document.getElementById("cp-title");
+        const panelGrid = document.getElementById("cp-grid");
+
+        if (activeFramework === fw.id) {
+            // Collapse
+            removeControlNodes();
+            activeFramework = null;
+            panel.classList.remove("active");
+            return;
+        }
+
+        // Remove previous
+        removeControlNodes();
+        activeFramework = fw.id;
+
+        // Show control panel
+        panelTitle.textContent = fw.fullName;
+        panelTitle.style.color = fw.color;
+        panelGrid.innerHTML = "";
+
+        const fwKey = fw.id;
+        controls.forEach(ctrl => {
+            const req = ctrl[fwKey] || "—";
+            const item = document.createElement("div");
+            item.className = "cp-item";
+            item.innerHTML = `
+                <div class="cp-dot" style="background:${fw.color}"></div>
+                <div>
+                    <span class="cp-value">${ctrl.name}</span><br>
+                    <span class="cp-label">${req}</span>
+                </div>
+            `;
+            panelGrid.appendChild(item);
+        });
+        panel.classList.add("active");
+
+        // Add control nodes to graph
+        const fwNode = nodes.find(n => n.id === fw.id);
+        const ctrlR = Math.min(W, H) * 0.18;
+
+        controls.forEach((ctrl, i) => {
+            const angle = (i / controls.length) * Math.PI * 2 - Math.PI / 2;
+            const newNode = {
+                id: `ctrl-${ctrl.id}`, name: ctrl.name.split(" ")[0], fullName: ctrl.name,
+                type: "control", r: 14, color: fw.color,
+                x: fwNode.x + Math.cos(angle) * ctrlR,
+                y: fwNode.y + Math.sin(angle) * ctrlR,
+                acp: ctrl.acp, detail: ctrl[fwKey],
+            };
+            nodes.push(newNode);
+            links.push({ source: fw.id, target: newNode.id });
+        });
+
+        updateGraph();
+        simulation.alpha(0.5).restart();
+    }
+
+    function removeControlNodes() {
+        for (let i = nodes.length - 1; i >= 0; i--) {
+            if (nodes[i].type === "control") nodes.splice(i, 1);
+        }
+        for (let i = links.length - 1; i >= 0; i--) {
+            const src = typeof links[i].source === "object" ? links[i].source.id : links[i].source;
+            const tgt = typeof links[i].target === "object" ? links[i].target.id : links[i].target;
+            if (tgt.startsWith("ctrl-")) links.splice(i, 1);
+        }
+        updateGraph();
+        simulation.alpha(0.3).restart();
+    }
+
+    function updateGraph() {
+        // Update links
+        linkEls = linkGroup.selectAll("line").data(links, d => {
+            const s = typeof d.source === "object" ? d.source.id : d.source;
+            const t = typeof d.target === "object" ? d.target.id : d.target;
+            return s + "-" + t;
+        });
+        linkEls.exit().transition().duration(200).attr("stroke-opacity", 0).remove();
+        linkEls = linkEls.enter().append("line")
+            .attr("stroke", d => {
+                const tgt = typeof d.target === "object" ? d.target : nodes.find(n => n.id === d.target);
+                return tgt && tgt.type === "control" ? tgt.color + "44" : "#2a2a3e";
+            })
+            .attr("stroke-width", 1).attr("stroke-dasharray", "3,3")
+            .merge(linkEls);
+
+        // Update nodes
+        nodeEls = nodeGroup.selectAll("g").data(nodes, d => d.id);
+        nodeEls.exit().transition().duration(200).attr("opacity", 0).remove();
+        const enter = nodeEls.enter().append("g")
+            .attr("cursor", d => d.type === "control" ? "pointer" : d.type === "framework" ? "pointer" : "default")
+            .attr("opacity", 0)
+            .call(d3.drag().on("start", dragStart).on("drag", dragged).on("end", dragEnd));
+
+        enter.transition().duration(300).attr("opacity", 1);
+
+        enter.append("circle")
+            .attr("r", d => d.r)
+            .attr("fill", d => d.color + "15")
+            .attr("stroke", d => d.color + "66")
+            .attr("stroke-width", 1);
+
+        enter.append("text")
+            .attr("text-anchor", "middle").attr("dy", "0.35em")
+            .attr("font-size", "7px").attr("font-weight", "600")
+            .attr("fill", d => d.color)
+            .text(d => d.name.length > 8 ? d.name.slice(0, 7) + "." : d.name);
+
+        // Tooltip for control nodes
+        enter.filter(d => d.type === "control")
+            .on("mouseenter", function(event, d) {
+                tooltip.innerHTML = `
+                    <div class="tt-title" style="color:${d.color}">${d.fullName}</div>
+                    <div class="tt-items">
+                        <div class="tt-item"><div class="tt-bullet" style="background:#6366f1"></div><span>ACP: ${d.acp}</span></div>
+                        <div class="tt-item"><div class="tt-bullet" style="background:${d.color}"></div><span>${d.detail}</span></div>
+                    </div>
+                `;
+                tooltip.style.opacity = 1;
+                tooltip.style.left = (event.pageX + 12) + "px";
+                tooltip.style.top = (event.pageY - 20) + "px";
+                d3.select(this).select("circle").transition().duration(150).attr("r", d.r + 3);
+            })
+            .on("mousemove", function(event) {
+                tooltip.style.left = (event.pageX + 12) + "px";
+                tooltip.style.top = (event.pageY - 20) + "px";
+            })
+            .on("mouseleave", function(event, d) {
+                tooltip.style.opacity = 0;
+                d3.select(this).select("circle").transition().duration(150).attr("r", d.r);
+            });
+
+        // Re-bind framework click
+        enter.filter(d => d.type === "framework")
+            .on("click", function(event, d) { event.stopPropagation(); toggleFramework(d); })
+            .on("mouseenter", function(event, d) {
+                d3.select(this).select("circle").transition().duration(200).attr("r", d.r + 4).attr("fill", d.color + "30");
+            })
+            .on("mouseleave", function(event, d) {
+                d3.select(this).select("circle").transition().duration(200).attr("r", d.r).attr("fill", d.color + "18");
+            });
+
+        nodeEls = enter.merge(nodeEls);
+
+        // Update simulation
+        simulation.nodes(nodes);
+        simulation.force("link").links(links);
+    }
+
+    function closePanel() {
+        document.getElementById("control-panel").classList.remove("active");
+        removeControlNodes();
+        activeFramework = null;
+    }
+
+    // Click background to close
+    svg.on("click", () => {
+        if (activeFramework) closePanel();
+    });
+    </script>
 </body>
 </html>

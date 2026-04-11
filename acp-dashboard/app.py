@@ -93,6 +93,7 @@ MICROSOFT_CLIENT_ID = os.environ.get("MICROSOFT_CLIENT_ID", "")
 MICROSOFT_CLIENT_SECRET = os.environ.get("MICROSOFT_CLIENT_SECRET", "")
 MICROSOFT_TENANT_ID = os.environ.get("MICROSOFT_TENANT_ID", "common")
 OAUTH_REDIRECT_BASE = os.environ.get("OAUTH_REDIRECT_BASE", "http://localhost:3000")
+ALLOWED_EMAILS = [e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", "").split(",") if e.strip()]
 AUTH_ENABLED = bool(GOOGLE_CLIENT_ID or MICROSOFT_CLIENT_ID)
 
 oauth = None
@@ -339,6 +340,7 @@ async def login_page(request: Request):
         "oidc_enabled": bool(os.environ.get("OIDC_CLIENT_ID")),
         "auth_enabled": AUTH_ENABLED,
         "auth_mode": auth_mode,
+        "error": request.query_params.get("error", ""),
     })
 
 
@@ -356,9 +358,12 @@ async def google_callback(request: Request):
         return RedirectResponse("/login")
     token = await oauth.google.authorize_access_token(request)
     userinfo = token.get("userinfo", {})
+    email = userinfo.get("email", "").lower()
+    if ALLOWED_EMAILS and email not in ALLOWED_EMAILS:
+        return RedirectResponse("/login?error=unauthorized")
     request.session["user"] = {
         "name": userinfo.get("name", ""),
-        "email": userinfo.get("email", ""),
+        "email": email,
         "picture": userinfo.get("picture", ""),
         "provider": "google",
     }
@@ -379,9 +384,12 @@ async def microsoft_callback(request: Request):
         return RedirectResponse("/login")
     token = await oauth.microsoft.authorize_access_token(request)
     userinfo = token.get("userinfo", {})
+    email = userinfo.get("email", userinfo.get("preferred_username", "")).lower()
+    if ALLOWED_EMAILS and email not in ALLOWED_EMAILS:
+        return RedirectResponse("/login?error=unauthorized")
     request.session["user"] = {
         "name": userinfo.get("name", userinfo.get("preferred_username", "")),
-        "email": userinfo.get("email", userinfo.get("preferred_username", "")),
+        "email": email,
         "picture": "",
         "provider": "microsoft",
     }
