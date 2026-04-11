@@ -183,7 +183,7 @@ class ComplianceConfig(BaseModel):
     """Q13: Regulatory compliance configuration."""
 
     frameworks: list[str] = Field(
-        default_factory=lambda: ["EU_AI_ACT", "GDPR", "RBI_FREE_AI", "NIST_AI_RMF", "UK_AI_FRAMEWORK"],
+        default_factory=lambda: ["EU_AI_ACT", "GDPR", "OWASP_LLM_TOP_10", "RBI_FREE_AI", "NIST_AI_RMF", "UK_AI_FRAMEWORK"],
         description="Active compliance frameworks",
     )
     high_risk_classification: bool = Field(default=False, description="Is this a high-risk AI system?")
