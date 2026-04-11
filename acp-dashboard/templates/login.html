@@ -24,9 +24,9 @@
 
         /* ── Split layout ── */
         .page-left {
-            flex: 1; display: flex; flex-direction: column;
+            flex: 6; display: flex; flex-direction: column;
             align-items: center; justify-content: center;
-            padding: 40px; position: relative; overflow: hidden;
+            padding: 30px; position: relative; overflow: hidden;
             background: linear-gradient(135deg, #f5f5f0 0%, #eeeee8 50%, #f5f5f0 100%);
         }
         .page-left::before {
@@ -34,7 +34,8 @@
             background: radial-gradient(ellipse at 50% 50%, rgba(74,74,66,0.04) 0%, transparent 70%);
         }
         .page-right {
-            width: 420px; display: flex; align-items: center; justify-content: center;
+            flex: 4; min-width: 380px; max-width: 480px;
+            display: flex; align-items: center; justify-content: center;
             padding: 40px; border-left: 1px solid var(--card-border);
             background: var(--card-bg);
         }
@@ -339,8 +340,8 @@
 
     // ── D3 Force-Directed Graph ──
     const vizEl = document.getElementById("controls-viz");
-    const W = Math.min(vizEl.parentElement.clientWidth - 80, 620);
-    const H = Math.min(window.innerHeight - 180, 520);
+    const W = Math.min(vizEl.parentElement.clientWidth - 40, 800);
+    const H = Math.min(window.innerHeight - 140, 650);
     const centerX = W / 2, centerY = H / 2;
 
     const svg = d3.select("#controls-viz")
@@ -370,9 +371,9 @@
     let activeFramework = null;
 
     // Build initial nodes: center + 5 frameworks
-    const fwRadius = Math.min(W, H) * 0.32;
+    const fwRadius = Math.min(W, H) * 0.28;
     const nodes = [
-        { id: "center", name: "AEGIS", type: "center", r: 36, x: centerX, y: centerY, fx: centerX, fy: centerY, color: "#6366f1" }
+        { id: "center", name: "AEGIS", type: "center", r: 44, x: centerX, y: centerY, fx: centerX, fy: centerY, color: "#6366f1" }
     ];
     const links = [];
 
@@ -380,7 +381,7 @@
         const angle = (i / frameworks.length) * Math.PI * 2 - Math.PI / 2;
         nodes.push({
             id: fw.id, name: fw.short, fullName: fw.name, type: "framework",
-            r: 28, color: fw.color, country: fw.country,
+            r: 34, color: fw.color, country: fw.country,
             x: centerX + Math.cos(angle) * fwRadius,
             y: centerY + Math.sin(angle) * fwRadius,
         });
@@ -432,7 +433,7 @@
     // Node labels
     nodeEls.append("text")
         .attr("text-anchor", "middle").attr("dy", d => d.type === "center" ? "0.35em" : "0.35em")
-        .attr("font-size", d => d.type === "center" ? "13px" : "11px")
+        .attr("font-size", d => d.type === "center" ? "15px" : "13px")
         .attr("font-weight", "700").attr("fill", d => d.color)
         .attr("letter-spacing", d => d.type === "center" ? "3px" : "1px")
         .text(d => d.name);
@@ -441,7 +442,7 @@
     nodeEls.filter(d => d.type === "framework")
         .append("text")
         .attr("text-anchor", "middle").attr("dy", "1.8em")
-        .attr("font-size", "8px").attr("fill", "#71717a")
+        .attr("font-size", "9px").attr("fill", "#71717a")
         .text(d => d.country);
 
     // Framework click handler
@@ -464,6 +465,11 @@
         });
 
     simulation.on("tick", () => {
+        // Clamp all nodes within SVG bounds
+        nodes.forEach(d => {
+            if (!d.fx) d.x = Math.max(d.r + 5, Math.min(W - d.r - 5, d.x));
+            if (!d.fy) d.y = Math.max(d.r + 5, Math.min(H - d.r - 5, d.y));
+        });
         linkEls.each(function(d) {
             const c = clipLine(d.source.x, d.source.y, d.target.x, d.target.y, d.source.r, d.target.r);
             d3.select(this).attr("x1", c.x1).attr("y1", c.y1).attr("x2", c.x2).attr("y2", c.y2);
@@ -493,50 +499,33 @@
         activeFramework = fw.id;
 
         const fwNode = nodes.find(n => n.id === fw.id);
-        const ctrlR = Math.min(W, H) * 0.22;
+        const ctrlR = Math.min(W, H) * 0.25;
 
         controls.forEach((ctrl, i) => {
             const angle = (i / controls.length) * Math.PI * 2 - Math.PI / 2;
             const detail = ctrl[fw.id] || "—";
-            // Split requirements into sub-items
-            const subItems = detail.split(",").map(s => s.trim()).filter(Boolean);
             const newNode = {
                 id: `ctrl-${ctrl.id}`, name: ctrl.name, shortName: ctrl.shortName, fullName: ctrl.name,
-                type: "control", r: 20, color: fw.color,
+                type: "control", r: 26, color: fw.color,
                 x: fwNode.x + Math.cos(angle) * ctrlR,
                 y: fwNode.y + Math.sin(angle) * ctrlR,
-                acp: ctrl.acp, detail: detail, subItems: subItems,
+                acp: ctrl.acp, detail: detail,
             };
             nodes.push(newNode);
             links.push({ source: fw.id, target: newNode.id });
-
-            // Add sub-requirement circles around this control node
-            subItems.forEach((sub, j) => {
-                const subAngle = (j / subItems.length) * Math.PI * 2 - Math.PI / 2;
-                const subR = 38;
-                const subNode = {
-                    id: `sub-${ctrl.id}-${j}`, name: sub.length > 12 ? sub.slice(0, 11) + "." : sub,
-                    fullName: sub, type: "sub",
-                    r: 8, color: fw.color,
-                    x: fwNode.x + Math.cos(angle) * ctrlR + Math.cos(subAngle) * subR,
-                    y: fwNode.y + Math.sin(angle) * ctrlR + Math.sin(subAngle) * subR,
-                };
-                nodes.push(subNode);
-                links.push({ source: newNode.id, target: subNode.id });
-            });
         });
 
         updateGraph();
-        simulation.alpha(0.6).restart();
+        simulation.alpha(0.5).restart();
     }
 
     function removeControlNodes() {
         for (let i = nodes.length - 1; i >= 0; i--) {
-            if (nodes[i].type === "control" || nodes[i].type === "sub") nodes.splice(i, 1);
+            if (nodes[i].type === "control") nodes.splice(i, 1);
         }
         for (let i = links.length - 1; i >= 0; i--) {
             const tgt = typeof links[i].target === "object" ? links[i].target.id : links[i].target;
-            if (tgt.startsWith("ctrl-") || tgt.startsWith("sub-")) links.splice(i, 1);
+            if (tgt.startsWith("ctrl-")) links.splice(i, 1);
         }
         updateGraph();
         simulation.alpha(0.3).restart();
@@ -569,26 +558,14 @@
 
         enter.transition().duration(300).attr("opacity", 1);
 
-        // Control nodes — larger with label (no Q codes)
+        // Control nodes — labeled circles
         enter.filter(d => d.type === "control").each(function(d) {
             const g = d3.select(this);
             g.append("circle").attr("r", d.r)
-                .attr("fill", d.color + "18").attr("stroke", d.color + "88").attr("stroke-width", 1.5);
+                .attr("fill", d.color + "15").attr("stroke", d.color + "77").attr("stroke-width", 1.5);
             g.append("text").attr("text-anchor", "middle").attr("dy", "0.35em")
-                .attr("font-size", "6.5px").attr("font-weight", "700").attr("fill", d.color)
+                .attr("font-size", "8px").attr("font-weight", "700").attr("fill", d.color)
                 .text(d.shortName);
-        });
-
-        // Sub-requirement nodes — small circles
-        enter.filter(d => d.type === "sub").each(function(d) {
-            const g = d3.select(this);
-            g.append("circle").attr("r", d.r)
-                .attr("fill", d.color + "20").attr("stroke", d.color + "55").attr("stroke-width", 0.8);
-        });
-
-        // Fallback circle for non-control/non-sub (framework nodes re-added)
-        enter.filter(d => d.type !== "control" && d.type !== "sub" && d.type !== "center").each(function(d) {
-            // Already rendered in initial draw
         });
 
         // Tooltip for control nodes
@@ -605,24 +582,6 @@
                 tooltip.style.left = (event.pageX + 12) + "px";
                 tooltip.style.top = (event.pageY - 20) + "px";
                 d3.select(this).select("circle").transition().duration(150).attr("r", d.r + 3);
-            })
-            .on("mousemove", function(event) {
-                tooltip.style.left = (event.pageX + 12) + "px";
-                tooltip.style.top = (event.pageY - 20) + "px";
-            })
-            .on("mouseleave", function(event, d) {
-                tooltip.style.opacity = 0;
-                d3.select(this).select("circle").transition().duration(150).attr("r", d.r);
-            });
-
-        // Tooltip for sub-requirement nodes
-        enter.filter(d => d.type === "sub")
-            .on("mouseenter", function(event, d) {
-                tooltip.innerHTML = `<div class="tt-title" style="color:${d.color}">${d.fullName}</div>`;
-                tooltip.style.opacity = 1;
-                tooltip.style.left = (event.pageX + 12) + "px";
-                tooltip.style.top = (event.pageY - 20) + "px";
-                d3.select(this).select("circle").transition().duration(150).attr("r", d.r + 2);
             })
             .on("mousemove", function(event) {
                 tooltip.style.left = (event.pageX + 12) + "px";
