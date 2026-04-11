@@ -121,6 +121,41 @@ resource "aws_db_instance" "pg" {
   tags                   = var.tags
 }
 
+# ── ElastiCache Redis ──────────────────────────────────
+
+resource "aws_elasticache_subnet_group" "redis" {
+  name       = "${local.prefix}-redis-subnet"
+  subnet_ids = aws_subnet.private[*].id
+  tags       = var.tags
+}
+
+resource "aws_security_group" "redis" {
+  name_prefix = "${local.prefix}-redis-"
+  vpc_id      = aws_vpc.main.id
+  ingress { from_port = 6379; to_port = 6379; protocol = "tcp"; security_groups = [aws_security_group.app.id] }
+  egress  { from_port = 0;    to_port = 0;    protocol = "-1";  cidr_blocks = ["0.0.0.0/0"] }
+  tags = var.tags
+}
+
+resource "aws_elasticache_replication_group" "redis" {
+  replication_group_id = "${local.prefix}-redis"
+  description          = "ACP Redis for session state and caching"
+  node_type            = var.db_ha_enabled ? "cache.t3.small" : "cache.t3.micro"
+  num_cache_clusters   = var.db_ha_enabled ? 2 : 1
+  engine_version       = "7.0"
+  port                 = 6379
+  subnet_group_name    = aws_elasticache_subnet_group.redis.name
+  security_group_ids   = [aws_security_group.redis.id]
+  at_rest_encryption_enabled = true
+  transit_encryption_enabled = true
+  automatic_failover_enabled = var.db_ha_enabled
+  tags = var.tags
+}
+
+locals {
+  redis_url = "rediss://${aws_elasticache_replication_group.redis.primary_endpoint_address}:6379/0"
+}
+
 # ── ECR Repository ──────────────────────────────────────
 
 resource "aws_ecr_repository" "acp" {
@@ -177,7 +212,7 @@ resource "aws_ecs_task_definition" "acp" {
       { name = "ACP_LICENSE_KEY";   value = var.acp_license_key },
       { name = "ACP_MAX_AGENTS";    value = tostring(var.acp_max_agents) },
       { name = "ACP_AUTH_MODE";     value = "none" },
-      { name = "ACP_REDIS_URL";    value = var.redis_url },
+      { name = "ACP_REDIS_URL";    value = local.redis_url },
       { name = "ACP_DASHBOARD_SECRET_KEY"; value = "tf-${var.client_name}-${md5(var.db_password)}" },
     ]
     logConfiguration = {

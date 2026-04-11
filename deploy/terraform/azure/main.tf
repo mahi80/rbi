@@ -147,6 +147,24 @@ resource "azurerm_cosmosdb_postgresql_firewall_rule" "allow_azure" {
   end_ip_address   = "0.0.0.0"
 }
 
+# ── Azure Cache for Redis ──────────────────────────────
+
+resource "azurerm_redis_cache" "redis" {
+  name                = "redis-${local.prefix}"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  capacity            = var.db_ha_enabled ? 1 : 0
+  family              = var.db_ha_enabled ? "C" : "C"
+  sku_name            = var.db_ha_enabled ? "Standard" : "Basic"
+  enable_non_ssl_port = false
+  minimum_tls_version = "1.2"
+  tags                = var.tags
+}
+
+locals {
+  redis_url = "rediss://:${azurerm_redis_cache.redis.primary_access_key}@${azurerm_redis_cache.redis.hostname}:${azurerm_redis_cache.redis.ssl_port}/0"
+}
+
 # ── Container App Environment ──────────────────────────
 
 resource "azurerm_container_app_environment" "env" {
@@ -211,7 +229,7 @@ resource "azurerm_container_app" "dashboard" {
       }
       env {
         name  = "ACP_REDIS_URL"
-        value = var.redis_url
+        value = local.redis_url
       }
       env {
         name  = "ACP_DASHBOARD_SECRET_KEY"
