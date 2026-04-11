@@ -33,6 +33,12 @@ variable "acp_max_agents" {
   default     = 100
 }
 
+variable "db_ha_enabled" {
+  description = "Enable High Availability (Multi-AZ standby + extended backups + deletion protection)"
+  type        = bool
+  default     = false
+}
+
 variable "redis_url" {
   description = "Redis connection URL (ElastiCache or self-hosted)"
   type        = string

@@ -105,17 +105,19 @@ resource "aws_db_instance" "pg" {
   identifier             = "${local.prefix}-pg"
   engine                 = "postgres"
   engine_version         = "16.4"
-  instance_class         = "db.t3.micro"
-  allocated_storage      = 20
+  instance_class         = var.db_ha_enabled ? "db.t3.medium" : "db.t3.micro"
+  allocated_storage      = var.db_ha_enabled ? 50 : 20
   storage_encrypted      = true
   db_name                = "acp"
   username               = "acpadmin"
   password               = var.db_password
   db_subnet_group_name   = aws_db_subnet_group.pg.name
   vpc_security_group_ids = [aws_security_group.db.id]
-  skip_final_snapshot    = true
-  backup_retention_period = 7
-  multi_az               = false
+  skip_final_snapshot    = var.db_ha_enabled ? false : true
+  backup_retention_period = var.db_ha_enabled ? 35 : 7
+  multi_az               = var.db_ha_enabled
+  deletion_protection    = var.db_ha_enabled
+  copy_tags_to_snapshot  = true
   tags                   = var.tags
 }
 
