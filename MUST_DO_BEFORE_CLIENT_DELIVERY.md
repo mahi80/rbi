@@ -252,23 +252,47 @@ db_ha_enabled  = true
 
 #### Without Optional Components (Minimum)
 
-| Scale | PostgreSQL | Redis | Dashboard VM | **Total** |
-|-------|-----------|-------|-------------|-----------|
-| **Pilot** (1-5 agents) | $15 | $12 | $20 | **~$47/mo** |
-| **Small** (5-25 agents) | $30 | $25 | $40 | **~$95/mo** |
-| **Medium** (25-50 agents) | $60 | $35 | $80 | **~$175/mo** |
-| **Large** (50-100 agents) | $100 | $50 | $150 | **~$300/mo** |
-| **Enterprise** (100-500) | $200+replica | $100 | $300 | **~$600/mo** |
+**Azure (Container Apps + Flex PG + Azure Cache Redis):**
+
+| Scale | PostgreSQL Flex | Azure Cache Redis | Container App | **Total Azure** |
+|-------|----------------|------------------|--------------|----------------|
+| **Pilot** (1-5 agents) | B1ms $15 | Basic C0 $16 | 0.5 vCPU $10 | **~$41/mo** |
+| **Small** (5-25 agents) | B2s $30 | Standard C0 $40 | 1 vCPU $20 | **~$90/mo** |
+| **Medium** (25-50 agents) | GP_D2s_v3 $65 | Standard C1 $80 | 2 vCPU $40 | **~$185/mo** |
+| **Large** (50-100 agents) | GP_D2s_v3+HA $130 | Standard C2 $160 | 4 vCPU $80 | **~$370/mo** |
+| **Enterprise** (100-500) | GP_D4s_v3+HA+Replica $260 | Premium P1 $225 | 8 vCPU x2 $160 | **~$645/mo** |
+
+**AWS (ECS Fargate + RDS + ElastiCache):**
+
+| Scale | RDS PostgreSQL | ElastiCache Redis | ECS Fargate | ALB | **Total AWS** |
+|-------|---------------|------------------|-------------|-----|--------------|
+| **Pilot** (1-5 agents) | db.t3.micro $15 | cache.t3.micro $12 | 0.5 vCPU $10 | $16 | **~$53/mo** |
+| **Small** (5-25 agents) | db.t3.small $30 | cache.t3.small $24 | 1 vCPU $20 | $16 | **~$90/mo** |
+| **Medium** (25-50 agents) | db.t3.medium $65 | cache.t3.medium $48 | 2 vCPU $40 | $16 | **~$169/mo** |
+| **Large** (50-100 agents) | db.t3.medium+Multi-AZ $130 | cache.t3.small x2 $48 | 4 vCPU $80 | $16 | **~$274/mo** |
+| **Enterprise** (100-500) | db.r6g.large+Multi-AZ+Replica $300 | cache.r6g.large $180 | 8 vCPU x2 $160 | $16 | **~$656/mo** |
 
 #### With ALL Optional Components (Full Stack)
 
-| Scale | PostgreSQL | Redis | Langfuse | Prometheus+Grafana | Gateway | Dashboard VM | **Total** |
-|-------|-----------|-------|----------|-------------------|---------|-------------|-----------|
-| **Pilot** (1-5) | $15 | $12 | $59 (cloud) | $15 (self-hosted) | $10 | $20 | **~$131/mo** |
-| **Small** (5-25) | $30 | $25 | $59 | $15 | $15 | $40 | **~$184/mo** |
-| **Medium** (25-50) | $60 | $35 | $59 | $25 | $20 | $80 | **~$279/mo** |
-| **Large** (50-100) | $100 | $50 | $59 | $40 | $30 | $150 | **~$429/mo** |
-| **Enterprise** (100-500) | $200+replica | $100 | $59 | $60 | $50 | $300 | **~$769/mo** |
+**Additional cost on top of minimum:**
+
+| Component | Pilot | Small | Medium | Large | Enterprise |
+|-----------|-------|-------|--------|-------|-----------|
+| **Langfuse Cloud** | $0 (free tier) | $59 | $59 | $59 | $59 |
+| **Langfuse Self-Hosted** | $15 | $30 | $50 | $80 | $120 |
+| **Prometheus + Grafana** | $10 | $15 | $25 | $40 | $60 |
+| **ACP Gateway** | $5 | $10 | $20 | $30 | $50 |
+| **Total Add-ons** | **$30-35** | **$84-114** | **$104-154** | **$129-209** | **$169-289** |
+
+**Full Stack Total (Minimum + All Add-ons):**
+
+| Scale | Azure Full Stack | AWS Full Stack |
+|-------|-----------------|---------------|
+| **Pilot** (1-5 agents) | **~$71-76/mo** | **~$83-88/mo** |
+| **Small** (5-25 agents) | **~$174-204/mo** | **~$174-204/mo** |
+| **Medium** (25-50 agents) | **~$289-339/mo** | **~$273-323/mo** |
+| **Large** (50-100 agents) | **~$499-579/mo** | **~$403-483/mo** |
+| **Enterprise** (100-500) | **~$814-934/mo** | **~$825-945/mo** |
 
 #### Optional Component Sizing Detail
 
