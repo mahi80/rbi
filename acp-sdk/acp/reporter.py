@@ -77,6 +77,8 @@ class ACPDashboardReporter:
         self._registered = False
         self._pending_audit: list[dict] = []
         self._audit_lock = threading.Lock()
+        self._pending_traces: list[dict] = []
+        self._trace_lock = threading.Lock()
 
     def start(self) -> str | None:
         """Register with dashboard and start background heartbeat.
@@ -162,6 +164,51 @@ class ACPDashboardReporter:
             with self._audit_lock:
                 self._pending_audit.append(entry)
 
+        # Capture trace spans for deep logging
+        if event.event_type == "tool_call_end":
+            trace_entry = {
+                "span_id": f"sp_{event.timestamp:.0f}_{id(event) % 10000:04d}",
+                "trace_id": self._session_id or "",
+                "parent_id": event.data.get("parent_id"),
+                "agent_id": self.agent_id or "",
+                "agent_name": self.guard.config.agent_name,
+                "session_id": self._session_id or "",
+                "bu": self.guard.config.tenant.business_unit,
+                "process_name": self.process_name,
+                "name": event.data.get("tool", ""),
+                "span_type": event.data.get("span_type", "tool_call"),
+                "llm_model": event.data.get("llm_model", ""),
+                "llm_prompt": str(event.data.get("llm_prompt", ""))[:5000],
+                "llm_response": str(event.data.get("llm_response", ""))[:5000],
+                "prompt_tokens": event.data.get("prompt_tokens", 0),
+                "completion_tokens": event.data.get("completion_tokens", 0),
+                "total_tokens": event.data.get("tokens", 0) or event.data.get("tokens_used", 0) or 0,
+                "input_data": event.data.get("args", {}),
+                "output_data": {"result": str(event.data.get("result", ""))[:2000]},
+                "status": "completed" if event.data.get("success", True) else "failed",
+                "error": event.data.get("error"),
+                "cost_usd": event.data.get("cost_usd", 0) or 0,
+                "duration_ms": event.data.get("duration_ms", 0) or 0,
+                "metadata": {},
+            }
+            with self._trace_lock:
+                self._pending_traces.append(trace_entry)
+
+    def _flush_traces(self) -> None:
+        """Send buffered trace spans to dashboard."""
+        with self._trace_lock:
+            if not self._pending_traces:
+                return
+            batch = self._pending_traces[:]
+            self._pending_traces.clear()
+
+        try:
+            import httpx
+            with httpx.Client(timeout=5, headers={"X-API-Key": self._api_key}) as client:
+                client.post(f"{self.dashboard_url}/api/traces/batch", json=batch)
+        except Exception as e:
+            logger.debug(f"[Reporter] Trace flush failed: {e}")
+
     def _flush_audit(self) -> None:
         """Send buffered audit entries to dashboard."""
         with self._audit_lock:
@@ -230,6 +277,7 @@ class ACPDashboardReporter:
         while not self._stop_event.is_set():
             self._send_heartbeat()
             self._flush_audit()
+            self._flush_traces()
             self._stop_event.wait(self.heartbeat_sec)
 
     def _send_heartbeat(self, status_override: str | None = None) -> bool:

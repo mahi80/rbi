@@ -35,6 +35,11 @@ class TraceSpan:
     error: str | None = None
     tokens_used: int = 0
     cost_usd: float = 0.0
+    llm_model: str = ""
+    llm_prompt: str = ""
+    llm_response: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
     @property
     def duration_ms(self) -> float | None:

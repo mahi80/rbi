@@ -540,6 +540,59 @@ class RedTeamRunModel(Base):
         }
 
 
+class TraceSpanModel(Base):
+    """Deep trace spans — every tool call, LLM call, node execution with full I/O."""
+
+    __tablename__ = "trace_spans"
+
+    id = Column(String(128), primary_key=True)
+    trace_id = Column(String(128), index=True, nullable=False)
+    parent_id = Column(String(128), nullable=True)
+    agent_id = Column(String(128), index=True, default="")
+    agent_name = Column(String(255), default="")
+    session_id = Column(String(128), index=True, default="")
+    bu = Column(String(64), index=True, default="")
+    process_name = Column(String(128), default="")
+    name = Column(String(255), default="")
+    span_type = Column(String(32), default="")  # node, tool_call, llm_call, decision
+
+    # LLM-specific
+    llm_model = Column(String(128), default="")
+    llm_prompt = Column(Text, default="")
+    llm_response = Column(Text, default="")
+    prompt_tokens = Column(Integer, default=0)
+    completion_tokens = Column(Integer, default=0)
+    total_tokens = Column(Integer, default=0)
+
+    # General I/O
+    input_json = Column(Text, default="{}")
+    output_json = Column(Text, default="{}")
+    status = Column(String(16), default="completed")
+    error = Column(Text, nullable=True)
+    cost_usd = Column(Float, default=0.0)
+    duration_ms = Column(Float, default=0.0)
+    metadata_json = Column(Text, default="{}")
+    started_at = Column(DateTime, default=datetime.utcnow, index=True)
+    ended_at = Column(DateTime, nullable=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "trace_id": self.trace_id, "parent_id": self.parent_id,
+            "agent_id": self.agent_id, "agent_name": self.agent_name,
+            "session_id": self.session_id, "bu": self.bu, "process_name": self.process_name,
+            "name": self.name, "span_type": self.span_type,
+            "llm_model": self.llm_model, "llm_prompt": self.llm_prompt,
+            "llm_response": self.llm_response,
+            "prompt_tokens": self.prompt_tokens, "completion_tokens": self.completion_tokens,
+            "total_tokens": self.total_tokens,
+            "input_json": self.input_json, "output_json": self.output_json,
+            "status": self.status, "error": self.error,
+            "cost_usd": self.cost_usd, "duration_ms": self.duration_ms,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "ended_at": self.ended_at.isoformat() if self.ended_at else None,
+        }
+
+
 # ── Database-Backed Agent Store ─────────────────────────
 
 class PersistentAgentStore:

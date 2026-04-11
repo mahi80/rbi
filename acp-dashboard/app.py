@@ -564,7 +564,7 @@ try:
         EvaluationModel, NotificationConfigModel, ProcessModel, ApprovalModel,
         ControlStatusModel, ComplianceScoreModel, DriftSnapshotModel,
         MemoryModel, AuditModel, ReviewModel, RedTeamRunModel,
-        RBIComplianceItemModel,
+        RBIComplianceItemModel, TraceSpanModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -1921,6 +1921,113 @@ async def get_pre_deploy_review(agent_id: str):
                 "agent_id": agent_id,
                 "reviews": [i.to_dict() for i in items],
                 "latest_status": items[0].status,
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── Trace Spans — Deep Execution Logging ────────────────
+
+
+@app.post("/api/traces/batch")
+async def receive_trace_batch(request: Request):
+    """Receive trace spans from SDK reporter (batched every heartbeat)."""
+    try:
+        spans = await request.json()
+        if not isinstance(spans, list):
+            spans = [spans]
+        with _db_session() as s:
+            for sp in spans:
+                item = TraceSpanModel(
+                    id=sp.get("span_id", sp.get("id", "")),
+                    trace_id=sp.get("trace_id", ""),
+                    parent_id=sp.get("parent_id"),
+                    agent_id=sp.get("agent_id", ""),
+                    agent_name=sp.get("agent_name", ""),
+                    session_id=sp.get("session_id", ""),
+                    bu=sp.get("bu", ""),
+                    process_name=sp.get("process_name", ""),
+                    name=sp.get("name", ""),
+                    span_type=sp.get("span_type", ""),
+                    llm_model=sp.get("llm_model", ""),
+                    llm_prompt=sp.get("llm_prompt", ""),
+                    llm_response=sp.get("llm_response", ""),
+                    prompt_tokens=int(sp.get("prompt_tokens", 0)),
+                    completion_tokens=int(sp.get("completion_tokens", 0)),
+                    total_tokens=int(sp.get("total_tokens", 0)),
+                    input_json=json.dumps(sp.get("input_data", sp.get("input_json", {}))),
+                    output_json=json.dumps(sp.get("output_data", sp.get("output_json", {}))),
+                    status=sp.get("status", "completed"),
+                    error=sp.get("error"),
+                    cost_usd=float(sp.get("cost_usd", 0)),
+                    duration_ms=float(sp.get("duration_ms", 0)),
+                    metadata_json=json.dumps(sp.get("metadata", {})),
+                )
+                s.merge(item)
+            s.commit()
+        return {"received": len(spans)}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/traces")
+async def list_traces(
+    agent_id: str = "",
+    session_id: str = "",
+    bu: str = "",
+    span_type: str = "",
+    limit: int = 100,
+):
+    """List trace spans — filter by agent, session, BU, or span_type (e.g. llm_call)."""
+    try:
+        with _db_session() as s:
+            q = s.query(TraceSpanModel).order_by(TraceSpanModel.started_at.desc())
+            if agent_id:
+                q = q.filter(TraceSpanModel.agent_id == agent_id)
+            if session_id:
+                q = q.filter(TraceSpanModel.session_id == session_id)
+            if bu:
+                q = q.filter(TraceSpanModel.bu == bu)
+            if span_type:
+                q = q.filter(TraceSpanModel.span_type == span_type)
+            spans = q.limit(limit).all()
+            return {"spans": [sp.to_dict() for sp in spans], "total": len(spans)}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/traces/{trace_id}")
+async def get_trace(trace_id: str):
+    """Get a full trace with all spans as a tree (parent-child)."""
+    try:
+        with _db_session() as s:
+            spans = s.query(TraceSpanModel).filter(
+                TraceSpanModel.trace_id == trace_id
+            ).order_by(TraceSpanModel.started_at).all()
+
+            span_list = [sp.to_dict() for sp in spans]
+
+            # Build tree: find roots (no parent) and attach children
+            span_map = {sp["id"]: sp for sp in span_list}
+            roots = []
+            for sp in span_list:
+                sp["children"] = []
+            for sp in span_list:
+                if sp["parent_id"] and sp["parent_id"] in span_map:
+                    span_map[sp["parent_id"]]["children"].append(sp)
+                else:
+                    roots.append(sp)
+
+            total_cost = sum(sp.get("cost_usd", 0) for sp in span_list)
+            total_tokens = sum(sp.get("total_tokens", 0) for sp in span_list)
+
+            return {
+                "trace_id": trace_id,
+                "total_spans": len(span_list),
+                "total_cost_usd": round(total_cost, 6),
+                "total_tokens": total_tokens,
+                "tree": roots,
+                "flat": span_list,
             }
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
