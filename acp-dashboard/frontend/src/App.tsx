@@ -25,6 +25,7 @@ const Memory = lazy(() => import('./pages/Memory'));
 const Notifications = lazy(() => import('./pages/Notifications'));
 const License = lazy(() => import('./pages/License'));
 const ClientView = lazy(() => import('./pages/ClientView'));
+const Traces = lazy(() => import('./pages/Traces'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -64,6 +65,7 @@ export default function App() {
               <Route path="review" element={<Suspense fallback={<Loading />}><ReviewQueue /></Suspense>} />
               <Route path="controls" element={<Controls />} />
               <Route path="audit" element={<AuditLog />} />
+              <Route path="traces" element={<Suspense fallback={<Loading />}><Traces /></Suspense>} />
               <Route path="cost" element={<Suspense fallback={<Loading />}><CostCenter /></Suspense>} />
               <Route path="drift" element={<Suspense fallback={<Loading />}><DriftMonitor /></Suspense>} />
               <Route path="compliance" element={<Suspense fallback={<Loading />}><Compliance /></Suspense>} />

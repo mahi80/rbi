@@ -5,7 +5,7 @@ import {
   CheckCircleOutlined, MessageOutlined, SafetyCertificateOutlined,
   AuditOutlined, DollarOutlined, LineChartOutlined, FileProtectOutlined,
   BugOutlined, HistoryOutlined, ExperimentOutlined, DatabaseOutlined,
-  SettingOutlined, BellOutlined, KeyOutlined, EyeOutlined,
+  SettingOutlined, BellOutlined, KeyOutlined, EyeOutlined, CodeOutlined,
 } from '@ant-design/icons';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
@@ -30,6 +30,7 @@ const menuItems = [
   { type: 'group' as const, label: 'MONITORING', children: [
     { key: '/controls', icon: <SafetyCertificateOutlined />, label: '24 Controls' },
     { key: '/audit', icon: <AuditOutlined />, label: 'Audit Log' },
+    { key: '/traces', icon: <CodeOutlined />, label: 'Traces' },
     { key: '/cost', icon: <DollarOutlined />, label: 'Cost Center' },
     { key: '/drift', icon: <LineChartOutlined />, label: 'Drift Monitor' },
     { key: '/compliance', icon: <FileProtectOutlined />, label: 'Compliance' },
