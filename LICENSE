@@ -1,0 +1,62 @@
+ACP Governance Platform — Proprietary License
+
+Copyright (c) 2026 Mahendra (kmsb80@gmail.com). All rights reserved.
+
+TERMS AND CONDITIONS
+
+1. OWNERSHIP
+   This software, including all source code, documentation, algorithms,
+   architecture, and associated materials (collectively, "the Software"),
+   is the exclusive intellectual property of Mahendra (kmsb80@gmail.com).
+
+2. RESTRICTED USE
+   No person, organization, or entity may use, copy, modify, merge,
+   publish, distribute, sublicense, sell, or create derivative works
+   of the Software, in whole or in part, without prior written
+   permission from the copyright holder.
+
+3. ATTRIBUTION REQUIREMENT
+   Any authorized use of the Software, including but not limited to
+   deployment, demonstration, integration, or reference in any medium,
+   MUST include the following attribution:
+
+       "Powered by ACP Governance Platform by Mahendra (kmsb80@gmail.com)"
+
+   This attribution must appear in:
+   - Application UI (footer or about page)
+   - Technical documentation
+   - Marketing materials referencing the Software
+   - API responses (optional but recommended)
+
+4. COMMERCIAL LICENSE
+   Commercial use requires a separate written license agreement.
+   Contact kmsb80@gmail.com for licensing inquiries.
+
+5. CLIENT DEPLOYMENT
+   Clients receiving the Software under a commercial license agreement
+   may deploy it within their own infrastructure, subject to:
+   - Valid ACP license key obtained from the copyright holder
+   - Attribution requirement (Section 3) maintained
+   - No redistribution to third parties without written consent
+   - No reverse engineering of the license server or crypto modules
+
+6. NO WARRANTY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND
+   NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE
+   FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE
+   OF THE SOFTWARE.
+
+7. TERMINATION
+   This license is automatically terminated if any of its terms are
+   violated. Upon termination, all copies of the Software must be
+   destroyed and all deployments decommissioned.
+
+8. GOVERNING LAW
+   This license shall be governed by the laws of India.
+
+For licensing, partnerships, or inquiries:
+   Mahendra
+   Email: kmsb80@gmail.com
+   Platform: https://acpgovernance.com
