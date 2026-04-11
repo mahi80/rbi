@@ -36,6 +36,50 @@
         <button type="submit" class="approve-btn small" style="margin-top:12px">Save Configuration</button>
     </form>
 
+    <!-- ── Full Governance Config (24 Controls) ── -->
+    {% set gc = agent.get('governance_config', {}) %}
+    <h3 onclick="document.getElementById('gov-config-detail').style.display = document.getElementById('gov-config-detail').style.display === 'none' ? 'block' : 'none'" style="cursor:pointer">
+        Governance Config (24 Controls) <span style="font-size:11px;color:var(--text-dim)">click to expand</span>
+    </h3>
+    <div id="gov-config-detail" style="display:none; margin-bottom:16px;">
+        <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:16px;font-size:12px;">
+            <div class="config-grid" style="margin-bottom:12px;">
+                {% set lg = gc.get('loop_guard', {}) %}
+                <div><strong>Q1 Loop Guard</strong><br>Iterations: {{ lg.get('max_iterations', agent.max_iterations) }} | Tokens: {{ lg.get('token_budget', agent.token_budget) }} | Dead-man: {{ lg.get('deadman_switch_steps', 20) }}</div>
+                {% set cost = gc.get('cost', {}) %}
+                <div><strong>Q11 Cost Gate</strong><br>Budget: ${{ cost.get('budget_per_task_usd', agent.cost_budget) }} | Soft: {{ cost.get('soft_limit_pct', 0.80) | round(2) }} | Mode: {{ cost.get('budget_mode', 'approval_required') }}</div>
+                {% set aut = gc.get('autonomy', {}) %}
+                <div><strong>Q6 Autonomy</strong><br>Tier: {{ aut.get('default_tier', agent.autonomy_tier) }}</div>
+                {% set sec = gc.get('security', {}) %}
+                <div><strong>Q8 Security</strong><br>Classification: {{ sec.get('data_classification', 'INTERNAL') }} | Zero-cred: {{ sec.get('zero_credential_injection', true) }}</div>
+            </div>
+            <div class="config-grid" style="margin-bottom:12px;">
+                {% set det = gc.get('determinism', {}) %}
+                <div><strong>Q9 Determinism</strong><br>Mode: {{ det.get('mode', 'GROUNDED') }} | Temp: {{ det.get('temperature', 0.3) }}</div>
+                {% set dr = gc.get('drift', {}) %}
+                <div><strong>Q10 Drift</strong><br>Accuracy drop: {{ dr.get('retrain_trigger_accuracy_drop', 0.10) }} | Check: {{ dr.get('check_interval_hours', 168) }}h</div>
+                {% set fair = gc.get('fairness', {}) %}
+                <div><strong>Q14 Fairness</strong><br>Bias threshold: {{ fair.get('bias_threshold', 0.10) }}</div>
+                {% set sla = gc.get('sla', {}) %}
+                <div><strong>Q22 SLA</strong><br>Latency: {{ sla.get('latency_target_sec', 5.0) }}s | Accuracy: {{ sla.get('accuracy_target', 0.85) }} | Avail: {{ sla.get('availability_target', 0.995) }}</div>
+            </div>
+            <div class="config-grid" style="margin-bottom:12px;">
+                {% set comp = gc.get('compliance', {}) %}
+                <div><strong>Q13 Compliance</strong><br>Frameworks: {{ comp.get('frameworks', ['EU_AI_ACT','GDPR','OWASP_LLM_TOP_10']) | join(', ') }}</div>
+                {% set rt = gc.get('redteam', {}) %}
+                <div><strong>Q23 Red Team</strong><br>Pre-deploy: {{ rt.get('enable_pre_deploy', false) }} | CVSS block: {{ rt.get('cvss_block_threshold', 7.0) }}</div>
+                {% set tr = gc.get('tracing', {}) %}
+                <div><strong>Q4 Tracing</strong><br>Retention: {{ tr.get('trace_retention_days', 90) }} days</div>
+                {% set orch = gc.get('orchestration', {}) %}
+                <div><strong>Q24 Orchestration</strong><br>Max agents: {{ orch.get('max_concurrent_agents', 10) }} | Deadlock: {{ orch.get('enable_deadlock_detection', false) }}</div>
+            </div>
+            <details style="margin-top:8px">
+                <summary style="cursor:pointer;font-size:11px;color:var(--accent)">Raw JSON</summary>
+                <pre style="font-size:10px;margin-top:4px;padding:8px;background:var(--bg-card);border-radius:4px;overflow-x:auto;max-height:200px">{{ gc | tojson(indent=2) }}</pre>
+            </details>
+        </div>
+    </div>
+
     <h3>Policies ({{ agent.policies|length }})</h3>
     {% if agent.policies %}
     <div class="policy-list">

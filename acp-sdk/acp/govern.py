@@ -50,6 +50,7 @@ def govern(
     framework: str | None = None,
     license_key: str | None = None,
     dashboard_url: str | None = None,
+    governance_config: dict | None = None,
     **kwargs: Any,
 ) -> Any:
     """Govern any AI agent with ACP in 1 line.
@@ -68,6 +69,7 @@ def govern(
         framework: Force framework detection (default: auto-detect)
         license_key: License key (default: ACP_LICENSE_KEY env)
         dashboard_url: Dashboard URL (default: ACP_DASHBOARD_URL env)
+        governance_config: Full 24-control config dict from dashboard preset (overrides individual params)
 
     Returns:
         The same agent, now governed by ACP.
@@ -76,15 +78,13 @@ def govern(
         # Minimal (all config from env vars):
         agent = govern(agent)
 
-        # With BU + process:
-        agent = govern(agent, "credit-scorer", bu="sbi-retail", process_name="credit-scoring", process_type="customer-facing")
-
-        # With full config:
-        agent = govern(agent, "advisor", bu="sbi-wealth", process_name="investment-advisory", budget=2.0, tier="TIER_2")
-
-        # LangGraph:
-        graph = builder.compile()
-        graph = govern(graph, "my-graph", bu="my-team", process_name="my-process")
+        # With full governance config (from dashboard preset):
+        agent = govern(agent, "advisor", governance_config={
+            "loop_guard": {"max_iterations": 20, "token_budget": 100000},
+            "cost": {"budget_per_task_usd": 2.0, "budget_mode": "hard_limit"},
+            "autonomy": {"default_tier": "TIER_2"},
+            "redteam": {"enable_pre_deploy": True, "cvss_block_threshold": 5.0},
+        })
     """
     from .config import ACPConfig, LoopGuardConfig, CostConfig, AutonomyConfig, TenantConfig
     from .guard import ACPGuard
@@ -119,6 +119,25 @@ def govern(
     from .config import AutonomyTier
     tier_map = {"TIER_1": AutonomyTier.TIER_1, "TIER_2": AutonomyTier.TIER_2, "TIER_3": AutonomyTier.TIER_3}
     _tier = tier_map.get(_tier_str.upper(), AutonomyTier.TIER_2)
+
+    # Apply governance_config overrides from dashboard presets
+    _gc = governance_config or {}
+    if _gc:
+        _gc_lg = _gc.get("loop_guard", {})
+        _gc_cost = _gc.get("cost", {})
+        _gc_aut = _gc.get("autonomy", {})
+        if _gc_lg.get("max_iterations"):
+            _max_iter = _gc_lg["max_iterations"]
+        if _gc_lg.get("token_budget"):
+            os.environ["ACP_TOKEN_BUDGET"] = str(_gc_lg["token_budget"])
+        if _gc_cost.get("budget_per_task_usd"):
+            _budget = _gc_cost["budget_per_task_usd"]
+        if _gc_cost.get("soft_limit_pct"):
+            os.environ["ACP_SOFT_LIMIT"] = str(_gc_cost["soft_limit_pct"])
+        if _gc_cost.get("budget_mode"):
+            os.environ["ACP_BUDGET_MODE"] = _gc_cost["budget_mode"]
+        if _gc_aut.get("default_tier"):
+            _tier = tier_map.get(_gc_aut["default_tier"].upper(), _tier)
 
     # Create config — enable all 24 controls by default for enterprise governance
     from .config import (
