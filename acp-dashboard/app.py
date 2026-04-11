@@ -653,6 +653,9 @@ async def audit_batch(request: Request):
                     user_role=e.get("user_role", "default"),
                     allowed=e.get("allowed", True),
                     reason=e.get("reason", ""),
+                    query_text=str(e.get("args", e.get("query_text", "")))[:2000],
+                    response_summary=str(e.get("result_summary", ""))[:2000],
+                    args_json=json.dumps(e.get("args", {})) if isinstance(e.get("args"), dict) else str(e.get("args", "{}")),
                     cost_usd=float(e.get("cost_usd", 0) or 0),
                     tokens=int(e.get("tokens", 0) or 0),
                 )
