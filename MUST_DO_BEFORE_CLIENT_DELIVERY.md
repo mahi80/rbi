@@ -49,7 +49,42 @@ Before sharing `mahi80/rbi` with client, create a client-specific repo WITHOUT:
 
 ---
 
-## 4. VERIFY LICENSE ANTI-TAMPERING
+## 4. PYTHON VERSION + VIRTUAL ENVIRONMENT
+
+**Status: DOCUMENT FOR CLIENT**
+**Priority: HIGH**
+
+**Supported Python versions:**
+- Python 3.10 (minimum)
+- Python 3.11 (recommended for production)
+- Python 3.12 (recommended — used in Docker images)
+- Python 3.13+ (compatible but not tested in production)
+
+**Virtual environment setup (include in client onboarding):**
+```bash
+# Create venv
+python3.12 -m venv .venv
+source .venv/bin/activate    # Linux/Mac
+.venv\Scripts\activate       # Windows
+
+# Install SDK
+pip install acp_sdk-0.1.0-py3-none-any.whl
+
+# Verify
+python -c "from acp import govern; print('ACP SDK ready')"
+```
+
+**Docker base image:** `python:3.12-slim` (all Dockerfiles use this)
+
+**Client checklist:**
+- [ ] Confirm client's Python version is 3.10+
+- [ ] Confirm client uses venv or conda (not system Python)
+- [ ] Binary wheel (.so) is built for client's Python version (e.g., cpython-312)
+- [ ] If client uses Python 3.10 or 3.11, rebuild binary wheel targeting that version
+
+---
+
+## 5. VERIFY LICENSE ANTI-TAMPERING
 
 - [ ] Binary licensing module rejects expired keys
 - [ ] Binary licensing module rejects wrong org fingerprint

@@ -1,5 +1,22 @@
 # ACP Governance — Client Onboarding Guide
 
+## Prerequisites
+
+- **Python**: 3.10+ required (3.12 recommended)
+- **Virtual environment**: Required — do NOT install in system Python
+
+```bash
+# Create virtual environment
+python3.12 -m venv .venv
+source .venv/bin/activate      # Linux/Mac
+# .venv\Scripts\activate       # Windows
+
+# Verify Python version
+python --version               # Must be 3.10+
+```
+
+---
+
 ## Quick Start (3 Steps)
 
 ### Step 1: Install SDK in Your AI App
