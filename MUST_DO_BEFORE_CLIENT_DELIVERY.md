@@ -84,7 +84,90 @@ python -c "from acp import govern; print('ACP SDK ready')"
 
 ---
 
-## 5. VERIFY LICENSE ANTI-TAMPERING
+## 5. INFRASTRUCTURE SIZING GUIDE
+
+### Minimum Requirements (Must Run Smoothly)
+
+| Component | Minimum | Purpose |
+|-----------|---------|---------|
+| **CPU** | 2 vCPU | Dashboard API + governance pipeline |
+| **RAM** | 4 GB | FastAPI + React + SDK controls in memory |
+| **Disk** | 20 GB | PostgreSQL data + Docker images + logs |
+| **PostgreSQL** | 2 vCPU, 4 GB RAM, 32 GB storage | 18-20 tables, audit logs, trace spans |
+| **Redis** | 1 GB | Session state, heartbeat cache, loop counters |
+| **Python** | 3.10+ (3.12 recommended) | SDK runtime |
+| **Network** | Outbound HTTPS to license.acpgovernance.com | Daily license validation |
+
+### Sizing by Agent Count
+
+| Scale | Agents | Dashboard VM | PostgreSQL | Redis | Monthly Cost |
+|-------|--------|-------------|-----------|-------|-------------|
+| **Pilot** | 1-5 | 2 vCPU / 4 GB | db.t3.micro / B1ms | 1 GB Basic | **~$30/mo** |
+| **Small** | 5-25 | 2 vCPU / 8 GB | db.t3.small / B2s | 2 GB Standard | **~$80/mo** |
+| **Medium** | 25-50 | 4 vCPU / 16 GB | db.t3.medium / GP_D2s_v3 | 4 GB Standard | **~$180/mo** |
+| **Large** | 50-100 | 8 vCPU / 32 GB | db.r6g.large / GP_D4s_v3 | 8 GB Premium | **~$400/mo** |
+| **Enterprise** | 100-500 | 16 vCPU / 64 GB (multi-node) | db.r6g.xlarge + Read Replica | 16 GB Cluster | **~$1,200/mo** |
+
+### What Scales With Agent Count
+
+| Resource | What grows | Why |
+|----------|-----------|-----|
+| **PostgreSQL storage** | +1 GB per agent per month | Audit logs (every tool call), trace spans (every LLM call) |
+| **PostgreSQL CPU** | +0.1 vCPU per 10 agents | Heartbeat writes every 10s per agent |
+| **Redis memory** | +50 MB per agent | Session state, cost accumulators, loop counters |
+| **Dashboard CPU** | +0.1 vCPU per 10 agents | API requests, WebSocket connections |
+| **Network** | +1 KB/s per agent | Heartbeat + audit + trace batches |
+
+### What Does NOT Scale (Fixed Cost)
+
+| Resource | Size | Why fixed |
+|----------|------|-----------|
+| React frontend | ~5 MB static | Served once, cached by browser |
+| SDK binary | ~2 MB wheel | Installed once on agent |
+| Compliance engine | Minimal CPU | 6 frameworks scored on heartbeat |
+| Content scanner | Minimal CPU | 40 regex patterns, microsecond per check |
+| License validation | 1 call/day | Daily phone-home only |
+
+### Azure Sizing (Terraform variables)
+
+```hcl
+# Pilot (1-5 agents)
+db_ha_enabled  = false
+database_type  = "flexible"
+# Uses B_Standard_B1ms automatically
+
+# Production (25+ agents)
+db_ha_enabled  = true
+database_type  = "flexible"
+# Upgrades to GP_Standard_D2s_v3 + Zone-Redundant automatically
+```
+
+### AWS Sizing (Terraform variables)
+
+```hcl
+# Pilot (1-5 agents)
+db_ha_enabled  = false
+# Uses db.t3.micro automatically
+
+# Production (25+ agents)
+db_ha_enabled  = true
+# Upgrades to db.t3.medium + Multi-AZ automatically
+```
+
+### Database Retention & Cleanup
+
+| Table | Growth rate | Recommended retention | Cleanup |
+|-------|-----------|----------------------|---------|
+| `audit_log` | ~100 rows/agent/day | 90 days | Cron: DELETE WHERE created_at < NOW() - INTERVAL '90 days' |
+| `trace_spans` | ~50 rows/agent/day | 30 days | Cron: DELETE WHERE started_at < NOW() - INTERVAL '30 days' |
+| `compliance_scores` | ~10 rows/agent/day | 365 days | Annual archive |
+| `drift_snapshots` | ~5 rows/agent/day | 180 days | Semi-annual archive |
+| `evolution_runs` | ~1 row/agent/month | Forever | No cleanup needed |
+| All other tables | Minimal | Forever | No cleanup needed |
+
+---
+
+## 6. VERIFY LICENSE ANTI-TAMPERING
 
 - [ ] Binary licensing module rejects expired keys
 - [ ] Binary licensing module rejects wrong org fingerprint
