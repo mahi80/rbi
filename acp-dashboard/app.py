@@ -2265,7 +2265,10 @@ async def compliance_gaps(request: Request, framework: str):
             {"requirement": "Art. 35 — Impact Assessment", "status": "gap", "agent": "all", "remediation": "Run red team assessment (Q23)"},
         ],
         "OWASP_LLM": [
-            {"requirement": "LLM01 — Prompt Injection", "status": "gap", "agent": "all", "remediation": "Enable input sanitization in SecurityGuard (Q8)"},
+            {"requirement": "LLM01 — Prompt Injection", "status": "gap", "agent": "all", "remediation": "Enable input sanitization in SecurityGuard (Q8) and run Q23 Red Team prompt injection suite"},
+            {"requirement": "LLM02 — Insecure Output Handling", "status": "gap", "agent": "all", "remediation": "Enable output scanning in ContentScanner — blocks SQL, credentials, PII in agent responses (Q8)"},
+            {"requirement": "LLM06 — Sensitive Information Disclosure", "status": "gap", "agent": "all", "remediation": "Enable zero_credential_injection (Q8) and PII detection patterns in ContentScanner"},
+            {"requirement": "LLM08 — Excessive Agency", "status": "gap", "agent": "all", "remediation": "Set autonomy to TIER_1 or TIER_2 (Q6) and enforce iteration limits via Q1 Loop Guard"},
         ],
         "RBI_FREE_AI": [
             {"requirement": "Rec 17 — Product Approval Process", "status": "gap", "agent": "all",
