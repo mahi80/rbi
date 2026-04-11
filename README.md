@@ -81,6 +81,175 @@ acp-apply report.json --bu my-team --budget 2.0 \
 
 ---
 
+## Architecture
+
+### Overall System Architecture
+
+```mermaid
+graph TB
+    subgraph EXTERNAL["ACP License Cloud (Separate Infrastructure)"]
+        LS[License Server<br/>license.acpgovernance.com<br/>RSA-4096 + AES-256-GCM]
+        AD[Admin Dashboard<br/>admin.acpgovernance.com<br/>Customer Management]
+        LS --- AD
+    end
+
+    subgraph CLIENT["Client Environment (Azure / AWS / On-Prem)"]
+        subgraph VPN["Private VNet / VPC"]
+            subgraph AGENT["AI Agent Layer"]
+                APP[Your AI Agent<br/>LangGraph / CrewAI / Bedrock]
+                SDK[ACP SDK<br/>govern + 24 Controls]
+                APP --> SDK
+            end
+
+            subgraph DASHBOARD["Governance Dashboard"]
+                DASH[ACP Dashboard :3000<br/>React + FastAPI<br/>19 Pages + RBI Checklist]
+                WS[WebSocket<br/>Real-time Events]
+                DASH --- WS
+            end
+
+            subgraph DATA["Data Layer"]
+                PG[(PostgreSQL<br/>17 Tables<br/>Audit + Compliance)]
+                RD[(Redis<br/>Sessions + Cache)]
+            end
+
+            SDK -->|Heartbeat 10s<br/>Audit Events| DASH
+            SDK -->|Pre/Post Tool Checks<br/>24 Controls| APP
+            DASH --> PG
+            DASH --> RD
+        end
+    end
+
+    SDK -.->|License Validate<br/>Daily Phone-Home| LS
+
+    style EXTERNAL fill:#fef3c7,stroke:#d97706,color:#000
+    style CLIENT fill:#eff6ff,stroke:#3b82f6,color:#000
+    style VPN fill:#f0fdf4,stroke:#22c55e,color:#000
+    style AGENT fill:#ede9fe,stroke:#7c3aed,color:#000
+    style DASHBOARD fill:#e0f2fe,stroke:#0284c7,color:#000
+    style DATA fill:#fce7f3,stroke:#db2777,color:#000
+```
+
+### Azure Deployment Architecture
+
+```mermaid
+graph TB
+    subgraph AZURE["Azure Subscription"]
+        subgraph RG["Resource Group: rg-acp-client"]
+            subgraph VNET["VNet 10.0.0.0/16"]
+                subgraph PUB["Public Subnet"]
+                    CA[Container App<br/>ACP Dashboard :3000<br/>+ Agent API :5001<br/>0.5 vCPU / 1GB]
+                end
+                subgraph PRIV["Private Subnet"]
+                    PG[(PostgreSQL Flexible<br/>B_Standard_B1ms<br/>32GB Storage<br/>v16)]
+                    RD[(Azure Cache Redis<br/>Basic C0)]
+                end
+                CA --> PG
+                CA --> RD
+            end
+            KV[Key Vault<br/>DB Password<br/>API Keys<br/>License Key]
+            LAW[Log Analytics<br/>30-day Retention]
+            CA -.-> KV
+            CA -.-> LAW
+        end
+    end
+
+    USER[Users / CIO /<br/>Compliance Team] -->|HTTPS| CA
+    AGENT[AI Agents<br/>govern] -->|Heartbeat<br/>Audit| CA
+    CA -.->|License Check| LS[License Server<br/>license.acpgovernance.com]
+
+    style AZURE fill:#eff6ff,stroke:#3b82f6,color:#000
+    style RG fill:#dbeafe,stroke:#2563eb,color:#000
+    style VNET fill:#f0fdf4,stroke:#22c55e,color:#000
+    style PUB fill:#fefce8,stroke:#ca8a04,color:#000
+    style PRIV fill:#fce7f3,stroke:#db2777,color:#000
+```
+
+**Azure Cost Estimate: ~$26/month** (PostgreSQL Flex $15 + Container App $10 + Key Vault $1)
+
+### AWS Deployment Architecture
+
+```mermaid
+graph TB
+    subgraph AWS["AWS Account"]
+        subgraph VPC["VPC 10.0.0.0/16"]
+            subgraph PUBSUB["Public Subnets (2 AZs)"]
+                ALB[Application Load Balancer<br/>HTTPS :443]
+                IGW[Internet Gateway]
+            end
+            subgraph PRIVSUB["Private Subnets (2 AZs)"]
+                ECS[ECS Fargate<br/>ACP Dashboard<br/>0.5 vCPU / 1GB]
+                RDS[(RDS PostgreSQL<br/>db.t3.micro<br/>20GB / v16.4)]
+            end
+            ALB --> ECS
+            ECS --> RDS
+        end
+        ECR[ECR Repository<br/>Docker Images]
+        CW[CloudWatch Logs<br/>30-day Retention]
+        ACM[ACM Certificate<br/>HTTPS/TLS]
+        ECS -.-> ECR
+        ECS -.-> CW
+        ALB -.-> ACM
+    end
+
+    USER[Users / CIO /<br/>Compliance Team] -->|HTTPS| ALB
+    AGENT[AI Agents<br/>govern] -->|Heartbeat<br/>Audit| ALB
+    ECS -.->|License Check| LS[License Server<br/>license.acpgovernance.com]
+
+    style AWS fill:#fff7ed,stroke:#ea580c,color:#000
+    style VPC fill:#fef3c7,stroke:#d97706,color:#000
+    style PUBSUB fill:#fefce8,stroke:#ca8a04,color:#000
+    style PRIVSUB fill:#fce7f3,stroke:#db2777,color:#000
+```
+
+**AWS Cost Estimate: ~$43/month** (RDS $15 + ECS Fargate $12 + ALB $16)
+
+### Governance Data Flow
+
+```mermaid
+sequenceDiagram
+    participant Agent as AI Agent
+    participant SDK as ACP SDK<br/>(govern)
+    participant Scanner as Content<br/>Scanner
+    participant Guard as ACPGuard<br/>(24 Controls)
+    participant Reporter as Dashboard<br/>Reporter
+    participant DB as PostgreSQL
+
+    Note over Agent,DB: Agent Startup
+    Agent->>SDK: govern(agent, bu, process_name)
+    SDK->>Guard: Init 24 controls
+    SDK->>Reporter: Register agent (POST /api/agents/register)
+    Reporter->>DB: Insert agent record
+
+    Note over Agent,DB: Every Tool Call
+    Agent->>SDK: tool_call(query)
+    SDK->>Guard: pre_tool_call()
+    Guard->>Scanner: Scan input (SQL, shell, PII)
+    alt Content BLOCKED
+        Scanner-->>Guard: VIOLATION (sql_drop, etc.)
+        Guard-->>SDK: ACPViolation raised
+        SDK-->>Agent: BLOCKED + reason
+        Reporter->>DB: Audit log (BLOCKED)
+    else Content CLEAN
+        Scanner-->>Guard: OK
+        Guard->>Guard: Q6 Autonomy check
+        Guard->>Guard: Q18 Tenant isolation
+        Guard->>Guard: Q1 Loop guard
+        Guard-->>SDK: ALLOWED
+        SDK->>Agent: Execute tool
+        Agent-->>SDK: Result
+        SDK->>Guard: post_tool_call()
+        Guard->>Guard: Q11 Cost tracking
+        Guard->>Guard: Q7 Quality metrics
+        Guard->>Guard: Q13 Compliance scoring
+        Reporter->>DB: Audit log (ALLOWED)
+    end
+
+    Note over Agent,DB: Every 10 seconds
+    Reporter->>DB: Heartbeat (metrics, controls_status, compliance_scores)
+```
+
+---
+
 ## The 24 Controls
 
 | # | Control | What it does | Category |
