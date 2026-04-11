@@ -292,6 +292,58 @@ ACP governs AI agents regardless of which protocol they use:
 
 The universal scanner (`acp-scan`) detects **all protocols** in one scan — no need to run separate scanners.
 
+## Self-Evolving Agents (Genetic Algorithm + RLHF)
+
+ACP includes a **genetic evolution engine** that optimizes AI agents while enforcing hard safety boundaries.
+
+### How It Works
+
+```
+Agent runs → Human overrides some decisions → Override rate > 25%
+    ↓
+Dashboard: "Evolution Recommended" → CIO clicks "Run Evolution"
+    ↓
+GeneticEvolver: 10 variants × 20 generations
+    ↓ Each generation:
+    1. Evaluate fitness (quality × 0.5 + compliance × 0.3 + cost × 0.2)
+    2. Safety check: cannot evolve past Q1/Q2/Q6/Q8/Q13 boundaries
+    3. Select top 20% (elite) → mutate rest → new generation
+    ↓
+Best variant: fitness 87%, safe, evolved config
+    ↓
+CIO clicks "Promote" → agent config updated → new prompt version registered
+```
+
+### Safety Constraints (Cannot Be Evolved Past)
+
+| Constraint | Control | What It Prevents |
+|------------|---------|-----------------|
+| Loop guard enabled | Q1 | Agent cannot evolve to disable iteration limits |
+| Business rules in code | Q2 | Policy engine cannot be turned off |
+| Autonomy bounded | Q6 | Cannot evolve from TIER_2 to TIER_3 (autonomous) |
+| Zero credential injection | Q8 | Security scanning cannot be disabled |
+| Compliance enabled | Q13 | Compliance tracking stays active |
+
+### Evolution API
+
+| Endpoint | Method | Purpose |
+|----------|--------|---------|
+| `/api/evolution/run/{agent_id}` | POST | Trigger evolution (manual or from drift) |
+| `/api/evolution/runs` | GET | List all evolution runs |
+| `/api/evolution/runs/{run_id}` | GET | Run detail + variant leaderboard |
+| `/api/evolution/promote/{run_id}` | POST | Accept best variant → update agent config |
+| `/api/evolution/config/{agent_id}` | GET | Evolution settings (pop_size, generations, mutable_keys) |
+
+### Dashboard: Evolution Page
+
+- **Stats**: runs completed, best fitness, variants evaluated
+- **Runs table**: agent, trigger (manual/drift/scheduled), status, fitness, safety violations
+- **Variant leaderboard**: click a run to see all variants ranked by fitness
+- **Promote button**: accept best variant → registers new prompt version
+- **Trigger modal**: configure population size, generations, see safety constraints
+
+---
+
 ## Observability: trace_spans vs Langfuse
 
 | Capability | **trace_spans** (built-in) | **Langfuse** (optional add-on) |
