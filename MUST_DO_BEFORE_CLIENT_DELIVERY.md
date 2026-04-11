@@ -302,6 +302,79 @@ db_ha_enabled  = true
 
 *Skip if agents use `govern()` SDK-level wrapping — Gateway only needed for network-level MCP/A2A/HTTP proxy.*
 
+### Compute Options (No VMs — Serverless / Managed)
+
+Clients in regulated industries (banking, insurance) typically **reject VMs** due to patching, SSH access, and compliance overhead. Use managed compute instead:
+
+#### Azure Compute Options
+
+| Option | What It Is | Security | Scaling | Cost (Medium) | Best For |
+|--------|-----------|----------|---------|--------------|----------|
+| **Container Apps** (Terraform default) | Serverless containers, no VM management | No SSH, managed TLS, VNet injection | Auto 1-10 replicas | ~$10-40/mo | Most clients — zero infra management |
+| **App Service** (Web App) | PaaS web hosting, deployment slots | Managed SSL, VNet integration, IP restrictions | Manual/auto scale | ~$15-55/mo | Clients who want Azure Portal UI |
+| **AKS** (Kubernetes) | Managed K8s cluster | Network policies, pod security, RBAC | HPA + cluster autoscaler | ~$70-200/mo | Enterprise with existing K8s team |
+| **Container Instances** | Single-container serverless | Basic networking | No auto-scale | ~$5-15/mo | Dev/pilot only |
+
+**Recommendation:** Container Apps for most clients. AKS only if client already runs Kubernetes.
+
+#### AWS Compute Options
+
+| Option | What It Is | Security | Scaling | Cost (Medium) | Best For |
+|--------|-----------|----------|---------|--------------|----------|
+| **ECS Fargate** (Terraform default) | Serverless containers, no EC2 management | No SSH, task IAM roles, VPC | Auto 1-10 tasks | ~$12-50/mo | Most clients — zero infra management |
+| **App Runner** | PaaS from container/source | Managed TLS, auto-deploy from ECR | Auto-scale | ~$10-40/mo | Simplest option, minimal config |
+| **EKS** (Kubernetes) | Managed K8s cluster | Pod security policies, IRSA, network policies | HPA + Karpenter | ~$75-200/mo | Enterprise with existing K8s team |
+| **Lambda + API Gateway** | Serverless functions | IAM per function | Infinite | ~$5-20/mo | Low-traffic pilot (cold start risk) |
+
+**Recommendation:** ECS Fargate for most clients. App Runner if client wants simplest possible setup.
+
+#### Terraform Already Supports
+
+| Provider | Compute | In Terraform? | Notes |
+|----------|---------|--------------|-------|
+| Azure | Container Apps | Yes (default) | `deploy/terraform/azure/main.tf` |
+| Azure | App Service | No | Can add via `azurerm_linux_web_app` |
+| Azure | AKS | No | Use `infra/helm/` charts instead |
+| AWS | ECS Fargate | Yes (default) | `deploy/terraform/aws/main.tf` |
+| AWS | App Runner | No | Can add via `aws_apprunner_service` |
+| AWS | EKS | No | Use `infra/helm/` charts instead |
+
+#### For Kubernetes Clients (AKS / EKS)
+
+Helm charts are already included:
+```bash
+# Install ACP Dashboard
+helm install acp-dashboard infra/helm/acp-dashboard/ \
+  --set image.repository=acpgovernance/acp \
+  --set env.ACP_DATABASE_URL=postgresql://... \
+  --set env.ACP_REDIS_URL=redis://... \
+  --set env.ACP_LICENSE_KEY=...
+
+# Install ACP Gateway (optional)
+helm install acp-gateway infra/helm/acp-gateway/ \
+  --set env.ACP_DASHBOARD_URL=http://acp-dashboard:3000
+
+# Values files per cloud:
+# infra/helm/values/values-azure.yaml
+# infra/helm/values/values-aws.yaml
+# infra/helm/values/values-gcp.yaml
+# infra/helm/values/values-onprem.yaml
+```
+
+#### Security Comparison: VM vs Managed
+
+| Concern | VM | Container Apps / Fargate |
+|---------|----|-----------------------|
+| SSH access | Open (risk) | No SSH — no shell access |
+| OS patching | Client responsibility | Cloud provider manages |
+| TLS certificates | Manual (certbot) | Auto-managed |
+| Network isolation | NSG/Security Groups | VNet injection / VPC task networking |
+| Secrets management | `.env` files on disk | Key Vault / Secrets Manager integration |
+| Compliance audit | Manual server hardening | Cloud provider attestation (SOC2, ISO) |
+| Cost | Fixed (always running) | Pay-per-use (scale to zero possible) |
+
+---
+
 ### Database Retention & Cleanup
 
 | Table | Growth rate | Recommended retention | Cleanup |
