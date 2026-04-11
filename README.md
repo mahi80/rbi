@@ -518,6 +518,100 @@ python -m pytest acp-sdk/tests/ clients/niveshai/test_e2e.py -v
 
 ---
 
+## Compliance Reports — What Each Framework Returns
+
+### All 6 Frameworks — Single API
+
+```bash
+curl http://YOUR_DASHBOARD:3000/api/compliance | python -m json.tool
+# Returns: {"EU_AI_ACT": {"score": 71.4}, "GDPR": {"score": 57.1}, "OWASP_LLM_TOP_10": {"score": 85.7}, "RBI_FREE_AI": {"score": 44.4}, "NIST_AI_RMF": {"score": 42.9}, "UK_AI_FRAMEWORK": {"score": 60.0}}
+```
+
+### RBI FREE-AI (India) — Most Feature-Rich
+
+| API | Returns | RBI Recommendation |
+|-----|---------|-------------------|
+| `GET /api/compliance/rbi/checklist` | 77 sub-controls with status, evidence, owner per item | Rec 16-25 |
+| `GET /api/compliance/rbi/report` | AI inventory + incident summary + audit trail + checklist status | Rec 22-24 |
+| `GET /api/compliance/rbi/checklist/export` | Auditor-ready JSON with coverage % | Rec 24 |
+| `POST /api/agents/{id}/pre-deploy-review` | 10-item risk checklist → approved/rejected with score | Rec 17 |
+| `POST /api/compliance/rbi/complaints` | Consumer complaint tracking (filed → resolved) | Rec 18 |
+| `GET /api/compliance/rbi/complaints` | List all complaints with status | Rec 18 |
+| SDK: `generate_rbi_disclosure()` | 6-section customer disclosure (usage, ethics, opt-out, grievance) | Rec 25 |
+| `docs/compliance/rbi-templates/` | 8 process templates (board oversight, ethics committee, training, etc.) | Rec 16-25 |
+
+**Runtime controls enforced:** Q1 loop guard, Q6 TIER_2 approval for transactions, Q8 SQL injection blocking, Q14 bias detection, Q19 consent tracking
+
+### EU AI Act (Europe)
+
+| API | Returns | Articles |
+|-----|---------|----------|
+| `/api/compliance` → `EU_AI_ACT` | Score 0-100% across 7 articles | Art 9-15 |
+| `GET /partials/compliance-gaps/EU_AI_ACT` | Gap list + remediation advice per article | Art 9-15 |
+
+**Runtime controls:** Art 9 Risk Mgmt → Q1 circuit breaker | Art 10 Data → Q8 PII blocking | Art 13 Transparency → Q15 decision rationale | Art 14 Human Oversight → Q6 TIER_2 approval | Art 15 Accuracy → Q7 quality + Q10 drift + Q23 red team
+
+### GDPR (Europe)
+
+| API | Returns | Articles |
+|-----|---------|----------|
+| `/api/compliance` → `GDPR` | Score 0-100% across 7 articles | Art 5-30 |
+| `GET /partials/compliance-gaps/GDPR` | Gap list + remediation | Art 5-30 |
+
+**Runtime controls:** Art 5 Minimization → Q8 + Q18 BU isolation | Art 7 Consent → Q19 granular consent with expiry | Art 22 Automated Decisions → Q6 human oversight + Q15 explanation | Art 30 Records → Q4 full trace capture
+
+### OWASP LLM Top 10 (Global Security)
+
+| API | Returns | Risks |
+|-----|---------|-------|
+| `/api/compliance` → `OWASP_LLM_TOP_10` | Score 0-100% across 7 risks | LLM01-LLM10 |
+| `GET /partials/compliance-gaps/OWASP_LLM` | Security gaps + remediation | LLM01-LLM10 |
+| Dashboard Red Team page | CVSS scores per attack, pass/fail | LLM01, LLM08 |
+
+**Runtime controls:** LLM01 Prompt Injection → Q23 red team + content scanner | LLM06 Sensitive Info → Q8 blocks PII/credentials | LLM08 Excessive Agency → Q6 TIER_1 read-only + Q1 iteration caps
+
+### US NIST AI RMF
+
+| API | Returns | Functions |
+|-----|---------|-----------|
+| `/api/compliance` → `NIST_AI_RMF` | Score 0-100% across 7 requirements | GOVERN/MAP/MEASURE/MANAGE |
+| `GET /partials/compliance-gaps/NIST_AI_RMF` | Gap list + remediation | All 4 functions |
+
+**Runtime controls:** GOVERN 1.1 → Q13 compliance tracking | MAP 2.3 → Q14 bias monitoring | MEASURE 2.7 → Q23 adversarial testing | MANAGE 1.3 → Q6 human oversight | MANAGE 3.1 → Q1 circuit breaker + Q5 saga rollback
+
+### UK AI Framework
+
+| API | Returns | Principles |
+|-----|---------|-----------|
+| `/api/compliance` → `UK_AI_FRAMEWORK` | Score 0-100% across 5 principles | All 5 |
+| `GET /partials/compliance-gaps/UK_AI_FRAMEWORK` | Gap list + remediation | All 5 |
+
+**Runtime controls:** Safety → Q1 + Q8 + Q23 | Transparency → Q4 trace + Q15 explainability | Fairness → Q14 bias + Q7 quality | Accountability → Q6 + Q13 + Q3 | Contestability → Q6 human override + Q12 feedback
+
+### Cross-Framework Reports
+
+| API | Returns |
+|-----|---------|
+| `GET /api/controls` | 24 controls with active/warning/inactive status |
+| `GET /api/audit` | All ALLOWED + BLOCKED events with reasons |
+| `GET /api/traces` | Every span: tool calls, LLM prompts, responses, tokens, cost |
+| `GET /api/traces?span_type=llm_call` | LLM calls only with exact prompt + response |
+| `GET /api/traces/{trace_id}` | Full parent-child span tree for distributed tracing |
+| `GET /api/cost/summary` | Cost by agent, BU, day |
+
+### What's Unique Per Region
+
+| Region | Unique Capability | Competitors Have This? |
+|--------|------------------|----------------------|
+| **RBI** | 77 sub-control checklist, pre-deploy gate, consumer complaints, auditor export, 8 templates | No — ACP is the only product covering RBI FREE-AI |
+| **EU AI Act** | Article-level mapping with runtime enforcement (not just docs) | Few enforce at runtime |
+| **GDPR** | Runtime consent management with expiry + revocation + audit trail | Few have runtime consent |
+| **OWASP** | Built-in red team with CVSS scoring + auto-block | Some have this |
+| **NIST** | All 4 functions mapped (GOVERN/MAP/MEASURE/MANAGE) | Few map to NIST specifically |
+| **UK** | Contestability via human override + feedback collection | Unique to ACP |
+
+---
+
 ## Testing Guide — Governance Controls, SQL Injection, Red Teaming
 
 After deployment, run these queries through the NiveshJAI chat interface to verify all controls are working.
