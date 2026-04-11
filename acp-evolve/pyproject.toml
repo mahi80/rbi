@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "acp-evolve"
+version = "0.1.0"
+description = "ACP Evolution Engine — DSPy + evolveRL + RLHF for self-evolving agents"
+readme = "../README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "acp-sdk>=0.1.0",
+]
+
+[project.optional-dependencies]
+dspy = ["dspy>=2.5"]
+all = ["dspy>=2.5"]
+dev = ["pytest>=8.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["acp_evolve"]

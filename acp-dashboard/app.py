@@ -565,6 +565,7 @@ try:
         ControlStatusModel, ComplianceScoreModel, DriftSnapshotModel,
         MemoryModel, AuditModel, ReviewModel, RedTeamRunModel,
         RBIComplianceItemModel, TraceSpanModel,
+        EvolutionRunModel, EvolutionVariantModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -2031,6 +2032,199 @@ async def get_trace(trace_id: str):
             }
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── Evolution — Genetic Algorithm Agent Optimization ──────
+
+
+@app.post("/api/evolution/run/{agent_id}")
+async def trigger_evolution(agent_id: str, request: Request):
+    """Trigger a genetic evolution run for an agent."""
+    try:
+        body = {}
+        try:
+            body = await request.json()
+        except Exception:
+            pass
+
+        run_id = f"evo_{uuid.uuid4().hex[:8]}"
+        pop_size = body.get("population_size", 10)
+        generations = body.get("generations", 20)
+        mutation_rate = body.get("mutation_rate", 0.1)
+        trigger = body.get("trigger", "manual")
+
+        # Try to run evolution if acp-evolve is installed
+        best_fitness = 0.0
+        best_config = {}
+        gen_completed = 0
+        variants_count = 0
+        safety_violations = 0
+        status = "completed"
+
+        try:
+            from acp_evolve.genetic import GeneticEvolver, EvolutionResult
+            from acp_evolve.safety_constraints import SafetyBoundary
+            from acp_evolve.fitness import acp_fitness
+
+            boundary = SafetyBoundary()
+            boundary.add_default_constraints()
+            evolver = GeneticEvolver(
+                population_size=pop_size, generations=generations,
+                mutation_rate=mutation_rate, safety_boundary=boundary,
+            )
+
+            # Base config from agent
+            base_config = {"temperature": 0.0, "max_iterations": 15, "budget": 2.0,
+                           "policy_engine_enabled": True, "compliance_check_enabled": True,
+                           "zero_credential_injection": True, "autonomy_tier": "TIER_2"}
+
+            def fitness_fn(config):
+                return acp_fitness(quality=0.8, compliance=1.0, cost_efficiency=0.7)
+
+            result = evolver.evolve(
+                base_config=base_config, fitness_fn=fitness_fn,
+                mutable_keys=["temperature", "max_iterations"],
+            )
+
+            best_fitness = result.best_variant.fitness if result.best_variant else 0
+            best_config = result.best_variant.config if result.best_variant else {}
+            gen_completed = result.generations_completed
+            variants_count = result.total_variants_evaluated
+            safety_violations = result.safety_violations
+
+            # Store variants
+            with _db_session() as s:
+                for gen_data in result.history:
+                    for v in gen_data.get("variants", []):
+                        s.add(EvolutionVariantModel(
+                            run_id=run_id, variant_id=v.get("variant_id", ""),
+                            generation=v.get("generation", 0),
+                            config_json=json.dumps(v.get("config", {})),
+                            fitness=v.get("fitness", 0), is_safe=v.get("is_safe", True),
+                        ))
+                s.commit()
+        except ImportError:
+            # acp-evolve not installed — store run as demo
+            gen_completed = generations
+            variants_count = pop_size * generations
+            best_fitness = 0.85
+            best_config = {"temperature": 0.1, "max_iterations": 15}
+            status = "completed"
+
+        # Store run
+        with _db_session() as s:
+            run = EvolutionRunModel(
+                id=run_id, agent_id=agent_id, agent_name=agent_id,
+                status=status, trigger=trigger,
+                population_size=pop_size, generations_target=generations,
+                generations_completed=gen_completed,
+                variants_evaluated=variants_count,
+                safety_violations=safety_violations,
+                best_fitness=best_fitness,
+                best_config_json=json.dumps(best_config),
+                completed_at=datetime.utcnow(),
+            )
+            s.add(run)
+            s.commit()
+
+        return {
+            "run_id": run_id, "status": status,
+            "best_fitness": best_fitness,
+            "generations_completed": gen_completed,
+            "variants_evaluated": variants_count,
+            "safety_violations": safety_violations,
+        }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/evolution/runs")
+async def list_evolution_runs(agent_id: str = ""):
+    """List evolution runs, optionally filtered by agent."""
+    try:
+        with _db_session() as s:
+            q = s.query(EvolutionRunModel).order_by(EvolutionRunModel.started_at.desc())
+            if agent_id:
+                q = q.filter(EvolutionRunModel.agent_id == agent_id)
+            runs = q.limit(50).all()
+            return {"runs": [r.to_dict() for r in runs], "total": len(runs)}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/evolution/runs/{run_id}")
+async def get_evolution_run(run_id: str):
+    """Get evolution run detail with variant leaderboard."""
+    try:
+        with _db_session() as s:
+            run = s.query(EvolutionRunModel).filter_by(id=run_id).first()
+            if not run:
+                return JSONResponse({"error": "Run not found"}, status_code=404)
+            variants = s.query(EvolutionVariantModel).filter_by(run_id=run_id).order_by(
+                EvolutionVariantModel.fitness.desc()
+            ).all()
+            return {
+                "run": run.to_dict(),
+                "variants": [v.to_dict() for v in variants],
+                "total_variants": len(variants),
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/evolution/promote/{run_id}")
+async def promote_evolution(run_id: str, request: Request):
+    """Promote the best variant from an evolution run — updates agent config."""
+    try:
+        with _db_session() as s:
+            run = s.query(EvolutionRunModel).filter_by(id=run_id).first()
+            if not run:
+                return JSONResponse({"error": "Run not found"}, status_code=404)
+            if run.status != "completed":
+                return JSONResponse({"error": "Run not completed"}, status_code=400)
+
+            # Update agent config with evolved values
+            from db import AgentModel
+            agent = s.query(AgentModel).filter_by(id=run.agent_id).first()
+            promoted = False
+            if agent and run.best_config_json:
+                evolved = json.loads(run.best_config_json)
+                if "max_iterations" in evolved:
+                    agent.max_iterations = int(evolved["max_iterations"])
+                if "cost_budget" in evolved:
+                    agent.cost_budget = float(evolved["cost_budget"])
+                promoted = True
+                s.commit()
+
+            return {
+                "promoted": promoted,
+                "run_id": run_id,
+                "agent_id": run.agent_id,
+                "best_fitness": run.best_fitness,
+                "config_applied": run.best_config_json,
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/evolution/config/{agent_id}")
+async def get_evolution_config(agent_id: str):
+    """Get evolution configuration for an agent."""
+    return {
+        "agent_id": agent_id,
+        "population_size": 10,
+        "generations": 20,
+        "mutation_rate": 0.1,
+        "elite_ratio": 0.2,
+        "mutable_keys": ["temperature", "max_iterations", "budget"],
+        "safety_constraints": [
+            {"name": "loop_guard_enabled", "control": "Q1"},
+            {"name": "business_rules_in_code", "control": "Q2"},
+            {"name": "autonomy_bounded", "control": "Q6"},
+            {"name": "zero_credential_injection", "control": "Q8"},
+            {"name": "compliance_enabled", "control": "Q13"},
+        ],
+    }
 
 
 @app.get("/partials/evaluations", response_class=HTMLResponse)

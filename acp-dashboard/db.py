@@ -593,6 +593,71 @@ class TraceSpanModel(Base):
         }
 
 
+class EvolutionRunModel(Base):
+    """Evolution run — tracks a genetic algorithm execution."""
+
+    __tablename__ = "evolution_runs"
+
+    id = Column(String(128), primary_key=True, default=lambda: f"evo_{uuid.uuid4().hex[:8]}")
+    agent_id = Column(String(128), index=True, default="")
+    agent_name = Column(String(255), default="")
+    status = Column(String(32), default="pending")  # pending, running, completed, failed
+    trigger = Column(String(32), default="manual")  # manual, drift, scheduled
+    population_size = Column(Integer, default=10)
+    generations_target = Column(Integer, default=20)
+    generations_completed = Column(Integer, default=0)
+    variants_evaluated = Column(Integer, default=0)
+    safety_violations = Column(Integer, default=0)
+    best_fitness = Column(Float, default=0.0)
+    best_variant_id = Column(String(128), default="")
+    best_config_json = Column(Text, default="{}")
+    result_json = Column(Text, default="{}")
+    started_at = Column(DateTime, default=datetime.utcnow)
+    completed_at = Column(DateTime, nullable=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "agent_id": self.agent_id, "agent_name": self.agent_name,
+            "status": self.status, "trigger": self.trigger,
+            "population_size": self.population_size,
+            "generations_target": self.generations_target,
+            "generations_completed": self.generations_completed,
+            "variants_evaluated": self.variants_evaluated,
+            "safety_violations": self.safety_violations,
+            "best_fitness": self.best_fitness,
+            "best_variant_id": self.best_variant_id,
+            "best_config_json": self.best_config_json,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+        }
+
+
+class EvolutionVariantModel(Base):
+    """Individual variant from an evolution run."""
+
+    __tablename__ = "evolution_variants"
+
+    id = Column(String(128), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    run_id = Column(String(128), index=True, nullable=False)
+    variant_id = Column(String(64), default="")
+    generation = Column(Integer, default=0)
+    config_json = Column(Text, default="{}")
+    fitness = Column(Float, default=0.0)
+    is_safe = Column(Boolean, default=True)
+    prompt_text = Column(Text, default="")
+    metadata_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "run_id": self.run_id, "variant_id": self.variant_id,
+            "generation": self.generation,
+            "config_json": self.config_json, "fitness": self.fitness,
+            "is_safe": self.is_safe, "prompt_text": self.prompt_text,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 # ── Database-Backed Agent Store ─────────────────────────
 
 class PersistentAgentStore:
