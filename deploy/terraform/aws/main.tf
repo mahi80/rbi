@@ -175,6 +175,8 @@ resource "aws_ecs_task_definition" "acp" {
       { name = "ACP_LICENSE_KEY";   value = var.acp_license_key },
       { name = "ACP_MAX_AGENTS";    value = tostring(var.acp_max_agents) },
       { name = "ACP_AUTH_MODE";     value = "none" },
+      { name = "ACP_REDIS_URL";    value = var.redis_url },
+      { name = "ACP_DASHBOARD_SECRET_KEY"; value = "tf-${var.client_name}-${md5(var.db_password)}" },
     ]
     logConfiguration = {
       logDriver = "awslogs"

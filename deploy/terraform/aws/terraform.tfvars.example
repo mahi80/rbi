@@ -10,6 +10,7 @@ acp_api_key     = "sk-acme-acp-2026"
 acp_license_key = ""  # Paste from https://admin.acpgovernance.com
 acp_max_agents  = 100
 acp_image       = "acpgovernance/acp:latest"
+redis_url       = "redis://your-elasticache:6379/0"  # ElastiCache or self-hosted
 
 # Domain (optional, requires Route53 hosted zone)
 domain = ""  # e.g., "dashboard.acme.com"
