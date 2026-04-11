@@ -6,6 +6,9 @@ region      = "ap-south-1"
 db_password = "CHANGE_ME_strong_password_2026!"
 
 # ACP Configuration
+# High Availability (Multi-AZ failover + extended backups + deletion protection)
+db_ha_enabled   = false    # Set true for production (~$30/mo extra)
+
 acp_api_key     = "sk-acme-acp-2026"
 acp_license_key = ""  # Paste from https://admin.acpgovernance.com
 acp_max_agents  = 100

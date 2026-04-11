@@ -83,9 +83,20 @@ resource "azurerm_postgresql_flexible_server" "pg" {
   administrator_login = "acpadmin"
   administrator_password = var.db_admin_password
   storage_mb          = 32768
-  sku_name            = "B_Standard_B1ms"
+  sku_name            = var.db_ha_enabled ? "GP_Standard_D2s_v3" : "B_Standard_B1ms"
   zone                = "1"
   tags                = var.tags
+
+  dynamic "high_availability" {
+    for_each = var.db_ha_enabled ? [1] : []
+    content {
+      mode                      = "ZoneRedundant"
+      standby_availability_zone = "2"
+    }
+  }
+
+  backup_retention_days        = var.db_ha_enabled ? 35 : 7
+  geo_redundant_backup_enabled = var.db_ha_enabled
 }
 
 resource "azurerm_postgresql_flexible_server_firewall_rule" "allow_azure" {

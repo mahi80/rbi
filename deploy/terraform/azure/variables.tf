@@ -43,6 +43,12 @@ variable "acp_max_agents" {
   default     = 100
 }
 
+variable "db_ha_enabled" {
+  description = "Enable High Availability (Zone-Redundant standby + geo-redundant backup). Upgrades SKU to GP_Standard_D2s_v3."
+  type        = bool
+  default     = false
+}
+
 variable "redis_url" {
   description = "Redis connection URL (Azure Cache for Redis or self-hosted)"
   type        = string
