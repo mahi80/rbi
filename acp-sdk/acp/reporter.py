@@ -138,17 +138,25 @@ class ACPDashboardReporter:
             logger.info(f"[Reporter] Stopped: {self.agent_id}")
 
     def _on_acp_event(self, event: Any) -> None:
-        """Capture tool call events for audit log."""
+        """Capture tool call events for audit log with full context."""
         if event.event_type in ("tool_call_start", "tool_call_end"):
             entry = {
                 "agent_id": self.agent_id or "",
+                "agent_name": self.guard.config.agent_name,
                 "tool_name": event.data.get("tool", ""),
                 "bu": self.guard.config.tenant.business_unit,
-                "user_role": "default",
+                "process_name": self.process_name,
+                "process_type": self.process_type,
+                "session_id": self._session_id or "",
+                "user_role": event.data.get("user_role", "default"),
                 "allowed": event.data.get("success", True) if event.event_type == "tool_call_end" else True,
                 "reason": event.data.get("error", "") or "",
+                "args": event.data.get("args", {}),
+                "result_summary": str(event.data.get("result", ""))[:500] if event.event_type == "tool_call_end" else "",
                 "cost_usd": event.data.get("cost_usd", 0) or event.data.get("total_cost", 0) or 0,
                 "tokens": event.data.get("tokens", 0) or event.data.get("tokens_used", 0) or 0,
+                "iteration": event.data.get("iteration", 0),
+                "tier": self.guard.config.autonomy.default_tier.value,
                 "timestamp": event.timestamp,
             }
             with self._audit_lock:
