@@ -435,7 +435,7 @@ Estimated cost: ~$43/month
 ```bash
 cd acp-dashboard
 alembic upgrade head
-# Creates all 17 tables (3 migrations)
+# Creates all 18 tables (4 migrations)
 ```
 
 ---
@@ -450,7 +450,7 @@ rbi/
 │   └── tests/            # 40 unit tests
 ├── acp-dashboard/        # Governance dashboard (FastAPI + React)
 │   ├── frontend/         # React 19 + Ant Design + Vite
-│   ├── alembic/          # Database migrations (17 tables)
+│   ├── alembic/          # Database migrations (18 tables, 4 migrations)
 │   └── app.py            # API endpoints
 ├── clients/
 │   └── niveshai/         # NiveshJAI investment advisory agent (reference implementation)
