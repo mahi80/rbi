@@ -125,6 +125,44 @@ agent = govern(graph, "nivesh-advisor", bu="wealth-management",
 
 ---
 
+## Complete Architecture
+
+```
+Developer                                    ACP Dashboard
+─────────                                    ─────────────
+1. Builds AI agent (LangGraph/CrewAI/etc.)
+2. Opens dashboard → "Onboard Agent"
+3. Fills 5-step wizard:
+   - Organization (BU, process, risk, criticality)
+   - Agent (code, name, framework, repo URL + git token)
+   - Sub-agents (inherit parent, override tier/budget)
+   - Governance (template or custom 24 controls + budget)
+   - Review & Submit
+                                        4. Repo cloned (GitHub/GitLab/Azure DevOps/CodeCommit)
+                                        5. ACP Scanner runs → framework + integration points
+                                        6. AEGIS Vuln Scanner runs → CRITICAL/HIGH/MEDIUM/LOW
+                                        7. PDF vulnerability report generated
+                                        8. Status: PENDING_BU_REVIEW
+
+BU Head                                      
+─────────                                    
+9. Reviews: scan report + vuln report + config
+10. Downloads PDF for compliance
+11. Approves with comments
+                                        12. Status: PENDING_CIO_APPROVAL
+
+CIO                                          
+───                                          
+13. Reviews: BU approval + all reports
+14. Approves → agent auto-registered
+                                        15. govern() code snippet generated
+                                        16. Agent appears in Agent Repository
+                                        17. Audit trail: SUBMITTED→SCANNED→VULN_SCANNED→
+                                            BU_APPROVED→CIO_APPROVED→REGISTERED
+
+Developer applies govern() → agent goes live → 24 controls enforced
+```
+
 ## How It All Works Together
 
 ```

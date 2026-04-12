@@ -13,8 +13,9 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 | Branch | Status | What's on it |
 |--------|--------|-------------|
-| **`main`** | Stable, deployed | 19 tables, 22 pages, 85 tests, 6 frameworks, all proven |
-| **`feat/evolution-ui`** | Synced with main | main + evolution engine (21 tables, 23 pages, genetic algorithm) |
+| **`main`** | Stable, deployed | 21 tables, 24 pages, 85 tests, 6 frameworks, onboarding portal |
+| **`feat/evolution-ui`** | Synced with main | main + evolution engine (23 tables, 25 pages, genetic algorithm) |
+| **`feat/onboarding-portal`** | Merged to main | Self-service onboarding, scanners, audit trail |
 
 ---
 
@@ -72,11 +73,28 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 - Sidebar: "Agent Repository" + "Config Templates" under Administration
 - Agent detail: template linkage badge with Re-sync and Detach buttons
 
-### Phase O: Database Schema + Alembic Migration 007
-- Alembic migration 007: governance_config_json, agent_code, linked_template_id + governance_templates table
-- 9 indexes on agents + governance_templates
-- docker-entrypoint.sh updated: runs create_all() + Alembic upgrade head
-- 19 tables total (main branch)
+### Phase O: Self-Service Onboarding Portal
+- 5-step wizard: Organization → Agent → Sub-Agents → Governance → Review
+- 2-level approval: Developer → BU Head → CIO
+- Role-based auth: kmsb80@gmail.com = admin/CIO/BU Head, any user = developer
+- Multi-provider git: GitHub, GitLab, Azure DevOps, CodeCommit, Bitbucket
+- ACP Scanner auto-runs on repo URL (detects frameworks, integration points)
+- AEGIS Vulnerability Scanner (vendored from mahi80/antivirus): 4 modules, 1594 CVE entries
+- Vuln report shown in approval UI with severity badges + PDF download
+- Criticality levels: STANDARD / HIGH / CRITICAL / SUPER_CRITICAL
+- Workflow budget: per-workflow pool, per-million-token pricing, extendable without re-approval
+- Immutable audit trail: every action logged (SUBMITTED → SCANNED → VULN_SCANNED → BU_APPROVED → CIO_APPROVED → REGISTERED)
+- Budget extension API: `POST /api/agents/{id}/extend-budget`
+- Agent Repository page: table with search, filters, multi-select, bulk apply templates
+- Config Template Repository: create, clone from agent, bulk sync linked agents
+
+### Phase P: Database Schema + Alembic Migrations 007-010
+- Migration 007: governance_config_json, agent_code, linked_template_id + governance_templates
+- Migration 008: onboarding_requests table (29 columns)
+- Migration 009: git provider fields, scan status, criticality, budget + onboarding_audit_trail table
+- Migration 010: vuln scanner fields (vuln_report_json, vuln_summary_json, vuln_pdf_path)
+- docker-entrypoint.sh: runs create_all() + Alembic upgrade head
+- 21 tables total (main branch)
 
 ### Phase P: Comprehensive Documentation
 - `docs/controls/README.md` — all 24 controls with params, defaults, examples
@@ -117,7 +135,7 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 ## Database Status
 
-19 tables, key data:
+21 tables, key data:
 - `agents`: 8 (with agent_code, governance_config, linked_template_id)
 - `audit_log`: 132+ entries (with query_text, response_summary)
 - `trace_spans`: 60+ entries (LLM prompt, response, tokens, cost)
@@ -125,6 +143,8 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 - `control_status`: 216
 - `drift_snapshots`: 5,847
 - `governance_templates`: 3 built-in (Strict, Moderate, Minimal)
+- `onboarding_requests`: 39 columns (agent registration + approval workflow)
+- `onboarding_audit_trail`: immutable compliance log (11 columns)
 
 ---
 
