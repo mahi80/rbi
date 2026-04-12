@@ -59,7 +59,7 @@ export default function DashboardLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { connected, pendingApprovals } = useWebSocketStore();
-  const { data: auth } = useAuth();
+  const { data: auth, isLoading: authLoading } = useAuth();
   const wsUrl = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`;
 
   useEffect(() => {
@@ -70,11 +70,12 @@ export default function DashboardLayout() {
   useWSInvalidation();
 
   // Auth gate: redirect to login if auth is enabled but user is not authenticated
+  // Wait for auth query to finish loading before checking
   useEffect(() => {
-    if (auth && auth.auth_enabled && !auth.authenticated) {
+    if (!authLoading && auth && auth.auth_enabled && !auth.authenticated) {
       window.location.href = '/login';
     }
-  }, [auth]);
+  }, [auth, authLoading]);
 
   const user = auth?.user;
 
