@@ -573,6 +573,7 @@ try:
         ControlStatusModel, ComplianceScoreModel, DriftSnapshotModel,
         MemoryModel, AuditModel, ReviewModel, RedTeamRunModel,
         RBIComplianceItemModel, TraceSpanModel, GovernanceTemplateModel, AgentModel,
+        OnboardingRequestModel, OnboardingAuditTrailModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -3390,6 +3391,637 @@ async def config_repo_page(request: Request):
             result.append(d)
     agents = agent_store.get_all()
     return render(request, "partials/config_repo.html", {"templates": result, "agents": agents})
+
+
+# ── Agent Onboarding Portal ─────────────────────────────
+
+# Role-based access: CIO and BU Head emails from env vars
+# kmsb80@gmail.com gets ALL roles (admin/cio/bu_head) — can do everything
+# Any other authenticated user (Google, Microsoft, SAML) = developer
+_CIO_EMAILS = [e.strip().lower() for e in os.environ.get("ACP_CIO_EMAILS", "kmsb80@gmail.com").split(",") if e.strip()]
+_BU_HEAD_EMAILS = [e.strip().lower() for e in os.environ.get("ACP_BU_HEAD_EMAILS", "kmsb80@gmail.com").split(",") if e.strip()]
+_ADMIN_EMAILS = [e.strip().lower() for e in os.environ.get("ACP_ADMIN_EMAILS", "kmsb80@gmail.com").split(",") if e.strip()]
+
+
+def _get_user_role(request: Request) -> tuple[dict, str]:
+    """Get user and their highest role.
+
+    Role hierarchy: admin > cio > bu_head > developer
+    - admin: full access (kmsb80@gmail.com by default)
+    - cio: can approve at CIO level + BU level
+    - bu_head: can approve at BU level only
+    - developer: any authenticated user (Google, Microsoft, SAML, OIDC)
+    """
+    user = require_auth(request) or {"email": "local@acp.dev", "name": "Local User", "provider": "local"}
+    email = user.get("email", "").lower()
+    provider = user.get("provider", "local")
+
+    # Determine all roles this user has
+    roles = []
+    if email in _ADMIN_EMAILS:
+        roles.append("admin")
+    if email in _CIO_EMAILS:
+        roles.append("cio")
+    if email in _BU_HEAD_EMAILS:
+        roles.append("bu_head")
+
+    # Any authenticated user is at least a developer
+    if not roles:
+        roles.append("developer")
+
+    # Store all roles on user for UI display
+    user["roles"] = roles
+    user["provider"] = provider
+
+    # Return highest role
+    for r in ("admin", "cio", "bu_head", "developer"):
+        if r in roles:
+            return user, r
+    return user, "developer"
+
+
+def _log_onboarding_audit(request_id: str, action: str, user: dict, role: str,
+                          comments: str = "", details: dict = None, metadata: dict = None,
+                          ip_address: str = ""):
+    """Create an immutable audit trail entry. Never updates or deletes."""
+    try:
+        with _db_session() as s:
+            entry = OnboardingAuditTrailModel(
+                request_id=request_id,
+                action=action,
+                actor_email=user.get("email", ""),
+                actor_role=role,
+                actor_provider=user.get("provider", "local"),
+                details_json=json.dumps(details or {}),
+                comments=comments,
+                ip_address=ip_address,
+                metadata_json=json.dumps(metadata or {}),
+            )
+            s.add(entry)
+            s.commit()
+    except Exception as e:
+        logger.warning(f"[Audit] Failed to log onboarding audit: {e}")
+
+
+def _detect_git_provider(url: str) -> str:
+    """Auto-detect git provider from URL."""
+    url_lower = url.lower()
+    if "github.com" in url_lower:
+        return "github"
+    elif "gitlab" in url_lower:
+        return "gitlab"
+    elif "dev.azure.com" in url_lower or "visualstudio.com" in url_lower:
+        return "azure_devops"
+    elif "codecommit" in url_lower:
+        return "codecommit"
+    elif "bitbucket" in url_lower:
+        return "bitbucket"
+    return "other"
+
+
+def _build_auth_url(url: str, token: str, provider: str) -> str:
+    """Build authenticated git clone URL for the given provider."""
+    if not token:
+        return url
+    if provider == "github":
+        return url.replace("https://", f"https://{token}@")
+    elif provider == "gitlab":
+        return url.replace("https://", f"https://oauth2:{token}@")
+    elif provider == "azure_devops":
+        return url.replace("https://", f"https://pat:{token}@")
+    elif provider == "bitbucket":
+        return url.replace("https://", f"https://x-token-auth:{token}@")
+    # codecommit uses AWS CLI auth, generic uses token
+    return url.replace("https://", f"https://{token}@")
+
+
+def _encrypt_token(token: str) -> str:
+    """Simple encryption for git tokens using dashboard secret key."""
+    if not token:
+        return ""
+    import base64
+    key = os.environ.get("ACP_DASHBOARD_SECRET_KEY", "dev-key")[:32].ljust(32, "0")
+    # XOR-based obfuscation (not production-grade, use Fernet for real deployment)
+    encrypted = bytes(a ^ b for a, b in zip(token.encode(), (key * ((len(token) // 32) + 1)).encode()))
+    return base64.b64encode(encrypted).decode()
+
+
+def _decrypt_token(encrypted: str) -> str:
+    """Decrypt git token."""
+    if not encrypted:
+        return ""
+    import base64
+    key = os.environ.get("ACP_DASHBOARD_SECRET_KEY", "dev-key")[:32].ljust(32, "0")
+    data = base64.b64decode(encrypted)
+    decrypted = bytes(a ^ b for a, b in zip(data, (key * ((len(data) // 32) + 1)).encode()))
+    return decrypted.decode()
+
+
+def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_id: str) -> tuple[dict, list, dict, str, str]:
+    """Clone repo, run ACP scanner + AEGIS vuln scanner.
+
+    Returns: (acp_report, vuln_findings, vuln_summary, vuln_pdf_path, error_string)
+    """
+    import shutil
+    import subprocess
+    tmpdir = f"/tmp/acp_scan_{req_id}"
+    acp_report = {}
+    vuln_findings = []
+    vuln_summary = {}
+    vuln_pdf_path = ""
+
+    try:
+        auth_url = _build_auth_url(repo_url, token, provider)
+        result = subprocess.run(
+            ["git", "clone", "--depth=1", "-b", branch, auth_url, tmpdir],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode != 0:
+            return {}, [], {}, "", f"Clone failed: {result.stderr[:200]}"
+
+        # ── ACP Governance Scanner ──
+        import sys
+        sys.path.insert(0, "/app/acp-sdk/scanners")
+        try:
+            from acp_scanner import UniversalScanner
+        except ImportError:
+            sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "acp-sdk", "scanners"))
+            try:
+                from acp_scanner import UniversalScanner
+            except ImportError:
+                UniversalScanner = None
+
+        if UniversalScanner:
+            scanner = UniversalScanner(tmpdir)
+            report = scanner.scan()
+            from dataclasses import asdict
+            acp_report = asdict(report)
+
+        # ── AEGIS Vulnerability Scanner ──
+        try:
+            from vuln_scanner import run_vuln_scan
+            vuln_findings, vuln_summary, vuln_pdf_path = run_vuln_scan(tmpdir, req_id)
+        except Exception as ve:
+            logger.warning(f"[AEGIS] Vuln scan failed: {ve}")
+            vuln_summary = {"error": str(ve)[:200]}
+
+        return acp_report, vuln_findings, vuln_summary, vuln_pdf_path, ""
+    except Exception as e:
+        return {}, [], {}, "", str(e)[:500]
+    finally:
+        if os.path.exists(tmpdir):
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _apply_criticality_to_config(gc: dict, criticality: str) -> dict:
+    """Apply criticality level to governance config."""
+    if criticality in ("CRITICAL", "SUPER_CRITICAL"):
+        gc.setdefault("cost", {})["budget_mode"] = "record_only"
+        gc.setdefault("cost", {})["track_only"] = True
+        gc.setdefault("loop_guard", {})["enforcement"] = "record_only"
+        if criticality == "SUPER_CRITICAL":
+            gc.setdefault("loop_guard", {})["max_iterations"] = 999999
+            gc.setdefault("loop_guard", {})["token_budget"] = 999999999
+    elif criticality == "HIGH":
+        gc.setdefault("cost", {})["budget_mode"] = "soft_only"
+    gc["criticality"] = criticality
+    return gc
+
+
+def _generate_setup_instructions(req: dict) -> str:
+    """Generate setup instructions markdown for a developer."""
+    gc = req.get("governance_config", {})
+    gc_json = json.dumps(gc, indent=4)
+    subs = req.get("sub_agents", [])
+    sub_text = ""
+    if subs:
+        sub_text = "\n### Sub-Agents\nYour workflow has sub-agents. Each will auto-register:\n"
+        for sa in subs:
+            sub_text += f"- **{req['agent_code']}-{sa.get('id_suffix','01')}** — {sa.get('name','')} ({sa.get('role','')})\n"
+
+    return f"""# ACP Governance Setup — {req['agent_name']} ({req['agent_code']})
+
+**BU:** {req['bu_name']} | **Process:** {req['process_name']} | **Risk:** {req['risk_level']}
+**Approved:** BU Head + CIO
+
+## 1. Install SDK
+```bash
+pip install acp-sdk
+```
+
+## 2. Add governance to your agent code
+```python
+from acp import govern
+
+# After your agent is compiled (e.g., graph = builder.compile()):
+agent = govern(
+    agent,
+    "{req['agent_name']}",
+    agent_code="{req['agent_code']}",
+    bu="{req['bu_name']}",
+    process_name="{req['process_name']}",
+    governance_config={gc_json},
+)
+```
+
+## 3. Set environment variables
+```bash
+export ACP_DASHBOARD_URL={os.environ.get('OAUTH_REDIRECT_BASE', 'http://20-219-134-205.nip.io:3000')}
+export ACP_API_KEY={AGENT_API_KEY or 'sk-your-api-key'}
+export ACP_AGENT_CODE={req['agent_code']}
+export ACP_BU={req['bu_name']}
+export ACP_LICENSE_KEY=$YOUR_LICENSE_KEY
+```
+
+## 4. Run your agent
+```bash
+python your_agent.py
+# Agent will auto-register on the ACP Dashboard
+```
+{sub_text}
+## Governance Config Applied
+- **Template:** {req.get('template_id', 'Custom')}
+- **Tier:** {gc.get('autonomy', {}).get('default_tier', 'TIER_2')}
+- **Budget:** ${gc.get('cost', {}).get('budget_per_task_usd', 5.0)}
+- **Max Iterations:** {gc.get('loop_guard', {}).get('max_iterations', 25)}
+"""
+
+
+@app.get("/partials/onboarding-form", response_class=HTMLResponse)
+async def onboarding_form_page(request: Request):
+    user, role = _get_user_role(request)
+    with _db_session() as s:
+        templates = s.query(GovernanceTemplateModel).order_by(GovernanceTemplateModel.name).all()
+        tmpl_list = [t.to_dict() for t in templates]
+    return render(request, "partials/onboarding_form.html", {"user": user, "role": role, "templates": tmpl_list})
+
+
+@app.get("/partials/onboarding-approvals", response_class=HTMLResponse)
+async def onboarding_approvals_page(request: Request):
+    user, role = _get_user_role(request)
+    with _db_session() as s:
+        if role == "cio":
+            reqs = s.query(OnboardingRequestModel).filter(
+                OnboardingRequestModel.status.in_(["PENDING_BU_REVIEW", "PENDING_CIO_APPROVAL"])
+            ).order_by(OnboardingRequestModel.created_at.desc()).all()
+        elif role == "bu_head":
+            reqs = s.query(OnboardingRequestModel).filter_by(status="PENDING_BU_REVIEW").order_by(
+                OnboardingRequestModel.created_at.desc()).all()
+        else:
+            reqs = s.query(OnboardingRequestModel).filter_by(submitted_by=user.get("email", "")).order_by(
+                OnboardingRequestModel.created_at.desc()).all()
+        requests_list = [r.to_dict() for r in reqs]
+    return render(request, "partials/onboarding_approvals.html", {"requests": requests_list, "user": user, "role": role})
+
+
+@app.post("/api/onboarding")
+async def submit_onboarding(request: Request):
+    user, role = _get_user_role(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = dict(await request.form())
+
+    req_id = f"onb_{uuid.uuid4().hex[:8]}"
+
+    # Build governance config from template or custom
+    gc = {}
+    tmpl_id = str(body.get("template_id", "")).strip() or None
+    if tmpl_id:
+        t = _get_template(tmpl_id)
+        if t:
+            gc = t.get("config", {})
+    if body.get("governance_config"):
+        custom = body["governance_config"]
+        gc = custom if isinstance(custom, dict) else json.loads(custom)
+
+    # Sub-agents
+    sub_agents = body.get("sub_agents", [])
+    if isinstance(sub_agents, str):
+        sub_agents = json.loads(sub_agents)
+
+    # Criticality + budget
+    criticality = str(body.get("criticality", "STANDARD")).strip().upper()
+    gc = _apply_criticality_to_config(gc, criticality)
+
+    # Workflow budget
+    workflow_budget = float(body.get("workflow_budget_usd", 50.0))
+    per_million = float(body.get("per_million_tokens_usd", 3.0))
+    gc.setdefault("cost", {})["workflow_budget_usd"] = workflow_budget
+    gc.setdefault("cost", {})["per_million_tokens_usd"] = per_million
+
+    # Git provider
+    repo_url = str(body.get("repo_url", "")).strip()
+    git_provider = _detect_git_provider(repo_url) if repo_url else ""
+    git_branch = str(body.get("git_branch", "main")).strip()
+    git_token = str(body.get("git_token", "")).strip()
+
+    with _db_session() as s:
+        onb = OnboardingRequestModel(
+            id=req_id,
+            status="PENDING_BU_REVIEW",
+            submitted_by=user.get("email", "anonymous"),
+            submitted_at=datetime.utcnow(),
+            bu_name=str(body.get("bu_name", "")).strip(),
+            process_name=str(body.get("process_name", "")).strip(),
+            subprocess_name=str(body.get("subprocess_name", "")).strip(),
+            agent_code=str(body.get("agent_code", "")).strip().upper(),
+            agent_name=str(body.get("agent_name", "")).strip(),
+            agent_description=str(body.get("agent_description", "")).strip(),
+            framework=str(body.get("framework", "LangGraph")).strip(),
+            repo_url=repo_url,
+            endpoint=str(body.get("endpoint", "")).strip(),
+            git_provider=git_provider,
+            git_branch=git_branch,
+            git_token_encrypted=_encrypt_token(git_token),
+            criticality=criticality,
+            workflow_budget_usd=workflow_budget,
+            per_million_tokens_usd=per_million,
+            budget_extendable=body.get("budget_extendable", True),
+            budget_extension_limit_usd=float(body.get("budget_extension_limit_usd", 200.0)),
+            risk_level=str(body.get("risk_level", "MEDIUM")).strip(),
+            risk_justification=str(body.get("risk_justification", "")).strip(),
+            template_id=tmpl_id,
+            governance_config_json=json.dumps(gc),
+            sub_agents_json=json.dumps(sub_agents),
+        )
+
+        # Run scanner if repo URL provided
+        if repo_url:
+            onb.scan_status = "scanning"
+            s.add(onb)
+            s.commit()
+            scan_report, vuln_findings, vuln_summary, vuln_pdf, scan_error = _clone_and_scan(
+                repo_url, git_branch, git_token, git_provider, req_id)
+            if scan_error:
+                onb.scan_status = "failed"
+                onb.scan_error = scan_error
+            else:
+                onb.scan_status = "completed"
+                onb.scan_report_json = json.dumps(scan_report)
+                # Auto-detect framework from scan
+                detected_fw = scan_report.get("primary_framework", "")
+                if detected_fw and detected_fw != "unknown":
+                    onb.framework = detected_fw
+            # Store vuln scan results
+            if vuln_findings:
+                onb.vuln_scan_status = "completed"
+                onb.vuln_report_json = json.dumps(vuln_findings)
+                onb.vuln_summary_json = json.dumps(vuln_summary)
+                onb.vuln_pdf_path = vuln_pdf
+            else:
+                onb.vuln_scan_status = "no_findings" if not scan_error else "failed"
+            s.commit()
+        else:
+            onb.scan_status = ""
+            s.add(onb)
+            s.commit()
+
+    # Audit trail
+    _log_onboarding_audit(req_id, "SUBMITTED", user, role, details={
+        "bu_name": onb.bu_name, "agent_code": onb.agent_code, "agent_name": onb.agent_name,
+        "criticality": criticality, "workflow_budget": workflow_budget, "framework": onb.framework,
+        "has_repo": bool(repo_url), "sub_agent_count": len(sub_agents),
+    })
+    if repo_url and onb.scan_status == "completed":
+        _log_onboarding_audit(req_id, "SCANNED", {"email": "system", "provider": "system"}, "system",
+                              metadata={"frameworks_detected": scan_report.get("frameworks_detected", []),
+                                        "files_scanned": scan_report.get("python_files_scanned", 0)})
+    if repo_url and vuln_findings:
+        _log_onboarding_audit(req_id, "VULN_SCANNED", {"email": "system", "provider": "system"}, "system",
+                              metadata={"vuln_summary": vuln_summary,
+                                        "total_findings": len(vuln_findings),
+                                        "has_pdf": bool(vuln_pdf)})
+
+    return {"status": "submitted", "request_id": req_id, "scan_status": onb.scan_status,
+            "next": "PENDING_BU_REVIEW"}
+
+
+@app.get("/api/onboarding/{req_id}")
+async def get_onboarding(req_id: str):
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        return onb.to_dict()
+
+
+@app.get("/api/onboarding")
+async def list_onboarding(request: Request):
+    user, role = _get_user_role(request)
+    with _db_session() as s:
+        if role == "cio":
+            reqs = s.query(OnboardingRequestModel).order_by(OnboardingRequestModel.created_at.desc()).all()
+        elif role == "bu_head":
+            reqs = s.query(OnboardingRequestModel).order_by(OnboardingRequestModel.created_at.desc()).all()
+        else:
+            reqs = s.query(OnboardingRequestModel).filter_by(
+                submitted_by=user.get("email", "")
+            ).order_by(OnboardingRequestModel.created_at.desc()).all()
+        return {"requests": [r.to_dict() for r in reqs]}
+
+
+@app.post("/api/onboarding/{req_id}/bu-approve")
+async def bu_approve_onboarding(req_id: str, request: Request):
+    user, role = _get_user_role(request)
+    user_roles = user.get("roles", [role])
+    if not any(r in user_roles for r in ("bu_head", "cio", "admin")):
+        return JSONResponse({"error": "Not authorized — BU Head role required"}, 403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    action = body.get("action", "approve")  # approve or reject
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        if onb.status != "PENDING_BU_REVIEW":
+            return JSONResponse({"error": f"Cannot BU-approve: status is {onb.status}"}, 400)
+        onb.bu_reviewer = user.get("email", "")
+        onb.bu_review_at = datetime.utcnow()
+        onb.bu_comments = str(body.get("comments", ""))
+        if action == "reject":
+            onb.status = "REJECTED"
+        else:
+            onb.status = "PENDING_CIO_APPROVAL"
+        final_status = onb.status
+        s.commit()
+    _log_onboarding_audit(req_id, "BU_APPROVED" if action != "reject" else "BU_REJECTED",
+                          user, role, comments=str(body.get("comments", "")))
+    return {"status": final_status, "request_id": req_id}
+
+
+@app.post("/api/onboarding/{req_id}/cio-approve")
+async def cio_approve_onboarding(req_id: str, request: Request):
+    user, role = _get_user_role(request)
+    user_roles = user.get("roles", [role])
+    if not any(r in user_roles for r in ("cio", "admin")):
+        return JSONResponse({"error": "Not authorized — CIO role required"}, 403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    action = body.get("action", "approve")
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        if onb.status != "PENDING_CIO_APPROVAL":
+            return JSONResponse({"error": f"Cannot CIO-approve: status is {onb.status}"}, 400)
+        onb.cio_reviewer = user.get("email", "")
+        onb.cio_review_at = datetime.utcnow()
+        onb.cio_comments = str(body.get("comments", ""))
+        if action == "reject":
+            onb.status = "REJECTED"
+            s.commit()
+            return {"status": "REJECTED", "request_id": req_id}
+
+        # ── APPROVED: Create agent + generate setup instructions ──
+        onb.status = "APPROVED"
+        gc = json.loads(onb.governance_config_json) if onb.governance_config_json else {}
+
+        # Register agent on dashboard
+        config = {
+            "agent_code": onb.agent_code,
+            "max_iterations": gc.get("loop_guard", {}).get("max_iterations", 25),
+            "cost_budget": gc.get("cost", {}).get("budget_per_task_usd", 5.0),
+            "token_budget": gc.get("loop_guard", {}).get("token_budget", 100000),
+            "autonomy_tier": gc.get("autonomy", {}).get("default_tier", "TIER_2"),
+            "require_approval": True,
+            "governance_config": gc,
+        }
+        # Add sub-agents if workflow
+        subs = json.loads(onb.sub_agents_json) if onb.sub_agents_json else []
+        if subs:
+            config["is_workflow"] = True
+            config["sub_agents"] = []
+            for sa in subs:
+                # Merge parent config with sub-agent overrides
+                sa_config = {**gc}
+                overrides = sa.get("overrides", {})
+                for k, v in overrides.items():
+                    if k in sa_config and isinstance(sa_config[k], dict):
+                        sa_config[k] = {**sa_config[k], **v}
+                    else:
+                        sa_config[k] = v
+                config["sub_agents"].append({
+                    "name": f"{onb.agent_code}-{sa.get('id_suffix', '01')}".upper(),
+                    "tier": overrides.get("autonomy", {}).get("default_tier", config["autonomy_tier"]),
+                    "budget": overrides.get("cost", {}).get("budget_per_task_usd", config["cost_budget"]),
+                    "role": sa.get("role", "Worker"),
+                    "status": "pending", "calls": 0, "cost": 0,
+                })
+
+        agent_id = agent_store.register(
+            onb.agent_name, onb.bu_name, onb.framework, onb.endpoint, config
+        )
+        onb.agent_id = agent_id
+
+        # Link to template if selected
+        if onb.template_id:
+            agent_store.update_config(agent_id, {"linked_template_id": onb.template_id})
+
+        # Generate setup instructions
+        req_dict = onb.to_dict()
+        req_dict["governance_config"] = gc
+        onb.setup_instructions = _generate_setup_instructions(req_dict)
+
+        if onb.repo_url:
+            onb.status = "ACTIVE"
+        else:
+            onb.status = "AWAITING_SETUP"
+        final_status = onb.status
+        s.commit()
+
+    _log_onboarding_audit(req_id, "CIO_APPROVED", user, role,
+                          comments=str(body.get("comments", "")),
+                          metadata={"agent_id": agent_id})
+    _log_onboarding_audit(req_id, "REGISTERED", {"email": "system", "provider": "system"}, "system",
+                          metadata={"agent_id": agent_id, "status": final_status})
+    return {"status": final_status, "request_id": req_id, "agent_id": agent_id}
+
+
+@app.get("/api/onboarding/{req_id}/setup-instructions")
+async def get_setup_instructions(req_id: str):
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        if onb.status not in ("APPROVED", "ACTIVE", "AWAITING_SETUP"):
+            return JSONResponse({"error": "Not yet approved"}, 400)
+        return {"request_id": req_id, "instructions": onb.setup_instructions}
+
+
+@app.get("/api/onboarding/{req_id}/audit-trail")
+async def get_onboarding_audit_trail(req_id: str):
+    with _db_session() as s:
+        entries = s.query(OnboardingAuditTrailModel).filter_by(
+            request_id=req_id
+        ).order_by(OnboardingAuditTrailModel.timestamp).all()
+        return {"request_id": req_id, "audit_trail": [e.to_dict() for e in entries]}
+
+
+@app.get("/api/onboarding/{req_id}/vuln-report")
+async def get_vuln_report(req_id: str):
+    """Get vulnerability scan findings as JSON."""
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        findings = json.loads(onb.vuln_report_json) if onb.vuln_report_json else []
+        summary = json.loads(onb.vuln_summary_json) if onb.vuln_summary_json else {}
+        return {"request_id": req_id, "summary": summary, "findings": findings,
+                "scan_status": onb.vuln_scan_status}
+
+
+@app.get("/api/onboarding/{req_id}/vuln-report-pdf")
+async def get_vuln_report_pdf(req_id: str):
+    """Download the AEGIS vulnerability report as PDF."""
+    from starlette.responses import FileResponse
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        pdf_path = onb.vuln_pdf_path
+        if not pdf_path or not os.path.exists(pdf_path):
+            return JSONResponse({"error": "PDF not available"}, 404)
+        return FileResponse(pdf_path, media_type="application/pdf",
+                            filename=f"aegis_vuln_report_{onb.agent_code or req_id}.pdf")
+
+
+@app.post("/api/agents/{agent_ref}/extend-budget")
+async def extend_agent_budget(agent_ref: str, request: Request):
+    """Extend an agent's budget without re-approval (if budget_extendable)."""
+    user, role = _get_user_role(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    additional = float(body.get("additional_usd", 0))
+    reason = str(body.get("reason", ""))
+    if additional <= 0:
+        return JSONResponse({"error": "additional_usd must be positive"}, 400)
+    with _db_session() as s:
+        agent = s.get(AgentModel, agent_ref)
+        if not agent:
+            agent = s.query(AgentModel).filter_by(agent_code=agent_ref).first()
+        if not agent:
+            return JSONResponse({"error": "Agent not found"}, 404)
+        new_budget = agent.cost_budget + additional
+        # Check extension limit from governance config
+        gc = json.loads(agent.governance_config_json) if agent.governance_config_json else {}
+        ext_limit = gc.get("cost", {}).get("budget_extension_limit_usd", 200.0)
+        extendable = gc.get("cost", {}).get("budget_extendable", True)
+        if not extendable:
+            return JSONResponse({"error": "Budget extension disabled for this agent"}, 403)
+        if new_budget > ext_limit:
+            return JSONResponse({"error": f"New budget ${new_budget} exceeds extension limit ${ext_limit}. CIO re-approval required."}, 403)
+        agent.cost_budget = new_budget
+        s.commit()
+    _log_onboarding_audit(agent_ref, "BUDGET_EXTENDED", user, role,
+                          comments=reason, metadata={"additional": additional, "new_total": new_budget})
+    return {"status": "extended", "agent": agent_ref, "new_budget": new_budget}
 
 
 @app.post("/api/agents/{agent_id}/heartbeat", dependencies=[Depends(require_api_key)])
