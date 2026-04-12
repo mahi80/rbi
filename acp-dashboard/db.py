@@ -56,6 +56,7 @@ class AgentModel(Base):
     approval_timeout_hrs = Column(Integer, default=24)
     policies_json = Column(Text, default="[]")  # JSON array
     governance_config_json = Column(Text, default="{}")  # Full 24-control config
+    linked_template_id = Column(String(32), nullable=True, index=True)  # Links to governance_templates.id
 
     # Workflow
     is_workflow = Column(Boolean, default=False)
@@ -132,6 +133,7 @@ class AgentModel(Base):
             "require_approval": self.require_approval, "webhook_url": self.webhook_url,
             "approval_timeout_hrs": self.approval_timeout_hrs,
             "policies": self.policies, "governance_config": self.governance_config,
+            "linked_template_id": self.linked_template_id,
             "is_workflow": self.is_workflow, "sub_agents": self.sub_agents,
             "status": self.status, "iterations": self.iterations,
             "cost_usd": self.cost_usd, "tool_calls": self.tool_calls,
@@ -139,6 +141,40 @@ class AgentModel(Base):
             "pending_approvals": self.pending_approvals,
             "last_heartbeat": self.last_heartbeat.timestamp() if self.last_heartbeat else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class GovernanceTemplateModel(Base):
+    __tablename__ = "governance_templates"
+
+    id = Column(String(32), primary_key=True)
+    name = Column(String(255), nullable=False)
+    description = Column(Text, default="")
+    category = Column(String(64), default="custom")
+    config_json = Column(Text, nullable=False, default="{}")
+    is_builtin = Column(Boolean, default=False)
+    created_by = Column(String(255), default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    @property
+    def config(self) -> dict:
+        try:
+            return json.loads(self.config_json) if self.config_json else {}
+        except Exception:
+            return {}
+
+    @config.setter
+    def config(self, val: dict):
+        self.config_json = json.dumps(val)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "name": self.name, "description": self.description,
+            "category": self.category, "config": self.config,
+            "is_builtin": self.is_builtin, "created_by": self.created_by,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
 
 

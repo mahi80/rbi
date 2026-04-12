@@ -52,6 +52,8 @@
             <li><a href="#evaluations" onclick="showTab('evaluations', this)">Evaluations</a></li>
             <li><a href="#memory" onclick="showTab('memory', this)">Memory</a></li>
             <li class="nav-section">Administration</li>
+            <li><a href="#agentrepo" onclick="showTab('agentrepo', this)">Agent Repository</a></li>
+            <li><a href="#configrepo" onclick="showTab('configrepo', this)">Config Templates</a></li>
             <li><a href="#globalpolicies" onclick="showTab('globalpolicies', this)">Global Policies</a></li>
             <li><a href="#notifications" onclick="showTab('notifications', this)">Notifications</a></li>
             <li><a href="#license" onclick="showTab('license', this)">License</a></li>
@@ -341,6 +343,16 @@
         <section id="tab-memory" class="tab">
             <div class="page-header"><h2>Agent Memory</h2></div>
             <div id="memory-content" hx-get="/partials/memory" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Agent Repository Tab -->
+        <section id="tab-agentrepo" class="tab">
+            <div id="agentrepo-content" hx-get="/partials/agent-repo" hx-trigger="load" hx-swap="innerHTML"></div>
+        </section>
+
+        <!-- Config Templates Tab -->
+        <section id="tab-configrepo" class="tab">
+            <div id="configrepo-content" hx-get="/partials/config-repo" hx-trigger="load" hx-swap="innerHTML"></div>
         </section>
 
         <!-- Global Policies Tab -->

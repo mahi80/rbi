@@ -572,7 +572,7 @@ try:
         EvaluationModel, NotificationConfigModel, ProcessModel, ApprovalModel,
         ControlStatusModel, ComplianceScoreModel, DriftSnapshotModel,
         MemoryModel, AuditModel, ReviewModel, RedTeamRunModel,
-        RBIComplianceItemModel, TraceSpanModel,
+        RBIComplianceItemModel, TraceSpanModel, GovernanceTemplateModel, AgentModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -3137,6 +3137,258 @@ async def update_agent_governance_config(agent_id: str, request: Request):
     return {"status": "updated", "agent_id": agent_id}
 
 
+# ── Governance Template Repository ─────────────────────
+
+def _db_session():
+    """Get a DB session — reuse agent_store's session factory."""
+    return agent_store._session()
+
+
+def _get_template(tmpl_id: str):
+    with _db_session() as s:
+        t = s.get(GovernanceTemplateModel, tmpl_id)
+        return t.to_dict() if t else None
+
+
+@app.get("/api/templates")
+async def list_templates():
+    with _db_session() as s:
+        templates = s.query(GovernanceTemplateModel).order_by(
+            GovernanceTemplateModel.is_builtin.desc(), GovernanceTemplateModel.name
+        ).all()
+        result = []
+        for t in templates:
+            d = t.to_dict()
+            # Count linked agents
+            d["usage_count"] = s.query(AgentModel).filter_by(linked_template_id=t.id).count()
+            result.append(d)
+        return {"templates": result}
+
+
+@app.post("/api/templates")
+async def create_template(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    name = str(body.get("name", "")).strip()
+    if not name:
+        return JSONResponse({"error": "Template name required"}, 400)
+    tmpl_id = f"tmpl_{name.lower().replace(' ','_').replace('-','_')[:20]}_{uuid.uuid4().hex[:4]}"
+    with _db_session() as s:
+        t = GovernanceTemplateModel(
+            id=tmpl_id, name=name,
+            description=str(body.get("description", "")),
+            category=str(body.get("category", "custom")),
+            config_json=json.dumps(body.get("config", {})),
+            is_builtin=False,
+            created_by=str(body.get("created_by", "")),
+        )
+        s.add(t)
+        s.commit()
+    return {"status": "created", "template_id": tmpl_id}
+
+
+@app.get("/api/templates/{tmpl_id}")
+async def get_template(tmpl_id: str):
+    t = _get_template(tmpl_id)
+    if not t:
+        return JSONResponse({"error": "Template not found"}, 404)
+    with _db_session() as s:
+        linked = s.query(AgentModel).filter_by(linked_template_id=tmpl_id).all()
+        t["linked_agents"] = [{"id": a.id, "agent_code": a.agent_code, "name": a.name, "bu": a.bu} for a in linked]
+        t["usage_count"] = len(linked)
+    return t
+
+
+@app.put("/api/templates/{tmpl_id}")
+async def update_template(tmpl_id: str, request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    with _db_session() as s:
+        t = s.get(GovernanceTemplateModel, tmpl_id)
+        if not t:
+            return JSONResponse({"error": "Template not found"}, 404)
+        if t.is_builtin:
+            return JSONResponse({"error": "Cannot modify built-in templates"}, 403)
+        if "name" in body:
+            t.name = body["name"]
+        if "description" in body:
+            t.description = body["description"]
+        if "category" in body:
+            t.category = body["category"]
+        if "config" in body:
+            t.config_json = json.dumps(body["config"])
+        s.commit()
+    return {"status": "updated", "template_id": tmpl_id}
+
+
+@app.delete("/api/templates/{tmpl_id}")
+async def delete_template(tmpl_id: str):
+    with _db_session() as s:
+        t = s.get(GovernanceTemplateModel, tmpl_id)
+        if not t:
+            return JSONResponse({"error": "Template not found"}, 404)
+        if t.is_builtin:
+            return JSONResponse({"error": "Cannot delete built-in templates"}, 403)
+        # Unlink agents
+        for a in s.query(AgentModel).filter_by(linked_template_id=tmpl_id).all():
+            a.linked_template_id = None
+        s.delete(t)
+        s.commit()
+    return {"status": "deleted", "template_id": tmpl_id}
+
+
+@app.post("/api/templates/from-agent/{agent_ref}")
+async def create_template_from_agent(agent_ref: str, request: Request):
+    agent = agent_store.get(agent_ref)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    name = str(body.get("name", f"From {agent.get('agent_code') or agent['name']}")).strip()
+    tmpl_id = f"tmpl_{name.lower().replace(' ','_').replace('-','_')[:20]}_{uuid.uuid4().hex[:4]}"
+    gc = agent.get("governance_config", {})
+    gc.setdefault("loop_guard", {}).update({"max_iterations": agent["max_iterations"], "token_budget": agent["token_budget"]})
+    gc.setdefault("cost", {}).update({"budget_per_task_usd": agent["cost_budget"]})
+    gc.setdefault("autonomy", {}).update({"default_tier": agent["autonomy_tier"]})
+    with _db_session() as s:
+        t = GovernanceTemplateModel(
+            id=tmpl_id, name=name,
+            description=str(body.get("description", f"Cloned from agent {agent_ref}")),
+            category=str(body.get("category", "custom")),
+            config_json=json.dumps(gc),
+            created_by=str(body.get("created_by", "")),
+        )
+        s.add(t)
+        s.commit()
+    return {"status": "created", "template_id": tmpl_id, "source_agent": agent_ref}
+
+
+@app.post("/api/templates/{tmpl_id}/apply")
+async def apply_template_to_agents(tmpl_id: str, request: Request):
+    t = _get_template(tmpl_id)
+    if not t:
+        return JSONResponse({"error": "Template not found"}, 404)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    agent_refs = body.get("agent_ids", body.get("agent_codes", []))
+    if not agent_refs:
+        return JSONResponse({"error": "No agents specified"}, 400)
+    updated = 0
+    gc = t["config"]
+    with _db_session() as s:
+        for ref in agent_refs:
+            agent = s.get(AgentModel, ref)
+            if not agent:
+                agent = s.query(AgentModel).filter_by(agent_code=ref).first()
+            if agent:
+                agent.governance_config_json = json.dumps(gc)
+                agent.linked_template_id = tmpl_id
+                # Sync top-level fields
+                lg = gc.get("loop_guard", {})
+                if "max_iterations" in lg:
+                    agent.max_iterations = lg["max_iterations"]
+                if "token_budget" in lg:
+                    agent.token_budget = lg["token_budget"]
+                cost = gc.get("cost", {})
+                if "budget_per_task_usd" in cost:
+                    agent.cost_budget = cost["budget_per_task_usd"]
+                aut = gc.get("autonomy", {})
+                if "default_tier" in aut:
+                    agent.autonomy_tier = aut["default_tier"]
+                updated += 1
+        s.commit()
+    return {"status": "applied", "template_id": tmpl_id, "agents_updated": updated}
+
+
+@app.post("/api/templates/{tmpl_id}/sync")
+async def sync_template_to_linked_agents(tmpl_id: str):
+    t = _get_template(tmpl_id)
+    if not t:
+        return JSONResponse({"error": "Template not found"}, 404)
+    gc = t["config"]
+    with _db_session() as s:
+        linked = s.query(AgentModel).filter_by(linked_template_id=tmpl_id).all()
+        for agent in linked:
+            agent.governance_config_json = json.dumps(gc)
+            lg = gc.get("loop_guard", {})
+            if "max_iterations" in lg:
+                agent.max_iterations = lg["max_iterations"]
+            if "token_budget" in lg:
+                agent.token_budget = lg["token_budget"]
+            cost = gc.get("cost", {})
+            if "budget_per_task_usd" in cost:
+                agent.cost_budget = cost["budget_per_task_usd"]
+            aut = gc.get("autonomy", {})
+            if "default_tier" in aut:
+                agent.autonomy_tier = aut["default_tier"]
+        s.commit()
+        return {"status": "synced", "template_id": tmpl_id, "agents_synced": len(linked)}
+
+
+@app.post("/api/agents/{agent_ref}/link-template/{tmpl_id}")
+async def link_agent_to_template(agent_ref: str, tmpl_id: str):
+    t = _get_template(tmpl_id)
+    if not t:
+        return JSONResponse({"error": "Template not found"}, 404)
+    with _db_session() as s:
+        agent = s.get(AgentModel, agent_ref)
+        if not agent:
+            agent = s.query(AgentModel).filter_by(agent_code=agent_ref).first()
+        if not agent:
+            return JSONResponse({"error": "Agent not found"}, 404)
+        agent.linked_template_id = tmpl_id
+        agent.governance_config_json = json.dumps(t["config"])
+        s.commit()
+    return {"status": "linked", "agent": agent_ref, "template": tmpl_id}
+
+
+@app.post("/api/agents/{agent_ref}/unlink-template")
+async def unlink_agent_from_template(agent_ref: str):
+    with _db_session() as s:
+        agent = s.get(AgentModel, agent_ref)
+        if not agent:
+            agent = s.query(AgentModel).filter_by(agent_code=agent_ref).first()
+        if not agent:
+            return JSONResponse({"error": "Agent not found"}, 404)
+        agent.linked_template_id = None
+        s.commit()
+    return {"status": "unlinked", "agent": agent_ref}
+
+
+# ── Agent Repository + Config Templates Pages ──────────
+
+@app.get("/partials/agent-repo", response_class=HTMLResponse)
+async def agent_repo_page(request: Request):
+    agents = agent_store.get_all()
+    with _db_session() as s:
+        templates = s.query(GovernanceTemplateModel).order_by(GovernanceTemplateModel.name).all()
+        tmpl_list = [t.to_dict() for t in templates]
+    return render(request, "partials/agent_repo.html", {"agents": agents, "templates": tmpl_list})
+
+
+@app.get("/partials/config-repo", response_class=HTMLResponse)
+async def config_repo_page(request: Request):
+    with _db_session() as s:
+        templates = s.query(GovernanceTemplateModel).order_by(
+            GovernanceTemplateModel.is_builtin.desc(), GovernanceTemplateModel.name
+        ).all()
+        result = []
+        for t in templates:
+            d = t.to_dict()
+            d["usage_count"] = s.query(AgentModel).filter_by(linked_template_id=t.id).count()
+            result.append(d)
+    agents = agent_store.get_all()
+    return render(request, "partials/config_repo.html", {"templates": result, "agents": agents})
+
+
 @app.post("/api/agents/{agent_id}/heartbeat", dependencies=[Depends(require_api_key)])
 async def agent_heartbeat(agent_id: str, request: Request):
     try:
@@ -3686,6 +3938,33 @@ async def seed_default_policies():
             logger.info(f"[ACP] Seeded {count} default policy patterns from {len(DEFAULT_POLICIES)} policies")
     except Exception as e:
         logger.warning(f"[ACP] Default policy seeding failed: {e}")
+
+
+@app.on_event("startup")
+async def seed_builtin_templates():
+    """Pre-load built-in governance templates from GOVERNANCE_PRESETS."""
+    try:
+        with _db_session() as s:
+            existing = s.query(GovernanceTemplateModel).filter_by(is_builtin=True).count()
+            if existing > 0:
+                return
+            presets = {
+                "tmpl_strict": ("Strict — Financial / Regulated", "For banking, insurance, healthcare. Tight budgets, mandatory red team, all 6 compliance frameworks.", "financial"),
+                "tmpl_moderate": ("Moderate — General Enterprise", "Balanced governance for enterprise workloads. Supervised mode, standard budgets, core compliance.", "enterprise"),
+                "tmpl_minimal": ("Minimal — Dev / Testing", "Relaxed governance for development and testing. Autonomous mode, high budgets, minimal compliance.", "development"),
+            }
+            for key, (raw_key) in zip(presets.keys(), ["strict", "moderate", "minimal"]):
+                name, desc, cat = presets[key]
+                config = {k: v for k, v in GOVERNANCE_PRESETS[raw_key].items() if k != "_label"}
+                t = GovernanceTemplateModel(
+                    id=key, name=name, description=desc, category=cat,
+                    config_json=json.dumps(config), is_builtin=True, created_by="system",
+                )
+                s.add(t)
+            s.commit()
+            logger.info("[ACP] Seeded 3 built-in governance templates")
+    except Exception as e:
+        logger.warning(f"[ACP] Template seeding failed: {e}")
 
 
 @app.post("/api/global-policies/{policy_id}/toggle", dependencies=[Depends(require_api_key)])
