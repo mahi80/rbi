@@ -35,7 +35,6 @@
             <li><a href="#overview" class="active" onclick="showTab('overview', this)">Overview</a></li>
             <li class="nav-section">Agent Management</li>
             <li><a href="#manage" onclick="showTab('manage', this)">All Agents <span class="nav-badge" style="background:var(--accent)">{{ agent_count }}</span></a></li>
-            <li><a href="#addagent" onclick="showTab('addagent', this)">+ Add Agent</a></li>
             <li class="nav-section">Governance</li>
             <li><a href="#approvals" onclick="showTab('approvals', this)">Approvals {% if pending_count %}<span class="nav-badge">{{ pending_count }}</span>{% endif %}</a></li>
             <li><a href="#review" onclick="showTab('review', this)">Review Queue {% if review_count %}<span class="nav-badge review-badge">{{ review_count }}</span>{% endif %}</a></li>
