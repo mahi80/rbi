@@ -1,0 +1,198 @@
+<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+    <div>
+        <h2>Config Templates</h2>
+        <p style="color:var(--text-dim);font-size:13px">Reusable governance configurations. Apply to multiple agents at once.</p>
+    </div>
+    <div style="display:flex;gap:8px">
+        <button class="approve-btn small" onclick="document.getElementById('create-tmpl-form').style.display = document.getElementById('create-tmpl-form').style.display === 'none' ? 'block' : 'none'">+ Create Template</button>
+        <button class="filter-btn" onclick="document.getElementById('from-agent-form').style.display = document.getElementById('from-agent-form').style.display === 'none' ? 'block' : 'none'">Clone from Agent</button>
+    </div>
+</div>
+
+<!-- Create Template Form (hidden) -->
+<div id="create-tmpl-form" class="card" style="display:none;margin-bottom:16px;border-left:4px solid var(--accent)">
+    <h3>Create New Template</h3>
+    <div class="config-grid" style="margin-bottom:12px">
+        <label>Template Name <span class="required">*</span><input type="text" id="tmpl-name" placeholder="Customer-Facing Bot" class="config-input"></label>
+        <label>Category
+            <select id="tmpl-category" class="config-input">
+                <option value="financial">Financial / Regulated</option>
+                <option value="healthcare">Healthcare</option>
+                <option value="enterprise" selected>Enterprise</option>
+                <option value="development">Development</option>
+                <option value="custom">Custom</option>
+            </select>
+        </label>
+    </div>
+    <label>Description<textarea id="tmpl-desc" class="config-input" rows="2" placeholder="Describe when to use this template..." style="width:100%"></textarea></label>
+
+    <h4 style="margin-top:12px">Base Preset</h4>
+    <div class="config-grid" style="margin-bottom:12px">
+        <label>Start from
+            <select id="tmpl-base" class="config-input" onchange="loadBasePreset(this.value)">
+                <option value="moderate">Moderate (recommended)</option>
+                <option value="strict">Strict</option>
+                <option value="minimal">Minimal</option>
+            </select>
+        </label>
+    </div>
+
+    <h4>Customize Controls</h4>
+    <div class="config-grid" style="margin-bottom:8px">
+        <label>Max Iterations (Q1)<input type="number" id="tc-iter" value="25" class="config-input"></label>
+        <label>Token Budget (Q1)<input type="number" id="tc-tokens" value="100000" class="config-input"></label>
+        <label>Budget per Task $ (Q11)<input type="number" id="tc-budget" value="5.0" step="0.1" class="config-input"></label>
+        <label>Autonomy Tier (Q6)
+            <select id="tc-tier" class="config-input">
+                <option value="TIER_1">TIER_1 (Read-only)</option>
+                <option value="TIER_2" selected>TIER_2 (Supervised)</option>
+                <option value="TIER_3">TIER_3 (Autonomous)</option>
+            </select>
+        </label>
+        <label>Bias Threshold % (Q14)<input type="number" id="tc-bias" value="10" class="config-input"></label>
+        <label>Latency Target sec (Q22)<input type="number" id="tc-latency" value="10" class="config-input"></label>
+        <label>CVSS Block (Q23)<input type="number" id="tc-cvss" value="7.0" step="0.5" class="config-input"></label>
+        <label style="font-size:13px;padding-top:20px"><input type="checkbox" id="tc-redteam"> Pre-deploy Red Team (Q23)</label>
+    </div>
+    <button class="approve-btn small" style="margin-top:8px" onclick="createTemplate()">Save Template</button>
+    <span id="create-result" style="margin-left:12px;font-size:12px"></span>
+</div>
+
+<!-- Clone from Agent Form (hidden) -->
+<div id="from-agent-form" class="card" style="display:none;margin-bottom:16px;border-left:4px solid var(--green)">
+    <h3>Clone Template from Existing Agent</h3>
+    <div class="config-grid">
+        <label>Source Agent
+            <select id="clone-agent" class="config-input">
+                {% for a in agents %}<option value="{{ a.id }}">{{ a.agent_code or a.id }} — {{ a.name }} ({{ a.bu }})</option>{% endfor %}
+            </select>
+        </label>
+        <label>Template Name<input type="text" id="clone-name" placeholder="From NAV-01" class="config-input"></label>
+    </div>
+    <button class="approve-btn small" style="margin-top:8px" onclick="cloneFromAgent()">Clone</button>
+    <span id="clone-result" style="margin-left:12px;font-size:12px"></span>
+</div>
+
+<!-- Template Cards -->
+<div class="grid-3" id="tmpl-grid">
+    {% for t in templates %}
+    <div class="card" style="position:relative;{% if t.is_builtin %}border-top:3px solid var(--accent){% else %}border-top:3px solid var(--green){% endif %}">
+        <div style="display:flex;justify-content:space-between;align-items:start;margin-bottom:8px">
+            <div>
+                <strong style="font-size:15px">{{ t.name }}</strong>
+                {% if t.is_builtin %}<span class="badge badge-blue" style="font-size:9px;margin-left:4px">BUILT-IN</span>{% endif %}
+            </div>
+            <span class="badge badge-outline" style="font-size:10px">{{ t.category }}</span>
+        </div>
+        <p style="font-size:12px;color:var(--text-dim);margin-bottom:12px;line-height:1.4">{{ t.description[:120] }}</p>
+
+        <div style="display:flex;gap:16px;font-size:12px;margin-bottom:12px;color:var(--text-dim)">
+            <span>{{ t.usage_count }} agent{{ 's' if t.usage_count != 1 }}</span>
+            {% set cfg = t.config %}
+            {% if cfg.get('loop_guard') %}<span>Iter: {{ cfg.loop_guard.get('max_iterations', '—') }}</span>{% endif %}
+            {% if cfg.get('autonomy') %}<span>{{ cfg.autonomy.get('default_tier', 'TIER_2') }}</span>{% endif %}
+            {% if cfg.get('cost') %}<span>${{ cfg.cost.get('budget_per_task_usd', '—') }}</span>{% endif %}
+        </div>
+
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="filter-btn" style="font-size:11px" onclick="viewTemplate('{{ t.id }}')">View Config</button>
+            {% if t.usage_count > 0 %}
+            <button class="filter-btn" style="font-size:11px" onclick="syncTemplate('{{ t.id }}')">Sync {{ t.usage_count }} Agent{{ 's' if t.usage_count != 1 }}</button>
+            {% endif %}
+            {% if not t.is_builtin %}
+            <button class="reject-btn" style="font-size:11px;padding:4px 8px;margin-left:auto" onclick="deleteTemplate('{{ t.id }}')">Delete</button>
+            {% endif %}
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+<!-- Template Detail Viewer -->
+<div id="tmpl-detail" style="margin-top:16px"></div>
+
+<script>
+function loadBasePreset(preset) {
+    var p = {
+        strict:   {iter:15, tokens:50000, budget:1.0, tier:'TIER_2', bias:5, latency:5, cvss:5.0, redteam:true},
+        moderate: {iter:25, tokens:100000, budget:5.0, tier:'TIER_2', bias:10, latency:10, cvss:7.0, redteam:false},
+        minimal:  {iter:100, tokens:500000, budget:50.0, tier:'TIER_3', bias:20, latency:30, cvss:7.0, redteam:false}
+    }[preset] || {};
+    document.getElementById('tc-iter').value = p.iter;
+    document.getElementById('tc-tokens').value = p.tokens;
+    document.getElementById('tc-budget').value = p.budget;
+    document.getElementById('tc-tier').value = p.tier;
+    document.getElementById('tc-bias').value = p.bias;
+    document.getElementById('tc-latency').value = p.latency;
+    document.getElementById('tc-cvss').value = p.cvss;
+    document.getElementById('tc-redteam').checked = p.redteam;
+}
+
+function createTemplate() {
+    var config = {
+        loop_guard: {max_iterations: parseInt(document.getElementById('tc-iter').value), token_budget: parseInt(document.getElementById('tc-tokens').value)},
+        cost: {budget_per_task_usd: parseFloat(document.getElementById('tc-budget').value)},
+        autonomy: {default_tier: document.getElementById('tc-tier').value},
+        fairness: {bias_threshold: parseInt(document.getElementById('tc-bias').value) / 100},
+        sla: {latency_target_sec: parseFloat(document.getElementById('tc-latency').value)},
+        redteam: {enable_pre_deploy: document.getElementById('tc-redteam').checked, cvss_block_threshold: parseFloat(document.getElementById('tc-cvss').value)}
+    };
+    fetch('/api/templates', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            name: document.getElementById('tmpl-name').value,
+            category: document.getElementById('tmpl-category').value,
+            description: document.getElementById('tmpl-desc').value,
+            config: config
+        })
+    }).then(r => r.json()).then(d => {
+        document.getElementById('create-result').textContent = d.status === 'created' ? 'Created: ' + d.template_id : 'Error';
+        document.getElementById('create-result').style.color = d.status === 'created' ? 'var(--green)' : 'var(--red)';
+        if (d.status === 'created') setTimeout(() => htmx.ajax('GET', '/partials/config-repo', {target: '#main-content', swap: 'innerHTML'}), 500);
+    });
+}
+
+function cloneFromAgent() {
+    var agentId = document.getElementById('clone-agent').value;
+    var name = document.getElementById('clone-name').value || ('From ' + agentId);
+    fetch('/api/templates/from-agent/' + agentId, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({name: name})
+    }).then(r => r.json()).then(d => {
+        document.getElementById('clone-result').textContent = d.status === 'created' ? 'Cloned: ' + d.template_id : 'Error';
+        document.getElementById('clone-result').style.color = d.status === 'created' ? 'var(--green)' : 'var(--red)';
+        if (d.status === 'created') setTimeout(() => htmx.ajax('GET', '/partials/config-repo', {target: '#main-content', swap: 'innerHTML'}), 500);
+    });
+}
+
+function viewTemplate(id) {
+    fetch('/api/templates/' + id).then(r => r.json()).then(t => {
+        var html = '<div class="card" style="border-left:4px solid var(--accent)">';
+        html += '<div style="display:flex;justify-content:space-between"><h3>' + t.name + '</h3><span style="cursor:pointer;font-size:18px" onclick="document.getElementById(\'tmpl-detail\').innerHTML=\'\'">&times;</span></div>';
+        html += '<pre style="font-size:11px;background:var(--bg);padding:12px;border-radius:var(--radius);overflow-x:auto;max-height:300px">' + JSON.stringify(t.config, null, 2) + '</pre>';
+        if (t.linked_agents && t.linked_agents.length > 0) {
+            html += '<h4 style="margin-top:12px">Linked Agents (' + t.linked_agents.length + ')</h4>';
+            html += '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">';
+            t.linked_agents.forEach(a => {
+                html += '<span class="badge badge-outline">' + (a.agent_code || a.id) + ' — ' + a.name + '</span>';
+            });
+            html += '</div>';
+        }
+        html += '</div>';
+        document.getElementById('tmpl-detail').innerHTML = html;
+    });
+}
+
+function syncTemplate(id) {
+    if (!confirm('Re-sync all linked agents to the latest template config?')) return;
+    fetch('/api/templates/' + id + '/sync', {method:'POST'}).then(r => r.json()).then(d => {
+        alert('Synced ' + (d.agents_synced || 0) + ' agents');
+    });
+}
+
+function deleteTemplate(id) {
+    if (!confirm('Delete this template? Linked agents will be detached.')) return;
+    fetch('/api/templates/' + id, {method:'DELETE'}).then(r => r.json()).then(d => {
+        if (d.status === 'deleted') htmx.ajax('GET', '/partials/config-repo', {target: '#main-content', swap: 'innerHTML'});
+    });
+}
+</script>

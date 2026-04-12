@@ -1,0 +1,138 @@
+<h2>Agent Repository</h2>
+<p style="color:var(--text-dim);font-size:13px;margin-bottom:16px">All registered agents across the organization. Select agents to apply governance templates.</p>
+
+<!-- Filters -->
+<div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center">
+    <input type="text" id="agent-search" placeholder="Search by code, name, or BU..." class="config-input" style="width:250px" oninput="filterAgentRepo()">
+    <select id="filter-bu" class="config-input" style="width:150px" onchange="filterAgentRepo()">
+        <option value="">All BUs</option>
+        {% set bus = agents|map(attribute='bu')|unique|sort %}
+        {% for b in bus %}<option value="{{ b }}">{{ b }}</option>{% endfor %}
+    </select>
+    <select id="filter-status" class="config-input" style="width:130px" onchange="filterAgentRepo()">
+        <option value="">All Status</option>
+        <option value="running">Running</option>
+        <option value="stopped">Stopped</option>
+        <option value="failed">Failed</option>
+        <option value="idle">Idle</option>
+    </select>
+    <select id="filter-tmpl" class="config-input" style="width:180px" onchange="filterAgentRepo()">
+        <option value="">All Templates</option>
+        <option value="_none">No Template</option>
+        {% for t in templates %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}
+    </select>
+    <span style="margin-left:auto;font-size:12px;color:var(--text-dim)">{{ agents|length }} agents</span>
+</div>
+
+<!-- Bulk Actions Bar -->
+<div id="bulk-bar" style="display:none;background:var(--accent);color:white;padding:10px 16px;border-radius:var(--radius);margin-bottom:12px;align-items:center;gap:12px;flex-wrap:wrap">
+    <span id="selected-count">0 selected</span>
+    <select id="bulk-template" class="config-input" style="width:200px;color:var(--text);margin-left:12px">
+        <option value="">Apply template...</option>
+        {% for t in templates %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}
+    </select>
+    <button class="approve-btn small" onclick="bulkApplyTemplate()" style="background:white;color:var(--accent)">Apply</button>
+    <button class="filter-btn" onclick="bulkDetach()" style="background:rgba(255,255,255,0.2);color:white;border:1px solid rgba(255,255,255,0.4)">Detach Template</button>
+    <button class="filter-btn" onclick="clearSelection()" style="background:transparent;color:white;border:1px solid rgba(255,255,255,0.4);margin-left:auto">Clear</button>
+</div>
+
+<!-- Agent Table -->
+<div class="card" style="padding:0;overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead>
+            <tr style="border-bottom:2px solid var(--border);background:var(--bg)">
+                <th style="padding:10px 12px;text-align:left;width:36px"><input type="checkbox" id="select-all" onchange="toggleSelectAll(this)"></th>
+                <th style="padding:10px 8px;text-align:left">Code</th>
+                <th style="padding:10px 8px;text-align:left">Name</th>
+                <th style="padding:10px 8px;text-align:left">BU</th>
+                <th style="padding:10px 8px;text-align:left">Framework</th>
+                <th style="padding:10px 8px;text-align:left">Status</th>
+                <th style="padding:10px 8px;text-align:left">Tier</th>
+                <th style="padding:10px 8px;text-align:left">Template</th>
+                <th style="padding:10px 8px;text-align:left">Iterations</th>
+                <th style="padding:10px 8px;text-align:left">Cost</th>
+            </tr>
+        </thead>
+        <tbody id="agent-tbody">
+            {% for a in agents %}
+            <tr class="agent-row" data-id="{{ a.id }}" data-code="{{ a.agent_code or '' }}" data-name="{{ a.name }}" data-bu="{{ a.bu }}" data-status="{{ a.status }}" data-tmpl="{{ a.linked_template_id or '' }}"
+                style="border-bottom:1px solid var(--border);cursor:pointer"
+                onmouseover="this.style.background='var(--bg-elevated)'" onmouseout="this.style.background=''">
+                <td style="padding:8px 12px" onclick="event.stopPropagation()"><input type="checkbox" class="agent-cb" value="{{ a.id }}" onchange="updateBulkBar()"></td>
+                <td style="padding:8px;font-weight:800;color:var(--accent);font-size:12px;letter-spacing:0.5px">{{ a.agent_code or '—' }}</td>
+                <td style="padding:8px;font-weight:600" hx-get="/partials/agent-detail/{{ a.id }}" hx-target="#agent-detail" hx-swap="innerHTML">{{ a.name }}</td>
+                <td style="padding:8px"><span class="badge badge-outline" style="font-size:10px">{{ a.bu }}</span></td>
+                <td style="padding:8px;font-size:11px;color:var(--text-dim)">{{ a.framework }}</td>
+                <td style="padding:8px"><span class="status-dot {% if a.status == 'running' %}green{% elif a.status == 'stopped' %}red{% elif a.status == 'failed' %}red{% else %}{% endif %}"></span> {{ a.status }}</td>
+                <td style="padding:8px"><span class="badge badge-blue" style="font-size:10px">{{ a.autonomy_tier or 'TIER_2' }}</span></td>
+                <td style="padding:8px;font-size:11px">{{ a.linked_template_id or '—' }}</td>
+                <td style="padding:8px;font-size:12px">{{ a.iterations }}</td>
+                <td style="padding:8px;font-size:12px">${{ "%.2f"|format(a.cost_usd) }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<div id="agent-detail" style="margin-top:16px"></div>
+
+<script>
+function filterAgentRepo() {
+    var search = document.getElementById('agent-search').value.toLowerCase();
+    var bu = document.getElementById('filter-bu').value;
+    var status = document.getElementById('filter-status').value;
+    var tmpl = document.getElementById('filter-tmpl').value;
+    document.querySelectorAll('.agent-row').forEach(function(row) {
+        var matchSearch = !search || row.dataset.code.toLowerCase().includes(search) || row.dataset.name.toLowerCase().includes(search) || row.dataset.bu.toLowerCase().includes(search);
+        var matchBu = !bu || row.dataset.bu === bu;
+        var matchStatus = !status || row.dataset.status === status;
+        var matchTmpl = !tmpl || (tmpl === '_none' ? !row.dataset.tmpl : row.dataset.tmpl === tmpl);
+        row.style.display = (matchSearch && matchBu && matchStatus && matchTmpl) ? '' : 'none';
+    });
+}
+
+function toggleSelectAll(el) {
+    document.querySelectorAll('.agent-cb').forEach(function(cb) {
+        if (cb.closest('.agent-row').style.display !== 'none') cb.checked = el.checked;
+    });
+    updateBulkBar();
+}
+
+function updateBulkBar() {
+    var selected = document.querySelectorAll('.agent-cb:checked').length;
+    document.getElementById('bulk-bar').style.display = selected > 0 ? 'flex' : 'none';
+    document.getElementById('selected-count').textContent = selected + ' selected';
+}
+
+function getSelectedIds() {
+    return Array.from(document.querySelectorAll('.agent-cb:checked')).map(function(cb) { return cb.value; });
+}
+
+function clearSelection() {
+    document.querySelectorAll('.agent-cb').forEach(function(cb) { cb.checked = false; });
+    document.getElementById('select-all').checked = false;
+    updateBulkBar();
+}
+
+function bulkApplyTemplate() {
+    var tmplId = document.getElementById('bulk-template').value;
+    if (!tmplId) { alert('Select a template first'); return; }
+    var ids = getSelectedIds();
+    fetch('/api/templates/' + tmplId + '/apply', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({agent_ids: ids})
+    }).then(r => r.json()).then(d => {
+        alert('Applied to ' + (d.agents_updated || 0) + ' agents');
+        htmx.ajax('GET', '/partials/agent-repo', {target: '#main-content', swap: 'innerHTML'});
+    });
+}
+
+function bulkDetach() {
+    var ids = getSelectedIds();
+    Promise.all(ids.map(id => fetch('/api/agents/' + id + '/unlink-template', {method:'POST'}).then(r=>r.json())))
+    .then(() => {
+        alert('Detached ' + ids.length + ' agents');
+        htmx.ajax('GET', '/partials/agent-repo', {target: '#main-content', swap: 'innerHTML'});
+    });
+}
+</script>

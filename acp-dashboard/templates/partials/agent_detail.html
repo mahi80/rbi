@@ -37,6 +37,16 @@
         <button type="submit" class="approve-btn small" style="margin-top:12px">Save Configuration</button>
     </form>
 
+    <!-- ── Linked Template ── -->
+    {% if agent.linked_template_id %}
+    <div style="margin-bottom:12px;padding:10px 14px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);display:flex;align-items:center;gap:10px;font-size:13px">
+        <span style="color:var(--text-dim)">Template:</span>
+        <strong>{{ agent.linked_template_id }}</strong>
+        <button class="filter-btn" style="font-size:10px;padding:3px 8px" onclick="fetch('/api/templates/{{ agent.linked_template_id }}/sync',{method:'POST'}).then(r=>r.json()).then(d=>alert('Re-synced'))">Re-sync</button>
+        <button class="filter-btn" style="font-size:10px;padding:3px 8px" onclick="fetch('/api/agents/{{ agent.id }}/unlink-template',{method:'POST'}).then(r=>r.json()).then(()=>{htmx.ajax('GET','/partials/agent-detail/{{ agent.id }}',{target:'#agent-detail',swap:'innerHTML'})})">Detach</button>
+    </div>
+    {% endif %}
+
     <!-- ── Full Governance Config (24 Controls) ── -->
     {% set gc = agent.get('governance_config', {}) %}
     <h3 onclick="document.getElementById('gov-config-detail').style.display = document.getElementById('gov-config-detail').style.display === 'none' ? 'block' : 'none'" style="cursor:pointer">
