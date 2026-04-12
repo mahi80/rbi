@@ -75,11 +75,11 @@
                 <span class="badge badge-green">Live</span>
             </div>
 
-            <!-- Metrics Cards (auto-refresh every 5s) -->
+            <!-- Metrics Cards (auto-refresh every 10s, morph to avoid flicker) -->
             <div id="metrics-cards"
                  hx-get="/partials/metrics"
-                 hx-trigger="load, every 5s"
-                 hx-swap="innerHTML">
+                 hx-trigger="load, every 10s"
+                 hx-swap="morph">
                 {% include "partials/metrics_cards.html" %}
             </div>
 
@@ -198,7 +198,7 @@
             <p style="color:var(--text-dim);margin-bottom:16px;font-size:13px">
                 TIER_2 agent actions waiting for manager approval. Approve or reject to let the agent continue.
             </p>
-            <div id="approvals-content" hx-get="/partials/approvals" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>
+            <div id="approvals-content" hx-get="/partials/approvals" hx-trigger="load, every 5s" hx-swap="morph"></div>
         </section>
 
         <!-- Review Queue Tab (RLHF Feedback) -->
@@ -445,8 +445,8 @@
 
     function handleWSEvent(msg) {
         if (msg.type === 'heartbeat') {
-            // Agent heartbeat — refresh metrics if on overview tab
-            showToast('Heartbeat: ' + (msg.data.agent_id || '').substring(0, 20), 'info');
+            // Agent heartbeat — silently refresh metrics (no toast to avoid flicker)
+            // showToast('Heartbeat: ' + (msg.data.agent_id || '').substring(0, 20), 'info');
         } else if (msg.type === 'approval_created') {
             showToast('New approval: ' + (msg.data.action || ''), 'warning');
             // Refresh approvals tab

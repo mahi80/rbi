@@ -385,6 +385,55 @@ The dashboard includes an interactive checklist covering all 9 RBI recommendatio
 
 ---
 
+## Live Deployments
+
+| Service | URL | Auth |
+|---------|-----|------|
+| **ACP Dashboard** | https://dashboard.acpgovernance.com | Google OAuth (admin: kmsb80@gmail.com) |
+| **Jindal Steel Frontend** | http://20-219-134-205.nip.io:5173 | admin / admin123 |
+| **NiveshAI Frontend** | https://niveshai.itcdirect.net | rajesh.sharma@email.com / test1234 |
+| **ACP Public Site** | https://acpgovernance.com | Public |
+| **License Server** | https://license.acpgovernance.com | API key |
+
+## API Endpoints
+
+### Dashboard API (port 3000)
+
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| `GET` | `/health` | Health check |
+| `GET` | `/api/agents` | List all registered agents |
+| `POST` | `/api/agents/register` | Register new agent |
+| `POST` | `/api/agents/{id}/heartbeat` | Agent heartbeat (SDK sends every 10s) |
+| `GET` | `/api/audit` | Audit log (filtered by BU) |
+| `POST` | `/api/audit/batch` | Batch audit entries from SDK |
+| `GET` | `/api/approvals` | List pending approvals |
+| `POST` | `/api/approvals/create` | Create TIER_2 approval request |
+| `POST` | `/api/approvals/{id}/approve` | Approve action |
+| `POST` | `/api/approvals/{id}/reject` | Reject action |
+| `GET` | `/api/approvals/{id}/status` | Poll approval status |
+| `POST` | `/api/onboarding` | Submit agent onboarding (triggers scan) |
+| `GET` | `/api/onboarding/{id}` | Get onboarding details + scan results |
+| `POST` | `/api/onboarding/{id}/bu-approve` | BU Head approval |
+| `POST` | `/api/onboarding/{id}/cio-approve` | CIO approval + agent registration |
+| `GET` | `/api/onboarding/{id}/vuln-report` | AEGIS vulnerability findings (JSON) |
+| `GET` | `/api/onboarding/{id}/vuln-report-pdf` | Download AEGIS PDF report |
+| `GET` | `/api/onboarding/{id}/audit-trail` | Onboarding audit trail |
+| `GET` | `/api/governance-presets` | List governance presets |
+| `GET` | `/api/templates/{id}` | Get governance template |
+| `POST` | `/api/templates/{id}/apply` | Bulk apply template to agents |
+
+### License Server API (port 4000)
+
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| `POST` | `/api/v1/licenses/generate` | Generate license (admin) |
+| `POST` | `/api/v1/licenses/validate` | Validate license key |
+| `POST` | `/api/v1/licenses/heartbeat` | Daily usage report |
+| `GET` | `/api/v1/licenses/{id}/status` | License status |
+
+---
+
 ## Deployment
 
 ### Option A: Docker Compose (Recommended)
