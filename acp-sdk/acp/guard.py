@@ -854,13 +854,64 @@ class _AutonomyControl(_Control):
             )
 
         if tier == AutonomyTier.TIER_2 and is_write_action:
+            self._handle_tier2_approval(tool_name, kwargs.get("args") or {})
+
+    def _handle_tier2_approval(self, tool_name: str, tool_args: dict) -> None:
+        """Auto-create dashboard approval and poll for result. Falls back to exception if no dashboard."""
+        dashboard_url = os.environ.get("ACP_DASHBOARD_URL", "")
+        if not dashboard_url:
             raise ACPViolation(
                 "Q6_AUTONOMY",
-                f"TIER_2 approval required for write action: {tool_name}. "
-                f"Submit to dashboard for human review.",
-                severity="MEDIUM",
-                code="ACP-106",
+                f"TIER_2 approval required for write action: {tool_name}. No dashboard configured.",
+                severity="MEDIUM", code="ACP-106",
             )
+        try:
+            import httpx
+            api_key = os.environ.get("ACP_API_KEY", "")
+            agent_name = os.environ.get("ACP_AGENT_NAME", "unknown")
+            bu = os.environ.get("ACP_BU", "default")
+            resp = httpx.post(
+                f"{dashboard_url}/api/approvals/create",
+                json={"agent": agent_name, "bu": bu, "action": tool_name,
+                      "args": {k: str(v)[:200] for k, v in tool_args.items()}, "tier": "TIER_2"},
+                headers={"X-API-Key": api_key},
+                timeout=10,
+            )
+            if resp.status_code != 200:
+                raise ACPViolation("Q6_AUTONOMY", f"Approval creation failed: {resp.text[:200]}", code="ACP-106")
+            approval_id = resp.json().get("approval_id", "")
+            logger.info(f"[Q6] TIER_2 approval requested: {approval_id} for {tool_name}")
+            result = self._poll_tier2_approval(dashboard_url, approval_id)
+            if result == "approved":
+                logger.info(f"[Q6] TIER_2 approval GRANTED: {approval_id}")
+                return  # Allow the tool call
+            elif result == "rejected":
+                raise ACPViolation("Q6_AUTONOMY", f"TIER_2 approval REJECTED for {tool_name}", code="ACP-106")
+            else:
+                raise ACPViolation("Q6_AUTONOMY", f"TIER_2 approval timed out for {tool_name}", code="ACP-106")
+        except (ImportError, httpx.HTTPError, ConnectionError) as e:
+            logger.warning(f"[Q6] Dashboard unreachable for approval: {e}")
+            raise ACPViolation(
+                "Q6_AUTONOMY",
+                f"TIER_2 approval required for {tool_name}. Dashboard unreachable.",
+                severity="MEDIUM", code="ACP-106",
+            )
+
+    def _poll_tier2_approval(self, dashboard_url: str, approval_id: str, timeout_sec: int = 300) -> str:
+        """Poll dashboard for approval decision. Returns 'approved', 'rejected', or 'timeout'."""
+        import httpx
+        deadline = time.time() + timeout_sec
+        while time.time() < deadline:
+            try:
+                resp = httpx.get(f"{dashboard_url}/api/approvals/{approval_id}/status", timeout=5)
+                if resp.status_code == 200:
+                    status = resp.json().get("status", "pending")
+                    if status in ("approved", "rejected"):
+                        return status
+            except Exception:
+                pass
+            time.sleep(2)
+        return "timeout"
 
 
 class _SecurityControl(_Control):
