@@ -1,0 +1,27 @@
+# ACP Scanner Container — lightweight image for code scanning + vulnerability detection
+#
+# Contains: git, ACP scanner, AEGIS vuln scanner, acp_apply, reportlab
+# Purpose: Isolated scanning without bloating the main dashboard container
+#
+# Build:
+#   docker build -f acp-dashboard/Dockerfile.scanner -t acpgovernance/scanner:latest .
+#
+# Run:
+#   docker run --rm -v /path/to/code:/scan acpgovernance/scanner:latest \
+#     python -m acp_scanner /scan --output /scan/.acp_report.json
+
+FROM python:3.12-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install scanner dependencies
+COPY acp-sdk/ /app/acp-sdk/
+COPY acp-dashboard/vuln_scanner/ /app/vuln_scanner/
+RUN pip install --no-cache-dir reportlab httpx
+
+# Scanner entry point
+ENV PYTHONPATH=/app/acp-sdk/scanners:/app
+ENTRYPOINT ["python"]

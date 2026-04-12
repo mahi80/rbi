@@ -3514,6 +3514,32 @@ def _decrypt_token(encrypted: str) -> str:
     return decrypted.decode()
 
 
+def _normalize_git_url(url: str, branch: str) -> tuple[str, str, str]:
+    """Extract base clone URL, branch, and subdirectory from a web URL.
+
+    Handles GitHub URLs like https://github.com/owner/repo/tree/branch/path/to/dir
+    Returns: (clone_url, branch, subdir)
+    """
+    import re
+    # GitHub: https://github.com/owner/repo/tree/branch/subdir
+    m = re.match(r'(https?://github\.com/[^/]+/[^/]+)(?:/tree/([^/]+)(?:/(.+))?)?', url)
+    if m:
+        clone_url = m.group(1)
+        if m.group(2):
+            branch = m.group(2)
+        subdir = m.group(3) or ""
+        return clone_url, branch, subdir
+    # GitLab: https://gitlab.com/owner/repo/-/tree/branch/subdir
+    m = re.match(r'(https?://[^/]*gitlab[^/]*/[^/]+/[^/]+)(?:/-/tree/([^/]+)(?:/(.+))?)?', url)
+    if m:
+        clone_url = m.group(1)
+        if m.group(2):
+            branch = m.group(2)
+        subdir = m.group(3) or ""
+        return clone_url, branch, subdir
+    return url, branch, ""
+
+
 def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_id: str) -> tuple[dict, list, dict, str, str]:
     """Clone repo, run ACP scanner + AEGIS vuln scanner.
 
@@ -3528,13 +3554,20 @@ def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_i
     vuln_pdf_path = ""
 
     try:
-        auth_url = _build_auth_url(repo_url, token, provider)
+        # Normalize web URLs (e.g. github.com/owner/repo/tree/branch/subdir)
+        clone_url, branch, subdir = _normalize_git_url(repo_url, branch)
+        auth_url = _build_auth_url(clone_url, token, provider)
         result = subprocess.run(
             ["git", "clone", "--depth=1", "-b", branch, auth_url, tmpdir],
             capture_output=True, text=True, timeout=120,
         )
         if result.returncode != 0:
             return {}, [], {}, "", f"Clone failed: {result.stderr[:200]}"
+
+        # If a subdirectory was specified, scan only that
+        scan_dir = os.path.join(tmpdir, subdir) if subdir else tmpdir
+        if not os.path.isdir(scan_dir):
+            return {}, [], {}, "", f"Subdirectory not found: {subdir}"
 
         # ── ACP Governance Scanner ──
         import sys
@@ -3549,7 +3582,7 @@ def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_i
                 UniversalScanner = None
 
         if UniversalScanner:
-            scanner = UniversalScanner(tmpdir)
+            scanner = UniversalScanner(scan_dir)
             report = scanner.scan()
             from dataclasses import asdict
             acp_report = asdict(report)
@@ -3557,7 +3590,7 @@ def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_i
         # ── AEGIS Vulnerability Scanner ──
         try:
             from vuln_scanner import run_vuln_scan
-            vuln_findings, vuln_summary, vuln_pdf_path = run_vuln_scan(tmpdir, req_id)
+            vuln_findings, vuln_summary, vuln_pdf_path = run_vuln_scan(scan_dir, req_id)
         except Exception as ve:
             logger.warning(f"[AEGIS] Vuln scan failed: {ve}")
             vuln_summary = {"error": str(ve)[:200]}
@@ -3565,6 +3598,86 @@ def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_i
         return acp_report, vuln_findings, vuln_summary, vuln_pdf_path, ""
     except Exception as e:
         return {}, [], {}, "", str(e)[:500]
+    finally:
+        if os.path.exists(tmpdir):
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _apply_and_push(repo_url: str, branch: str, token: str, provider: str,
+                    scan_report: dict, agent_code: str, bu: str, budget: float) -> tuple[str, str]:
+    """Apply govern() to scanned code and push as a new branch.
+
+    Returns: (branch_name, error_string)
+    """
+    import shutil
+    import subprocess
+    tmpdir = f"/tmp/acp_apply_{agent_code}"
+
+    try:
+        clone_url, branch, subdir = _normalize_git_url(repo_url, branch)
+        auth_url = _build_auth_url(clone_url, token, provider)
+
+        # Full clone (not shallow) so we can push
+        result = subprocess.run(
+            ["git", "clone", "-b", branch, auth_url, tmpdir],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode != 0:
+            return "", f"Clone failed: {result.stderr[:200]}"
+
+        # Determine scan dir
+        apply_dir = os.path.join(tmpdir, subdir) if subdir else tmpdir
+
+        # Write scan report JSON for acp_apply
+        report_path = os.path.join(tmpdir, ".acp_scan_report.json")
+        import json as _json
+        # Ensure project_root points to the apply directory
+        scan_report_copy = dict(scan_report)
+        scan_report_copy["project_root"] = apply_dir
+        with open(report_path, "w") as f:
+            _json.dump(scan_report_copy, f)
+
+        # Run acp_apply
+        import sys
+        sys.path.insert(0, "/app/acp-sdk/scanners")
+        try:
+            from acp_apply import apply_report
+            apply_report(
+                report_path=report_path,
+                bu=bu,
+                budget=budget,
+                tier="TIER_2",
+                dry_run=False,
+                backup=False,
+            )
+        except ImportError:
+            sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "acp-sdk", "scanners"))
+            from acp_apply import apply_report
+            apply_report(report_path=report_path, bu=bu, budget=budget, tier="TIER_2")
+        except Exception as e:
+            logger.warning(f"[ACP_APPLY] Apply failed: {e}")
+            return "", f"Apply failed: {str(e)[:200]}"
+
+        # Create branch and push
+        new_branch = f"acp/govern-{agent_code.lower()}"
+        env = {"GIT_AUTHOR_NAME": "ACP Governance", "GIT_AUTHOR_EMAIL": "acp@acpgovernance.com",
+               "GIT_COMMITTER_NAME": "ACP Governance", "GIT_COMMITTER_EMAIL": "acp@acpgovernance.com"}
+
+        cmds = [
+            ["git", "-C", tmpdir, "checkout", "-b", new_branch],
+            ["git", "-C", tmpdir, "add", "-A"],
+            ["git", "-C", tmpdir, "commit", "-m",
+             f"feat: add ACP governance (24 controls)\n\nAgent: {agent_code}\nBU: {bu}\nApplied by: AEGIS Scanner"],
+            ["git", "-C", tmpdir, "push", "origin", new_branch],
+        ]
+        for cmd in cmds:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env={**os.environ, **env})
+            if r.returncode != 0:
+                return "", f"Git {cmd[2] if len(cmd) > 2 else ''} failed: {r.stderr[:200]}"
+
+        return new_branch, ""
+    except Exception as e:
+        return "", str(e)[:500]
     finally:
         if os.path.exists(tmpdir):
             shutil.rmtree(tmpdir, ignore_errors=True)
@@ -3657,13 +3770,13 @@ async def onboarding_form_page(request: Request):
 async def onboarding_approvals_page(request: Request):
     user, role = _get_user_role(request)
     with _db_session() as s:
-        if role == "cio":
-            reqs = s.query(OnboardingRequestModel).filter(
-                OnboardingRequestModel.status.in_(["PENDING_BU_REVIEW", "PENDING_CIO_APPROVAL"])
-            ).order_by(OnboardingRequestModel.created_at.desc()).all()
-        elif role == "bu_head":
-            reqs = s.query(OnboardingRequestModel).filter_by(status="PENDING_BU_REVIEW").order_by(
+        if role in ("admin", "cio"):
+            reqs = s.query(OnboardingRequestModel).order_by(
                 OnboardingRequestModel.created_at.desc()).all()
+        elif role == "bu_head":
+            reqs = s.query(OnboardingRequestModel).filter(
+                OnboardingRequestModel.status.in_(["PENDING_BU_REVIEW", "PENDING_CIO_APPROVAL", "APPROVED", "ACTIVE", "AWAITING_SETUP", "REJECTED"])
+            ).order_by(OnboardingRequestModel.created_at.desc()).all()
         else:
             reqs = s.query(OnboardingRequestModel).filter_by(submitted_by=user.get("email", "")).order_by(
                 OnboardingRequestModel.created_at.desc()).all()
@@ -3760,37 +3873,56 @@ async def submit_onboarding(request: Request):
                 detected_fw = scan_report.get("primary_framework", "")
                 if detected_fw and detected_fw != "unknown":
                     onb.framework = detected_fw
-            # Store vuln scan results
+            # Store vuln scan results (PDF stored as binary in DB for persistence)
             if vuln_findings:
                 onb.vuln_scan_status = "completed"
                 onb.vuln_report_json = json.dumps(vuln_findings)
                 onb.vuln_summary_json = json.dumps(vuln_summary)
-                onb.vuln_pdf_path = vuln_pdf
+                if isinstance(vuln_pdf, bytes) and vuln_pdf:
+                    onb.vuln_pdf_data = vuln_pdf
+                    onb.vuln_pdf_path = f"db://vuln_report_{req_id}.pdf"
+                else:
+                    onb.vuln_pdf_path = vuln_pdf if isinstance(vuln_pdf, str) else ""
             else:
                 onb.vuln_scan_status = "no_findings" if not scan_error else "failed"
+
+            # Apply govern() and push as branch (only if scan succeeded and has integration points)
+            if not scan_error and scan_report.get("integration_points") and git_token:
+                applied_branch, apply_error = _apply_and_push(
+                    repo_url, git_branch, git_token, git_provider,
+                    scan_report, onb.agent_code, onb.bu_name,
+                    float(body.get("workflow_budget_usd", 50.0)))
+                if applied_branch:
+                    onb.applied_branch = applied_branch
+                    logger.info(f"[ACP_APPLY] Governed code pushed to branch: {applied_branch}")
+                elif apply_error:
+                    logger.warning(f"[ACP_APPLY] Apply failed: {apply_error}")
+
             s.commit()
         else:
             onb.scan_status = ""
             s.add(onb)
             s.commit()
 
-    # Audit trail
-    _log_onboarding_audit(req_id, "SUBMITTED", user, role, details={
-        "bu_name": onb.bu_name, "agent_code": onb.agent_code, "agent_name": onb.agent_name,
-        "criticality": criticality, "workflow_budget": workflow_budget, "framework": onb.framework,
-        "has_repo": bool(repo_url), "sub_agent_count": len(sub_agents),
-    })
-    if repo_url and onb.scan_status == "completed":
-        _log_onboarding_audit(req_id, "SCANNED", {"email": "system", "provider": "system"}, "system",
-                              metadata={"frameworks_detected": scan_report.get("frameworks_detected", []),
-                                        "files_scanned": scan_report.get("python_files_scanned", 0)})
-    if repo_url and vuln_findings:
-        _log_onboarding_audit(req_id, "VULN_SCANNED", {"email": "system", "provider": "system"}, "system",
-                              metadata={"vuln_summary": vuln_summary,
-                                        "total_findings": len(vuln_findings),
-                                        "has_pdf": bool(vuln_pdf)})
+        # Audit trail — inside session scope to avoid DetachedInstanceError
+        _log_onboarding_audit(req_id, "SUBMITTED", user, role, details={
+            "bu_name": onb.bu_name, "agent_code": onb.agent_code, "agent_name": onb.agent_name,
+            "criticality": criticality, "workflow_budget": workflow_budget, "framework": onb.framework,
+            "has_repo": bool(repo_url), "sub_agent_count": len(sub_agents),
+        })
+        if repo_url and onb.scan_status == "completed":
+            _log_onboarding_audit(req_id, "SCANNED", {"email": "system", "provider": "system"}, "system",
+                                  metadata={"frameworks_detected": scan_report.get("frameworks_detected", []),
+                                            "files_scanned": scan_report.get("python_files_scanned", 0)})
+        if repo_url and vuln_findings:
+            _log_onboarding_audit(req_id, "VULN_SCANNED", {"email": "system", "provider": "system"}, "system",
+                                  metadata={"vuln_summary": vuln_summary,
+                                            "total_findings": len(vuln_findings),
+                                            "has_pdf": bool(vuln_pdf)})
 
-    return {"status": "submitted", "request_id": req_id, "scan_status": onb.scan_status,
+        result_scan_status = onb.scan_status
+
+    return {"status": "submitted", "request_id": req_id, "scan_status": result_scan_status,
             "next": "PENDING_BU_REVIEW"}
 
 
@@ -3974,17 +4106,37 @@ async def get_vuln_report(req_id: str):
 
 @app.get("/api/onboarding/{req_id}/vuln-report-pdf")
 async def get_vuln_report_pdf(req_id: str):
-    """Download the AEGIS vulnerability report as PDF."""
-    from starlette.responses import FileResponse
+    """Download the AEGIS vulnerability report as PDF from DB or regenerate."""
+    from starlette.responses import Response
     with _db_session() as s:
         onb = s.get(OnboardingRequestModel, req_id)
         if not onb:
             return JSONResponse({"error": "Not found"}, 404)
-        pdf_path = onb.vuln_pdf_path
-        if not pdf_path or not os.path.exists(pdf_path):
-            return JSONResponse({"error": "PDF not available"}, 404)
-        return FileResponse(pdf_path, media_type="application/pdf",
-                            filename=f"aegis_vuln_report_{onb.agent_code or req_id}.pdf")
+
+        # Serve from DB binary if available
+        if onb.vuln_pdf_data:
+            filename = f"aegis_vuln_report_{onb.agent_code or req_id}.pdf"
+            return Response(content=onb.vuln_pdf_data, media_type="application/pdf",
+                            headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+        # Regenerate from stored findings
+        if onb.vuln_report_json and onb.vuln_report_json != "[]":
+            try:
+                from vuln_scanner.ai_vuln_scanner import write_pdf
+                import io
+                findings = json.loads(onb.vuln_report_json)
+                buf = io.BytesIO()
+                write_pdf(findings, buf)
+                pdf_bytes = buf.getvalue()
+                onb.vuln_pdf_data = pdf_bytes
+                onb.vuln_pdf_path = f"db://vuln_report_{req_id}.pdf"
+                s.commit()
+                filename = f"aegis_vuln_report_{onb.agent_code or req_id}.pdf"
+                return Response(content=pdf_bytes, media_type="application/pdf",
+                                headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+            except Exception as e:
+                return JSONResponse({"error": f"PDF generation failed: {e}"}, 500)
+        return JSONResponse({"error": "No vulnerability findings available"}, 404)
 
 
 @app.post("/api/agents/{agent_ref}/extend-budget")

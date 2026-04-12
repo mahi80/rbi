@@ -784,11 +784,14 @@ def write_json(findings: list, out: Path):
 # PDF REPORT
 # ══════════════════════════════════════════════════════════════════════════════
 
-def write_pdf(findings: list, out: Path):
+def write_pdf(findings: list, out):
+    """Write AEGIS vulnerability report as PDF. `out` can be a Path, str, or BytesIO."""
     if not REPORTLAB_OK:
         print("[!] reportlab not installed — pip install reportlab")
         return
-    doc = SimpleDocTemplate(str(out), pagesize=A4,
+    import io
+    target = out if isinstance(out, io.BytesIO) else str(out)
+    doc = SimpleDocTemplate(target, pagesize=A4,
                             topMargin=2*cm, bottomMargin=2*cm,
                             leftMargin=2*cm, rightMargin=2*cm)
     styles = getSampleStyleSheet()

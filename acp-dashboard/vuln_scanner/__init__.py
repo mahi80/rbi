@@ -60,11 +60,14 @@ def run_vuln_scan(project_path: str, req_id: str = "scan") -> tuple[list, dict, 
         "total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0
     }
 
-    # Generate PDF
-    pdf_path = f"/tmp/vuln_report_{req_id}.pdf"
+    # Generate PDF as bytes (stored in DB for persistence)
+    pdf_bytes = b""
     try:
-        write_pdf(all_findings, Path(pdf_path))
+        import io
+        buf = io.BytesIO()
+        write_pdf(all_findings, buf)
+        pdf_bytes = buf.getvalue()
     except Exception:
-        pdf_path = ""  # PDF generation failed, JSON still available
+        pass  # PDF generation failed, JSON still available
 
-    return all_findings, vuln_summary, pdf_path
+    return all_findings, vuln_summary, pdf_bytes

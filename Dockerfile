@@ -15,7 +15,7 @@ FROM python:3.12-slim AS base
 
 # Install system deps + supervisord
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    supervisor curl libpq-dev gcc libxml2-dev libxmlsec1-dev pkg-config \
+    supervisor curl libpq-dev gcc libxml2-dev libxmlsec1-dev pkg-config git \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

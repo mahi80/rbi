@@ -286,8 +286,8 @@ function onbLoadTemplate(tmplId) {
 
 function getSubAgents() {
     var subs = [];
-    document.querySelectorAll('[id^="onb-sub-"]').forEach(function(row) {
-        var suffix = row.querySelector('.sub-suffix').value;
+    document.querySelectorAll('#onb-sub-rows > [id^="onb-sub-"]').forEach(function(row) {
+        var suffix = row.querySelector('.sub-suffix')?.value;
         var name = row.querySelector('.sub-name').value;
         if (!name) return;
         var tierOverride = row.querySelector('.sub-tier').value;
