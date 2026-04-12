@@ -92,7 +92,7 @@ export default function Traces() {
   ];
 
   // Tree view for trace detail
-  const renderSpanTree = (spans: TraceSpan[], depth = 0): JSX.Element[] => {
+  const renderSpanTree = (spans: TraceSpan[], depth = 0): React.ReactElement[] => {
     return spans.map(sp => (
       <div key={sp.id} style={{ marginLeft: depth * 24, borderLeft: depth > 0 ? '2px solid #d9d9d9' : 'none', paddingLeft: depth > 0 ? 12 : 0, marginBottom: 8 }}>
         <Card
