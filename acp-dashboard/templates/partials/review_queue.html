@@ -44,9 +44,14 @@
                 </button>
                 <button class="override-btn small"
                         onclick="toggleOverride('{{ r.id }}')">
-                    &#9998; Override
+                    &#9888; Flag for Override
                 </button>
             </div>
+        </div>
+
+        <div style="margin-top:8px">
+            <textarea id="comment-{{ r.id }}" placeholder="Optional feedback comment..." rows="2"
+                      style="width:100%;border:1px solid #ddd;border-radius:6px;padding:8px;font-size:12px;resize:vertical"></textarea>
         </div>
 
         <div class="override-form" id="override-form-{{ r.id }}" style="display:none">
@@ -84,7 +89,8 @@ function submitFeedback(id, isOverride) {
         override = document.getElementById('override-reason-' + id).value;
         if (!override) { alert('Please enter an override reason'); return; }
     }
-    fetch('/api/feedback/' + id + '?rating=' + rating + '&override=' + encodeURIComponent(override), {method: 'POST'})
+    var comment = (document.getElementById('comment-' + id) || {}).value || '';
+    fetch('/api/feedback/' + id + '?rating=' + rating + '&override=' + encodeURIComponent(override) + '&comment=' + encodeURIComponent(comment), {method: 'POST'})
         .then(function(r) { return r.json(); })
         .then(function(data) {
             var card = document.getElementById('review-' + id);
@@ -103,3 +109,42 @@ function submitFeedback(id, isOverride) {
     <p>No decisions pending review. Check back later or filter by BU.</p>
 </div>
 {% endif %}
+
+<!-- Recent Agent Decisions (from audit log) -->
+<div style="margin-top:24px">
+    <details ontoggle="if(this.open && !this.dataset.loaded) loadRecentDecisions()">
+        <summary style="cursor:pointer;font-weight:600;color:var(--text-dim)">Recent Agent Decisions</summary>
+        <div id="recent-decisions" style="margin-top:8px">
+            <p style="color:var(--text-dim);font-size:12px">Click to load...</p>
+        </div>
+    </details>
+</div>
+
+<script>
+function loadRecentDecisions() {
+    var container = document.getElementById('recent-decisions');
+    container.innerHTML = '<p style="color:var(--text-dim)">Loading...</p>';
+    fetch('/api/audit?limit=20').then(r => r.json()).then(data => {
+        var logs = data.logs || data || [];
+        if (!logs.length) { container.innerHTML = '<p style="color:var(--text-dim)">No recent decisions.</p>'; return; }
+        var html = '<table style="width:100%;font-size:11px;border-collapse:collapse">';
+        html += '<tr style="border-bottom:2px solid #ddd"><th style="text-align:left;padding:4px">Agent</th><th>Tool</th><th>Status</th><th>Cost</th><th>Time</th></tr>';
+        logs.forEach(function(l) {
+            var statusBadge = l.allowed ? '<span class="badge badge-green" style="font-size:9px">Allowed</span>' : '<span class="badge badge-red" style="font-size:9px">Blocked</span>';
+            var t = l.created_at ? new Date(l.created_at * 1000).toLocaleTimeString() : '';
+            html += '<tr style="border-bottom:1px solid #eee">';
+            html += '<td style="padding:4px">' + (l.agent_id || '').substring(0,20) + '</td>';
+            html += '<td style="padding:4px"><code>' + (l.tool_name || '') + '</code></td>';
+            html += '<td style="padding:4px">' + statusBadge + '</td>';
+            html += '<td style="padding:4px">$' + (l.cost_usd || 0).toFixed(3) + '</td>';
+            html += '<td style="padding:4px">' + t + '</td>';
+            html += '</tr>';
+        });
+        html += '</table>';
+        container.innerHTML = html;
+        container.closest('details').dataset.loaded = 'true';
+    }).catch(function() {
+        container.innerHTML = '<p style="color:var(--text-dim)">Could not load decisions.</p>';
+    });
+}
+</script>

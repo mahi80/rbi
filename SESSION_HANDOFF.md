@@ -13,8 +13,8 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 | Branch | Status | What's on it |
 |--------|--------|-------------|
-| **`main`** | Stable, deployed | 21 tables, 24 pages, 85 tests, 6 frameworks, onboarding portal |
-| **`feat/evolution-ui`** | Synced with main | main + evolution engine (23 tables, 25 pages, genetic algorithm) |
+| **`main`** | Stable, deployed | 22 tables, 24 pages, 85 tests, 6 frameworks, onboarding portal, SSL |
+| **`feat/evolution-ui`** | Synced with main | main + evolution engine (24 tables, 25 pages, genetic algorithm) |
 | **`feat/onboarding-portal`** | Merged to main | Self-service onboarding, scanners, audit trail |
 
 ---
@@ -107,6 +107,62 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 ---
 
+## What Was Built — Session 3 (2026-04-12, continued)
+
+### Phase Q: Full E2E Onboarding Testing
+- Complete 5-step onboarding wizard tested with Jindal Steel repo (mahi80/acp/clients/jindal)
+- ACP Scanner: 121 Python files scanned, detected LangGraph + Bedrock + MCP frameworks
+- AEGIS Vulnerability Scanner: 938 findings, PDF generated and stored in PostgreSQL
+- 2-level approval: BU Head → CIO → Agent registered (JSW-04, agent_jindal_steel_advisor_c23846)
+- Immutable audit trail: 6 actions (SUBMITTED → SCANNED → VULN_SCANNED → BU_APPROVED → CIO_APPROVED → REGISTERED)
+- Agent count: 8 → 9 (JSW-04 added)
+
+### Phase R: Bug Fixes (7)
+- getSubAgents() JS selector fix (container #onb-sub-rows matched instead of sub-agent rows)
+- DetachedInstanceError fix (audit trail moved inside SQLAlchemy session scope)
+- Git URL normalization (_normalize_git_url handles /tree/branch/subdir GitHub URLs)
+- Admin role fix for onboarding approvals query (admin wasn't handled, only cio/bu_head)
+- AEGIS PDF persistence in PostgreSQL (vuln_pdf_data BYTEA column, regenerate from DB)
+- write_pdf BytesIO support (works with both file path and in-memory buffer)
+- CSS overflow scroll fix (.content area overflow-y: auto)
+
+### Phase S: Scan/Vuln Report UI
+- ACP Scan Report card in approval detail (green border, "Completed" badge)
+  - Python files scanned, primary framework, integration points
+  - Collapsible: agents found, integration points, findings tables
+- AEGIS Vulnerability Report card (severity-aware border color)
+  - Severity summary boxes: Critical/High/Medium/Low/Total
+  - "Download AEGIS PDF Report" button
+  - Collapsible inline findings table (lazy-loaded)
+- Compliance Audit Trail timeline (color-coded dots, collapsible)
+
+### Phase T: Scanner Apply + Push
+- _apply_and_push(): scans repo → runs acp_apply.py → injects govern() → pushes as branch
+- New branch format: acp/govern-{agent_code}
+- applied_branch column in onboarding_requests table
+- Alembic migration 011 (vuln_pdf_data + applied_branch)
+
+### Phase U: Jindal Steel Deployment
+- Deployed from mahi80/acp/clients/jindal as separate Docker service on Azure VM
+- Frontend: http://20-219-134-205.nip.io:5173 (login: admin/admin123)
+- Backend: port 8001, 184 manufacturing tables, 14+ customers seeded
+- ACP governance: 24 controls active (acp_governance_enabled agent=jindal-mfg-intel)
+- govern() already integrated in src/app/graph/builder.py:193
+- Azure NSG ports 5173+8001 opened
+
+### Phase V: SSL + Custom Domain
+- DNS: dashboard.acpgovernance.com → 20.219.134.205 (Route53 A record)
+- SSL: Let's Encrypt cert (expires 2026-07-11, auto-renewal via certbot)
+- Nginx: Docker container, port 80→301 HTTPS, 443→proxy to :3000, WebSocket support
+- HSTS enabled, OAUTH_REDIRECT_BASE updated to https://dashboard.acpgovernance.com
+
+### Phase W: Dockerfile + Scanner Container
+- Root Dockerfile: added git to apt-get install
+- requirements.txt: added reportlab>=4.0
+- Dockerfile.scanner: lightweight image for isolated code scanning
+
+---
+
 ## What Was Built — Session 1 (2026-04-11)
 
 ### Phase A–H (from previous session)
@@ -124,7 +180,10 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 | Service | URL | VM |
 |---------|-----|-----|
-| ACP Dashboard | http://20-219-134-205.nip.io:3000 | azureuser@20.219.134.205 (Standard_B4ms, 4 vCPU, 16GB) |
+| ACP Dashboard | https://dashboard.acpgovernance.com | azureuser@20.219.134.205 (Standard_B4ms, 4 vCPU, 16GB) |
+| ACP Dashboard (HTTP) | http://20-219-134-205.nip.io:3000 | same (redirects to HTTPS) |
+| Jindal Steel Frontend | http://20-219-134-205.nip.io:5173 | same (admin/admin123) |
+| Jindal Steel Backend | http://20-219-134-205.nip.io:8001 | same |
 | NiveshAI Frontend | https://niveshai.itcdirect.net | azureuser@20.116.221.81 |
 | NiveshAI Backend | http://20.116.221.81:8000 | same |
 | ACP Public Site | https://acpgovernance.com | ec2-user@34.233.166.175 |
@@ -135,9 +194,9 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 ## Database Status
 
-21 tables, key data:
-- `agents`: 8 (with agent_code, governance_config, linked_template_id)
-- `audit_log`: 132+ entries (with query_text, response_summary)
+22 tables, key data:
+- `agents`: 9 (with agent_code, governance_config, linked_template_id)
+- `audit_log`: 172+ entries (with query_text, response_summary)
 - `trace_spans`: 60+ entries (LLM prompt, response, tokens, cost)
 - `compliance_scores`: 31,265
 - `control_status`: 216
@@ -163,29 +222,23 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 ## TODO — Next Session
 
-1. **Full onboarding flow testing** (end-to-end)
-   - Developer submits onboarding request with repo URL
-   - Scanner + vuln scanner auto-runs
-   - BU Head reviews scan report + vuln report → approves
-   - CIO reviews → approves → agent registered
-   - Verify audit trail, setup instructions, PDF download
+1. **Approvals & Review Queue integration**
+   - TIER_2 auto-approval flow (agent → dashboard → human → agent resumes)
+   - Review Queue feedback loop (star rating, override, RLHF)
+   - Test with NiveshAI "Buy SBI Bluechip Fund" → approval appears in dashboard
 
-2. **Test with shared accounts**
-   - hemantrawat246@gmail.com (full admin access)
-   - vivek.slaria@oneorg.ai (full admin access, Google Workspace)
+2. **NiveshAI + Jindal SQL injection testing via chat UI**
+   - SQL injection, prompt injection, credential injection from browser
+   - Verify blocked events show in dashboard audit log in real-time
+   - Test Jindal with steel manufacturing queries from demo suite
 
-3. **Test scanner with real repos**
-   - Point at mahi80/rbi or NiveshAI repo
-   - Verify framework detection + vuln findings
+3. **Enterprise license activation on dashboard**
+   - Configure ACP_LICENSE_KEY on dashboard
+   - Verify license page shows ENTERPRISE tier, 999K max agents
+   - Test license heartbeat + usage tracking
 
-4. **NiveshAI UI testing**
-   - SQL injection, prompt injection from chat UI
-   - Verify blocked events in dashboard audit log
-
-5. **Evolution branch** — test or merge to main
-
-6. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
+4. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
    - Binary-hardened SDK wheel
    - Remove source code for guard/licensing
 
-7. **Patent filing** (3 innovations)
+5. **Patent filing** (3 innovations)
