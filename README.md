@@ -35,6 +35,10 @@ ACP is a governance framework that enforces **24 runtime controls** on AI agents
 - **Red Teaming** — OWASP LLM Top 10 attack suite with CVSS scoring
 - **Bias Detection** — Fairness monitoring across protected groups in real-time
 - **AEGIS Vulnerability Scanner** — AI-specific security scanner with 1594 CVE entries, runs during agent onboarding for CIO review
+- **Enterprise License Activation** — RSA-4096 + AES-256-GCM + HMAC-SHA512 license system with in-dashboard activation
+- **React 19 SPA** — 22 pages, 22 API hooks, Ant Design + TanStack Query + WebSocket real-time updates
+- **5-Step Onboarding Wizard** — Organization → Agent Details → Sub-Agents → Governance → Review with 2-level approval
+- **Agent Lifecycle Control** — Play/Pause/Stop/Kill with confirmation modal, bulk template apply
 - **85 Tests** — 40 SDK control tests + 45 E2E tests (SQL injection, RBI compliance, consumer protection, red team)
 
 ---
@@ -122,7 +126,7 @@ graph TB
             end
 
             subgraph DASHBOARD["Governance Dashboard :3000"]
-                DASH[React 20 Pages<br/>Traces + Compliance<br/>RBI Checklist]
+                DASH[React 22 Pages + HTMX<br/>Onboarding Wizard<br/>License Activation<br/>Traces + Compliance<br/>RBI Checklist]
                 WS[WebSocket<br/>Real-time Events]
                 DASH --- WS
             end

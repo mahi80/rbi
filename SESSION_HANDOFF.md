@@ -1,6 +1,6 @@
 # ACP Governance Platform — Session Handoff
 
-**Last updated**: 2026-04-12 | **Repo**: https://github.com/mahi80/rbi
+**Last updated**: 2026-04-13 | **Repo**: https://github.com/mahi80/rbi
 
 ## Resume Command
 ```
@@ -243,40 +243,59 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 - AEGIS vuln severity counts fixed (by_severity.CRITICAL vs flat .critical)
 - React 19 frontend builds successfully: 20 pages, 18 API hooks, 2.9MB SPA
 - TypeScript fixes: src/types.ts re-exports, JSX namespace, tsconfig deprecation
-- NOT YET WIRED: React SPA needs FastAPI mount + SPA fallback route
+- React 19 SPA wired: FastAPI mount + SPA catch-all + session auth fallback
+
+---
+
+## What Was Built — Session 4 (2026-04-12, React + License)
+
+### Phase AA: React 19 SPA Activation
+- Docker multi-stage build: node:20-alpine (npm build) → python:3.12-slim (serve from FastAPI)
+- SPA assets mounted at `/assets`, catch-all route serves `index.html` for all React routes
+- Session-based OAuth: browser cookie shared between HTMX (`/`) and React (`/agents`, `/onboard`, etc.)
+- `require_api_key` fallback: session-authenticated users bypass API key check (React browser requests)
+- 401 interceptor removed (was causing redirect loop with API-key endpoints)
+- Ant Design theme matched to HTMX: `#6366f1` accent, Inter font, matching colors
+- Both HTMX and React SPA coexist on same port 3000
+
+### Phase AB: 15 HTMX Features Ported to React
+- Agent Play/Pause/Stop/Kill buttons (table column + drawer)
+- Sub-agent WorkflowFlow visualization (colored nodes + arrows)
+- Search/filter bar (text + status + BU) + bulk template apply with checkbox selection
+- KillConfirmModal ("type KILL" to confirm, Ant Design Modal)
+- Scan report card (collapsible: frameworks, agents, integration points)
+- AEGIS vuln report card (severity boxes, PDF download)
+- Audit trail timeline (Ant Design Timeline, color-coded)
+- 5-step OnboardAgent wizard (Organization → Agent → Sub-Agents → Governance → Review)
+- Approvals: Segmented filter tabs (All/Pending/Approved/Rejected) + tier-colored borders
+- ReviewQueue: star rating, Approve/Flag Override buttons, comment + override forms
+- Sidebar reorg: removed "+ Add Agent", added ONBOARDING section
+- Process cards: 3-column card grid with BU filter + status dots
+- Agent dedup 409 error handling
+- Agent card click → enhanced drawer (governance config, template linkage)
+
+### Phase AC: Enterprise License Activation
+- `POST /api/license/activate` endpoint: validates key with license server, caches result
+- React License.tsx: validity border (green/red), urgency-colored days remaining
+- Usage progress bar with thresholds (green <70%, yellow 70-90%, red >90%)
+- License Security card: RSA-4096 Signing + AES-256-GCM Encryption + HMAC-SHA512 Integrity
+- Activate License section: input + button, shows success/error toast
+
+### Phase AD: New Files Created
+- `frontend/src/pages/OnboardAgent.tsx` — 5-step onboarding wizard
+- `frontend/src/pages/OnboardingApprovals.tsx` — scan/vuln reports, audit trail, approvals
+- `frontend/src/api/hooks/useOnboarding.ts` — 7 hooks (submit, list, approve, PDF download)
+- `frontend/src/api/hooks/useTemplates.ts` — 4 hooks (list, apply, link, unlink)
+- `frontend/src/api/hooks/useFeedback.ts` — review feedback submission
+- `frontend/src/components/KillConfirmModal.tsx` — "Type KILL" confirmation
+- `frontend/src/components/WorkflowFlow.tsx` — sub-agent flow visualization
 
 ---
 
 ## TODO — Next Session
 
-1. **React 19 Dashboard Activation** (PRIORITY)
-   - Mount `acp-dashboard/frontend/dist/` as static files in FastAPI
-   - Add SPA catch-all route for React Router
-   - Update OAuth flow for React SPA (token-based vs cookie)
-   - Docker multi-stage build (npm build → serve from FastAPI)
-   - Port 15 HTMX features to React pages:
-
-   **Features to port to React:**
-   | HTMX Feature | React Page |
-   |---|---|
-   | Agent Play/Pause/Stop/Kill buttons | AgentManagement.tsx |
-   | Sub-agent flow visualization (workflow nodes) | AgentManagement.tsx |
-   | Search/filter/bulk template apply | AgentManagement.tsx |
-   | Kill confirmation ("type KILL" popup) | AgentManagement.tsx |
-   | Scan report card (frameworks, integration points) | NEW: OnboardingApprovals.tsx |
-   | AEGIS vuln report card (severity boxes, PDF download) | NEW: OnboardingApprovals.tsx |
-   | Audit trail timeline (color-coded, collapsible) | NEW: OnboardingApprovals.tsx |
-   | 5-step onboarding wizard | NEW: OnboardAgent.tsx |
-   | Approvals filter tabs + tier colors + history | Approvals.tsx |
-   | Review Queue comments + Flag Override + Recent Decisions | ReviewQueue.tsx |
-   | Sidebar reorganization (Onboarding section, no Add Agent) | DashboardLayout.tsx |
-   | Heartbeat toast disabled | useWSInvalidation.ts |
-   | Process cards with BU filter | Processes.tsx |
-   | Agent dedup in registration | Backend (done) |
-   | Agent card click → detail panel | AgentManagement.tsx |
-
-2. **Enterprise license activation on dashboard**
-
-3. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
-
-4. **Patent filing** (3 innovations)
+1. ~~React 19 Dashboard Activation~~ ✅ DONE (Session 4)
+2. ~~Enterprise license activation on dashboard~~ ✅ DONE (Session 4)
+3. **Generate fresh license** from admin.acpgovernance.com for dashboard VM fingerprint
+4. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
+5. **Patent filing** (3 innovations)
