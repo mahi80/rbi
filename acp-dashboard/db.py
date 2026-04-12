@@ -216,11 +216,17 @@ class OnboardingRequestModel(Base):
     git_branch = Column(String(128), default="main")
     git_token_encrypted = Column(Text, default="")  # AES-256 encrypted
 
-    # Scanner
+    # ACP Scanner
     scan_report_json = Column(Text, default="{}")
     scan_status = Column(String(32), default="")  # pending/scanning/completed/failed
     scan_error = Column(Text, default="")
     setup_instructions = Column(Text, default="")
+
+    # Vulnerability Scanner (AEGIS)
+    vuln_report_json = Column(Text, default="[]")
+    vuln_summary_json = Column(Text, default="{}")
+    vuln_pdf_path = Column(Text, default="")
+    vuln_scan_status = Column(String(32), default="")  # pending/scanning/completed/failed
 
     # Budget & Criticality
     criticality = Column(String(16), default="STANDARD")  # STANDARD/HIGH/CRITICAL/SUPER_CRITICAL
@@ -280,6 +286,9 @@ class OnboardingRequestModel(Base):
             "endpoint": self.endpoint,
             "git_provider": self.git_provider, "git_branch": self.git_branch,
             "scan_status": self.scan_status, "scan_error": self.scan_error,
+            "vuln_summary": json.loads(self.vuln_summary_json) if self.vuln_summary_json and self.vuln_summary_json != '{}' else {},
+            "vuln_findings_count": len(json.loads(self.vuln_report_json)) if self.vuln_report_json and self.vuln_report_json != '[]' else 0,
+            "vuln_scan_status": self.vuln_scan_status, "vuln_pdf_path": self.vuln_pdf_path,
             "criticality": self.criticality,
             "workflow_budget_usd": self.workflow_budget_usd,
             "per_million_tokens_usd": self.per_million_tokens_usd,

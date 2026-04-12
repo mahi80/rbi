@@ -149,6 +149,31 @@ function viewOnbRequest(id) {
             html += '<div style="background:var(--bg);padding:8px 12px;border-radius:var(--radius);margin-bottom:12px;font-size:11px;color:var(--text-dim)">No repo URL — manual setup (no scanner verification)</div>';
         }
 
+        // Vulnerability report
+        if (r.vuln_scan_status === 'completed' && r.vuln_summary) {
+            var vs = r.vuln_summary;
+            var hasCritical = (vs.critical || 0) > 0;
+            var hasHigh = (vs.high || 0) > 0;
+            var borderColor = hasCritical ? 'rgba(239,68,68,0.5)' : hasHigh ? 'rgba(249,115,22,0.5)' : 'rgba(34,197,94,0.3)';
+            html += '<div style="border:1px solid ' + borderColor + ';padding:12px;border-radius:var(--radius);margin-bottom:12px;background:' + (hasCritical ? 'rgba(239,68,68,0.05)' : 'rgba(34,197,94,0.03)') + '">';
+            html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">';
+            html += '<strong>AEGIS Vulnerability Report</strong>';
+            if (r.vuln_pdf_path) html += '<a href="/api/onboarding/' + r.id + '/vuln-report-pdf" target="_blank" class="filter-btn" style="font-size:10px;text-decoration:none">Download PDF</a>';
+            html += '</div>';
+            html += '<div style="display:flex;gap:12px;font-size:12px;margin-bottom:8px">';
+            if (vs.critical) html += '<span style="color:var(--red);font-weight:700">' + vs.critical + ' CRITICAL</span>';
+            if (vs.high) html += '<span style="color:#f97316;font-weight:700">' + vs.high + ' HIGH</span>';
+            if (vs.medium) html += '<span style="color:#eab308;font-weight:600">' + vs.medium + ' MEDIUM</span>';
+            if (vs.low) html += '<span style="color:var(--text-dim)">' + vs.low + ' LOW</span>';
+            html += '<span style="color:var(--text-dim)">Total: ' + (vs.total || r.vuln_findings_count || 0) + '</span>';
+            html += '</div>';
+            if (hasCritical) html += '<div style="font-size:11px;color:var(--red);font-weight:600;margin-bottom:6px">WARNING: Critical vulnerabilities found — review before approving</div>';
+            html += '<button class="filter-btn" style="font-size:10px" onclick="showVulnFindings(\'' + r.id + '\')">View All Findings</button>';
+            html += '</div>';
+        } else if (r.vuln_scan_status === 'no_findings') {
+            html += '<div style="background:rgba(34,197,94,0.05);border:1px solid rgba(34,197,94,0.2);padding:10px;border-radius:var(--radius);margin-bottom:12px;font-size:12px"><strong style="color:var(--green)">AEGIS Scan: Clean</strong> — No vulnerabilities detected</div>';
+        }
+
         // Sub-agents
         if (r.sub_agents && r.sub_agents.length > 0) {
             html += '<h4 style="margin-top:12px">Sub-Agents (' + r.sub_agents.length + ')</h4>';
@@ -228,6 +253,32 @@ function showSetupInstructions(id) {
         var html = '<div class="card" style="border-left:4px solid var(--green)">';
         html += '<h3>Setup Instructions</h3>';
         html += '<pre style="font-size:12px;background:var(--bg);padding:16px;border-radius:var(--radius);overflow-x:auto;max-height:400px;white-space:pre-wrap">' + (d.instructions || 'No instructions generated yet') + '</pre>';
+        html += '</div>';
+        document.getElementById('onb-detail').innerHTML += html;
+    });
+}
+
+function showVulnFindings(id) {
+    fetch('/api/onboarding/' + id + '/vuln-report').then(r => r.json()).then(d => {
+        var html = '<div class="card" style="border-left:4px solid var(--red);margin-top:12px">';
+        html += '<div style="display:flex;justify-content:space-between"><h3>Vulnerability Findings (' + (d.findings || []).length + ')</h3>';
+        html += '<span style="cursor:pointer;font-size:18px" onclick="this.closest(\'.card\').remove()">&times;</span></div>';
+        if (!d.findings || d.findings.length === 0) {
+            html += '<p style="color:var(--text-dim);font-size:12px">No findings.</p>';
+        } else {
+            html += '<div style="max-height:400px;overflow-y:auto">';
+            d.findings.forEach(function(f) {
+                var sevColor = f.severity === 'CRITICAL' ? 'var(--red)' : f.severity === 'HIGH' ? '#f97316' : f.severity === 'MEDIUM' ? '#eab308' : 'var(--text-dim)';
+                html += '<div style="padding:8px 0;border-bottom:1px solid var(--border);font-size:12px">';
+                html += '<span style="color:' + sevColor + ';font-weight:700;min-width:70px;display:inline-block">' + f.severity + '</span> ';
+                html += '<strong>' + (f.message || f.description || '—') + '</strong>';
+                if (f.file) html += '<div style="font-size:11px;color:var(--text-dim);margin-top:2px"><code>' + f.file + (f.line ? ':' + f.line : '') + '</code>';
+                if (f.module) html += ' — ' + f.module;
+                html += '</div>';
+                html += '</div>';
+            });
+            html += '</div>';
+        }
         html += '</div>';
         document.getElementById('onb-detail').innerHTML += html;
     });

@@ -3514,11 +3514,19 @@ def _decrypt_token(encrypted: str) -> str:
     return decrypted.decode()
 
 
-def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_id: str) -> tuple[dict, str]:
-    """Clone repo, run scanner, return (scan_report_dict, error_string)."""
+def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_id: str) -> tuple[dict, list, dict, str, str]:
+    """Clone repo, run ACP scanner + AEGIS vuln scanner.
+
+    Returns: (acp_report, vuln_findings, vuln_summary, vuln_pdf_path, error_string)
+    """
     import shutil
     import subprocess
     tmpdir = f"/tmp/acp_scan_{req_id}"
+    acp_report = {}
+    vuln_findings = []
+    vuln_summary = {}
+    vuln_pdf_path = ""
+
     try:
         auth_url = _build_auth_url(repo_url, token, provider)
         result = subprocess.run(
@@ -3526,24 +3534,37 @@ def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_i
             capture_output=True, text=True, timeout=120,
         )
         if result.returncode != 0:
-            return {}, f"Clone failed: {result.stderr[:200]}"
+            return {}, [], {}, "", f"Clone failed: {result.stderr[:200]}"
 
-        # Run scanner
+        # ── ACP Governance Scanner ──
         import sys
         sys.path.insert(0, "/app/acp-sdk/scanners")
         try:
             from acp_scanner import UniversalScanner
         except ImportError:
             sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "acp-sdk", "scanners"))
-            from acp_scanner import UniversalScanner
+            try:
+                from acp_scanner import UniversalScanner
+            except ImportError:
+                UniversalScanner = None
 
-        scanner = UniversalScanner(tmpdir)
-        report = scanner.scan()
+        if UniversalScanner:
+            scanner = UniversalScanner(tmpdir)
+            report = scanner.scan()
+            from dataclasses import asdict
+            acp_report = asdict(report)
 
-        from dataclasses import asdict
-        return asdict(report), ""
+        # ── AEGIS Vulnerability Scanner ──
+        try:
+            from vuln_scanner import run_vuln_scan
+            vuln_findings, vuln_summary, vuln_pdf_path = run_vuln_scan(tmpdir, req_id)
+        except Exception as ve:
+            logger.warning(f"[AEGIS] Vuln scan failed: {ve}")
+            vuln_summary = {"error": str(ve)[:200]}
+
+        return acp_report, vuln_findings, vuln_summary, vuln_pdf_path, ""
     except Exception as e:
-        return {}, str(e)[:500]
+        return {}, [], {}, "", str(e)[:500]
     finally:
         if os.path.exists(tmpdir):
             shutil.rmtree(tmpdir, ignore_errors=True)
@@ -3727,7 +3748,8 @@ async def submit_onboarding(request: Request):
             onb.scan_status = "scanning"
             s.add(onb)
             s.commit()
-            scan_report, scan_error = _clone_and_scan(repo_url, git_branch, git_token, git_provider, req_id)
+            scan_report, vuln_findings, vuln_summary, vuln_pdf, scan_error = _clone_and_scan(
+                repo_url, git_branch, git_token, git_provider, req_id)
             if scan_error:
                 onb.scan_status = "failed"
                 onb.scan_error = scan_error
@@ -3738,6 +3760,14 @@ async def submit_onboarding(request: Request):
                 detected_fw = scan_report.get("primary_framework", "")
                 if detected_fw and detected_fw != "unknown":
                     onb.framework = detected_fw
+            # Store vuln scan results
+            if vuln_findings:
+                onb.vuln_scan_status = "completed"
+                onb.vuln_report_json = json.dumps(vuln_findings)
+                onb.vuln_summary_json = json.dumps(vuln_summary)
+                onb.vuln_pdf_path = vuln_pdf
+            else:
+                onb.vuln_scan_status = "no_findings" if not scan_error else "failed"
             s.commit()
         else:
             onb.scan_status = ""
@@ -3754,6 +3784,11 @@ async def submit_onboarding(request: Request):
         _log_onboarding_audit(req_id, "SCANNED", {"email": "system", "provider": "system"}, "system",
                               metadata={"frameworks_detected": scan_report.get("frameworks_detected", []),
                                         "files_scanned": scan_report.get("python_files_scanned", 0)})
+    if repo_url and vuln_findings:
+        _log_onboarding_audit(req_id, "VULN_SCANNED", {"email": "system", "provider": "system"}, "system",
+                              metadata={"vuln_summary": vuln_summary,
+                                        "total_findings": len(vuln_findings),
+                                        "has_pdf": bool(vuln_pdf)})
 
     return {"status": "submitted", "request_id": req_id, "scan_status": onb.scan_status,
             "next": "PENDING_BU_REVIEW"}
@@ -3922,6 +3957,34 @@ async def get_onboarding_audit_trail(req_id: str):
             request_id=req_id
         ).order_by(OnboardingAuditTrailModel.timestamp).all()
         return {"request_id": req_id, "audit_trail": [e.to_dict() for e in entries]}
+
+
+@app.get("/api/onboarding/{req_id}/vuln-report")
+async def get_vuln_report(req_id: str):
+    """Get vulnerability scan findings as JSON."""
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        findings = json.loads(onb.vuln_report_json) if onb.vuln_report_json else []
+        summary = json.loads(onb.vuln_summary_json) if onb.vuln_summary_json else {}
+        return {"request_id": req_id, "summary": summary, "findings": findings,
+                "scan_status": onb.vuln_scan_status}
+
+
+@app.get("/api/onboarding/{req_id}/vuln-report-pdf")
+async def get_vuln_report_pdf(req_id: str):
+    """Download the AEGIS vulnerability report as PDF."""
+    from starlette.responses import FileResponse
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        pdf_path = onb.vuln_pdf_path
+        if not pdf_path or not os.path.exists(pdf_path):
+            return JSONResponse({"error": "PDF not available"}, 404)
+        return FileResponse(pdf_path, media_type="application/pdf",
+                            filename=f"aegis_vuln_report_{onb.agent_code or req_id}.pdf")
 
 
 @app.post("/api/agents/{agent_ref}/extend-budget")
