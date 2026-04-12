@@ -12,7 +12,9 @@ const api = axios.create({
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    // Auth is handled at nginx proxy level — no client-side redirect needed
+    if (err.response?.status === 401) {
+      window.location.href = '/login';
+    }
     return Promise.reject(err);
   }
 );

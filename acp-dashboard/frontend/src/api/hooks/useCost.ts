@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../client';
 
 export interface CostByAgent {
@@ -51,6 +51,7 @@ export interface LicenseStatus {
   days_remaining: number;
   last_checked: number;
   org_fingerprint: string;
+  expiry?: string;
 }
 
 export function useCostSummary() {
@@ -66,5 +67,14 @@ export function useLicense() {
     queryKey: ['license'],
     queryFn: () => api.get('/api/license').then(r => r.data),
     refetchInterval: 60000,
+  });
+}
+
+export function useActivateLicense() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (licenseKey: string) =>
+      api.post('/api/license/activate', { license_key: licenseKey }).then(r => r.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['license'] }),
   });
 }

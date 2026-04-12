@@ -1,3 +1,13 @@
+export interface SubAgent {
+  name: string;
+  status: string;
+  tier: string;
+  role: string;
+  calls: number;
+  cost: number;
+  budget: number;
+}
+
 export interface Agent {
   id: string;
   name: string;
@@ -16,7 +26,7 @@ export interface Agent {
   approval_timeout_hrs: number;
   policies: string[];
   is_workflow: boolean;
-  sub_agents: string[];
+  sub_agents: SubAgent[];
   status: string;
   iterations: number;
   cost_usd: number;
@@ -26,6 +36,9 @@ export interface Agent {
   pending_approvals: number;
   last_heartbeat: number;
   created_at: string;
+  agent_code?: string;
+  governance_config_json?: Record<string, unknown>;
+  linked_template_id?: string;
 }
 
 export interface AgentGlobal {
@@ -242,4 +255,62 @@ export interface NotificationConfig {
   flag_off_hours: boolean;
   critical_channels: string;
   warning_channels: string;
+}
+
+export interface GovTemplate {
+  id: string;
+  name: string;
+  description: string;
+  config: Record<string, unknown>;
+  created_at: string;
+  linked_agents?: number;
+}
+
+export interface OnboardingRequest {
+  id: string;
+  agent_code: string;
+  agent_name: string;
+  bu: string;
+  process_name: string;
+  sub_process: string;
+  risk_level: string;
+  risk_justification: string;
+  framework: string;
+  endpoint: string;
+  repo_url: string;
+  git_provider: string;
+  git_branch: string;
+  description: string;
+  is_workflow: boolean;
+  sub_agents_json: Record<string, unknown>[];
+  governance_config_json: Record<string, unknown>;
+  criticality: string;
+  workflow_budget: number;
+  per_million_token_cost: number;
+  budget_extension_limit: number;
+  budget_extendable: boolean;
+  compliance_frameworks: string[];
+  status: string;
+  scan_status: string;
+  scan_report_json: Record<string, unknown> | null;
+  vuln_status: string;
+  vuln_summary_json: Record<string, unknown> | null;
+  bu_reviewer: string;
+  bu_reviewed_at: string;
+  bu_comments: string;
+  cio_reviewer: string;
+  cio_reviewed_at: string;
+  cio_comments: string;
+  submitted_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OnboardingAuditEntry {
+  id: string;
+  request_id: string;
+  action: string;
+  actor: string;
+  details: string;
+  created_at: string;
 }

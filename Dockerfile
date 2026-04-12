@@ -11,6 +11,15 @@
 #     -e ACP_REDIS_URL=redis://host:6379/0 \
 #     acpgovernance/acp:latest
 
+# ── Stage 1: Build React frontend ──
+FROM node:20-alpine AS frontend-builder
+WORKDIR /app/acp-dashboard/frontend
+COPY acp-dashboard/frontend/package.json acp-dashboard/frontend/package-lock.json* ./
+RUN npm ci --prefer-offline 2>/dev/null || npm install
+COPY acp-dashboard/frontend/ ./
+RUN npm run build
+
+# ── Stage 2: Python application ──
 FROM python:3.12-slim AS base
 
 # Install system deps + supervisord
@@ -59,6 +68,9 @@ COPY acp-dashboard/templates/ /app/acp-dashboard/templates/
 COPY acp-dashboard/static/ /app/acp-dashboard/static/
 COPY acp-dashboard/alembic.ini /app/acp-dashboard/alembic.ini
 COPY acp-dashboard/alembic/ /app/acp-dashboard/alembic/
+
+# React SPA (built in stage 1)
+COPY --from=frontend-builder /app/acp-dashboard/frontend/dist /app/acp-dashboard/frontend/dist
 
 # Gateway
 COPY acp-gateway/ /app/acp-gateway/

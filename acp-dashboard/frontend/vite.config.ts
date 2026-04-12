@@ -10,18 +10,19 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5173,
+    port: parseInt(process.env.PORT || '5173'),
+    strictPort: false,
     proxy: {
       '/api': {
-        target: 'http://20.198.71.19:3000',
+        target: 'http://localhost:3000',
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://20.198.71.19:3000',
+        target: 'ws://localhost:3000',
         ws: true,
       },
       '/partials': {
-        target: 'http://20.198.71.19:3000',
+        target: 'http://localhost:3000',
         changeOrigin: true,
       },
     },

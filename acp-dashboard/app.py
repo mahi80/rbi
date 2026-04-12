@@ -77,6 +77,15 @@ async def _global_exception_handler(request: Request, exc: Exception):
 
 BASE = Path(__file__).parent
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+
+# ── React SPA static assets (from frontend/dist/assets/) ──
+_spa_dist = BASE / "frontend" / "dist"
+if _spa_dist.exists() and (_spa_dist / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=_spa_dist / "assets"), name="spa-assets")
+    logger.info(f"[SPA] React frontend mounted from {_spa_dist}")
+else:
+    logger.info("[SPA] React frontend not built — serving HTMX only")
+
 _templates = Jinja2Templates(directory=BASE / "templates")
 
 
@@ -4921,6 +4930,53 @@ async def update_notification_config(request: Request):
             return {"status": "updated", "config": config.to_dict()}
     except Exception as e:
         return {"error": str(e)}
+
+
+# ── License Activation ──────────────────────────────────
+
+@app.post("/api/license/activate")
+async def activate_license(request: Request):
+    """Activate a license key — validates with license server and caches result."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON"})
+
+    license_key = body.get("license_key", "").strip()
+    if not license_key:
+        return JSONResponse(status_code=400, content={"error": "license_key is required"})
+
+    # Temporarily set the key and validate
+    old_key = os.environ.get("ACP_LICENSE_KEY", "")
+    os.environ["ACP_LICENSE_KEY"] = license_key
+    result = _validate_license_with_server()
+
+    if result.get("valid"):
+        # Keep the new key and update cache
+        with _license_cache_lock:
+            _license_cache.update(result)
+        logger.info(f"[License] Activated: {result.get('tier')} | {result.get('customer')} | "
+                   f"{result.get('max_agents')} agents | {result.get('days_remaining')} days")
+        return {"status": "activated", "license": result}
+    else:
+        # Restore old key
+        os.environ["ACP_LICENSE_KEY"] = old_key
+        return JSONResponse(status_code=400, content={
+            "error": "License validation failed",
+            "details": result.get("error", "Invalid or expired license key"),
+        })
+
+
+# ── SPA Catch-All (must be LAST route) ──────────────────
+
+@app.get("/{full_path:path}")
+async def spa_catchall(full_path: str):
+    """Serve React SPA for any path not matched by API/partial/static routes."""
+    spa_index = BASE / "frontend" / "dist" / "index.html"
+    if spa_index.exists():
+        return HTMLResponse(spa_index.read_text())
+    # Fallback to login if SPA not built
+    return RedirectResponse("/login")
 
 
 if __name__ == "__main__":

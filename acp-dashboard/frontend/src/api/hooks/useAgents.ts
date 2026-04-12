@@ -34,3 +34,20 @@ export function useUpdateAgentConfig() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['agents'] }),
   });
 }
+
+export function useAgentAction() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ agentId, action }: { agentId: string; action: 'pause' | 'stop' | 'resume' }) =>
+      api.post(`/api/agents/${agentId}/${action}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['agents'] }),
+  });
+}
+
+export function useKillAgent() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (agentId: string) => api.post(`/api/agents/${agentId}/kill`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['agents'] }),
+  });
+}

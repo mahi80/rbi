@@ -1,17 +1,19 @@
 import { useState, useEffect } from 'react';
-import { Layout, Menu, Badge, Typography, Tag } from 'antd';
+import { Layout, Menu, Badge, Typography, Tag, Avatar, Space } from 'antd';
 import {
-  DashboardOutlined, TeamOutlined, UserAddOutlined, ApartmentOutlined,
+  DashboardOutlined, TeamOutlined, ApartmentOutlined,
   CheckCircleOutlined, MessageOutlined, SafetyCertificateOutlined,
   AuditOutlined, DollarOutlined, LineChartOutlined, FileProtectOutlined,
   BugOutlined, HistoryOutlined, ExperimentOutlined, DatabaseOutlined,
   SettingOutlined, BellOutlined, KeyOutlined, EyeOutlined, CodeOutlined,
+  FormOutlined, SolutionOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
 import { useWSInvalidation } from '../hooks/useWSInvalidation';
+import { useAuth } from '../api/hooks/useAuth';
 
-const { Sider, Content, Header } = Layout;
+const { Sider, Content } = Layout;
 const { Text } = Typography;
 
 const menuItems = [
@@ -20,12 +22,15 @@ const menuItems = [
   ]},
   { type: 'group' as const, label: 'AGENT MANAGEMENT', children: [
     { key: '/agents', icon: <TeamOutlined />, label: 'All Agents' },
-    { key: '/agents/add', icon: <UserAddOutlined />, label: '+ Add Agent' },
     { key: '/processes', icon: <ApartmentOutlined />, label: 'Processes' },
   ]},
   { type: 'group' as const, label: 'GOVERNANCE', children: [
     { key: '/approvals', icon: <CheckCircleOutlined />, label: 'Approvals' },
     { key: '/review', icon: <MessageOutlined />, label: 'Review Queue' },
+  ]},
+  { type: 'group' as const, label: 'ONBOARDING', children: [
+    { key: '/onboard', icon: <FormOutlined />, label: 'Onboard Agent' },
+    { key: '/onboarding', icon: <SolutionOutlined />, label: 'Onboarding Approvals' },
   ]},
   { type: 'group' as const, label: 'MONITORING', children: [
     { key: '/controls', icon: <SafetyCertificateOutlined />, label: '24 Controls' },
@@ -54,7 +59,8 @@ export default function DashboardLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { connected, pendingApprovals } = useWebSocketStore();
-  const wsUrl = `ws://${window.location.hostname}:3000/ws`;
+  const { data: auth } = useAuth();
+  const wsUrl = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`;
 
   useEffect(() => {
     useWebSocketStore.getState().connect(wsUrl);
@@ -62,6 +68,15 @@ export default function DashboardLayout() {
   }, [wsUrl]);
 
   useWSInvalidation();
+
+  // Auth gate: redirect to login if auth is enabled but user is not authenticated
+  useEffect(() => {
+    if (auth && auth.auth_enabled && !auth.authenticated) {
+      window.location.href = '/login';
+    }
+  }, [auth]);
+
+  const user = auth?.user;
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -73,7 +88,7 @@ export default function DashboardLayout() {
         style={{ background: '#fff', borderRight: '1px solid #f0f0f0' }}
       >
         <div style={{ padding: '16px 20px', borderBottom: '1px solid #f0f0f0' }}>
-          <Text strong style={{ fontSize: collapsed ? 14 : 20, color: '#1890ff' }}>
+          <Text strong style={{ fontSize: collapsed ? 14 : 20, color: '#6366f1' }}>
             {collapsed ? 'ACP' : 'ACP Governance'}
           </Text>
         </div>
@@ -94,7 +109,15 @@ export default function DashboardLayout() {
         </div>
       </Sider>
       <Layout>
-        <Content style={{ padding: 24, background: '#f5f5f5', overflow: 'auto' }}>
+        {user && (
+          <div style={{ padding: '8px 24px', background: '#fff', borderBottom: '1px solid #f0f0f0', display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
+            <Space size="small">
+              <Avatar src={user.picture} icon={<UserOutlined />} size="small" />
+              <Text style={{ fontSize: 13 }}>{user.name || user.email}</Text>
+            </Space>
+          </div>
+        )}
+        <Content style={{ padding: 24, background: '#f5f6fa', overflow: 'auto' }}>
           <Outlet />
         </Content>
       </Layout>

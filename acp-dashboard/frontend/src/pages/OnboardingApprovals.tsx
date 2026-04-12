@@ -1,0 +1,303 @@
+import { useState } from 'react';
+import {
+  Typography, Table, Card, Drawer, Tag, Space, Button, Segmented, Descriptions,
+  Timeline, Collapse, Popconfirm, Input, message, Spin, Divider, Row, Col,
+} from 'antd';
+import {
+  CheckCircleOutlined, CloseCircleOutlined, DownloadOutlined,
+  FileSearchOutlined, BugOutlined, AuditOutlined,
+} from '@ant-design/icons';
+import {
+  useOnboardingRequests, useOnboardingRequest, useBUApprove, useCIOApprove,
+  useAuditTrail, downloadVulnPdf,
+} from '../api/hooks/useOnboarding';
+import { useAuth } from '../api/hooks/useAuth';
+import { StatusBadge, RiskBadge } from '../components/StatusBadge';
+import type { OnboardingRequest, OnboardingAuditEntry } from '../api/types';
+
+const { Title, Text } = Typography;
+
+const STATUS_STEPS: Record<string, { color: string; order: number }> = {
+  SUBMITTED: { color: '#6366f1', order: 0 },
+  SCANNED: { color: '#2563eb', order: 1 },
+  VULN_SCANNED: { color: '#ca8a04', order: 2 },
+  BU_APPROVED: { color: '#ea580c', order: 3 },
+  CIO_APPROVED: { color: '#16a34a', order: 4 },
+  REGISTERED: { color: '#16a34a', order: 5 },
+  REJECTED: { color: '#dc2626', order: -1 },
+};
+
+function SeverityBoxes({ summary }: { summary: Record<string, unknown> | null }) {
+  if (!summary) return null;
+  const bySeverity = (summary.by_severity || summary) as Record<string, number>;
+  const items = [
+    { key: 'CRITICAL', label: 'Critical', cls: 'critical' },
+    { key: 'HIGH', label: 'High', cls: 'high' },
+    { key: 'MEDIUM', label: 'Medium', cls: 'medium' },
+    { key: 'LOW', label: 'Low', cls: 'low' },
+  ];
+  const total = Object.values(bySeverity).reduce((s, v) => s + (typeof v === 'number' ? v : 0), 0);
+
+  return (
+    <Space size="middle" wrap>
+      {items.map(({ key, label, cls }) => (
+        <div key={key} className={`severity-box ${cls}`}>
+          <span className="count">{bySeverity[key] || bySeverity[key.toLowerCase()] || 0}</span>
+          <span className="label">{label}</span>
+        </div>
+      ))}
+      <div className="severity-box" style={{ background: '#f3f4f6', color: '#374151' }}>
+        <span className="count">{total}</span>
+        <span className="label">Total</span>
+      </div>
+    </Space>
+  );
+}
+
+function AuditTimeline({ trail }: { trail: OnboardingAuditEntry[] }) {
+  if (!trail || trail.length === 0) return <Text type="secondary">No audit entries</Text>;
+
+  return (
+    <Timeline items={trail.map(e => ({
+      color: STATUS_STEPS[e.action]?.color || '#9096ab',
+      children: (
+        <div>
+          <Tag color={STATUS_STEPS[e.action]?.color}>{e.action}</Tag>
+          <Text style={{ fontSize: 12 }}> by {e.actor || 'system'}</Text>
+          <br />
+          <Text type="secondary" style={{ fontSize: 11 }}>
+            {new Date(e.created_at).toLocaleString()}
+          </Text>
+          {e.details && <div style={{ fontSize: 11, color: '#5f6580', marginTop: 2 }}>{e.details}</div>}
+        </div>
+      ),
+    }))} />
+  );
+}
+
+export default function OnboardingApprovals() {
+  const [filter, setFilter] = useState('all');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [rejectComment, setRejectComment] = useState('');
+  const [pdfLoading, setPdfLoading] = useState(false);
+
+  const { data: requests, isLoading } = useOnboardingRequests();
+  const { data: detail } = useOnboardingRequest(selectedId);
+  const { data: trail } = useAuditTrail(selectedId);
+  const { data: auth } = useAuth();
+  const buApprove = useBUApprove();
+  const cioApprove = useCIOApprove();
+
+  const userEmail = auth?.user?.email || '';
+  const isAdmin = userEmail === 'kmsb80@gmail.com';
+
+  const filtered = (requests || []).filter(r => {
+    if (filter === 'all') return true;
+    if (filter === 'pending_bu') return r.status === 'VULN_SCANNED' || r.status === 'SCANNED';
+    if (filter === 'pending_cio') return r.status === 'BU_APPROVED';
+    if (filter === 'approved') return r.status === 'CIO_APPROVED' || r.status === 'REGISTERED';
+    if (filter === 'rejected') return r.status === 'REJECTED';
+    return true;
+  });
+
+  const handleBUApprove = (id: string) => {
+    buApprove.mutate({ id }, {
+      onSuccess: () => { message.success('BU Head approved'); },
+    });
+  };
+
+  const handleCIOApprove = (id: string) => {
+    cioApprove.mutate({ id }, {
+      onSuccess: () => { message.success('CIO approved — agent will be registered'); },
+    });
+  };
+
+  const handleDownloadPdf = async (id: string) => {
+    setPdfLoading(true);
+    try {
+      await downloadVulnPdf(id);
+    } catch {
+      message.error('Failed to download PDF');
+    }
+    setPdfLoading(false);
+  };
+
+  const columns = [
+    { title: 'Code', dataIndex: 'agent_code', key: 'code',
+      render: (v: string) => <Tag color="purple" style={{ fontFamily: 'monospace' }}>{v}</Tag> },
+    { title: 'Agent', dataIndex: 'agent_name', key: 'name', render: (v: string) => <strong>{v}</strong> },
+    { title: 'BU', dataIndex: 'bu', key: 'bu', render: (v: string) => <Tag>{v}</Tag> },
+    { title: 'Framework', dataIndex: 'framework', key: 'fw' },
+    { title: 'Criticality', dataIndex: 'criticality', key: 'crit',
+      render: (v: string) => <RiskBadge risk={v || 'STANDARD'} /> },
+    { title: 'Status', dataIndex: 'status', key: 'status',
+      render: (v: string) => <StatusBadge status={v?.toLowerCase() || 'pending'} /> },
+    { title: 'Submitted', dataIndex: 'created_at', key: 'time',
+      render: (v: string) => v ? new Date(v).toLocaleDateString() : '—' },
+  ];
+
+  const scanReport = detail?.scan_report_json;
+  const vulnSummary = detail?.vuln_summary_json;
+
+  return (
+    <>
+      <Title level={3}>Onboarding Approvals</Title>
+
+      <Segmented
+        value={filter}
+        onChange={v => setFilter(v as string)}
+        options={[
+          { value: 'all', label: 'All' },
+          { value: 'pending_bu', label: 'Pending BU' },
+          { value: 'pending_cio', label: 'Pending CIO' },
+          { value: 'approved', label: 'Approved' },
+          { value: 'rejected', label: 'Rejected' },
+        ]}
+        style={{ marginBottom: 16 }}
+      />
+
+      <Card>
+        <Table<OnboardingRequest>
+          dataSource={filtered}
+          columns={columns}
+          rowKey="id"
+          loading={isLoading}
+          onRow={(r) => ({ onClick: () => setSelectedId(r.id), style: { cursor: 'pointer' } })}
+          pagination={{ pageSize: 15 }}
+          size="small"
+        />
+      </Card>
+
+      {/* Detail Drawer */}
+      <Drawer
+        title={detail ? `${detail.agent_code} — ${detail.agent_name}` : 'Request Details'}
+        open={!!selectedId}
+        onClose={() => { setSelectedId(null); setRejectComment(''); }}
+        width={640}
+      >
+        {!detail ? <Spin /> : (
+          <>
+            {/* Agent Info */}
+            <Descriptions bordered size="small" column={2}>
+              <Descriptions.Item label="BU">{detail.bu}</Descriptions.Item>
+              <Descriptions.Item label="Process">{detail.process_name}</Descriptions.Item>
+              <Descriptions.Item label="Framework"><Tag color="blue">{detail.framework}</Tag></Descriptions.Item>
+              <Descriptions.Item label="Criticality"><RiskBadge risk={detail.criticality || 'STANDARD'} /></Descriptions.Item>
+              <Descriptions.Item label="Risk Level"><RiskBadge risk={detail.risk_level || 'MEDIUM'} /></Descriptions.Item>
+              <Descriptions.Item label="Status"><StatusBadge status={detail.status?.toLowerCase() || 'pending'} /></Descriptions.Item>
+              <Descriptions.Item label="Repository" span={2}>
+                <Text code style={{ fontSize: 11 }}>{detail.repo_url || 'None'}</Text>
+              </Descriptions.Item>
+            </Descriptions>
+
+            {/* ACP Scan Report */}
+            {scanReport && (
+              <>
+                <Divider />
+                <Collapse items={[{
+                  key: 'scan',
+                  label: <Space><FileSearchOutlined /> ACP Scan Report <Tag color="green">Completed</Tag></Space>,
+                  children: (
+                    <Space direction="vertical" style={{ width: '100%' }}>
+                      <Row gutter={16}>
+                        <Col span={8}><Text type="secondary">Files Scanned:</Text> <strong>{String(scanReport.files_scanned || scanReport.python_files || 0)}</strong></Col>
+                        <Col span={8}><Text type="secondary">Primary Framework:</Text> <Tag color="blue">{String(scanReport.primary_framework || scanReport.framework || '—')}</Tag></Col>
+                        <Col span={8}><Text type="secondary">Integration Points:</Text> <strong>{String(scanReport.integration_count || 0)}</strong></Col>
+                      </Row>
+                      {Array.isArray(scanReport.frameworks_detected) && (
+                        <div>
+                          <Text strong>Frameworks: </Text>
+                          {(scanReport.frameworks_detected as string[]).map((f: string) => <Tag key={f} color="blue">{f}</Tag>)}
+                        </div>
+                      )}
+                      {Array.isArray(scanReport.agents_found) && (scanReport.agents_found as any[]).length > 0 && (
+                        <div>
+                          <Text strong>Agents Found:</Text>
+                          <Table size="small" pagination={false} dataSource={scanReport.agents_found as any[]}
+                            rowKey="name"
+                            columns={[
+                              { title: 'Name', dataIndex: 'name' },
+                              { title: 'Type', dataIndex: 'type' },
+                              { title: 'File', dataIndex: 'file', render: (v: string) => <Text code style={{ fontSize: 10 }}>{v}</Text> },
+                            ]} />
+                        </div>
+                      )}
+                    </Space>
+                  ),
+                }]} />
+              </>
+            )}
+
+            {/* AEGIS Vulnerability Report */}
+            {(vulnSummary || detail.vuln_status === 'completed') && (
+              <>
+                <Divider />
+                <Collapse items={[{
+                  key: 'vuln',
+                  label: <Space><BugOutlined /> AEGIS Vulnerability Report</Space>,
+                  children: (
+                    <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                      <SeverityBoxes summary={vulnSummary ?? null} />
+                      <Button icon={<DownloadOutlined />} type="primary" ghost
+                        loading={pdfLoading}
+                        onClick={() => handleDownloadPdf(detail.id)}>
+                        Download AEGIS PDF Report
+                      </Button>
+                    </Space>
+                  ),
+                }]} />
+              </>
+            )}
+
+            {/* Audit Trail */}
+            <Divider />
+            <Collapse defaultActiveKey={['trail']} items={[{
+              key: 'trail',
+              label: <Space><AuditOutlined /> Compliance Audit Trail</Space>,
+              children: <AuditTimeline trail={trail || []} />,
+            }]} />
+
+            {/* Approval Actions */}
+            {isAdmin && (
+              <>
+                <Divider />
+                {(detail.status === 'VULN_SCANNED' || detail.status === 'SCANNED') && (
+                  <Space>
+                    <Button type="primary" icon={<CheckCircleOutlined />}
+                      loading={buApprove.isPending}
+                      onClick={() => handleBUApprove(detail.id)}>
+                      BU Head Approve
+                    </Button>
+                    <Popconfirm title="Reject this request?"
+                      description={<Input.TextArea value={rejectComment}
+                        onChange={e => setRejectComment(e.target.value)}
+                        placeholder="Rejection reason" rows={2} />}
+                      onConfirm={() => message.info('Rejection flow — use backend API')}>
+                      <Button danger icon={<CloseCircleOutlined />}>Reject</Button>
+                    </Popconfirm>
+                  </Space>
+                )}
+                {detail.status === 'BU_APPROVED' && (
+                  <Space>
+                    <Button type="primary" icon={<CheckCircleOutlined />}
+                      loading={cioApprove.isPending}
+                      onClick={() => handleCIOApprove(detail.id)}>
+                      CIO Approve & Register
+                    </Button>
+                    <Popconfirm title="Reject this request?"
+                      description={<Input.TextArea value={rejectComment}
+                        onChange={e => setRejectComment(e.target.value)}
+                        placeholder="Rejection reason" rows={2} />}
+                      onConfirm={() => message.info('Rejection flow — use backend API')}>
+                      <Button danger icon={<CloseCircleOutlined />}>Reject</Button>
+                    </Popconfirm>
+                  </Space>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </Drawer>
+    </>
+  );
+}
