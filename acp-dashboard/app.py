@@ -3393,18 +3393,47 @@ async def config_repo_page(request: Request):
 # ── Agent Onboarding Portal ─────────────────────────────
 
 # Role-based access: CIO and BU Head emails from env vars
+# kmsb80@gmail.com gets ALL roles (admin/cio/bu_head) — can do everything
+# Any other authenticated user (Google, Microsoft, SAML) = developer
 _CIO_EMAILS = [e.strip().lower() for e in os.environ.get("ACP_CIO_EMAILS", "kmsb80@gmail.com").split(",") if e.strip()]
 _BU_HEAD_EMAILS = [e.strip().lower() for e in os.environ.get("ACP_BU_HEAD_EMAILS", "kmsb80@gmail.com").split(",") if e.strip()]
+_ADMIN_EMAILS = [e.strip().lower() for e in os.environ.get("ACP_ADMIN_EMAILS", "kmsb80@gmail.com").split(",") if e.strip()]
 
 
 def _get_user_role(request: Request) -> tuple[dict, str]:
-    """Get user and their role (cio/bu_head/developer)."""
-    user = require_auth(request) or {"email": "local@acp.dev", "name": "Local User"}
+    """Get user and their highest role.
+
+    Role hierarchy: admin > cio > bu_head > developer
+    - admin: full access (kmsb80@gmail.com by default)
+    - cio: can approve at CIO level + BU level
+    - bu_head: can approve at BU level only
+    - developer: any authenticated user (Google, Microsoft, SAML, OIDC)
+    """
+    user = require_auth(request) or {"email": "local@acp.dev", "name": "Local User", "provider": "local"}
     email = user.get("email", "").lower()
+    provider = user.get("provider", "local")
+
+    # Determine all roles this user has
+    roles = []
+    if email in _ADMIN_EMAILS:
+        roles.append("admin")
     if email in _CIO_EMAILS:
-        return user, "cio"
-    elif email in _BU_HEAD_EMAILS:
-        return user, "bu_head"
+        roles.append("cio")
+    if email in _BU_HEAD_EMAILS:
+        roles.append("bu_head")
+
+    # Any authenticated user is at least a developer
+    if not roles:
+        roles.append("developer")
+
+    # Store all roles on user for UI display
+    user["roles"] = roles
+    user["provider"] = provider
+
+    # Return highest role
+    for r in ("admin", "cio", "bu_head", "developer"):
+        if r in roles:
+            return user, r
     return user, "developer"
 
 
@@ -3574,7 +3603,8 @@ async def list_onboarding(request: Request):
 @app.post("/api/onboarding/{req_id}/bu-approve")
 async def bu_approve_onboarding(req_id: str, request: Request):
     user, role = _get_user_role(request)
-    if role not in ("bu_head", "cio", "admin"):
+    user_roles = user.get("roles", [role])
+    if not any(r in user_roles for r in ("bu_head", "cio", "admin")):
         return JSONResponse({"error": "Not authorized — BU Head role required"}, 403)
     try:
         body = await request.json()
@@ -3601,7 +3631,8 @@ async def bu_approve_onboarding(req_id: str, request: Request):
 @app.post("/api/onboarding/{req_id}/cio-approve")
 async def cio_approve_onboarding(req_id: str, request: Request):
     user, role = _get_user_role(request)
-    if role not in ("cio", "admin"):
+    user_roles = user.get("roles", [role])
+    if not any(r in user_roles for r in ("cio", "admin")):
         return JSONResponse({"error": "Not authorized — CIO role required"}, 403)
     try:
         body = await request.json()

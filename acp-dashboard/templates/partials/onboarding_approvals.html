@@ -8,7 +8,12 @@
             {% endif %}
         </p>
     </div>
-    <span class="badge badge-blue" style="font-size:11px">Role: {{ role | upper }}</span>
+    <div style="display:flex;gap:6px;align-items:center">
+        {% for r in user.get('roles', [role]) %}
+        <span class="badge {% if r == 'admin' or r == 'cio' %}badge-blue{% elif r == 'bu_head' %}badge-outline{% else %}badge-outline{% endif %}" style="font-size:10px">{{ r | upper }}</span>
+        {% endfor %}
+        <span style="font-size:10px;color:var(--text-dim)">via {{ user.get('provider', 'local') | capitalize }}</span>
+    </div>
 </div>
 
 <!-- Status filters -->

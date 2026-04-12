@@ -1,6 +1,20 @@
 <div style="max-width:800px">
-    <h2>Onboard New Agent / Workflow</h2>
-    <p style="color:var(--text-dim);font-size:13px;margin-bottom:20px">Register your AI agent for governance. After submission, BU Head and CIO will review and approve.</p>
+    <div style="display:flex;justify-content:space-between;align-items:start;margin-bottom:20px">
+        <div>
+            <h2>Onboard New Agent / Workflow</h2>
+            <p style="color:var(--text-dim);font-size:13px">Register your AI agent for governance. After submission, BU Head and CIO will review and approve.</p>
+        </div>
+        <div style="text-align:right;font-size:11px;color:var(--text-dim)">
+            <div><strong>{{ user.name }}</strong></div>
+            <div>{{ user.email }}</div>
+            <div style="margin-top:4px">
+                {% for r in user.get('roles', [role]) %}
+                <span class="badge {% if r in ('admin','cio') %}badge-blue{% else %}badge-outline{% endif %}" style="font-size:9px">{{ r | upper }}</span>
+                {% endfor %}
+                <span class="badge badge-outline" style="font-size:9px">{{ user.get('provider', 'local') | upper }}</span>
+            </div>
+        </div>
+    </div>
 
     <!-- Step Indicator -->
     <div style="display:flex;gap:4px;margin-bottom:24px">
