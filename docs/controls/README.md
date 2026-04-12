@@ -609,3 +609,18 @@ orch.add_agent("reporter", fn=report, depends_on=["scorer"])
 orch.check_deadlocks()  # Detect circular dependencies
 result = orch.execute(context)  # Run in dependency order
 ```
+
+---
+
+## Vulnerability Scanner (AEGIS)
+
+In addition to the 24 governance controls above, the **AEGIS vulnerability scanner** (from `mahi80/antivirus`) runs during the self-service agent onboarding flow to detect security issues in agent source code before deployment.
+
+**Detected threats:**
+- Hardcoded API keys and secrets
+- Prompt injection patterns
+- SQL injection and shell execution
+- Data exfiltration attempts
+- Compromised packages (checked against `vuln_db.json` with 1594 entries sourced from OSV, GitHub Advisory, NVD, and PyPI)
+
+**Output:** A PDF vulnerability report is generated and attached to the onboarding request for compliance review by the CIO before the agent is approved for production.

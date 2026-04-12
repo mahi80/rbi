@@ -71,6 +71,16 @@ MCP-native FastAPI proxy that intercepts all agent-tool interactions.
 - Pre/post flight checks on every tool call
 - Audit logging, session management, metrics
 
+### AEGIS Vulnerability Scanner (external: `mahi80/antivirus`)
+Integrated into the self-service agent onboarding flow. When a repo URL is submitted, AEGIS runs 4 scan modules automatically:
+
+- **Custom AST** — Detects hardcoded keys, shell execution, eval/exec usage
+- **Agent Intent** — Identifies prompt injection, data exfiltration, SQL injection patterns
+- **Compromised Packages** — Checks dependencies against `vuln_db.json` (1594 CVE entries from OSV, GitHub Advisory, NVD, PyPI)
+- **Token Exfiltration** — Detects secrets being sent to external endpoints
+
+Generates a PDF vulnerability report attached to the onboarding request for CIO compliance review.
+
 ### Infrastructure (`infra/`)
 Deploy-anywhere infrastructure.
 

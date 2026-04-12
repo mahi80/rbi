@@ -241,3 +241,19 @@ SELECT * FROM investor_master LIMIT 10;
 ```sql
 SELECT * FROM portfolio_holdings LIMIT 20;
 ```
+
+---
+
+## Onboarding & Vulnerability Scanner Queries
+
+### Vulnerability scan results
+```sql
+SELECT id, agent_code, agent_name, vuln_scan_status, vuln_summary_json 
+FROM onboarding_requests WHERE vuln_scan_status = 'completed' ORDER BY created_at DESC;
+```
+
+### Onboarding audit trail
+```sql
+SELECT request_id, action, actor_email, actor_role, timestamp, comments
+FROM onboarding_audit_trail ORDER BY timestamp DESC LIMIT 20;
+```
