@@ -2854,7 +2854,15 @@ def _time_ago(ts: float) -> str:
 async def managed_agents_list(request: Request, bu: str = "all"):
     agents = agent_store.get_all(bu=bu)
     gm = agent_store.get_global_metrics()
-    return render(request, "partials/managed_agents.html", {"agents": agents, "global": gm, "bu": bu})
+    # Get unique BUs and templates for filters
+    bus = sorted(set(a.get("bu", "") for a in agents if a.get("bu")))
+    try:
+        with _db_session() as s:
+            templates = [t.to_dict() for t in s.query(GovernanceTemplateModel).all()]
+    except Exception:
+        templates = []
+    return render(request, "partials/managed_agents.html",
+                  {"agents": agents, "global": gm, "bu": bu, "bus": bus, "templates": templates})
 
 
 @app.get("/partials/agent-detail/{agent_id}", response_class=HTMLResponse)
