@@ -1,5 +1,6 @@
 // Re-export all types from api/types for backwards compatibility
 export type {
+  SubAgent,
   Agent,
   AgentGlobal,
   AgentsResponse,
@@ -19,4 +20,7 @@ export type {
   RedTeamResult,
   MemoryEntry,
   NotificationConfig,
+  GovTemplate,
+  OnboardingRequest,
+  OnboardingAuditEntry,
 } from './api/types';

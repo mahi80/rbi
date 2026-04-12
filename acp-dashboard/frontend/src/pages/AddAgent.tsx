@@ -42,7 +42,13 @@ export default function AddAgent() {
         message.success('Agent registered successfully');
         navigate('/agents');
       },
-      onError: () => message.error('Registration failed'),
+      onError: (err: any) => {
+        if (err?.response?.status === 409) {
+          message.error('Agent code already exists. Choose a different code.');
+        } else {
+          message.error(err?.response?.data?.error || 'Registration failed');
+        }
+      },
     });
   };
 

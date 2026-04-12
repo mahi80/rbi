@@ -26,7 +26,8 @@ const Notifications = lazy(() => import('./pages/Notifications'));
 const License = lazy(() => import('./pages/License'));
 const ClientView = lazy(() => import('./pages/ClientView'));
 const Traces = lazy(() => import('./pages/Traces'));
-const Evolution = lazy(() => import('./pages/Evolution'));
+const OnboardAgent = lazy(() => import('./pages/OnboardAgent'));
+const OnboardingApprovals = lazy(() => import('./pages/OnboardingApprovals'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -50,8 +51,12 @@ export default function App() {
       <ConfigProvider
         theme={{
           token: {
-            colorPrimary: '#1890ff',
-            borderRadius: 6,
+            colorPrimary: '#6366f1',
+            colorSuccess: '#16a34a',
+            colorError: '#dc2626',
+            colorWarning: '#ea580c',
+            borderRadius: 10,
+            fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif",
           },
         }}
       >
@@ -67,7 +72,6 @@ export default function App() {
               <Route path="controls" element={<Controls />} />
               <Route path="audit" element={<AuditLog />} />
               <Route path="traces" element={<Suspense fallback={<Loading />}><Traces /></Suspense>} />
-              <Route path="evolution" element={<Suspense fallback={<Loading />}><Evolution /></Suspense>} />
               <Route path="cost" element={<Suspense fallback={<Loading />}><CostCenter /></Suspense>} />
               <Route path="drift" element={<Suspense fallback={<Loading />}><DriftMonitor /></Suspense>} />
               <Route path="compliance" element={<Suspense fallback={<Loading />}><Compliance /></Suspense>} />
@@ -79,6 +83,8 @@ export default function App() {
               <Route path="notifications" element={<Suspense fallback={<Loading />}><Notifications /></Suspense>} />
               <Route path="license" element={<Suspense fallback={<Loading />}><License /></Suspense>} />
               <Route path="client-view" element={<Suspense fallback={<Loading />}><ClientView /></Suspense>} />
+              <Route path="onboard" element={<Suspense fallback={<Loading />}><OnboardAgent /></Suspense>} />
+              <Route path="onboarding" element={<Suspense fallback={<Loading />}><OnboardingApprovals /></Suspense>} />
             </Route>
           </Routes>
         </BrowserRouter>

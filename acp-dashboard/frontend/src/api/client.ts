@@ -12,7 +12,8 @@ const api = axios.create({
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    // Auth is handled at nginx proxy level — no client-side redirect needed
+    // Only redirect to login for auth-specific 401s, not API-key endpoints
+    // API-key 401s are expected — those endpoints need X-API-Key header
     return Promise.reject(err);
   }
 );
