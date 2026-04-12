@@ -1,5 +1,130 @@
 # ACP Governance — Complete Onboarding Guide
 
+## Architecture: License → BU → Process → Agent
+
+```
+License: ACP-ENT-ACME-a7f2d9c1
+│  Tier: ENTERPRISE | Max Agents: Unlimited | BUs: 3
+│
+├── BU: lending
+│   └── Process: credit-scoring
+│       ├── Agent: credit-bot    → Strict preset (own config)
+│       ├── Agent: fraud-detect  → Strict preset (own config)
+│       └── Agent: kyc-check     → Strict preset (own config)
+│
+├── BU: wealth-management
+│   └── Process: investment-advisory
+│       ├── Agent: nivesh-advisor → Moderate preset (own config)
+│       └── Agent: risk-gate     → Strict preset (own config)
+│
+└── BU: ops
+    └── Process: doc-extraction
+        └── Agent: ocr-agent     → Minimal preset (own config)
+```
+
+### Key rule: Each agent has its OWN governance config
+
+The "Add Agent" form registers **ONE agent** with **ONE governance config**.
+It does NOT inject config into all agents in a process.
+
+**If a process has 4 agents, you register each one separately:**
+```
+Register agent: profile-analyzer  → Strict preset, TIER_1, $0.50 budget
+Register agent: fund-scout        → Moderate preset, TIER_1, $1.00 budget
+Register agent: risk-gate         → Strict preset, TIER_2, $0.50 budget
+Register agent: advisor-judge     → Moderate preset, TIER_2, $1.00 budget
+```
+
+All 4 share `process_name="investment-advisory"` which links them together
+in the dashboard, but each has independent governance settings.
+
+**Why per-agent config matters:**
+- `profile-analyzer` only reads data → TIER_1 (read-only), small budget
+- `risk-gate` makes risk decisions → TIER_2 (supervised), strict bias threshold
+- `advisor-judge` generates customer-facing output → needs compliance + explainability ON
+- A read-only bot doesn't need the same controls as a trading agent
+
+### How agents link to processes
+
+```python
+# Agent 1 — registers with process_name
+agent1 = govern(graph1, "profile-analyzer",
+    bu="wealth-management",
+    process_name="investment-advisory",   # ← Links to process
+    budget=0.50, tier="TIER_1",
+    governance_config=GOVERNANCE_PRESETS["strict"])
+
+# Agent 2 — SAME process_name, DIFFERENT governance
+agent2 = govern(graph2, "risk-gate",
+    bu="wealth-management",
+    process_name="investment-advisory",   # ← Same process
+    budget=0.50, tier="TIER_2",
+    governance_config={
+        "redteam": {"enable_pre_deploy": True},
+        "fairness": {"bias_threshold": 0.05},
+    })
+```
+
+The dashboard auto-creates the process record when the first agent
+registers with that `process_name`. Subsequent agents with the same
+process_name are grouped under it.
+
+### How licensing limits apply
+
+```
+License (ceiling)
+  └── Controls which BUs are allowed
+       └── Controls max agent count across ALL BUs
+            └── Controls which features/controls are available
+
+Per-agent config (floor)
+  └── Controls how strict THIS agent is governed
+       └── Each agent can be stricter than the license requires
+            └── But cannot exceed the license tier's features
+```
+
+| Level | What it controls | Example |
+|-------|-----------------|---------|
+| **License** | Max agents, BUs, available features | PRO: 50 agents, 3 BUs, all 24 controls |
+| **BU** | Groups agents by department | `wealth-management` has 5 agents |
+| **Process** | Groups agents by workflow | `investment-advisory` has 4 agents |
+| **Agent** | Individual governance (24 controls) | `risk-gate`: TIER_2, $0.50, CVSS 5.0 |
+
+**License can't be bypassed:**
+- FREE license → agent can't enable red team (Q23) even if config says so
+- PRO license → 51st agent registration is blocked
+- Revoked license → all agents stop immediately
+
+**Agent config can be stricter than license requires:**
+- ENTERPRISE license allows TIER_3, but agent config sets TIER_1 → agent is read-only
+- License allows $50 budget, but agent config sets $1 → agent capped at $1
+
+### Workflow vs Individual agents
+
+**Individual agent** — standalone, no sub-agents:
+```python
+agent = govern(graph, "credit-bot", bu="lending", process_name="credit-scoring")
+```
+
+**Workflow** — one parent agent with sub-agents:
+```python
+agent = govern(graph, "nivesh-advisor", bu="wealth-management",
+    process_name="investment-advisory",
+    governance_config=GOVERNANCE_PRESETS["moderate"])
+
+# Sub-agents registered as part of the workflow:
+# POST /api/agents/register with is_workflow=True, sub_agents=[...]
+# Each sub-agent gets: name, tier, budget, role
+# Sub-agents inherit the PARENT's governance config but can have
+# their own tier and budget overrides
+```
+
+**When to use workflow vs individual:**
+- **Workflow**: agents are tightly coupled, run in sequence/parallel within one invocation
+- **Individual**: agents are independent, run separately, different schedules
+
+---
+
 ## How It All Works Together
 
 ```
