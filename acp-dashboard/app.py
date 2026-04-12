@@ -573,6 +573,7 @@ try:
         ControlStatusModel, ComplianceScoreModel, DriftSnapshotModel,
         MemoryModel, AuditModel, ReviewModel, RedTeamRunModel,
         RBIComplianceItemModel, TraceSpanModel, GovernanceTemplateModel, AgentModel,
+        OnboardingRequestModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -3387,6 +3388,309 @@ async def config_repo_page(request: Request):
             result.append(d)
     agents = agent_store.get_all()
     return render(request, "partials/config_repo.html", {"templates": result, "agents": agents})
+
+
+# ── Agent Onboarding Portal ─────────────────────────────
+
+# Role-based access: CIO and BU Head emails from env vars
+_CIO_EMAILS = [e.strip().lower() for e in os.environ.get("ACP_CIO_EMAILS", "kmsb80@gmail.com").split(",") if e.strip()]
+_BU_HEAD_EMAILS = [e.strip().lower() for e in os.environ.get("ACP_BU_HEAD_EMAILS", "kmsb80@gmail.com").split(",") if e.strip()]
+
+
+def _get_user_role(request: Request) -> tuple[dict, str]:
+    """Get user and their role (cio/bu_head/developer)."""
+    user = require_auth(request) or {"email": "local@acp.dev", "name": "Local User"}
+    email = user.get("email", "").lower()
+    if email in _CIO_EMAILS:
+        return user, "cio"
+    elif email in _BU_HEAD_EMAILS:
+        return user, "bu_head"
+    return user, "developer"
+
+
+def _generate_setup_instructions(req: dict) -> str:
+    """Generate setup instructions markdown for a developer."""
+    gc = req.get("governance_config", {})
+    gc_json = json.dumps(gc, indent=4)
+    subs = req.get("sub_agents", [])
+    sub_text = ""
+    if subs:
+        sub_text = "\n### Sub-Agents\nYour workflow has sub-agents. Each will auto-register:\n"
+        for sa in subs:
+            sub_text += f"- **{req['agent_code']}-{sa.get('id_suffix','01')}** — {sa.get('name','')} ({sa.get('role','')})\n"
+
+    return f"""# ACP Governance Setup — {req['agent_name']} ({req['agent_code']})
+
+**BU:** {req['bu_name']} | **Process:** {req['process_name']} | **Risk:** {req['risk_level']}
+**Approved:** BU Head + CIO
+
+## 1. Install SDK
+```bash
+pip install acp-sdk
+```
+
+## 2. Add governance to your agent code
+```python
+from acp import govern
+
+# After your agent is compiled (e.g., graph = builder.compile()):
+agent = govern(
+    agent,
+    "{req['agent_name']}",
+    agent_code="{req['agent_code']}",
+    bu="{req['bu_name']}",
+    process_name="{req['process_name']}",
+    governance_config={gc_json},
+)
+```
+
+## 3. Set environment variables
+```bash
+export ACP_DASHBOARD_URL={os.environ.get('OAUTH_REDIRECT_BASE', 'http://20-219-134-205.nip.io:3000')}
+export ACP_API_KEY={AGENT_API_KEY or 'sk-your-api-key'}
+export ACP_AGENT_CODE={req['agent_code']}
+export ACP_BU={req['bu_name']}
+export ACP_LICENSE_KEY=$YOUR_LICENSE_KEY
+```
+
+## 4. Run your agent
+```bash
+python your_agent.py
+# Agent will auto-register on the ACP Dashboard
+```
+{sub_text}
+## Governance Config Applied
+- **Template:** {req.get('template_id', 'Custom')}
+- **Tier:** {gc.get('autonomy', {}).get('default_tier', 'TIER_2')}
+- **Budget:** ${gc.get('cost', {}).get('budget_per_task_usd', 5.0)}
+- **Max Iterations:** {gc.get('loop_guard', {}).get('max_iterations', 25)}
+"""
+
+
+@app.get("/partials/onboarding-form", response_class=HTMLResponse)
+async def onboarding_form_page(request: Request):
+    user, role = _get_user_role(request)
+    with _db_session() as s:
+        templates = s.query(GovernanceTemplateModel).order_by(GovernanceTemplateModel.name).all()
+        tmpl_list = [t.to_dict() for t in templates]
+    return render(request, "partials/onboarding_form.html", {"user": user, "role": role, "templates": tmpl_list})
+
+
+@app.get("/partials/onboarding-approvals", response_class=HTMLResponse)
+async def onboarding_approvals_page(request: Request):
+    user, role = _get_user_role(request)
+    with _db_session() as s:
+        if role == "cio":
+            reqs = s.query(OnboardingRequestModel).filter(
+                OnboardingRequestModel.status.in_(["PENDING_BU_REVIEW", "PENDING_CIO_APPROVAL"])
+            ).order_by(OnboardingRequestModel.created_at.desc()).all()
+        elif role == "bu_head":
+            reqs = s.query(OnboardingRequestModel).filter_by(status="PENDING_BU_REVIEW").order_by(
+                OnboardingRequestModel.created_at.desc()).all()
+        else:
+            reqs = s.query(OnboardingRequestModel).filter_by(submitted_by=user.get("email", "")).order_by(
+                OnboardingRequestModel.created_at.desc()).all()
+        requests_list = [r.to_dict() for r in reqs]
+    return render(request, "partials/onboarding_approvals.html", {"requests": requests_list, "user": user, "role": role})
+
+
+@app.post("/api/onboarding")
+async def submit_onboarding(request: Request):
+    user, role = _get_user_role(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = dict(await request.form())
+
+    req_id = f"onb_{uuid.uuid4().hex[:8]}"
+
+    # Build governance config from template or custom
+    gc = {}
+    tmpl_id = str(body.get("template_id", "")).strip() or None
+    if tmpl_id:
+        t = _get_template(tmpl_id)
+        if t:
+            gc = t.get("config", {})
+    if body.get("governance_config"):
+        custom = body["governance_config"]
+        gc = custom if isinstance(custom, dict) else json.loads(custom)
+
+    # Sub-agents
+    sub_agents = body.get("sub_agents", [])
+    if isinstance(sub_agents, str):
+        sub_agents = json.loads(sub_agents)
+
+    with _db_session() as s:
+        onb = OnboardingRequestModel(
+            id=req_id,
+            status="PENDING_BU_REVIEW",
+            submitted_by=user.get("email", "anonymous"),
+            submitted_at=datetime.utcnow(),
+            bu_name=str(body.get("bu_name", "")).strip(),
+            process_name=str(body.get("process_name", "")).strip(),
+            subprocess_name=str(body.get("subprocess_name", "")).strip(),
+            agent_code=str(body.get("agent_code", "")).strip().upper(),
+            agent_name=str(body.get("agent_name", "")).strip(),
+            agent_description=str(body.get("agent_description", "")).strip(),
+            framework=str(body.get("framework", "LangGraph")).strip(),
+            repo_url=str(body.get("repo_url", "")).strip(),
+            endpoint=str(body.get("endpoint", "")).strip(),
+            risk_level=str(body.get("risk_level", "MEDIUM")).strip(),
+            risk_justification=str(body.get("risk_justification", "")).strip(),
+            template_id=tmpl_id,
+            governance_config_json=json.dumps(gc),
+            sub_agents_json=json.dumps(sub_agents),
+        )
+        s.add(onb)
+        s.commit()
+
+    return {"status": "submitted", "request_id": req_id, "next": "PENDING_BU_REVIEW"}
+
+
+@app.get("/api/onboarding/{req_id}")
+async def get_onboarding(req_id: str):
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        return onb.to_dict()
+
+
+@app.get("/api/onboarding")
+async def list_onboarding(request: Request):
+    user, role = _get_user_role(request)
+    with _db_session() as s:
+        if role == "cio":
+            reqs = s.query(OnboardingRequestModel).order_by(OnboardingRequestModel.created_at.desc()).all()
+        elif role == "bu_head":
+            reqs = s.query(OnboardingRequestModel).order_by(OnboardingRequestModel.created_at.desc()).all()
+        else:
+            reqs = s.query(OnboardingRequestModel).filter_by(
+                submitted_by=user.get("email", "")
+            ).order_by(OnboardingRequestModel.created_at.desc()).all()
+        return {"requests": [r.to_dict() for r in reqs]}
+
+
+@app.post("/api/onboarding/{req_id}/bu-approve")
+async def bu_approve_onboarding(req_id: str, request: Request):
+    user, role = _get_user_role(request)
+    if role not in ("bu_head", "cio", "admin"):
+        return JSONResponse({"error": "Not authorized — BU Head role required"}, 403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    action = body.get("action", "approve")  # approve or reject
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        if onb.status != "PENDING_BU_REVIEW":
+            return JSONResponse({"error": f"Cannot BU-approve: status is {onb.status}"}, 400)
+        onb.bu_reviewer = user.get("email", "")
+        onb.bu_review_at = datetime.utcnow()
+        onb.bu_comments = str(body.get("comments", ""))
+        if action == "reject":
+            onb.status = "REJECTED"
+        else:
+            onb.status = "PENDING_CIO_APPROVAL"
+        s.commit()
+    return {"status": onb.status, "request_id": req_id}
+
+
+@app.post("/api/onboarding/{req_id}/cio-approve")
+async def cio_approve_onboarding(req_id: str, request: Request):
+    user, role = _get_user_role(request)
+    if role not in ("cio", "admin"):
+        return JSONResponse({"error": "Not authorized — CIO role required"}, 403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    action = body.get("action", "approve")
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        if onb.status != "PENDING_CIO_APPROVAL":
+            return JSONResponse({"error": f"Cannot CIO-approve: status is {onb.status}"}, 400)
+        onb.cio_reviewer = user.get("email", "")
+        onb.cio_review_at = datetime.utcnow()
+        onb.cio_comments = str(body.get("comments", ""))
+        if action == "reject":
+            onb.status = "REJECTED"
+            s.commit()
+            return {"status": "REJECTED", "request_id": req_id}
+
+        # ── APPROVED: Create agent + generate setup instructions ──
+        onb.status = "APPROVED"
+        gc = json.loads(onb.governance_config_json) if onb.governance_config_json else {}
+
+        # Register agent on dashboard
+        config = {
+            "agent_code": onb.agent_code,
+            "max_iterations": gc.get("loop_guard", {}).get("max_iterations", 25),
+            "cost_budget": gc.get("cost", {}).get("budget_per_task_usd", 5.0),
+            "token_budget": gc.get("loop_guard", {}).get("token_budget", 100000),
+            "autonomy_tier": gc.get("autonomy", {}).get("default_tier", "TIER_2"),
+            "require_approval": True,
+            "governance_config": gc,
+        }
+        # Add sub-agents if workflow
+        subs = json.loads(onb.sub_agents_json) if onb.sub_agents_json else []
+        if subs:
+            config["is_workflow"] = True
+            config["sub_agents"] = []
+            for sa in subs:
+                # Merge parent config with sub-agent overrides
+                sa_config = {**gc}
+                overrides = sa.get("overrides", {})
+                for k, v in overrides.items():
+                    if k in sa_config and isinstance(sa_config[k], dict):
+                        sa_config[k] = {**sa_config[k], **v}
+                    else:
+                        sa_config[k] = v
+                config["sub_agents"].append({
+                    "name": f"{onb.agent_code}-{sa.get('id_suffix', '01')}".upper(),
+                    "tier": overrides.get("autonomy", {}).get("default_tier", config["autonomy_tier"]),
+                    "budget": overrides.get("cost", {}).get("budget_per_task_usd", config["cost_budget"]),
+                    "role": sa.get("role", "Worker"),
+                    "status": "pending", "calls": 0, "cost": 0,
+                })
+
+        agent_id = agent_store.register(
+            onb.agent_name, onb.bu_name, onb.framework, onb.endpoint, config
+        )
+        onb.agent_id = agent_id
+
+        # Link to template if selected
+        if onb.template_id:
+            agent_store.update_config(agent_id, {"linked_template_id": onb.template_id})
+
+        # Generate setup instructions
+        req_dict = onb.to_dict()
+        req_dict["governance_config"] = gc
+        onb.setup_instructions = _generate_setup_instructions(req_dict)
+
+        if onb.repo_url:
+            onb.status = "ACTIVE"
+        else:
+            onb.status = "AWAITING_SETUP"
+
+        s.commit()
+
+    return {"status": onb.status, "request_id": req_id, "agent_id": agent_id}
+
+
+@app.get("/api/onboarding/{req_id}/setup-instructions")
+async def get_setup_instructions(req_id: str):
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        if onb.status not in ("APPROVED", "ACTIVE", "AWAITING_SETUP"):
+            return JSONResponse({"error": "Not yet approved"}, 400)
+        return {"request_id": req_id, "instructions": onb.setup_instructions}
 
 
 @app.post("/api/agents/{agent_id}/heartbeat", dependencies=[Depends(require_api_key)])

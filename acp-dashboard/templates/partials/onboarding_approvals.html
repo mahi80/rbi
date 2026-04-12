@@ -1,0 +1,197 @@
+<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+    <div>
+        <h2>Onboarding Approvals</h2>
+        <p style="color:var(--text-dim);font-size:13px">
+            {% if role == 'cio' %}CIO view — approve/reject all pending requests
+            {% elif role == 'bu_head' %}BU Head view — approve/reject requests for your business unit
+            {% else %}Your submitted onboarding requests
+            {% endif %}
+        </p>
+    </div>
+    <span class="badge badge-blue" style="font-size:11px">Role: {{ role | upper }}</span>
+</div>
+
+<!-- Status filters -->
+<div class="filters" style="margin-bottom:12px">
+    <button class="filter-btn active" onclick="filterOnb(this,'all')">All ({{ requests|length }})</button>
+    <button class="filter-btn" onclick="filterOnb(this,'PENDING_BU_REVIEW')">Pending BU {% if role in ('bu_head','cio') %}(action needed){% endif %}</button>
+    <button class="filter-btn" onclick="filterOnb(this,'PENDING_CIO_APPROVAL')">Pending CIO {% if role == 'cio' %}(action needed){% endif %}</button>
+    <button class="filter-btn" onclick="filterOnb(this,'APPROVED,ACTIVE,AWAITING_SETUP')">Approved</button>
+    <button class="filter-btn" onclick="filterOnb(this,'REJECTED')">Rejected</button>
+</div>
+
+{% if requests|length == 0 %}
+<div class="card" style="text-align:center;padding:40px;color:var(--text-dim)">
+    <p style="font-size:15px;margin-bottom:8px">No onboarding requests yet</p>
+    <p style="font-size:12px">{% if role == 'developer' %}Submit one from "Onboard Agent" in the sidebar{% else %}Requests will appear here when developers submit them{% endif %}</p>
+</div>
+{% else %}
+
+<!-- Requests Table -->
+<div class="card" style="padding:0;overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead>
+            <tr style="border-bottom:2px solid var(--border);background:var(--bg)">
+                <th style="padding:10px 8px;text-align:left">ID</th>
+                <th style="padding:10px 8px;text-align:left">Agent</th>
+                <th style="padding:10px 8px;text-align:left">BU</th>
+                <th style="padding:10px 8px;text-align:left">Process</th>
+                <th style="padding:10px 8px;text-align:left">Risk</th>
+                <th style="padding:10px 8px;text-align:left">Submitter</th>
+                <th style="padding:10px 8px;text-align:left">Status</th>
+                <th style="padding:10px 8px;text-align:left">Submitted</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in requests %}
+            <tr class="onb-row" data-status="{{ r.status }}" style="border-bottom:1px solid var(--border);cursor:pointer"
+                onclick="viewOnbRequest('{{ r.id }}')"
+                onmouseover="this.style.background='var(--bg-elevated)'" onmouseout="this.style.background=''">
+                <td style="padding:8px;font-size:11px;font-weight:700;color:var(--accent)">{{ r.id }}</td>
+                <td style="padding:8px"><strong>{{ r.agent_code }}</strong> {{ r.agent_name }}</td>
+                <td style="padding:8px"><span class="badge badge-outline" style="font-size:10px">{{ r.bu_name }}</span></td>
+                <td style="padding:8px;font-size:12px">{{ r.process_name }}</td>
+                <td style="padding:8px"><span class="badge {% if r.risk_level == 'CRITICAL' %}badge-red{% elif r.risk_level == 'HIGH' %}badge-red{% elif r.risk_level == 'MEDIUM' %}badge-blue{% else %}badge-outline{% endif %}" style="font-size:10px">{{ r.risk_level }}</span></td>
+                <td style="padding:8px;font-size:11px;color:var(--text-dim)">{{ r.submitted_by }}</td>
+                <td style="padding:8px">
+                    {% if r.status == 'PENDING_BU_REVIEW' %}<span class="badge" style="background:var(--orange);color:white;font-size:10px">BU Review</span>
+                    {% elif r.status == 'PENDING_CIO_APPROVAL' %}<span class="badge" style="background:var(--accent);color:white;font-size:10px">CIO Approval</span>
+                    {% elif r.status in ('APPROVED','ACTIVE') %}<span class="badge" style="background:var(--green);color:white;font-size:10px">{{ r.status }}</span>
+                    {% elif r.status == 'AWAITING_SETUP' %}<span class="badge badge-blue" style="font-size:10px">Setup Pending</span>
+                    {% elif r.status == 'REJECTED' %}<span class="badge badge-red" style="font-size:10px">Rejected</span>
+                    {% else %}<span class="badge badge-outline" style="font-size:10px">{{ r.status }}</span>
+                    {% endif %}
+                </td>
+                <td style="padding:8px;font-size:11px;color:var(--text-dim)">{{ r.submitted_at[:10] if r.submitted_at else '—' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}
+
+<!-- Request Detail Panel -->
+<div id="onb-detail" style="margin-top:16px"></div>
+
+<script>
+function filterOnb(btn, status) {
+    btn.parentElement.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    var statuses = status.split(',');
+    document.querySelectorAll('.onb-row').forEach(row => {
+        row.style.display = (status === 'all' || statuses.includes(row.dataset.status)) ? '' : 'none';
+    });
+}
+
+function viewOnbRequest(id) {
+    fetch('/api/onboarding/' + id).then(r => r.json()).then(r => {
+        var html = '<div class="card" style="border-left:4px solid var(--accent)">';
+        html += '<div style="display:flex;justify-content:space-between"><h3>' + r.agent_code + ' — ' + r.agent_name + '</h3>';
+        html += '<span style="cursor:pointer;font-size:18px" onclick="document.getElementById(\'onb-detail\').innerHTML=\'\'">&times;</span></div>';
+
+        // Status timeline
+        html += '<div style="display:flex;gap:4px;margin:12px 0">';
+        var steps = ['PENDING_BU_REVIEW', 'PENDING_CIO_APPROVAL', 'APPROVED'];
+        var reached = steps.indexOf(r.status);
+        if (r.status === 'ACTIVE' || r.status === 'AWAITING_SETUP') reached = 3;
+        steps.forEach(function(s, i) {
+            var active = i <= reached;
+            html += '<div style="flex:1;padding:6px;text-align:center;font-size:10px;border-radius:4px;' +
+                (active ? 'background:var(--accent);color:white' : 'background:var(--bg);color:var(--text-dim)') + '">' +
+                s.replace(/_/g, ' ') + '</div>';
+        });
+        html += '</div>';
+
+        // Details
+        html += '<div class="config-grid" style="font-size:12px;margin-bottom:12px">';
+        html += '<div><strong>BU:</strong> ' + r.bu_name + '</div>';
+        html += '<div><strong>Process:</strong> ' + r.process_name + '</div>';
+        html += '<div><strong>Framework:</strong> ' + r.framework + '</div>';
+        html += '<div><strong>Risk:</strong> ' + r.risk_level + '</div>';
+        html += '<div><strong>Submitted by:</strong> ' + r.submitted_by + '</div>';
+        html += '<div><strong>Submitted:</strong> ' + (r.submitted_at || '—') + '</div>';
+        html += '</div>';
+
+        if (r.risk_justification) html += '<p style="font-size:12px;color:var(--text-dim)"><strong>Risk justification:</strong> ' + r.risk_justification + '</p>';
+
+        // Sub-agents
+        if (r.sub_agents && r.sub_agents.length > 0) {
+            html += '<h4 style="margin-top:12px">Sub-Agents (' + r.sub_agents.length + ')</h4>';
+            r.sub_agents.forEach(function(sa) {
+                html += '<div style="font-size:12px;padding:4px 0">' + r.agent_code + '-' + sa.id_suffix + ': <strong>' + sa.name + '</strong> — ' + sa.role + '</div>';
+            });
+        }
+
+        // Governance config
+        html += '<details style="margin-top:12px"><summary style="cursor:pointer;font-size:12px;color:var(--accent)">Governance Config (JSON)</summary>';
+        html += '<pre style="font-size:10px;margin-top:4px;padding:8px;background:var(--bg);border-radius:4px;overflow-x:auto;max-height:200px">' + JSON.stringify(r.governance_config, null, 2) + '</pre></details>';
+
+        // BU Review
+        if (r.bu_reviewer) {
+            html += '<div style="margin-top:12px;padding:10px;background:var(--bg);border-radius:var(--radius);font-size:12px">';
+            html += '<strong>BU Review:</strong> ' + r.bu_reviewer + ' at ' + r.bu_review_at;
+            if (r.bu_comments) html += '<br><em>' + r.bu_comments + '</em>';
+            html += '</div>';
+        }
+
+        // CIO Review
+        if (r.cio_reviewer) {
+            html += '<div style="margin-top:8px;padding:10px;background:var(--bg);border-radius:var(--radius);font-size:12px">';
+            html += '<strong>CIO Review:</strong> ' + r.cio_reviewer + ' at ' + r.cio_review_at;
+            if (r.cio_comments) html += '<br><em>' + r.cio_comments + '</em>';
+            html += '</div>';
+        }
+
+        // Action buttons
+        var role = '{{ role }}';
+        if (r.status === 'PENDING_BU_REVIEW' && (role === 'bu_head' || role === 'cio')) {
+            html += '<div style="margin-top:16px"><h4>BU Head Action</h4>';
+            html += '<textarea id="bu-comments" class="config-input" rows="2" placeholder="Comments (optional)..." style="width:100%;margin:8px 0"></textarea>';
+            html += '<div style="display:flex;gap:8px">';
+            html += '<button class="approve-btn" style="flex:1" onclick="approveOnb(\'' + r.id + '\',\'bu-approve\',\'approve\')">Approve (→ CIO)</button>';
+            html += '<button class="reject-btn" style="flex:1" onclick="approveOnb(\'' + r.id + '\',\'bu-approve\',\'reject\')">Reject</button>';
+            html += '</div></div>';
+        }
+
+        if (r.status === 'PENDING_CIO_APPROVAL' && role === 'cio') {
+            html += '<div style="margin-top:16px"><h4>CIO Final Approval</h4>';
+            html += '<textarea id="cio-comments" class="config-input" rows="2" placeholder="Comments (optional)..." style="width:100%;margin:8px 0"></textarea>';
+            html += '<div style="display:flex;gap:8px">';
+            html += '<button class="approve-btn" style="flex:1" onclick="approveOnb(\'' + r.id + '\',\'cio-approve\',\'approve\')">Approve & Register Agent</button>';
+            html += '<button class="reject-btn" style="flex:1" onclick="approveOnb(\'' + r.id + '\',\'cio-approve\',\'reject\')">Reject</button>';
+            html += '</div></div>';
+        }
+
+        // Setup instructions
+        if (r.status === 'AWAITING_SETUP' || r.status === 'ACTIVE') {
+            html += '<div style="margin-top:16px"><button class="approve-btn small" onclick="showSetupInstructions(\'' + r.id + '\')">View Setup Instructions</button>';
+            if (r.agent_id) html += '<span style="margin-left:12px;font-size:12px;color:var(--green)">Agent registered: ' + r.agent_id + '</span>';
+            html += '</div>';
+        }
+
+        html += '</div>';
+        document.getElementById('onb-detail').innerHTML = html;
+    });
+}
+
+function approveOnb(id, endpoint, action) {
+    var commentsEl = document.getElementById(endpoint === 'bu-approve' ? 'bu-comments' : 'cio-comments');
+    fetch('/api/onboarding/' + id + '/' + endpoint, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({action: action, comments: commentsEl ? commentsEl.value : ''})
+    }).then(r => r.json()).then(d => {
+        alert(action === 'approve' ? 'Approved! Status: ' + d.status : 'Rejected');
+        htmx.ajax('GET', '/partials/onboarding-approvals', {target: '#main-content', swap: 'innerHTML'});
+    });
+}
+
+function showSetupInstructions(id) {
+    fetch('/api/onboarding/' + id + '/setup-instructions').then(r => r.json()).then(d => {
+        var html = '<div class="card" style="border-left:4px solid var(--green)">';
+        html += '<h3>Setup Instructions</h3>';
+        html += '<pre style="font-size:12px;background:var(--bg);padding:16px;border-radius:var(--radius);overflow-x:auto;max-height:400px;white-space:pre-wrap">' + (d.instructions || 'No instructions generated yet') + '</pre>';
+        html += '</div>';
+        document.getElementById('onb-detail').innerHTML += html;
+    });
+}
+</script>

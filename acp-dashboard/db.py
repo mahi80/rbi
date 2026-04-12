@@ -178,6 +178,109 @@ class GovernanceTemplateModel(Base):
         }
 
 
+class OnboardingRequestModel(Base):
+    __tablename__ = "onboarding_requests"
+
+    id = Column(String(32), primary_key=True)
+    status = Column(String(32), default="DRAFT", index=True)
+    # DRAFT → PENDING_BU_REVIEW → PENDING_CIO_APPROVAL → APPROVED → ACTIVE / AWAITING_SETUP / REJECTED
+
+    # Submitter
+    submitted_by = Column(String(255), index=True)
+    submitted_at = Column(DateTime, nullable=True)
+
+    # Organization
+    bu_name = Column(String(128), index=True)
+    process_name = Column(String(128))
+    subprocess_name = Column(String(128))
+
+    # Agent
+    agent_code = Column(String(32))
+    agent_name = Column(String(255))
+    agent_description = Column(Text, default="")
+    framework = Column(String(64))
+    repo_url = Column(String(512), default="")
+    endpoint = Column(String(512), default="")
+
+    # Risk
+    risk_level = Column(String(16), default="MEDIUM")  # LOW/MEDIUM/HIGH/CRITICAL
+    risk_justification = Column(Text, default="")
+
+    # Config
+    template_id = Column(String(32), nullable=True)
+    governance_config_json = Column(Text, default="{}")
+    sub_agents_json = Column(Text, default="[]")
+
+    # Scanner
+    scan_report_json = Column(Text, default="{}")
+    setup_instructions = Column(Text, default="")
+
+    # BU Review (Level 1)
+    bu_reviewer = Column(String(255), nullable=True)
+    bu_review_at = Column(DateTime, nullable=True)
+    bu_comments = Column(Text, default="")
+
+    # CIO Review (Level 2)
+    cio_reviewer = Column(String(255), nullable=True)
+    cio_review_at = Column(DateTime, nullable=True)
+    cio_comments = Column(Text, default="")
+
+    # Result
+    agent_id = Column(String(64), nullable=True)  # Created after approval
+
+    # Timestamps
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    @property
+    def governance_config(self) -> dict:
+        try:
+            return json.loads(self.governance_config_json) if self.governance_config_json else {}
+        except Exception:
+            return {}
+
+    @property
+    def sub_agents(self) -> list:
+        try:
+            return json.loads(self.sub_agents_json) if self.sub_agents_json else []
+        except Exception:
+            return []
+
+    @property
+    def scan_report(self) -> dict:
+        try:
+            return json.loads(self.scan_report_json) if self.scan_report_json else {}
+        except Exception:
+            return {}
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "status": self.status,
+            "submitted_by": self.submitted_by,
+            "submitted_at": self.submitted_at.isoformat() if self.submitted_at else None,
+            "bu_name": self.bu_name, "process_name": self.process_name,
+            "subprocess_name": self.subprocess_name,
+            "agent_code": self.agent_code, "agent_name": self.agent_name,
+            "agent_description": self.agent_description,
+            "framework": self.framework, "repo_url": self.repo_url,
+            "endpoint": self.endpoint,
+            "risk_level": self.risk_level, "risk_justification": self.risk_justification,
+            "template_id": self.template_id,
+            "governance_config": self.governance_config,
+            "sub_agents": self.sub_agents,
+            "scan_report": self.scan_report,
+            "setup_instructions": self.setup_instructions,
+            "bu_reviewer": self.bu_reviewer,
+            "bu_review_at": self.bu_review_at.isoformat() if self.bu_review_at else None,
+            "bu_comments": self.bu_comments,
+            "cio_reviewer": self.cio_reviewer,
+            "cio_review_at": self.cio_review_at.isoformat() if self.cio_review_at else None,
+            "cio_comments": self.cio_comments,
+            "agent_id": self.agent_id,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 class ApprovalModel(Base):
     __tablename__ = "approvals"
 
