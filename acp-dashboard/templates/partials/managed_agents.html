@@ -50,7 +50,7 @@
         <span class="badge {% if a.framework == 'Bedrock AgentCore' %}badge-orange{% elif a.framework == 'LangGraph' %}badge-green{% elif a.framework == 'Databricks' %}badge-red{% else %}badge-outline{% endif %}">{{ a.framework }}</span>
     </div>
     {% if a.get('sub_agents') %}
-    <div class="workflow-flow">
+    <div class="workflow-flow" style="pointer-events:none">
         {% for sa in a.sub_agents %}
         <span class="workflow-node {% if sa.status == 'completed' %}completed{% elif sa.status == 'active' %}active{% elif sa.status == 'waiting_approval' %}waiting{% else %}pending{% endif %}">{{ sa.name }}</span>
         {% if not loop.last %}<span class="workflow-arrow">&rarr;</span>{% endif %}
