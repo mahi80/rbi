@@ -573,7 +573,7 @@ try:
         ControlStatusModel, ComplianceScoreModel, DriftSnapshotModel,
         MemoryModel, AuditModel, ReviewModel, RedTeamRunModel,
         RBIComplianceItemModel, TraceSpanModel, GovernanceTemplateModel, AgentModel,
-        OnboardingRequestModel,
+        OnboardingRequestModel, OnboardingAuditTrailModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -3437,6 +3437,133 @@ def _get_user_role(request: Request) -> tuple[dict, str]:
     return user, "developer"
 
 
+def _log_onboarding_audit(request_id: str, action: str, user: dict, role: str,
+                          comments: str = "", details: dict = None, metadata: dict = None,
+                          ip_address: str = ""):
+    """Create an immutable audit trail entry. Never updates or deletes."""
+    try:
+        with _db_session() as s:
+            entry = OnboardingAuditTrailModel(
+                request_id=request_id,
+                action=action,
+                actor_email=user.get("email", ""),
+                actor_role=role,
+                actor_provider=user.get("provider", "local"),
+                details_json=json.dumps(details or {}),
+                comments=comments,
+                ip_address=ip_address,
+                metadata_json=json.dumps(metadata or {}),
+            )
+            s.add(entry)
+            s.commit()
+    except Exception as e:
+        logger.warning(f"[Audit] Failed to log onboarding audit: {e}")
+
+
+def _detect_git_provider(url: str) -> str:
+    """Auto-detect git provider from URL."""
+    url_lower = url.lower()
+    if "github.com" in url_lower:
+        return "github"
+    elif "gitlab" in url_lower:
+        return "gitlab"
+    elif "dev.azure.com" in url_lower or "visualstudio.com" in url_lower:
+        return "azure_devops"
+    elif "codecommit" in url_lower:
+        return "codecommit"
+    elif "bitbucket" in url_lower:
+        return "bitbucket"
+    return "other"
+
+
+def _build_auth_url(url: str, token: str, provider: str) -> str:
+    """Build authenticated git clone URL for the given provider."""
+    if not token:
+        return url
+    if provider == "github":
+        return url.replace("https://", f"https://{token}@")
+    elif provider == "gitlab":
+        return url.replace("https://", f"https://oauth2:{token}@")
+    elif provider == "azure_devops":
+        return url.replace("https://", f"https://pat:{token}@")
+    elif provider == "bitbucket":
+        return url.replace("https://", f"https://x-token-auth:{token}@")
+    # codecommit uses AWS CLI auth, generic uses token
+    return url.replace("https://", f"https://{token}@")
+
+
+def _encrypt_token(token: str) -> str:
+    """Simple encryption for git tokens using dashboard secret key."""
+    if not token:
+        return ""
+    import base64
+    key = os.environ.get("ACP_DASHBOARD_SECRET_KEY", "dev-key")[:32].ljust(32, "0")
+    # XOR-based obfuscation (not production-grade, use Fernet for real deployment)
+    encrypted = bytes(a ^ b for a, b in zip(token.encode(), (key * ((len(token) // 32) + 1)).encode()))
+    return base64.b64encode(encrypted).decode()
+
+
+def _decrypt_token(encrypted: str) -> str:
+    """Decrypt git token."""
+    if not encrypted:
+        return ""
+    import base64
+    key = os.environ.get("ACP_DASHBOARD_SECRET_KEY", "dev-key")[:32].ljust(32, "0")
+    data = base64.b64decode(encrypted)
+    decrypted = bytes(a ^ b for a, b in zip(data, (key * ((len(data) // 32) + 1)).encode()))
+    return decrypted.decode()
+
+
+def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_id: str) -> tuple[dict, str]:
+    """Clone repo, run scanner, return (scan_report_dict, error_string)."""
+    import shutil
+    import subprocess
+    tmpdir = f"/tmp/acp_scan_{req_id}"
+    try:
+        auth_url = _build_auth_url(repo_url, token, provider)
+        result = subprocess.run(
+            ["git", "clone", "--depth=1", "-b", branch, auth_url, tmpdir],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode != 0:
+            return {}, f"Clone failed: {result.stderr[:200]}"
+
+        # Run scanner
+        import sys
+        sys.path.insert(0, "/app/acp-sdk/scanners")
+        try:
+            from acp_scanner import UniversalScanner
+        except ImportError:
+            sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "acp-sdk", "scanners"))
+            from acp_scanner import UniversalScanner
+
+        scanner = UniversalScanner(tmpdir)
+        report = scanner.scan()
+
+        from dataclasses import asdict
+        return asdict(report), ""
+    except Exception as e:
+        return {}, str(e)[:500]
+    finally:
+        if os.path.exists(tmpdir):
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _apply_criticality_to_config(gc: dict, criticality: str) -> dict:
+    """Apply criticality level to governance config."""
+    if criticality in ("CRITICAL", "SUPER_CRITICAL"):
+        gc.setdefault("cost", {})["budget_mode"] = "record_only"
+        gc.setdefault("cost", {})["track_only"] = True
+        gc.setdefault("loop_guard", {})["enforcement"] = "record_only"
+        if criticality == "SUPER_CRITICAL":
+            gc.setdefault("loop_guard", {})["max_iterations"] = 999999
+            gc.setdefault("loop_guard", {})["token_budget"] = 999999999
+    elif criticality == "HIGH":
+        gc.setdefault("cost", {})["budget_mode"] = "soft_only"
+    gc["criticality"] = criticality
+    return gc
+
+
 def _generate_setup_instructions(req: dict) -> str:
     """Generate setup instructions markdown for a developer."""
     gc = req.get("governance_config", {})
@@ -3549,6 +3676,22 @@ async def submit_onboarding(request: Request):
     if isinstance(sub_agents, str):
         sub_agents = json.loads(sub_agents)
 
+    # Criticality + budget
+    criticality = str(body.get("criticality", "STANDARD")).strip().upper()
+    gc = _apply_criticality_to_config(gc, criticality)
+
+    # Workflow budget
+    workflow_budget = float(body.get("workflow_budget_usd", 50.0))
+    per_million = float(body.get("per_million_tokens_usd", 3.0))
+    gc.setdefault("cost", {})["workflow_budget_usd"] = workflow_budget
+    gc.setdefault("cost", {})["per_million_tokens_usd"] = per_million
+
+    # Git provider
+    repo_url = str(body.get("repo_url", "")).strip()
+    git_provider = _detect_git_provider(repo_url) if repo_url else ""
+    git_branch = str(body.get("git_branch", "main")).strip()
+    git_token = str(body.get("git_token", "")).strip()
+
     with _db_session() as s:
         onb = OnboardingRequestModel(
             id=req_id,
@@ -3562,18 +3705,58 @@ async def submit_onboarding(request: Request):
             agent_name=str(body.get("agent_name", "")).strip(),
             agent_description=str(body.get("agent_description", "")).strip(),
             framework=str(body.get("framework", "LangGraph")).strip(),
-            repo_url=str(body.get("repo_url", "")).strip(),
+            repo_url=repo_url,
             endpoint=str(body.get("endpoint", "")).strip(),
+            git_provider=git_provider,
+            git_branch=git_branch,
+            git_token_encrypted=_encrypt_token(git_token),
+            criticality=criticality,
+            workflow_budget_usd=workflow_budget,
+            per_million_tokens_usd=per_million,
+            budget_extendable=body.get("budget_extendable", True),
+            budget_extension_limit_usd=float(body.get("budget_extension_limit_usd", 200.0)),
             risk_level=str(body.get("risk_level", "MEDIUM")).strip(),
             risk_justification=str(body.get("risk_justification", "")).strip(),
             template_id=tmpl_id,
             governance_config_json=json.dumps(gc),
             sub_agents_json=json.dumps(sub_agents),
         )
-        s.add(onb)
-        s.commit()
 
-    return {"status": "submitted", "request_id": req_id, "next": "PENDING_BU_REVIEW"}
+        # Run scanner if repo URL provided
+        if repo_url:
+            onb.scan_status = "scanning"
+            s.add(onb)
+            s.commit()
+            scan_report, scan_error = _clone_and_scan(repo_url, git_branch, git_token, git_provider, req_id)
+            if scan_error:
+                onb.scan_status = "failed"
+                onb.scan_error = scan_error
+            else:
+                onb.scan_status = "completed"
+                onb.scan_report_json = json.dumps(scan_report)
+                # Auto-detect framework from scan
+                detected_fw = scan_report.get("primary_framework", "")
+                if detected_fw and detected_fw != "unknown":
+                    onb.framework = detected_fw
+            s.commit()
+        else:
+            onb.scan_status = ""
+            s.add(onb)
+            s.commit()
+
+    # Audit trail
+    _log_onboarding_audit(req_id, "SUBMITTED", user, role, details={
+        "bu_name": onb.bu_name, "agent_code": onb.agent_code, "agent_name": onb.agent_name,
+        "criticality": criticality, "workflow_budget": workflow_budget, "framework": onb.framework,
+        "has_repo": bool(repo_url), "sub_agent_count": len(sub_agents),
+    })
+    if repo_url and onb.scan_status == "completed":
+        _log_onboarding_audit(req_id, "SCANNED", {"email": "system", "provider": "system"}, "system",
+                              metadata={"frameworks_detected": scan_report.get("frameworks_detected", []),
+                                        "files_scanned": scan_report.get("python_files_scanned", 0)})
+
+    return {"status": "submitted", "request_id": req_id, "scan_status": onb.scan_status,
+            "next": "PENDING_BU_REVIEW"}
 
 
 @app.get("/api/onboarding/{req_id}")
@@ -3624,8 +3807,11 @@ async def bu_approve_onboarding(req_id: str, request: Request):
             onb.status = "REJECTED"
         else:
             onb.status = "PENDING_CIO_APPROVAL"
+        final_status = onb.status
         s.commit()
-    return {"status": onb.status, "request_id": req_id}
+    _log_onboarding_audit(req_id, "BU_APPROVED" if action != "reject" else "BU_REJECTED",
+                          user, role, comments=str(body.get("comments", "")))
+    return {"status": final_status, "request_id": req_id}
 
 
 @app.post("/api/onboarding/{req_id}/cio-approve")
@@ -3707,10 +3893,15 @@ async def cio_approve_onboarding(req_id: str, request: Request):
             onb.status = "ACTIVE"
         else:
             onb.status = "AWAITING_SETUP"
-
+        final_status = onb.status
         s.commit()
 
-    return {"status": onb.status, "request_id": req_id, "agent_id": agent_id}
+    _log_onboarding_audit(req_id, "CIO_APPROVED", user, role,
+                          comments=str(body.get("comments", "")),
+                          metadata={"agent_id": agent_id})
+    _log_onboarding_audit(req_id, "REGISTERED", {"email": "system", "provider": "system"}, "system",
+                          metadata={"agent_id": agent_id, "status": final_status})
+    return {"status": final_status, "request_id": req_id, "agent_id": agent_id}
 
 
 @app.get("/api/onboarding/{req_id}/setup-instructions")
@@ -3722,6 +3913,49 @@ async def get_setup_instructions(req_id: str):
         if onb.status not in ("APPROVED", "ACTIVE", "AWAITING_SETUP"):
             return JSONResponse({"error": "Not yet approved"}, 400)
         return {"request_id": req_id, "instructions": onb.setup_instructions}
+
+
+@app.get("/api/onboarding/{req_id}/audit-trail")
+async def get_onboarding_audit_trail(req_id: str):
+    with _db_session() as s:
+        entries = s.query(OnboardingAuditTrailModel).filter_by(
+            request_id=req_id
+        ).order_by(OnboardingAuditTrailModel.timestamp).all()
+        return {"request_id": req_id, "audit_trail": [e.to_dict() for e in entries]}
+
+
+@app.post("/api/agents/{agent_ref}/extend-budget")
+async def extend_agent_budget(agent_ref: str, request: Request):
+    """Extend an agent's budget without re-approval (if budget_extendable)."""
+    user, role = _get_user_role(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    additional = float(body.get("additional_usd", 0))
+    reason = str(body.get("reason", ""))
+    if additional <= 0:
+        return JSONResponse({"error": "additional_usd must be positive"}, 400)
+    with _db_session() as s:
+        agent = s.get(AgentModel, agent_ref)
+        if not agent:
+            agent = s.query(AgentModel).filter_by(agent_code=agent_ref).first()
+        if not agent:
+            return JSONResponse({"error": "Agent not found"}, 404)
+        new_budget = agent.cost_budget + additional
+        # Check extension limit from governance config
+        gc = json.loads(agent.governance_config_json) if agent.governance_config_json else {}
+        ext_limit = gc.get("cost", {}).get("budget_extension_limit_usd", 200.0)
+        extendable = gc.get("cost", {}).get("budget_extendable", True)
+        if not extendable:
+            return JSONResponse({"error": "Budget extension disabled for this agent"}, 403)
+        if new_budget > ext_limit:
+            return JSONResponse({"error": f"New budget ${new_budget} exceeds extension limit ${ext_limit}. CIO re-approval required."}, 403)
+        agent.cost_budget = new_budget
+        s.commit()
+    _log_onboarding_audit(agent_ref, "BUDGET_EXTENDED", user, role,
+                          comments=reason, metadata={"additional": additional, "new_total": new_budget})
+    return {"status": "extended", "agent": agent_ref, "new_budget": new_budget}
 
 
 @app.post("/api/agents/{agent_id}/heartbeat", dependencies=[Depends(require_api_key)])

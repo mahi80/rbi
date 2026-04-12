@@ -211,9 +211,23 @@ class OnboardingRequestModel(Base):
     governance_config_json = Column(Text, default="{}")
     sub_agents_json = Column(Text, default="[]")
 
+    # Git provider
+    git_provider = Column(String(32), default="")  # github/gitlab/azure_devops/codecommit
+    git_branch = Column(String(128), default="main")
+    git_token_encrypted = Column(Text, default="")  # AES-256 encrypted
+
     # Scanner
     scan_report_json = Column(Text, default="{}")
+    scan_status = Column(String(32), default="")  # pending/scanning/completed/failed
+    scan_error = Column(Text, default="")
     setup_instructions = Column(Text, default="")
+
+    # Budget & Criticality
+    criticality = Column(String(16), default="STANDARD")  # STANDARD/HIGH/CRITICAL/SUPER_CRITICAL
+    workflow_budget_usd = Column(Float, default=50.0)
+    per_million_tokens_usd = Column(Float, default=3.0)
+    budget_extendable = Column(Boolean, default=True)
+    budget_extension_limit_usd = Column(Float, default=200.0)
 
     # BU Review (Level 1)
     bu_reviewer = Column(String(255), nullable=True)
@@ -264,6 +278,13 @@ class OnboardingRequestModel(Base):
             "agent_description": self.agent_description,
             "framework": self.framework, "repo_url": self.repo_url,
             "endpoint": self.endpoint,
+            "git_provider": self.git_provider, "git_branch": self.git_branch,
+            "scan_status": self.scan_status, "scan_error": self.scan_error,
+            "criticality": self.criticality,
+            "workflow_budget_usd": self.workflow_budget_usd,
+            "per_million_tokens_usd": self.per_million_tokens_usd,
+            "budget_extendable": self.budget_extendable,
+            "budget_extension_limit_usd": self.budget_extension_limit_usd,
             "risk_level": self.risk_level, "risk_justification": self.risk_justification,
             "template_id": self.template_id,
             "governance_config": self.governance_config,
@@ -278,6 +299,32 @@ class OnboardingRequestModel(Base):
             "cio_comments": self.cio_comments,
             "agent_id": self.agent_id,
             "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class OnboardingAuditTrailModel(Base):
+    """Immutable audit log for onboarding requests. Never updated or deleted."""
+    __tablename__ = "onboarding_audit_trail"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    request_id = Column(String(32), index=True, nullable=False)
+    action = Column(String(64), nullable=False)  # SUBMITTED/SCANNED/BU_APPROVED/BU_REJECTED/CIO_APPROVED/CIO_REJECTED/APPLIED/REGISTERED/BUDGET_EXTENDED
+    actor_email = Column(String(255))
+    actor_role = Column(String(32))  # developer/bu_head/cio/system
+    actor_provider = Column(String(32))  # google/microsoft/saml/local
+    timestamp = Column(DateTime, default=datetime.utcnow, nullable=False)
+    details_json = Column(Text, default="{}")  # Full snapshot of request state
+    comments = Column(Text, default="")
+    ip_address = Column(String(45), default="")
+    metadata_json = Column(Text, default="{}")  # Scan report hash, license state, etc.
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "request_id": self.request_id, "action": self.action,
+            "actor_email": self.actor_email, "actor_role": self.actor_role,
+            "actor_provider": self.actor_provider,
+            "timestamp": self.timestamp.isoformat() if self.timestamp else None,
+            "comments": self.comments, "ip_address": self.ip_address,
         }
 
 

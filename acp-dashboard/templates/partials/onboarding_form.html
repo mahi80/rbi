@@ -91,7 +91,12 @@
                 </label>
                 <label>Endpoint URL<input type="text" id="onb-endpoint" placeholder="http://agent:8000" class="config-input"></label>
             </div>
-            <label style="margin-top:8px">Code Repository URL <span style="font-size:11px;color:var(--text-dim)">(enables auto-scan)</span><input type="text" id="onb-repo" placeholder="https://github.com/org/agent-repo" class="config-input" style="width:100%"></label>
+            <label style="margin-top:8px">Code Repository URL <span style="font-size:11px;color:var(--text-dim)">(enables auto-scan)</span><input type="text" id="onb-repo" placeholder="https://github.com/org/agent-repo" class="config-input" style="width:100%" oninput="autoDetectProvider(this.value)"></label>
+            <div class="config-grid" id="git-fields" style="display:none;margin-top:8px">
+                <label>Git Provider<input type="text" id="onb-git-provider" class="config-input" readonly style="background:var(--bg)"></label>
+                <label>Branch<input type="text" id="onb-git-branch" value="main" class="config-input"></label>
+                <label>Access Token <span style="font-size:10px;color:var(--text-dim)">(encrypted)</span><input type="password" id="onb-git-token" placeholder="ghp_xxxx / glpat-xxxx / PAT" class="config-input"></label>
+            </div>
             <label style="margin-top:8px">Description / Purpose<textarea id="onb-desc" class="config-input" rows="2" placeholder="What does this agent do?" style="width:100%"></textarea></label>
             <div style="margin-top:16px;display:flex;justify-content:space-between">
                 <button class="filter-btn" onclick="showStep(1)">&larr; Back</button>
@@ -125,6 +130,14 @@
         <div class="card">
             <h3>Governance Configuration</h3>
             <div class="config-grid" style="margin-bottom:12px">
+                <label>Criticality
+                    <select id="onb-criticality" class="config-input" onchange="applyCriticality(this.value)">
+                        <option value="STANDARD" selected>STANDARD — enforce budgets</option>
+                        <option value="HIGH">HIGH — soft limits only</option>
+                        <option value="CRITICAL">CRITICAL — record only, never block</option>
+                        <option value="SUPER_CRITICAL">SUPER_CRITICAL — unlimited, record only</option>
+                    </select>
+                </label>
                 <label>Template
                     <select id="onb-template" class="config-input" onchange="onbLoadTemplate(this.value)">
                         <option value="">Custom (configure below)</option>
@@ -149,6 +162,13 @@
                 <label>Latency Target sec (Q22)<input type="number" id="onb-latency" value="10" class="config-input"></label>
                 <label>CVSS Block (Q23)<input type="number" id="onb-cvss" value="7.0" step="0.5" class="config-input"></label>
                 <label style="padding-top:20px;font-size:13px"><input type="checkbox" id="onb-redteam"> Pre-deploy Red Team</label>
+            </div>
+            <h4 style="margin-top:12px">Workflow Budget</h4>
+            <div class="config-grid">
+                <label>Workflow Budget $ <span style="font-size:10px;color:var(--text-dim)">(total for all agents)</span><input type="number" id="onb-wf-budget" value="50.0" step="1" class="config-input"></label>
+                <label>Per Million Tokens $<input type="number" id="onb-per-million" value="3.0" step="0.1" class="config-input"></label>
+                <label>Extension Limit $ <span style="font-size:10px;color:var(--text-dim)">(max without re-approval)</span><input type="number" id="onb-ext-limit" value="200.0" step="10" class="config-input"></label>
+                <label style="padding-top:20px;font-size:13px"><input type="checkbox" id="onb-extendable" checked> Budget extendable without re-approval</label>
             </div>
             <div style="margin-top:12px">
                 <label style="font-size:12px;font-weight:600;margin-bottom:6px;display:block">Compliance Frameworks</label>
@@ -185,6 +205,36 @@
 <script>
 var currentStep = 1;
 var onbSubCount = 0;
+
+function autoDetectProvider(url) {
+    var fields = document.getElementById('git-fields');
+    var provider = document.getElementById('onb-git-provider');
+    if (!url.trim()) { fields.style.display = 'none'; return; }
+    fields.style.display = '';
+    if (url.includes('github.com')) provider.value = 'GitHub';
+    else if (url.includes('gitlab')) provider.value = 'GitLab';
+    else if (url.includes('dev.azure.com') || url.includes('visualstudio.com')) provider.value = 'Azure DevOps';
+    else if (url.includes('codecommit')) provider.value = 'AWS CodeCommit';
+    else if (url.includes('bitbucket')) provider.value = 'Bitbucket';
+    else provider.value = 'Generic Git';
+}
+
+function applyCriticality(level) {
+    var budgetEl = document.getElementById('onb-budget');
+    var iterEl = document.getElementById('onb-iter');
+    var tokensEl = document.getElementById('onb-tokens');
+    if (level === 'SUPER_CRITICAL') {
+        budgetEl.value = '0'; budgetEl.disabled = true;
+        iterEl.value = '999999'; iterEl.disabled = true;
+        tokensEl.value = '999999999'; tokensEl.disabled = true;
+    } else if (level === 'CRITICAL') {
+        budgetEl.disabled = true; budgetEl.value = '0';
+        iterEl.disabled = false; tokensEl.disabled = false;
+    } else {
+        budgetEl.disabled = false; iterEl.disabled = false; tokensEl.disabled = false;
+        if (level === 'HIGH') { budgetEl.value = budgetEl.value || '10'; }
+    }
+}
 
 function showStep(n) {
     for (var i = 1; i <= 5; i++) {
@@ -285,8 +335,11 @@ function buildReview() {
     html += '<tr><td style="padding:4px 8px;font-weight:600">Agent Name</td><td>' + (document.getElementById('onb-name').value || '—') + '</td></tr>';
     html += '<tr><td style="padding:4px 8px;font-weight:600">Framework</td><td>' + document.getElementById('onb-framework').value + '</td></tr>';
     html += '<tr><td style="padding:4px 8px;font-weight:600">Risk Level</td><td><span class="badge ' + (risk === 'CRITICAL' ? 'badge-red' : risk === 'HIGH' ? 'badge-red' : 'badge-blue') + '">' + risk + '</span></td></tr>';
+    html += '<tr><td style="padding:4px 8px;font-weight:600">Criticality</td><td><span class="badge ' + (document.getElementById('onb-criticality').value === 'SUPER_CRITICAL' ? 'badge-red' : 'badge-blue') + '">' + document.getElementById('onb-criticality').value + '</span></td></tr>';
     html += '<tr><td style="padding:4px 8px;font-weight:600">Tier</td><td>' + gc.autonomy.default_tier + '</td></tr>';
-    html += '<tr><td style="padding:4px 8px;font-weight:600">Budget</td><td>$' + gc.cost.budget_per_task_usd + '</td></tr>';
+    html += '<tr><td style="padding:4px 8px;font-weight:600">Budget/Task</td><td>$' + gc.cost.budget_per_task_usd + '</td></tr>';
+    html += '<tr><td style="padding:4px 8px;font-weight:600">Workflow Budget</td><td>$' + (document.getElementById('onb-wf-budget').value || '50') + '</td></tr>';
+    html += '<tr><td style="padding:4px 8px;font-weight:600">Per Million Tokens</td><td>$' + (document.getElementById('onb-per-million').value || '3.0') + '</td></tr>';
     html += '<tr><td style="padding:4px 8px;font-weight:600">Max Iterations</td><td>' + gc.loop_guard.max_iterations + '</td></tr>';
     html += '<tr><td style="padding:4px 8px;font-weight:600">Compliance</td><td>' + gc.compliance.frameworks.join(', ') + '</td></tr>';
     if (subs.length > 0) {
@@ -312,8 +365,15 @@ function submitOnboarding() {
         framework: document.getElementById('onb-framework').value,
         repo_url: document.getElementById('onb-repo').value,
         endpoint: document.getElementById('onb-endpoint').value,
+        git_branch: document.getElementById('onb-git-branch').value || 'main',
+        git_token: document.getElementById('onb-git-token').value || '',
         risk_level: document.querySelector('input[name="risk"]:checked').value,
         risk_justification: document.getElementById('onb-risk-just').value,
+        criticality: document.getElementById('onb-criticality').value,
+        workflow_budget_usd: parseFloat(document.getElementById('onb-wf-budget').value) || 50.0,
+        per_million_tokens_usd: parseFloat(document.getElementById('onb-per-million').value) || 3.0,
+        budget_extendable: document.getElementById('onb-extendable').checked,
+        budget_extension_limit_usd: parseFloat(document.getElementById('onb-ext-limit').value) || 200.0,
         template_id: document.getElementById('onb-template').value || null,
         governance_config: getGovernanceConfig(),
         sub_agents: getSubAgents()
