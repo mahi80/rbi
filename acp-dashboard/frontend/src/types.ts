@@ -1,0 +1,22 @@
+// Re-export all types from api/types for backwards compatibility
+export type {
+  Agent,
+  AgentGlobal,
+  AgentsResponse,
+  AuditEntry,
+  Approval,
+  Session,
+  ControlStatus,
+  GlobalPolicy,
+  Evaluation,
+  Process,
+  HealthResponse,
+  WSEvent,
+  Review,
+  DriftSnapshot,
+  DriftResponse,
+  ComplianceData,
+  RedTeamResult,
+  MemoryEntry,
+  NotificationConfig,
+} from './api/types';
