@@ -1,6 +1,7 @@
 <div class="card" style="border-left:4px solid var(--accent)">
     <div class="ma-header" style="margin-bottom:16px">
         <span class="status-dot {% if agent.status == 'active' %}green{% elif agent.status == 'degraded' %}yellow{% else %}red{% endif %}"></span>
+        {% if agent.agent_code %}<span class="badge" style="background:var(--accent);color:white;font-weight:800;letter-spacing:1px;margin-right:6px">{{ agent.agent_code }}</span>{% endif %}
         <strong style="font-size:18px">{{ agent.name }}</strong>
         <span class="badge badge-outline">{{ agent.bu }}</span>
         <span class="badge badge-blue">{{ agent.autonomy_tier }}</span>

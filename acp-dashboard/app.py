@@ -2877,6 +2877,7 @@ async def register_agent(request: Request):
         body = await request.json()
     else:
         body = dict(await request.form())
+    agent_code = str(body.get("agent_code", "")).strip().upper() or None
     name = str(body.get("name", "")).strip()
     bu = str(body.get("bu", "default")).strip()
     framework = str(body.get("framework", "LangGraph")).strip()
@@ -2894,6 +2895,7 @@ async def register_agent(request: Request):
         else:
             require_approval_val = str(require_approval) in ("on", "True", "true", "1")
         config = {
+            "agent_code": agent_code,
             "max_iterations": int(body.get("max_iterations", 15)),
             "cost_budget": float(body.get("cost_budget", 1.0)),
             "token_budget": int(body.get("token_budget", 50000)),
