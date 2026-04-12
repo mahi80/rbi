@@ -340,8 +340,8 @@
 
     // ── D3 Force-Directed Graph ──
     const vizEl = document.getElementById("controls-viz");
-    const W = Math.min(vizEl.parentElement.clientWidth - 40, 800);
-    const H = Math.min(window.innerHeight - 140, 650);
+    const W = vizEl.parentElement.clientWidth - 20;
+    const H = window.innerHeight - 80;
     const centerX = W / 2, centerY = H / 2;
 
     const svg = d3.select("#controls-viz")
@@ -371,9 +371,9 @@
     let activeFramework = null;
 
     // Build initial nodes: center + 5 frameworks
-    const fwRadius = Math.min(W, H) * 0.28;
+    const fwRadius = Math.min(W, H) * 0.30;
     const nodes = [
-        { id: "center", name: "AEGIS", type: "center", r: 44, x: centerX, y: centerY, fx: centerX, fy: centerY, color: "#6366f1" }
+        { id: "center", name: "AEGIS", type: "center", r: 52, x: centerX, y: centerY, fx: centerX, fy: centerY, color: "#6366f1" }
     ];
     const links = [];
 
@@ -381,7 +381,7 @@
         const angle = (i / frameworks.length) * Math.PI * 2 - Math.PI / 2;
         nodes.push({
             id: fw.id, name: fw.short, fullName: fw.name, type: "framework",
-            r: 34, color: fw.color, country: fw.country,
+            r: 40, color: fw.color, country: fw.country,
             x: centerX + Math.cos(angle) * fwRadius,
             y: centerY + Math.sin(angle) * fwRadius,
         });
@@ -433,7 +433,7 @@
     // Node labels
     nodeEls.append("text")
         .attr("text-anchor", "middle").attr("dy", d => d.type === "center" ? "0.35em" : "0.35em")
-        .attr("font-size", d => d.type === "center" ? "15px" : "13px")
+        .attr("font-size", d => d.type === "center" ? "18px" : "14px")
         .attr("font-weight", "700").attr("fill", d => d.color)
         .attr("letter-spacing", d => d.type === "center" ? "3px" : "1px")
         .text(d => d.name);
@@ -499,14 +499,14 @@
         activeFramework = fw.id;
 
         const fwNode = nodes.find(n => n.id === fw.id);
-        const ctrlR = Math.min(W, H) * 0.25;
+        const ctrlR = Math.min(W, H) * 0.32;
 
         controls.forEach((ctrl, i) => {
             const angle = (i / controls.length) * Math.PI * 2 - Math.PI / 2;
             const detail = ctrl[fw.id] || "—";
             const newNode = {
                 id: `ctrl-${ctrl.id}`, name: ctrl.name, shortName: ctrl.shortName, fullName: ctrl.name,
-                type: "control", r: 26, color: fw.color,
+                type: "control", r: 32, color: fw.color,
                 x: fwNode.x + Math.cos(angle) * ctrlR,
                 y: fwNode.y + Math.sin(angle) * ctrlR,
                 acp: ctrl.acp, detail: detail,
@@ -564,7 +564,7 @@
             g.append("circle").attr("r", d.r)
                 .attr("fill", d.color + "15").attr("stroke", d.color + "77").attr("stroke-width", 1.5);
             g.append("text").attr("text-anchor", "middle").attr("dy", "0.35em")
-                .attr("font-size", "8px").attr("font-weight", "700").attr("fill", d.color)
+                .attr("font-size", "10px").attr("font-weight", "700").attr("fill", d.color)
                 .text(d.shortName);
         });
 
