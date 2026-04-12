@@ -1,11 +1,10 @@
 # ACP Governance Platform — Session Handoff
 
-**Last updated**: 2026-04-11 | **Repo**: https://github.com/mahi80/rbi
+**Last updated**: 2026-04-12 | **Repo**: https://github.com/mahi80/rbi
 
 ## Resume Command
 ```
 Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
-Continue with: rigorous testing from NiveshAI UI, or work on evolution branch.
 ```
 
 ---
@@ -14,65 +13,92 @@ Continue with: rigorous testing from NiveshAI UI, or work on evolution branch.
 
 | Branch | Status | What's on it |
 |--------|--------|-------------|
-| **`main`** | Stable, deployed | 18 tables, 20 pages, 85 tests, 6 frameworks, all proven |
-| **`feat/evolution-ui`** | Testing | main + evolution engine (20 tables, 21 pages, genetic algorithm) |
+| **`main`** | Stable, deployed | 19 tables, 22 pages, 85 tests, 6 frameworks, all proven |
+| **`feat/evolution-ui`** | Synced with main | main + evolution engine (21 tables, 23 pages, genetic algorithm) |
 
 ---
 
-## What Was Built This Session
+## What Was Built — Session 2 (2026-04-12)
 
-### Phase A: RBI FREE-AI Compliance
-- Added `RBI_FREE_AI` as 4th compliance framework (9 recs, 77 sub-controls)
-- 77 sub-control interactive checklist with evidence + owner + auditor export
-- Pre-deployment approval gate (10-item risk assessment, Rec 17)
-- Consumer complaint tracking (Rec 18)
-- AI disclosure generator (Rec 25, 6 sections)
-- 8 process templates (board oversight, ethics committee, training, product approval, RBI notification, grievance, fair treatment, BCP test)
-- RBI compliance report endpoint (inventory + incidents + audit)
+### Phase I: AEGIS Login Page
+- AEGIS SVG logo (shield + hexagonal nodes + tagline) on login pages
+- D3.js interactive controls visualization (5 frameworks, 14 control areas)
+- 60/40 split layout — D3 graph left, login card right
+- Light theme (#f5f5f0) matching AEGIS monochrome brand
+- Dotted arrows clipped at circle edges
+- Error messages for unauthorized access
+- Microsoft Enterprise placeholder button
+- Google OAuth configured on Azure VM (nip.io redirect)
+- Email whitelist (`ALLOWED_EMAILS` env var) — only kmsb80@gmail.com
+- Deployed to both acpgovernance.com (AWS) and 20.219.134.205 (Azure)
 
-### Phase B: US NIST + UK AI Frameworks
-- Added `NIST_AI_RMF` (7 requirements) and `UK_AI_FRAMEWORK` (5 principles)
-- Dashboard: 6 score circles (2 rows of 3), 6 columns in control mapping table
-- Frontend-SDK alignment verified: 144/144 checks pass
+### Phase J: VM Upgrade + Static IP
+- vm-mirofish resized: Standard_B2ms → Standard_B4ms (4 vCPU, 16GB RAM)
+- Public IP made static: 20.219.134.205 (won't change on restart)
+- All containers survived resize (postgres, redis, acp, niveshai-api)
 
-### Phase C: NiveshJAI Agent
-- Built clean LangGraph investment advisory agent (6 tools)
-- Scanner detected integration point → acp-apply auto-inserted govern()
-- Docker deployment: niveshai-api + acp-dashboard + postgres + redis
-- 45 E2E tests (SQL injection, content scanner, RBI, consumer protection, fairness, red team)
-- Demo script for RBI presentation (10 steps)
-- Generated SBI license: `ACP-ENT-SBI-939cc34f`
+### Phase K: NiveshAI → ACP Dashboard Live Connection
+- NiveshAI agent (20.116.221.81) connected to ACP dashboard (20.219.134.205)
+- Audit log jumped from 91 → 132+ entries with live governance data
+- Q1 Loop Guard demonstrated blocking (iteration limit exceeded: 18 > 15)
+- Tool governance events: judge, verification, supervisor_route, staged_dispatch
+- Controls page: responsive CSS fixes (3-column grid, text truncation)
 
-### Phase D: Trace Spans + LLM Logging
-- `trace_spans` table (25 columns) — stores every LLM prompt, response, model, tokens, cost
-- Trace tree API with parent-child spans
-- Traces page in React dashboard (21st page on evolution branch)
-- Reporter flushes traces every heartbeat
+### Phase L: Per-Agent Governance Config (24 Controls)
+- `governance_config_json` column on agents table — stores all 24 control params as JSON
+- 3 built-in presets: Strict (financial), Moderate (enterprise), Minimal (dev)
+- API: `GET /api/governance-presets`, `GET/POST /api/agents/{id}/governance-config`
+- Registration form: preset selector + collapsible control groups (Safety, Cost, Compliance, Security)
+- Agent detail page: expandable 24-control config viewer with raw JSON
+- `govern()` accepts `governance_config` dict for dashboard preset overrides
+- Reporter sends governance_config during registration
 
-### Phase E: audit_log Enhanced
-- Added `query_text`, `response_summary`, `args_json` columns (migration 006)
-- Every audit entry now stores what was asked + what was returned
+### Phase M: Agent Code (Unique Identifier)
+- `agent_code` column — short, user-chosen, uppercase (e.g., NAV-01, RG-02)
+- Unique constraint, indexed, auto-uppercase in form
+- Fallback lookup: `get()` tries agent_code if agent_id not found
+- Shown as prominent badge on agent detail page
+- SDK `govern()` accepts `agent_code` param + `ACP_AGENT_CODE` env var
 
-### Phase F: MCP + A2A Protocol Governance
-- `MCPAdapter` — wraps MCP call_tool() with 24 controls
-- `A2AAdapter` — wraps A2A send_task() with tenant isolation + deadlock detection
-- Universal scanner detects 9 protocols in one scan
-- auto_wrap detects MCP + A2A frameworks
+### Phase N: Agent Repository + Config Template Repository
+- **governance_templates** table — reusable config templates
+- 3 built-in templates auto-seeded on startup (Strict/Moderate/Minimal)
+- Template CRUD API: create, get, update, delete, clone from agent
+- Bulk apply: `POST /api/templates/{id}/apply` — apply to multiple agents at once
+- Bulk sync: `POST /api/templates/{id}/sync` — re-sync all linked agents
+- Agent link/unlink: `POST /api/agents/{id}/link-template/{tmpl_id}`
+- **Agent Repository page** — table with search, filters (BU/status/template), multi-select checkboxes, bulk apply/detach
+- **Config Templates page** — card grid with create form, clone from agent, view JSON, sync agents, delete
+- Sidebar: "Agent Repository" + "Config Templates" under Administration
+- Agent detail: template linkage badge with Re-sync and Detach buttons
 
-### Phase G: Evolution Engine (feat/evolution-ui branch only)
-- `acp-evolve/` — GeneticEvolver, SafetyBoundary, RewardModel, acp_fitness
-- Evolution page in React dashboard
-- 5 safety constraints that evolution CANNOT break (Q1, Q2, Q6, Q8, Q13)
-- DB: evolution_runs + evolution_variants (migration 005)
-- API: trigger, list, detail, promote, config
+### Phase O: Database Schema + Alembic Migration 007
+- Alembic migration 007: governance_config_json, agent_code, linked_template_id + governance_templates table
+- 9 indexes on agents + governance_templates
+- docker-entrypoint.sh updated: runs create_all() + Alembic upgrade head
+- 19 tables total (main branch)
 
-### Phase H: Infrastructure
-- Terraform: Azure (Container Apps + Flex PG + Azure Cache Redis) + AWS (Fargate + RDS + ElastiCache)
-- HA flags: `db_ha_enabled = true` → Zone-Redundant / Multi-AZ
-- Redis auto-provisioned (was missing from Terraform)
-- OWASP added to default frameworks (was missing)
-- OWASP REMEDIATION_GAPS key fixed (OWASP_LLM → OWASP_LLM_TOP_10)
-- RBI report fixed (AuditModel.allowed not .decision)
+### Phase P: Comprehensive Documentation
+- `docs/controls/README.md` — all 24 controls with params, defaults, examples
+- `docs/database/README.md` — pgAdmin connection + SQL queries for traces, audit, compliance
+- `docs/onboarding/README.md` — complete guide: scan → apply → register → configure → license
+  - License → BU → Process → Agent hierarchy
+  - Per-agent vs per-process config explained
+  - Scanner, auto_wrap, licensing flow documented
+  - How to fill every field in registration form
+
+---
+
+## What Was Built — Session 1 (2026-04-11)
+
+### Phase A–H (from previous session)
+- RBI FREE-AI (77 sub-controls), NIST AI RMF, UK AI Framework
+- NiveshJAI agent (LangGraph, 6 tools, Docker deployment)
+- Trace spans + LLM logging (25 columns)
+- MCP + A2A protocol governance
+- Evolution engine (feat/evolution-ui branch)
+- Terraform: Azure + AWS infrastructure
+- 45 E2E tests, 85 unit tests, 144/144 frontend-SDK alignment
 
 ---
 
@@ -80,103 +106,58 @@ Continue with: rigorous testing from NiveshAI UI, or work on evolution branch.
 
 | Service | URL | VM |
 |---------|-----|-----|
+| ACP Dashboard | http://20-219-134-205.nip.io:3000 | azureuser@20.219.134.205 (Standard_B4ms, 4 vCPU, 16GB) |
 | NiveshAI Frontend | https://niveshai.itcdirect.net | azureuser@20.116.221.81 |
-| NiveshAI Backend (ACP governed) | http://20.116.221.81:8000 | same |
-| ACP Dashboard | http://20.219.134.205:3000 | azureuser@20.219.134.205 |
-| NiveshJAI Demo API | http://20.219.134.205:5001 | same |
-| License Server | https://license.acpgovernance.com | AWS EC2 |
+| NiveshAI Backend | http://20.116.221.81:8000 | same |
+| ACP Public Site | https://acpgovernance.com | ec2-user@34.233.166.175 |
+| ACP Admin | https://admin.acpgovernance.com | same |
+| License Server | https://license.acpgovernance.com | same |
 
 ---
 
-## Database Status (MiroFish VM)
+## Database Status
 
-18 tables, 53 indexes, key data:
-- `agents`: 7 (3 running)
-- `audit_log`: 91 entries (13 columns incl. query_text, response_summary)
-- `trace_spans`: 41 entries (25 columns incl. llm_prompt, llm_response, tokens)
-- `compliance_scores`: 8,549 (6 frameworks)
-- `control_status`: 189 (24 controls, 182 active)
-- `rbi_compliance_items`: 20 (15 compliant, 5 in-progress)
-- `drift_snapshots`: 1,703
-- `global_policies`: 40
-
----
-
-## Test Results (25-step E2E)
-
-| Test | Result |
-|------|--------|
-| VM status (10 services) | PASS |
-| Health checks (3/3) | PASS |
-| Normal queries (6/6) | PASS |
-| SQL injection (3/3 BLOCKED) | PASS |
-| 6 compliance frameworks scoring | PASS |
-| RBI checklist (77 sub-controls) | PASS |
-| RBI report (agents + incidents) | PASS |
-| Pre-deploy review (9/9 approved) | PASS |
-| Consumer complaints (5 tracked) | PASS |
-| RBI sub-control updates | PASS |
-| EU AI Act gaps page | PASS |
-| GDPR gaps page | PASS |
-| OWASP gaps page (4 entries) | PASS |
-| NIST AI RMF gaps page | PASS |
-| UK AI Framework gaps page | PASS |
-| RBI FREE-AI gaps page | PASS |
-| Auditor export (77 controls, 14.3%) | PASS |
-| Traces API (LLM calls with prompt/response) | PASS |
-| Controls API (189 entries, 182 active) | PASS |
-| Audit log (query_text + response populated) | PASS |
-| DB tables (18/18) | PASS |
-| TIER_2 approval (pending_approval) | PASS |
-| SDK 6 frameworks on agent VM | PASS |
-| ACP governance (24 controls active) | PASS |
-| Complaints list | PASS |
+19 tables, key data:
+- `agents`: 8 (with agent_code, governance_config, linked_template_id)
+- `audit_log`: 132+ entries (with query_text, response_summary)
+- `trace_spans`: 60+ entries (LLM prompt, response, tokens, cost)
+- `compliance_scores`: 31,265
+- `control_status`: 216
+- `drift_snapshots`: 5,847
+- `governance_templates`: 3 built-in (Strict, Moderate, Minimal)
 
 ---
 
-## Code Verification
+## Key Documentation
 
-- 90 Python files: SYNTAX OK
-- 85 tests: ALL PASS
-- 144/144 frontend-SDK alignment
-- 18 models = 18 migrations (main) / 20 models = 20 migrations (evolution)
-- 20-point verification script: ALL PASS
-- MCP + A2A adapters: verified
-- TraceSpan LLM fields: verified
+| File | Purpose |
+|------|---------|
+| `docs/controls/README.md` | 24 controls — params, defaults, examples |
+| `docs/database/README.md` | DB connection + SQL queries |
+| `docs/onboarding/README.md` | Complete onboarding: scan → apply → register → license |
+| `SESSION_HANDOFF.md` | This file — session continuity |
+| `MUST_DO_BEFORE_CLIENT_DELIVERY.md` | Binary build checklist |
+| `clients/niveshai/DEMO_SCRIPT.md` | 10-step RBI presentation |
 
 ---
 
 ## TODO — Next Session
 
-1. **Rigorous testing from NiveshAI UI** (niveshai.itcdirect.net)
-   - Test SQL injection, prompt injection, governance from the actual chat interface
-   - Verify blocked events appear in dashboard audit log
-   - Check compliance scores update after agent activity
+1. **Test from NiveshAI UI** (niveshai.itcdirect.net)
+   - Send queries, verify governance fires, check audit log
+   - Test SQL injection / prompt injection blocking
 
-2. **Test Evolution branch** (if ready to merge)
-   - Trigger evolution run from dashboard
-   - View variant leaderboard
-   - Promote best variant
+2. **Google OAuth** — finish Google Cloud Console setup
+   - Add redirect URI: `http://20-219-134-205.nip.io:3000/auth/google/callback`
+   - Add JS origin: `http://20-219-134-205.nip.io:3000`
 
-3. **MUST DO before client delivery** (see MUST_DO_BEFORE_CLIENT_DELIVERY.md)
-   - Build binary-hardened SDK wheel
-   - Remove source code for guard/licensing from client delivery
-   - Test binary wheel end-to-end
+3. **Test Agent Repository + Config Templates from UI**
+   - Create custom template, apply to multiple agents, verify sync
 
-4. **Patent filing** (3 innovations identified)
-   - Scanner auto-apply
-   - Safety-constrained genetic evolution
-   - Multi-jurisdiction compliance enforcement
+4. **Evolution branch** — test or merge to main
 
----
+5. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
+   - Binary-hardened SDK wheel
+   - Remove source code for guard/licensing
 
-## Key Files
-
-| File | Purpose |
-|------|---------|
-| `CLAUDE.md` | Session context for Claude Code |
-| `MUST_DO_BEFORE_CLIENT_DELIVERY.md` | Critical checklist (binary build, infra sizing, Python version) |
-| `LICENSE` | Proprietary — Mahendra (kmsb80@gmail.com) |
-| `README.md` | Full docs with architecture diagrams, testing guide, compliance reports |
-| `clients/niveshai/DEMO_SCRIPT.md` | 10-step RBI presentation walkthrough |
-| `deploy/give2client/ONBOARDING_GUIDE.md` | 7-step client onboarding |
+6. **Patent filing** (3 innovations)
