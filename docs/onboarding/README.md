@@ -1,0 +1,348 @@
+# ACP Governance — Complete Onboarding Guide
+
+## How It All Works Together
+
+```
+Your Agent Code → acp-scan → acp-apply → govern() wraps agent → License validates → Dashboard monitors
+```
+
+---
+
+## Step 1: Scan Your Existing Agent Code
+
+You already have an AI agent (LangGraph, CrewAI, OpenAI, Azure AI, AWS Bedrock, etc.). ACP scans your code to find where to inject governance.
+
+```bash
+# Install the SDK
+pip install acp-sdk
+
+# Scan your project
+acp-scan /path/to/your/agent/code -o report.json
+```
+
+**What the scanner does:**
+- Parses all `.py` files using Python AST (no execution needed)
+- Detects which AI framework you're using (LangGraph, CrewAI, Azure AI, etc.)
+- Finds the exact line where your agent is compiled (`.compile()`, `.create_agent()`, etc.)
+- Recommends governance settings based on your code complexity
+
+**Example scan output:**
+```
+Frameworks detected: langgraph
+Python files scanned: 42
+Integration points found: 1
+  → src/graph.py:185 — graph.compile() — add govern() after this line
+Recommended config: max_iterations=21, budget=$3.0, tier=TIER_2
+```
+
+**Supported frameworks:**
+
+| Framework | What scanner detects |
+|-----------|---------------------|
+| LangGraph | `StateGraph`, `.compile()`, `ToolNode` |
+| CrewAI | `Agent`, `Crew`, `Task` |
+| OpenAI Agents SDK | `agents.Agent`, tool definitions |
+| Azure AI Foundry | `AIProjectClient`, `AgentsClient` |
+| AWS Bedrock / Strands | `strands.Agent`, tool decorators |
+| Databricks Mosaic AI | `mlflow.pyfunc`, model serving |
+| Microsoft Copilot Studio | Topic definition JSON files |
+| MCP Protocol | `mcp.Server`, `FastMCP`, `ClientSession` |
+| A2A Protocol | `a2a.TaskServer`, `google.adk.a2a` |
+
+---
+
+## Step 2: Apply Governance to Your Code
+
+```bash
+# Preview changes (dry-run)
+acp-apply report.json --bu wealth-management --budget 2.0 --tier TIER_2 --dry-run
+
+# Apply changes
+acp-apply report.json --bu wealth-management --budget 2.0 --tier TIER_2
+```
+
+**What acp-apply does:**
+
+1. Reads the scan report
+2. Inserts `from acp import govern` at the top of your file
+3. Adds `govern()` call right after your agent's `.compile()` line
+4. Creates a `.env.acp` file with recommended configuration
+
+**Before (your code):**
+```python
+from langgraph.graph import StateGraph
+
+builder = StateGraph(MyState)
+builder.add_node("analyzer", analyze)
+builder.add_node("scorer", score)
+builder.add_edge("analyzer", "scorer")
+
+graph = builder.compile(checkpointer=memory)   # ← Scanner finds this line
+result = graph.invoke({"query": "..."})
+```
+
+**After (acp-apply modifies your code):**
+```python
+from langgraph.graph import StateGraph
+from acp import govern                          # ← Added by acp-apply
+
+builder = StateGraph(MyState)
+builder.add_node("analyzer", analyze)
+builder.add_node("scorer", score)
+builder.add_edge("analyzer", "scorer")
+
+graph = builder.compile(checkpointer=memory)
+graph = govern(graph, "my-agent", bu="wealth-management", budget=2.0)  # ← Added by acp-apply
+result = graph.invoke({"query": "..."})
+```
+
+**That's it.** One line added. All 24 controls are now active.
+
+---
+
+## Step 3: Register Agent on Dashboard
+
+### Option A: Automatic (via SDK)
+
+When your governed agent runs for the first time, it **automatically registers** with the ACP Dashboard. The SDK's Reporter:
+- Sends agent details to `POST /api/agents/register`
+- Includes governance config (all 24 control settings)
+- Starts sending heartbeats every 30 seconds
+
+Just set these environment variables:
+```bash
+export ACP_DASHBOARD_URL=http://20-219-134-205.nip.io:3000
+export ACP_API_KEY=sk-sbi-acp-2026
+export ACP_BU=wealth-management
+export ACP_TIER=TIER_2
+export ACP_BUDGET=2.0
+```
+
+### Option B: Manual (via Dashboard UI)
+
+Go to `http://20-219-134-205.nip.io:3000` → Click **"+ Add Agent"**
+
+**How to fill the registration form:**
+
+#### Agent Identity
+| Field | What to enter | Example |
+|-------|---------------|---------|
+| **Agent Name** | Short, descriptive name for your agent | `nivesh-advisor` |
+| **Business Unit** | Your team/department | `wealth-management` |
+| **Framework** | Which AI framework you're using | `LangGraph` |
+| **Endpoint URL** | Where your agent is hosted (optional) | `http://20.116.221.81:8000` |
+
+#### Governance Profile (Preset)
+Choose a preset to auto-fill all controls, or select "Custom" to configure individually:
+
+| Preset | Best For | What It Sets |
+|--------|----------|-------------|
+| **Strict** | Banking, insurance, healthcare | 15 iterations, $1 budget, TIER_2, red team ON, all 6 compliance frameworks, CVSS 5.0 |
+| **Moderate** | General enterprise apps | 25 iterations, $5 budget, TIER_2, 3 compliance frameworks |
+| **Minimal** | Dev/testing environments | 100 iterations, $50 budget, TIER_3 (autonomous), minimal compliance |
+
+#### Safety Controls
+| Field | What it means | When to change |
+|-------|---------------|----------------|
+| **Max Iterations (Q1)** | How many loops before kill switch fires | Increase for complex multi-step agents |
+| **Token Budget (Q1)** | Max tokens per task before cutoff | Increase for long-context tasks |
+| **Dead-Man Switch (Q1)** | Auto-escalate to human after N steps | Lower for critical agents |
+| **Autonomy Tier (Q6)** | TIER_1=read-only, TIER_2=supervised, TIER_3=autonomous | TIER_1 for info-only bots, TIER_2 for most, TIER_3 for trusted agents |
+| **Data Classification (Q8)** | PUBLIC/INTERNAL/CONFIDENTIAL/RESTRICTED | CONFIDENTIAL for customer data |
+| **Determinism Mode (Q9)** | RULES=fully deterministic, FLEXIBLE=creative | RULES for safety, FLEXIBLE for content |
+
+#### Cost & Quality
+| Field | What it means | When to change |
+|-------|---------------|----------------|
+| **Budget per Task (Q11)** | Max USD per agent invocation | $0.50 for simple, $5+ for complex |
+| **Soft Limit % (Q11)** | Warn at this % of budget | 75-80% typical |
+| **Hard Block % (Q11)** | Kill agent at this % of budget | 150-200% typical |
+| **Budget Mode (Q11)** | approval_required / hard_limit / unlimited | approval_required for production |
+| **Accuracy Target (Q22)** | Expected accuracy % | 85% for most, 95% for critical |
+| **Latency Target (Q22)** | P95 response time in seconds | 5s for real-time, 30s for batch |
+
+#### Compliance & Fairness
+| Field | What it means | When to change |
+|-------|---------------|----------------|
+| **Bias Threshold (Q14)** | Max acceptable disparity across groups | 5% for regulated, 10% for general |
+| **Drift Accuracy Drop (Q10)** | Retrain if accuracy drops by this % | 5% for critical, 10% for general |
+| **Drift Check Interval (Q10)** | How often to check for drift (hours) | 24h for critical, 168h (weekly) for general |
+| **Trace Retention (Q4)** | How long to keep audit trails (days) | 365 for regulated, 90 for general |
+| **Compliance Frameworks (Q13)** | Which regulations to map against | Check all that apply to your jurisdiction |
+
+#### Security & Red Team
+| Field | What it means | When to change |
+|-------|---------------|----------------|
+| **Pre-deploy Red Team (Q23)** | Run adversarial attacks before deployment | ON for production agents |
+| **CVSS Block Threshold (Q23)** | Block deploy if vulnerability score > this | 5.0 for strict, 7.0 for moderate |
+| **Max Concurrent Agents (Q24)** | Max parallel agents in orchestration | 5-10 typical |
+| **Deadlock Detection (Q24)** | Detect circular dependencies in multi-agent | ON for multi-agent workflows |
+
+#### Human-in-the-Loop
+| Field | What it means | When to change |
+|-------|---------------|----------------|
+| **Require Approval** | Human must approve write/delete actions | ON for production, OFF for dev |
+| **Webhook URL** | Slack/Teams webhook for notifications | Your team's channel |
+| **Approval Timeout** | Auto-approve after N hours if no response | 24h typical, 1h for urgent |
+
+---
+
+## Step 4: How Governance Applies at Runtime
+
+Once `govern()` wraps your agent, here's what happens on every invocation:
+
+```
+User sends query
+    ↓
+govern() intercepts
+    ↓
+Q1 Loop Guard — checks iteration count against limit
+Q6 Autonomy — checks if user's role allows this action
+Q8 Security — scans input for PII/credentials
+Q2 Policy — checks business rules
+    ↓ (if all pass)
+Your agent executes (LangGraph node runs)
+    ↓
+Q4 Tracing — logs prompt, response, tokens, cost
+Q8 Security — scans output for data leaks
+Q11 Cost — tracks spend against budget
+Q7 Quality — records accuracy metrics
+    ↓
+Q10 Drift — compares metrics to baseline (periodic)
+Q13 Compliance — maps to regulatory frameworks
+Q14 Fairness — checks for bias (periodic)
+    ↓
+Dashboard receives data via Reporter heartbeat
+```
+
+**If any control is violated:**
+- `LoopViolation` → agent is immediately killed
+- `BudgetExceeded` → agent paused, approval requested
+- `AutonomyViolation` → action blocked, logged to audit
+- `CredentialInjection` → input/output blocked
+- `PolicyViolation` → tool call blocked with reason
+
+---
+
+## Step 5: Licensing
+
+### How Licenses Work
+
+```
+Customer gets license key → SDK validates on startup → Daily heartbeat → Dashboard enforces limits
+```
+
+### License Tiers
+
+| Feature | FREE | PRO | ENTERPRISE |
+|---------|------|-----|------------|
+| **Max Agents** | 5 | 50 | Unlimited |
+| **Business Units** | 1 | 3 | Unlimited |
+| **Controls Enabled** | 10 (basic) | 24 (all) | 24 (all) |
+| **Red Team** | - | Yes | Yes |
+| **Evolution Engine** | - | Yes | Yes |
+| **MCP Gateway** | - | Yes | Yes |
+| **On-Premise Deploy** | - | - | Yes |
+| **White Label** | - | - | Yes |
+| **Custom Adapters** | - | - | Yes |
+
+### How to Get a License
+
+**Contact:** kmsb80@gmail.com or visit https://acpgovernance.com
+
+**Admin generates:**
+```bash
+curl -X POST https://license.acpgovernance.com/api/v1/licenses/generate \
+  -H "Authorization: Bearer $ADMIN_KEY" \
+  -d '{
+    "customer": "ACME Corp",
+    "tier": "PRO",
+    "max_agents": 50,
+    "contact_email": "admin@acme.com",
+    "expiry_days": 365
+  }'
+```
+
+### How to Use a License
+
+```bash
+# Set in environment
+export ACP_LICENSE_KEY=eyJ2IjoxLCJuIjoiZm5IV2RqM...
+
+# Or pass to govern()
+agent = govern(agent, "my-agent", license_key="eyJ2IjoxLCJu...")
+```
+
+### License Security
+
+- **RSA-4096 signed** — keys cannot be forged
+- **AES-256-GCM encrypted** — payload cannot be read without server secret
+- **HMAC-SHA512 integrity** — tampering detected instantly
+- **Org fingerprint binding** — license locked to first machine (anti-sharing)
+- **Daily revalidation** — license checked every 24 hours
+- **3-day grace period** — works offline for 3 days, then degrades to FREE
+- **Revocable** — admin can revoke remotely at any time
+
+### What Happens Without a License
+
+| Scenario | Behavior |
+|----------|----------|
+| No license key set | FREE tier: 5 agents, 10 controls |
+| Invalid/expired key | Blocked with error message |
+| Server unreachable (<3 days) | Uses cached license |
+| Server unreachable (>3 days) | Degrades to FREE tier |
+| License revoked | Blocked immediately on next validation |
+
+---
+
+## Complete Example: NiveshAI Integration
+
+This is how NiveshAI (the investment advisory agent) was integrated:
+
+**1. Scanner detected LangGraph:**
+```
+$ acp-scan /home/azureuser/NiveshAI/
+Frameworks detected: langgraph
+Integration point: src/agent/graph.py:185 — graph.compile()
+```
+
+**2. acp-apply injected governance:**
+```python
+graph = builder.compile(checkpointer=memory)
+graph = govern(graph, "nivesh-advisor", bu="wealth-management", budget=5.0, tier="TIER_2")
+```
+
+**3. Environment configured:**
+```bash
+ACP_ENABLED=true
+ACP_DASHBOARD_URL=http://20.219.134.205:3000
+ACP_API_KEY=sk-sbi-acp-2026
+ACP_BU=wealth-management
+ACP_TIER=TIER_2
+ACP_BUDGET=5.0
+ACP_LICENSE_KEY=eyJ2IjoxLCJu...
+```
+
+**4. Agent automatically registered on dashboard:**
+- Shows in "All Agents" with 7 registered agents
+- 24 controls active, heartbeat every 30s
+- Audit log captures every query and response
+- Compliance mapped to 6 frameworks
+
+**5. License validated:**
+- License ID: `ACP-ENT-SBI-939cc34f`
+- Tier: ENTERPRISE
+- Max agents: unlimited
+- Org fingerprint bound to Azure VM
+
+---
+
+## Dashboard URLs
+
+| Service | URL |
+|---------|-----|
+| ACP Dashboard | http://20-219-134-205.nip.io:3000 |
+| ACP Public Site | https://acpgovernance.com |
+| ACP Admin | https://admin.acpgovernance.com |
+| License Server | https://license.acpgovernance.com |
+| NiveshAI Frontend | https://niveshai.itcdirect.net |
