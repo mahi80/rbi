@@ -2897,6 +2897,15 @@ async def register_agent(request: Request):
     if not name:
         return {"error": "Agent name is required"}
 
+    # Dedup: check if agent with same name+bu already exists
+    with _db_session() as s:
+        existing = s.query(AgentModel).filter_by(name=name, bu=bu).first()
+        if existing:
+            # Update heartbeat on existing agent instead of creating duplicate
+            agent_store.heartbeat(existing.id, body)
+            logger.info(f"[Register] Agent '{name}' already exists as {existing.id} — deduplicated")
+            return {"status": "ok", "agent_id": existing.id, "agent_name": name, "deduplicated": True}
+
     try:
         require_approval = body.get("require_approval")
         if isinstance(require_approval, bool):
@@ -4191,13 +4200,25 @@ async def agent_heartbeat(agent_id: str, request: Request):
 
     # ── Auto-Registration: If agent not found, register it from heartbeat data ──
     if not ok and body.get("agent_name"):
+        # Check if agent already exists by name+bu (prevent duplicates from heartbeat)
+        agent_name = body.get("agent_name", agent_id)
+        agent_bu = body.get("bu", body.get("business_unit", "default"))
+        with _db_session() as s:
+            existing = s.query(AgentModel).filter_by(name=agent_name, bu=agent_bu).first()
+            if existing:
+                # Agent exists — just heartbeat with the existing ID
+                ok = agent_store.heartbeat(existing.id, body)
+                if ok:
+                    await _broadcast_event("heartbeat", {"agent_id": existing.id, **body})
+                return {"status": "ok", "agent_id": existing.id, "deduplicated": True}
+
         # License check before auto-registration
         license_key = os.environ.get("ACP_LICENSE_KEY", "")
         limit_error = await check_license_agent_limit(license_key, new_agent_count=1)
         if limit_error:
             return {**limit_error, "status": "license_limit_exceeded", "agent_name": body.get("agent_name")}
 
-        logger.info(f"[Auto-Register] Agent '{body.get('agent_name')}' not found — auto-registering from heartbeat")
+        logger.info(f"[Auto-Register] Agent '{agent_name}' not found — auto-registering from heartbeat")
         new_id = agent_store.register(
             name=body.get("agent_name", agent_id),
             bu=body.get("bu", body.get("business_unit", "default")),
