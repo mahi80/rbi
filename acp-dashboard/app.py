@@ -51,7 +51,11 @@ if not SECRET_KEY:
     SECRET_KEY = "dev-only-" + uuid.uuid4().hex
     logger.warning("[Security] ACP_DASHBOARD_SECRET_KEY not set — using random dev key")
 
-app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY)
+app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, same_site="lax", https_only=False)
+
+# ── Proxy Headers (trust nginx X-Forwarded-Proto for HTTPS behind reverse proxy) ──
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=["*"])
 
 # ── CORS ──
 _cors_origins = os.environ.get("ACP_CORS_ORIGINS", "").split(",")
