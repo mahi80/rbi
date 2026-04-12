@@ -48,6 +48,7 @@ def govern(
     max_iterations: int | None = None,
     tier: str | None = None,
     framework: str | None = None,
+    agent_code: str | None = None,
     license_key: str | None = None,
     dashboard_url: str | None = None,
     governance_config: dict | None = None,
@@ -95,6 +96,7 @@ def govern(
         raise ValueError("govern() received None — pass an agent object (LangGraph graph, CrewAI crew, etc.)")
 
     # Resolve config: args > env vars > defaults (use `is not None` to support 0/0.0 values)
+    _agent_code = (agent_code or os.environ.get("ACP_AGENT_CODE", "")).strip().upper() or None
     _name = name if name is not None else os.environ.get("ACP_AGENT_NAME", "acp-agent")
     _bu = bu if bu is not None else os.environ.get("ACP_BU", "default")
     _process_name = process_name if process_name is not None else os.environ.get("ACP_PROCESS_NAME", "")
@@ -183,6 +185,7 @@ def govern(
     )
 
     guard = ACPGuard(config)
+    guard._agent_code = _agent_code
 
     # Validate license if key provided
     if _license:

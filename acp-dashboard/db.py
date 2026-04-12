@@ -40,6 +40,7 @@ class AgentModel(Base):
     __tablename__ = "agents"
 
     id = Column(String(64), primary_key=True)
+    agent_code = Column(String(32), unique=True, index=True, nullable=True)  # User-chosen unique identifier (e.g., NAV-01)
     name = Column(String(255), nullable=False, index=True)
     bu = Column(String(64), index=True)
     framework = Column(String(64))
@@ -121,7 +122,7 @@ class AgentModel(Base):
             risk = "LOW"
 
         return {
-            "id": self.id, "name": self.name, "bu": self.bu,
+            "id": self.id, "agent_code": self.agent_code or "", "name": self.name, "bu": self.bu,
             "framework": self.framework, "endpoint": self.endpoint,
             "version": getattr(self, "agent_version", None) or "1.0.0",
             "tier": self.autonomy_tier or "TIER_2",
@@ -716,7 +717,8 @@ class PersistentAgentStore:
         agent_id = f"agent_{name.replace('-','_').replace(' ','_')}_{uuid.uuid4().hex[:6]}"
         with self._session() as s:
             agent = AgentModel(
-                id=agent_id, name=name, bu=bu, framework=framework, endpoint=endpoint,
+                id=agent_id, agent_code=config.get("agent_code"),
+                name=name, bu=bu, framework=framework, endpoint=endpoint,
                 max_iterations=config.get("max_iterations", 15),
                 cost_budget=config.get("cost_budget", 1.0),
                 token_budget=config.get("token_budget", 50000),
@@ -736,6 +738,9 @@ class PersistentAgentStore:
     def get(self, agent_id: str) -> dict | None:
         with self._session() as s:
             agent = s.get(AgentModel, agent_id)
+            if not agent:
+                # Fallback: try lookup by agent_code
+                agent = s.query(AgentModel).filter_by(agent_code=agent_id).first()
             return agent.to_dict() if agent else None
 
     def get_all(self, bu: str = "all", page: int = 1, limit: int = 100) -> list[dict]:

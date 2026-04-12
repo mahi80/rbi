@@ -244,6 +244,7 @@ class ACPDashboardReporter:
                 gc["sla"] = {"latency_target_sec": config.sla.latency_p95_sec if hasattr(config.sla, "latency_p95_sec") else 5.0}
 
             payload = {
+                "agent_code": getattr(self.guard, "_agent_code", None),
                 "name": config.agent_name,
                 "bu": config.tenant.business_unit,
                 "framework": self.framework,
