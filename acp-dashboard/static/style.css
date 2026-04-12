@@ -170,8 +170,8 @@ body {
     flex: 1;
     min-height: 100vh;
     overflow-x: auto;
+    overflow-y: auto;
     max-width: calc(100vw - 250px);
-    box-sizing: border-box;
 }
 
 /* Tabs */

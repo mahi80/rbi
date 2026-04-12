@@ -130,21 +130,88 @@ function viewOnbRequest(id) {
         // Scan report
         if (r.scan_status === 'completed' && r.scan_report && r.scan_report.frameworks_detected) {
             var sr = r.scan_report;
-            html += '<div style="background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.2);padding:12px;border-radius:var(--radius);margin-bottom:12px">';
-            html += '<strong style="color:var(--green)">Scanner Verified</strong> — ' + (sr.python_files_scanned || 0) + ' files scanned<br>';
-            html += '<span style="font-size:12px">Frameworks: <strong>' + (sr.frameworks_detected || []).join(', ') + '</strong> | Primary: ' + (sr.primary_framework || '—') + '</span><br>';
+            html += '<div class="card" style="border-left:4px solid var(--green);margin-bottom:12px;padding:14px">';
+            html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">';
+            html += '<h4 style="margin:0">ACP Scan Report</h4>';
+            html += '<span class="badge" style="background:var(--green);color:white;font-size:10px">Completed</span>';
+            html += '</div>';
+
+            // Summary row
+            html += '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;margin-bottom:10px;padding:8px 12px;background:var(--bg);border-radius:var(--radius)">';
+            html += '<span><strong>Python Files Scanned:</strong> ' + (sr.python_files_scanned || 0) + '</span>';
+            html += '<span><strong>Primary Framework:</strong> ' + (sr.primary_framework || '—') + '</span>';
+            html += '<span><strong>Integration Points:</strong> ' + (sr.integration_points ? sr.integration_points.length : 0) + '</span>';
+            html += '</div>';
+
+            // Frameworks detected
+            html += '<div style="font-size:12px;margin-bottom:8px"><strong>Frameworks Detected:</strong> ';
+            (sr.frameworks_detected || []).forEach(function(fw) {
+                html += '<span class="badge badge-blue" style="font-size:10px;margin-right:4px">' + fw + '</span>';
+            });
+            html += '</div>';
+
+            // Agents found
+            if (sr.agents && sr.agents.length > 0) {
+                html += '<details style="margin-bottom:8px"><summary style="cursor:pointer;font-size:12px;color:var(--accent);font-weight:600">Agents Found (' + sr.agents.length + ')</summary>';
+                html += '<table style="width:100%;border-collapse:collapse;font-size:11px;margin-top:6px">';
+                html += '<thead><tr style="border-bottom:1px solid var(--border);background:var(--bg)">';
+                html += '<th style="padding:6px 8px;text-align:left">Name</th>';
+                html += '<th style="padding:6px 8px;text-align:left">Type</th>';
+                html += '<th style="padding:6px 8px;text-align:left">File</th>';
+                html += '</tr></thead><tbody>';
+                sr.agents.forEach(function(ag) {
+                    html += '<tr style="border-bottom:1px solid var(--border)">';
+                    html += '<td style="padding:5px 8px;font-weight:600">' + (ag.name || '—') + '</td>';
+                    html += '<td style="padding:5px 8px"><span class="badge badge-outline" style="font-size:10px">' + (ag.type || '—') + '</span></td>';
+                    html += '<td style="padding:5px 8px;font-size:10px"><code>' + (ag.file || '—') + '</code></td>';
+                    html += '</tr>';
+                });
+                html += '</tbody></table></details>';
+            }
+
+            // Integration points
             if (sr.integration_points && sr.integration_points.length > 0) {
-                html += '<span style="font-size:11px;color:var(--text-dim)">Integration points: ' + sr.integration_points.length + ' found</span>';
+                html += '<details style="margin-bottom:8px"><summary style="cursor:pointer;font-size:12px;color:var(--accent);font-weight:600">Integration Points (' + sr.integration_points.length + ')</summary>';
+                html += '<div style="margin-top:6px">';
                 sr.integration_points.forEach(function(ip) {
                     html += '<div style="font-size:11px;margin-top:4px;padding:4px 8px;background:var(--bg);border-radius:4px"><code>' + ip.file + ':' + ip.line + '</code> — ' + (ip.method || '') + '</div>';
                 });
+                html += '</div></details>';
             }
+
+            // Findings
+            if (sr.findings && sr.findings.length > 0) {
+                html += '<details style="margin-bottom:8px"><summary style="cursor:pointer;font-size:12px;color:var(--accent);font-weight:600">Findings (' + sr.findings.length + ')</summary>';
+                html += '<table style="width:100%;border-collapse:collapse;font-size:11px;margin-top:6px">';
+                html += '<thead><tr style="border-bottom:1px solid var(--border);background:var(--bg)">';
+                html += '<th style="padding:6px 8px;text-align:left">Category</th>';
+                html += '<th style="padding:6px 8px;text-align:left">Detail</th>';
+                html += '<th style="padding:6px 8px;text-align:left">Severity</th>';
+                html += '</tr></thead><tbody>';
+                sr.findings.forEach(function(f) {
+                    var sevColor = f.severity === 'CRITICAL' ? 'var(--red)' : f.severity === 'HIGH' ? '#f97316' : f.severity === 'MEDIUM' ? '#eab308' : 'var(--text-dim)';
+                    html += '<tr style="border-bottom:1px solid var(--border)">';
+                    html += '<td style="padding:5px 8px;font-weight:600">' + (f.category || '—') + '</td>';
+                    html += '<td style="padding:5px 8px">' + (f.detail || f.description || '—') + '</td>';
+                    html += '<td style="padding:5px 8px"><span class="badge" style="background:' + sevColor + ';color:white;font-size:10px">' + (f.severity || '—') + '</span></td>';
+                    html += '</tr>';
+                });
+                html += '</tbody></table></details>';
+            }
+
+            // SDK requirements
             if (sr.sdk_requirements) {
-                html += '<div style="font-size:11px;margin-top:6px;color:var(--text-dim)">Nodes: ' + (sr.sdk_requirements.node_count || 0) + ' | Tools: ' + (sr.sdk_requirements.tool_count || 0) + ' | Mode: ' + (sr.sdk_requirements.execution_mode || '—') + '</div>';
+                html += '<div style="font-size:11px;color:var(--text-dim);margin-top:4px">Nodes: ' + (sr.sdk_requirements.node_count || 0) + ' | Tools: ' + (sr.sdk_requirements.tool_count || 0) + ' | Mode: ' + (sr.sdk_requirements.execution_mode || '—') + '</div>';
             }
             html += '</div>';
         } else if (r.scan_status === 'failed') {
-            html += '<div style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.2);padding:10px;border-radius:var(--radius);margin-bottom:12px;font-size:12px"><strong style="color:var(--red)">Scan Failed:</strong> ' + (r.scan_error || 'Unknown error') + '</div>';
+            html += '<div class="card" style="border-left:4px solid var(--red);margin-bottom:12px;padding:14px">';
+            html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">';
+            html += '<h4 style="margin:0">ACP Scan Report</h4>';
+            html += '<span class="badge badge-red" style="font-size:10px">Failed</span>';
+            html += '</div>';
+            html += '<p style="font-size:12px;color:var(--red);margin:0">' + (r.scan_error || 'Unknown error') + '</p>';
+            html += '</div>';
         } else if (!r.repo_url) {
             html += '<div style="background:var(--bg);padding:8px 12px;border-radius:var(--radius);margin-bottom:12px;font-size:11px;color:var(--text-dim)">No repo URL — manual setup (no scanner verification)</div>';
         }
@@ -154,24 +221,48 @@ function viewOnbRequest(id) {
             var vs = r.vuln_summary;
             var hasCritical = (vs.critical || 0) > 0;
             var hasHigh = (vs.high || 0) > 0;
-            var borderColor = hasCritical ? 'rgba(239,68,68,0.5)' : hasHigh ? 'rgba(249,115,22,0.5)' : 'rgba(34,197,94,0.3)';
-            html += '<div style="border:1px solid ' + borderColor + ';padding:12px;border-radius:var(--radius);margin-bottom:12px;background:' + (hasCritical ? 'rgba(239,68,68,0.05)' : 'rgba(34,197,94,0.03)') + '">';
-            html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">';
-            html += '<strong>AEGIS Vulnerability Report</strong>';
-            if (r.vuln_pdf_path) html += '<a href="/api/onboarding/' + r.id + '/vuln-report-pdf" target="_blank" class="filter-btn" style="font-size:10px;text-decoration:none">Download PDF</a>';
+            var borderColor = hasCritical ? 'var(--red)' : hasHigh ? '#f97316' : 'var(--green)';
+            html += '<div class="card" style="border-left:4px solid ' + borderColor + ';margin-bottom:12px;padding:14px">';
+            html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">';
+            html += '<h4 style="margin:0">AEGIS Vulnerability Report</h4>';
+            html += '<div style="display:flex;gap:6px;align-items:center">';
+            html += '<span class="badge" style="background:' + borderColor + ';color:white;font-size:10px">Completed</span>';
+            if (r.vuln_pdf_path) html += '<a href="/api/onboarding/' + r.id + '/vuln-report-pdf" target="_blank" class="approve-btn" style="font-size:10px;text-decoration:none;padding:4px 10px">Download AEGIS PDF Report</a>';
+            html += '</div></div>';
+
+            // Severity summary boxes
+            html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">';
+            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:' + (hasCritical ? 'rgba(239,68,68,0.1)' : 'var(--bg)') + ';text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:var(--red)">' + (vs.critical || 0) + '</div><div style="font-size:10px;color:var(--text-dim)">Critical</div></div>';
+            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:' + (hasHigh ? 'rgba(249,115,22,0.1)' : 'var(--bg)') + ';text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:#f97316">' + (vs.high || 0) + '</div><div style="font-size:10px;color:var(--text-dim)">High</div></div>';
+            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:var(--bg);text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:#eab308">' + (vs.medium || 0) + '</div><div style="font-size:10px;color:var(--text-dim)">Medium</div></div>';
+            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:var(--bg);text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:var(--text-dim)">' + (vs.low || 0) + '</div><div style="font-size:10px;color:var(--text-dim)">Low</div></div>';
+            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:var(--bg);text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:var(--accent)">' + (vs.total || r.vuln_findings_count || 0) + '</div><div style="font-size:10px;color:var(--text-dim)">Total</div></div>';
             html += '</div>';
-            html += '<div style="display:flex;gap:12px;font-size:12px;margin-bottom:8px">';
-            if (vs.critical) html += '<span style="color:var(--red);font-weight:700">' + vs.critical + ' CRITICAL</span>';
-            if (vs.high) html += '<span style="color:#f97316;font-weight:700">' + vs.high + ' HIGH</span>';
-            if (vs.medium) html += '<span style="color:#eab308;font-weight:600">' + vs.medium + ' MEDIUM</span>';
-            if (vs.low) html += '<span style="color:var(--text-dim)">' + vs.low + ' LOW</span>';
-            html += '<span style="color:var(--text-dim)">Total: ' + (vs.total || r.vuln_findings_count || 0) + '</span>';
+
+            if (hasCritical) html += '<div style="font-size:11px;color:var(--red);font-weight:600;margin-bottom:8px;padding:6px 10px;background:rgba(239,68,68,0.08);border-radius:var(--radius)">WARNING: Critical vulnerabilities found — review before approving</div>';
+
+            // Inline expandable findings
+            html += '<details><summary style="cursor:pointer;font-size:12px;color:var(--accent);font-weight:600">View All Findings</summary>';
+            html += '<div id="vuln-findings-inline-' + r.id + '" style="margin-top:8px"><p style="font-size:11px;color:var(--text-dim)">Loading findings...</p></div>';
+            html += '</details>';
+            // Auto-load findings when details is opened
+            html += '<script>document.querySelector(\'#vuln-findings-inline-' + r.id + '\').closest(\'details\').addEventListener(\'toggle\',function(){if(this.open)loadVulnFindingsInline(\'' + r.id + '\')})<\/script>';
+
             html += '</div>';
-            if (hasCritical) html += '<div style="font-size:11px;color:var(--red);font-weight:600;margin-bottom:6px">WARNING: Critical vulnerabilities found — review before approving</div>';
-            html += '<button class="filter-btn" style="font-size:10px" onclick="showVulnFindings(\'' + r.id + '\')">View All Findings</button>';
-            html += '</div>';
+        } else if (r.vuln_scan_status === 'failed') {
+            html += '<div class="card" style="border-left:4px solid var(--red);margin-bottom:12px;padding:14px">';
+            html += '<div style="display:flex;justify-content:space-between;align-items:center">';
+            html += '<h4 style="margin:0">AEGIS Vulnerability Report</h4>';
+            html += '<span class="badge badge-red" style="font-size:10px">Failed</span>';
+            html += '</div></div>';
         } else if (r.vuln_scan_status === 'no_findings') {
-            html += '<div style="background:rgba(34,197,94,0.05);border:1px solid rgba(34,197,94,0.2);padding:10px;border-radius:var(--radius);margin-bottom:12px;font-size:12px"><strong style="color:var(--green)">AEGIS Scan: Clean</strong> — No vulnerabilities detected</div>';
+            html += '<div class="card" style="border-left:4px solid var(--green);margin-bottom:12px;padding:14px">';
+            html += '<div style="display:flex;justify-content:space-between;align-items:center">';
+            html += '<h4 style="margin:0">AEGIS Vulnerability Report</h4>';
+            html += '<span class="badge" style="background:var(--green);color:white;font-size:10px">Clean</span>';
+            html += '</div>';
+            html += '<p style="font-size:12px;color:var(--green);margin:6px 0 0 0">No vulnerabilities detected</p>';
+            html += '</div>';
         }
 
         // Sub-agents
@@ -229,8 +320,14 @@ function viewOnbRequest(id) {
             html += '</div>';
         }
 
-        // Audit trail button
-        html += '<div style="margin-top:12px"><button class="filter-btn" style="font-size:11px" onclick="showAuditTrail(\'' + r.id + '\')">View Compliance Audit Trail</button></div>';
+        // Audit trail section (inline expandable)
+        html += '<div class="card" style="border-left:4px solid var(--accent);margin-bottom:12px;padding:14px">';
+        html += '<h4 style="margin:0 0 8px 0">Compliance Audit Trail</h4>';
+        html += '<details><summary style="cursor:pointer;font-size:12px;color:var(--accent);font-weight:600">View Timeline</summary>';
+        html += '<div id="audit-trail-inline-' + r.id + '" style="margin-top:8px"><p style="font-size:11px;color:var(--text-dim)">Loading audit trail...</p></div>';
+        html += '</details>';
+        html += '<script>document.querySelector(\'#audit-trail-inline-' + r.id + '\').closest(\'details\').addEventListener(\'toggle\',function(){if(this.open)loadAuditTrailInline(\'' + r.id + '\')})<\/script>';
+        html += '</div>';
 
         html += '</div>';
         document.getElementById('onb-detail').innerHTML = html;
@@ -255,6 +352,73 @@ function showSetupInstructions(id) {
         html += '<pre style="font-size:12px;background:var(--bg);padding:16px;border-radius:var(--radius);overflow-x:auto;max-height:400px;white-space:pre-wrap">' + (d.instructions || 'No instructions generated yet') + '</pre>';
         html += '</div>';
         document.getElementById('onb-detail').innerHTML += html;
+    });
+}
+
+function loadVulnFindingsInline(id) {
+    var container = document.getElementById('vuln-findings-inline-' + id);
+    if (!container || container.dataset.loaded) return;
+    container.dataset.loaded = '1';
+    fetch('/api/onboarding/' + id + '/vuln-report').then(function(r) { return r.json(); }).then(function(d) {
+        var html = '';
+        if (!d.findings || d.findings.length === 0) {
+            html = '<p style="color:var(--text-dim);font-size:12px">No findings.</p>';
+        } else {
+            html += '<div style="max-height:400px;overflow-y:auto">';
+            html += '<table style="width:100%;border-collapse:collapse;font-size:11px">';
+            html += '<thead><tr style="border-bottom:1px solid var(--border);background:var(--bg)">';
+            html += '<th style="padding:6px 8px;text-align:left">Severity</th>';
+            html += '<th style="padding:6px 8px;text-align:left">File</th>';
+            html += '<th style="padding:6px 8px;text-align:left">Line</th>';
+            html += '<th style="padding:6px 8px;text-align:left">Message</th>';
+            html += '<th style="padding:6px 8px;text-align:left">Module</th>';
+            html += '</tr></thead><tbody>';
+            d.findings.forEach(function(f) {
+                var sevColor = f.severity === 'CRITICAL' ? 'var(--red)' : f.severity === 'HIGH' ? '#f97316' : f.severity === 'MEDIUM' ? '#eab308' : 'var(--text-dim)';
+                html += '<tr style="border-bottom:1px solid var(--border)">';
+                html += '<td style="padding:5px 8px"><span class="badge" style="background:' + sevColor + ';color:white;font-size:10px">' + (f.severity || '—') + '</span></td>';
+                html += '<td style="padding:5px 8px;font-size:10px"><code>' + (f.file || '—') + '</code></td>';
+                html += '<td style="padding:5px 8px;font-size:10px">' + (f.line || '—') + '</td>';
+                html += '<td style="padding:5px 8px">' + (f.message || f.description || '—') + '</td>';
+                html += '<td style="padding:5px 8px;font-size:10px">' + (f.module || '—') + '</td>';
+                html += '</tr>';
+            });
+            html += '</tbody></table></div>';
+        }
+        container.innerHTML = html;
+    }).catch(function() {
+        container.innerHTML = '<p style="color:var(--red);font-size:11px">Failed to load findings.</p>';
+    });
+}
+
+function loadAuditTrailInline(id) {
+    var container = document.getElementById('audit-trail-inline-' + id);
+    if (!container || container.dataset.loaded) return;
+    container.dataset.loaded = '1';
+    fetch('/api/onboarding/' + id + '/audit-trail').then(function(r) { return r.json(); }).then(function(d) {
+        var html = '';
+        if (!d.audit_trail || d.audit_trail.length === 0) {
+            html = '<p style="color:var(--text-dim);font-size:12px">No audit entries yet.</p>';
+        } else {
+            html += '<div style="position:relative;padding-left:24px">';
+            d.audit_trail.forEach(function(e) {
+                var color = 'var(--accent)';
+                if (e.action.includes('REJECTED')) color = 'var(--red)';
+                else if (e.action.includes('APPROVED') || e.action === 'REGISTERED') color = 'var(--green)';
+                else if (e.action === 'SCANNED' || e.action === 'VULN_SCANNED') color = 'var(--blue)';
+                html += '<div style="position:relative;padding:8px 0;border-left:2px solid var(--border);padding-left:16px;margin-left:4px">';
+                html += '<div style="position:absolute;left:-5px;top:12px;width:10px;height:10px;border-radius:50%;background:' + color + '"></div>';
+                html += '<div style="font-size:12px"><strong>' + e.action + '</strong>';
+                html += ' — ' + e.actor_email + ' (' + e.actor_role + ')';
+                html += '<span style="color:var(--text-dim);margin-left:8px">' + (e.timestamp || '') + '</span></div>';
+                if (e.comments) html += '<div style="font-size:11px;color:var(--text-dim);margin-top:2px"><em>' + e.comments + '</em></div>';
+                html += '</div>';
+            });
+            html += '</div>';
+        }
+        container.innerHTML = html;
+    }).catch(function() {
+        container.innerHTML = '<p style="color:var(--red);font-size:11px">Failed to load audit trail.</p>';
     });
 }
 

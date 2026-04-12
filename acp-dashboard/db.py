@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (
-    Boolean, Column, DateTime, Float, Integer, String, Text,
+    Boolean, Column, DateTime, Float, Integer, LargeBinary, String, Text,
     create_engine, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -226,6 +226,7 @@ class OnboardingRequestModel(Base):
     vuln_report_json = Column(Text, default="[]")
     vuln_summary_json = Column(Text, default="{}")
     vuln_pdf_path = Column(Text, default="")
+    vuln_pdf_data = Column(LargeBinary, nullable=True)  # PDF stored in DB for persistence
     vuln_scan_status = Column(String(32), default="")  # pending/scanning/completed/failed
 
     # Budget & Criticality
@@ -244,6 +245,9 @@ class OnboardingRequestModel(Base):
     cio_reviewer = Column(String(255), nullable=True)
     cio_review_at = Column(DateTime, nullable=True)
     cio_comments = Column(Text, default="")
+
+    # Apply & Push
+    applied_branch = Column(String(255), nullable=True)  # Branch where governed code was pushed
 
     # Result
     agent_id = Column(String(64), nullable=True)  # Created after approval
