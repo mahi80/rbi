@@ -63,24 +63,21 @@
         <span>Override: <strong class="{% if a.override_rate > 0.20 %}red{% elif a.override_rate > 0.10 %}orange{% else %}green{% endif %}">{{ "%.0f"|format(a.override_rate * 100) }}%</strong></span>
         <span>Pending: <strong class="{% if a.pending_approvals > 0 %}orange{% endif %}">{{ a.pending_approvals }}</strong></span>
         {% if a.get('sub_agents') %}<span>Agents: <strong>{{ a.sub_agents|length }}</strong></span>{% endif %}
-        <span style="margin-left:auto;display:flex;gap:4px">
-        {% if a.status == 'paused' %}
+        <span style="margin-left:auto;display:flex;gap:6px;align-items:center">
+            {% if a.status == 'paused' %}
             <button onclick="event.stopPropagation(); agentAction('{{ a.id }}', '{{ a.name }}', 'resume')"
-                    class="approve-btn" style="font-size:10px;padding:2px 8px" title="Resume">&#9654;</button>
-        {% elif a.status in ('running', 'active', 'idle') %}
+                    style="font-size:14px;padding:4px 12px;background:#4caf50;color:white;border:none;border-radius:6px;cursor:pointer" title="Resume governance">&#9654; Play</button>
+            {% else %}
             <button onclick="event.stopPropagation(); agentAction('{{ a.id }}', '{{ a.name }}', 'pause')"
-                    class="filter-btn" style="font-size:10px;padding:2px 8px" title="Pause">&#10074;&#10074;</button>
-        {% endif %}
+                    style="font-size:14px;padding:4px 12px;background:#ff9800;color:white;border:none;border-radius:6px;cursor:pointer" title="Pause governance"
+                    {% if a.status in ('stopping', 'killed', 'stopped') %}disabled style="opacity:0.4"{% endif %}>&#10074;&#10074; Pause</button>
+            {% endif %}
             <button onclick="event.stopPropagation(); agentAction('{{ a.id }}', '{{ a.name }}', 'stop')"
-                    class="reject-btn" style="font-size:10px;padding:2px 8px" title="Stop"
-                    {% if a.status in ('stopping', 'killed') %}disabled{% endif %}>
-                {% if a.status == 'stopping' %}&#8987;{% elif a.status == 'killed' %}&#10060;{% else %}&#9724;{% endif %}
-            </button>
+                    style="font-size:14px;padding:4px 12px;background:#f44336;color:white;border:none;border-radius:6px;cursor:pointer" title="Graceful stop"
+                    {% if a.status in ('stopping', 'killed', 'stopped') %}disabled{% endif %}>&#9724; Stop</button>
             <button onclick="event.stopPropagation(); killAgent('{{ a.id }}', '{{ a.name }}')"
-                    style="font-size:10px;padding:2px 8px;background:#b71c1c;color:white;border:none;border-radius:4px;cursor:pointer" title="Kill (rogue agent)"
-                    {% if a.status == 'killed' %}disabled{% endif %}>
-                &#9760;
-            </button>
+                    style="font-size:14px;padding:4px 12px;background:#b71c1c;color:white;border:none;border-radius:6px;cursor:pointer" title="Kill rogue agent"
+                    {% if a.status == 'killed' %}disabled{% endif %}>&#9760; Kill</button>
         </span>
     </div>
 </div>
