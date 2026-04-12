@@ -163,21 +163,29 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 ## TODO — Next Session
 
-1. **Test from NiveshAI UI** (niveshai.itcdirect.net)
-   - Send queries, verify governance fires, check audit log
-   - Test SQL injection / prompt injection blocking
+1. **Full onboarding flow testing** (end-to-end)
+   - Developer submits onboarding request with repo URL
+   - Scanner + vuln scanner auto-runs
+   - BU Head reviews scan report + vuln report → approves
+   - CIO reviews → approves → agent registered
+   - Verify audit trail, setup instructions, PDF download
 
-2. **Google OAuth** — finish Google Cloud Console setup
-   - Add redirect URI: `http://20-219-134-205.nip.io:3000/auth/google/callback`
-   - Add JS origin: `http://20-219-134-205.nip.io:3000`
+2. **Test with shared accounts**
+   - hemantrawat246@gmail.com (full admin access)
+   - vivek.slaria@oneorg.ai (full admin access, Google Workspace)
 
-3. **Test Agent Repository + Config Templates from UI**
-   - Create custom template, apply to multiple agents, verify sync
+3. **Test scanner with real repos**
+   - Point at mahi80/rbi or NiveshAI repo
+   - Verify framework detection + vuln findings
 
-4. **Evolution branch** — test or merge to main
+4. **NiveshAI UI testing**
+   - SQL injection, prompt injection from chat UI
+   - Verify blocked events in dashboard audit log
 
-5. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
+5. **Evolution branch** — test or merge to main
+
+6. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
    - Binary-hardened SDK wheel
    - Remove source code for guard/licensing
 
-6. **Patent filing** (3 innovations)
+7. **Patent filing** (3 innovations)
