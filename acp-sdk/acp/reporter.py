@@ -333,6 +333,19 @@ class ACPDashboardReporter:
                     json=payload,
                 )
                 if resp.status_code == 200:
+                    data = resp.json()
+                    # Check if dashboard sent a stop/pause command
+                    action = data.get("action")
+                    if action == "stop":
+                        force = data.get("force", False)
+                        logger.warning(f"[Reporter] {'KILL' if force else 'STOP'} command received: {data.get('reason', '')}")
+                        self._handle_stop_command(force=force)
+                    elif action == "pause":
+                        logger.warning(f"[Reporter] PAUSE command received — governance controls suspended")
+                        self.guard._paused = True
+                    elif action is None and getattr(self.guard, '_paused', False):
+                        logger.info("[Reporter] RESUME — governance controls re-activated")
+                        self.guard._paused = False
                     return True
                 else:
                     logger.warning(f"[Reporter] Heartbeat {resp.status_code}: {resp.text[:100]}")
@@ -343,6 +356,34 @@ class ACPDashboardReporter:
         except Exception as e:
             logger.debug(f"[Reporter] Heartbeat error: {e}")
             return False
+
+    def _handle_stop_command(self, force: bool = False) -> None:
+        """Handle stop/kill command from dashboard.
+
+        force=False: Graceful shutdown (SIGTERM) — agent finishes current task then exits
+        force=True:  Kill (SIGKILL) — agent terminated immediately (rogue behavior)
+        """
+        import os
+        import signal
+        if force:
+            logger.warning("[Reporter] FORCE KILL — rogue agent termination")
+            self._running = False
+            try:
+                self._send_heartbeat(status_override="killed")
+            except Exception:
+                pass
+            os.kill(os.getpid(), signal.SIGKILL)
+        else:
+            logger.warning("[Reporter] Initiating graceful shutdown...")
+            self._running = False
+            try:
+                self._send_heartbeat(status_override="stopped")
+            except Exception:
+                pass
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+            except Exception:
+                pass
 
     def _create_session(self) -> None:
         """Create a session in the dashboard when agent starts."""

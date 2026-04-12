@@ -4230,7 +4230,81 @@ async def agent_heartbeat(agent_id: str, request: Request):
         agent = agent_store.get(agent_id)
         if agent and agent.get("cost_usd", 0) > agent.get("cost_budget", 999):
             await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "over_budget", "name": agent.get("name", "")})
+    # Check if agent is flagged for stop/pause — tell SDK to act
+    agent = agent_store.get(agent_id) if ok else None
+    if agent:
+        if agent.get("status") in ("stopping", "killed"):
+            return {"status": "ok", "action": "stop", "reason": f"Agent {agent.get('status')} from dashboard", "force": agent.get("status") == "killed"}
+        elif agent.get("status") == "paused":
+            return {"status": "ok", "action": "pause", "reason": "Agent governance paused from dashboard"}
     return {"status": "ok" if ok else "not_found"}
+
+
+@app.post("/api/agents/{agent_id}/stop")
+async def stop_agent(agent_id: str, request: Request):
+    """Flag an agent for graceful shutdown. Next heartbeat will carry stop command."""
+    agent = agent_store.get(agent_id)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+    with _db_session() as s:
+        db_agent = s.get(AgentModel, agent_id)
+        if db_agent:
+            db_agent.status = "stopping"
+            s.commit()
+    await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "stopping", "name": agent.get("name", "")})
+    logger.info(f"[STOP] Agent {agent_id} flagged for graceful shutdown")
+    return {"status": "stopping", "agent_id": agent_id, "message": "Agent will stop on next heartbeat (~10s)"}
+
+
+@app.post("/api/agents/{agent_id}/pause")
+async def pause_agent(agent_id: str):
+    """Pause agent governance — agent keeps running but controls suspended."""
+    agent = agent_store.get(agent_id)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+    with _db_session() as s:
+        db_agent = s.get(AgentModel, agent_id)
+        if db_agent:
+            db_agent.status = "paused"
+            s.commit()
+    await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "paused", "name": agent.get("name", "")})
+    logger.info(f"[PAUSE] Agent {agent_id} governance paused")
+    return {"status": "paused", "agent_id": agent_id}
+
+
+@app.post("/api/agents/{agent_id}/kill")
+async def kill_agent(agent_id: str):
+    """Kill a rogue agent immediately. Sets status to 'killed' and sends force-stop on next heartbeat."""
+    agent = agent_store.get(agent_id)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+    with _db_session() as s:
+        db_agent = s.get(AgentModel, agent_id)
+        if db_agent:
+            db_agent.status = "killed"
+            s.commit()
+    # Log the kill event in audit
+    agent_store.log_audit(agent_id, "AGENT_KILLED", agent.get("bu", ""), "admin", False,
+                          reason=f"Rogue agent killed from dashboard")
+    await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "killed", "name": agent.get("name", "")})
+    logger.warning(f"[KILL] Agent {agent_id} KILLED — rogue behavior flagged")
+    return {"status": "killed", "agent_id": agent_id, "message": "Agent force-killed. Will terminate on next heartbeat."}
+
+
+@app.post("/api/agents/{agent_id}/resume")
+async def resume_agent(agent_id: str):
+    """Resume agent governance after pause."""
+    agent = agent_store.get(agent_id)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+    with _db_session() as s:
+        db_agent = s.get(AgentModel, agent_id)
+        if db_agent:
+            db_agent.status = "running"
+            s.commit()
+    await _broadcast_event("heartbeat", {"agent_id": agent_id})
+    logger.info(f"[RESUME] Agent {agent_id} governance resumed")
+    return {"status": "running", "agent_id": agent_id}
 
 
 @app.delete("/api/agents/{agent_id}", dependencies=[Depends(require_api_key)])
