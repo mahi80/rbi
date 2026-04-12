@@ -34,6 +34,7 @@ ACP is a governance framework that enforces **24 runtime controls** on AI agents
 - **Autonomy Tiers** — TIER_1 (read-only), TIER_2 (supervised), TIER_3 (autonomous)
 - **Red Teaming** — OWASP LLM Top 10 attack suite with CVSS scoring
 - **Bias Detection** — Fairness monitoring across protected groups in real-time
+- **AEGIS Vulnerability Scanner** — AI-specific security scanner with 1594 CVE entries, runs during agent onboarding for CIO review
 - **85 Tests** — 40 SDK control tests + 45 E2E tests (SQL injection, RBI compliance, consumer protection, red team)
 
 ---

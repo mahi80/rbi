@@ -200,6 +200,23 @@ pip install acp-sdk    # or add to requirements.txt
 
 ---
 
+## AEGIS Vulnerability Scanner (Onboarding Portal)
+
+When agents are submitted through the **self-service onboarding portal**, both the ACP governance scanner and the AEGIS vulnerability scanner (`mahi80/antivirus`) run automatically against the provided repository URL.
+
+**How it works:**
+1. BU Head submits an agent onboarding request with a Git repo URL
+2. ACP governance scanner detects the framework and generates integration points
+3. AEGIS vulnerability scanner runs 4 modules: Custom AST, Agent Intent, Compromised Packages (1594 CVE entries from `vuln_db.json`), Token Exfiltration
+4. A PDF vulnerability report is generated and attached to the request
+5. BU Head reviews and approves (Level 1)
+6. CIO reviews the vulnerability report and governance scan, then approves (Level 2)
+7. Agent is registered and config template is created
+
+The vulnerability report is visible to both BU Head and CIO in the onboarding portal approval screens.
+
+---
+
 ## Example: Jindal Stainless Integration
 
 ```bash
