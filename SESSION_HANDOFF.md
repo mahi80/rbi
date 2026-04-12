@@ -220,25 +220,63 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 ---
 
+## What Was Built — Session 3 (continued, late)
+
+### Phase X: TIER_2 Auto-Approval + Agent Lifecycle
+- SDK guard.py: TIER_2 auto-creates dashboard approval + polls for result (POST+poll pattern)
+- Agent lifecycle controls: Play/Pause/Stop/Kill buttons on All Agents page
+- Kill requires typing "KILL" to confirm (rogue agent safety)
+- Heartbeat returns action: stop/pause/kill commands to SDK
+- SDK reporter handles SIGTERM (graceful) and SIGKILL (force) based on dashboard command
+- Agent status flow: running → paused → running | running → stopping → stopped | running → killed
+
+### Phase Y: Sidebar Reorganization + Agent Dedup
+- Removed "Agent Repository" (merged search/filters/bulk-apply into All Agents)
+- Removed "+ Add Agent" (all agents should go through onboarding)
+- New sidebar sections: Agent Mgmt → Governance → Monitoring → Onboarding → Analytics → Admin
+- Agent dedup: name+bu check on both /register and /heartbeat (prevents 15→44 explosion)
+- Cleaned DB to 2 agents: NAV-01 (niveshai-advisor) + JMI-01 (jindal-mfg-intel)
+- Sub-agents set: NiveshAI 6 tools, Jindal 5 nodes
+
+### Phase Z: SSL OAuth Fix + React Build
+- ProxyHeadersMiddleware added (fixes Google OAuth CSRF state mismatch on HTTPS)
+- AEGIS vuln severity counts fixed (by_severity.CRITICAL vs flat .critical)
+- React 19 frontend builds successfully: 20 pages, 18 API hooks, 2.9MB SPA
+- TypeScript fixes: src/types.ts re-exports, JSX namespace, tsconfig deprecation
+- NOT YET WIRED: React SPA needs FastAPI mount + SPA fallback route
+
+---
+
 ## TODO — Next Session
 
-1. **Approvals & Review Queue integration**
-   - TIER_2 auto-approval flow (agent → dashboard → human → agent resumes)
-   - Review Queue feedback loop (star rating, override, RLHF)
-   - Test with NiveshAI "Buy SBI Bluechip Fund" → approval appears in dashboard
+1. **React 19 Dashboard Activation** (PRIORITY)
+   - Mount `acp-dashboard/frontend/dist/` as static files in FastAPI
+   - Add SPA catch-all route for React Router
+   - Update OAuth flow for React SPA (token-based vs cookie)
+   - Docker multi-stage build (npm build → serve from FastAPI)
+   - Port 15 HTMX features to React pages:
 
-2. **NiveshAI + Jindal SQL injection testing via chat UI**
-   - SQL injection, prompt injection, credential injection from browser
-   - Verify blocked events show in dashboard audit log in real-time
-   - Test Jindal with steel manufacturing queries from demo suite
+   **Features to port to React:**
+   | HTMX Feature | React Page |
+   |---|---|
+   | Agent Play/Pause/Stop/Kill buttons | AgentManagement.tsx |
+   | Sub-agent flow visualization (workflow nodes) | AgentManagement.tsx |
+   | Search/filter/bulk template apply | AgentManagement.tsx |
+   | Kill confirmation ("type KILL" popup) | AgentManagement.tsx |
+   | Scan report card (frameworks, integration points) | NEW: OnboardingApprovals.tsx |
+   | AEGIS vuln report card (severity boxes, PDF download) | NEW: OnboardingApprovals.tsx |
+   | Audit trail timeline (color-coded, collapsible) | NEW: OnboardingApprovals.tsx |
+   | 5-step onboarding wizard | NEW: OnboardAgent.tsx |
+   | Approvals filter tabs + tier colors + history | Approvals.tsx |
+   | Review Queue comments + Flag Override + Recent Decisions | ReviewQueue.tsx |
+   | Sidebar reorganization (Onboarding section, no Add Agent) | DashboardLayout.tsx |
+   | Heartbeat toast disabled | useWSInvalidation.ts |
+   | Process cards with BU filter | Processes.tsx |
+   | Agent dedup in registration | Backend (done) |
+   | Agent card click → detail panel | AgentManagement.tsx |
 
-3. **Enterprise license activation on dashboard**
-   - Configure ACP_LICENSE_KEY on dashboard
-   - Verify license page shows ENTERPRISE tier, 999K max agents
-   - Test license heartbeat + usage tracking
+2. **Enterprise license activation on dashboard**
 
-4. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
-   - Binary-hardened SDK wheel
-   - Remove source code for guard/licensing
+3. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
 
-5. **Patent filing** (3 innovations)
+4. **Patent filing** (3 innovations)
