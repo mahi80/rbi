@@ -169,6 +169,11 @@ async def require_api_key(request: Request):
     key_hint = f"...{key[-6:]}" if len(key) > 6 else "(empty)"
 
     if not _hmac.compare_digest(key, AGENT_API_KEY):
+        # Fallback: allow session-authenticated users (React SPA browser requests)
+        user = get_user(request)
+        if user:
+            logger.debug(f"[API-AUTH] SESSION OK | {endpoint} | ip={client_ip} | user={user.get('email', '?')}")
+            return
         logger.warning(f"[API-AUTH] REJECTED | {endpoint} | ip={client_ip} | key={key_hint}")
         _log_api_access(endpoint, client_ip, key_hint, "rejected")
         from fastapi import HTTPException

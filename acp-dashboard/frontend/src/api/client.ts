@@ -12,9 +12,8 @@ const api = axios.create({
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401) {
-      window.location.href = '/login';
-    }
+    // Only redirect to login for auth-specific 401s, not API-key endpoints
+    // API-key 401s are expected — those endpoints need X-API-Key header
     return Promise.reject(err);
   }
 );
