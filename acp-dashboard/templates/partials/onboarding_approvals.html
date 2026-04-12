@@ -219,8 +219,14 @@ function viewOnbRequest(id) {
         // Vulnerability report
         if (r.vuln_scan_status === 'completed' && r.vuln_summary) {
             var vs = r.vuln_summary;
-            var hasCritical = (vs.critical || 0) > 0;
-            var hasHigh = (vs.high || 0) > 0;
+            // Support both flat (critical/high) and nested (by_severity.CRITICAL) formats
+            var sev = vs.by_severity || vs;
+            var critCount = sev.CRITICAL || sev.critical || 0;
+            var highCount = sev.HIGH || sev.high || 0;
+            var medCount = sev.MEDIUM || sev.medium || 0;
+            var lowCount = sev.LOW || sev.low || 0;
+            var hasCritical = critCount > 0;
+            var hasHigh = highCount > 0;
             var borderColor = hasCritical ? 'var(--red)' : hasHigh ? '#f97316' : 'var(--green)';
             html += '<div class="card" style="border-left:4px solid ' + borderColor + ';margin-bottom:12px;padding:14px">';
             html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">';
@@ -232,10 +238,10 @@ function viewOnbRequest(id) {
 
             // Severity summary boxes
             html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">';
-            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:' + (hasCritical ? 'rgba(239,68,68,0.1)' : 'var(--bg)') + ';text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:var(--red)">' + (vs.critical || 0) + '</div><div style="font-size:10px;color:var(--text-dim)">Critical</div></div>';
-            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:' + (hasHigh ? 'rgba(249,115,22,0.1)' : 'var(--bg)') + ';text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:#f97316">' + (vs.high || 0) + '</div><div style="font-size:10px;color:var(--text-dim)">High</div></div>';
-            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:var(--bg);text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:#eab308">' + (vs.medium || 0) + '</div><div style="font-size:10px;color:var(--text-dim)">Medium</div></div>';
-            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:var(--bg);text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:var(--text-dim)">' + (vs.low || 0) + '</div><div style="font-size:10px;color:var(--text-dim)">Low</div></div>';
+            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:' + (hasCritical ? 'rgba(239,68,68,0.1)' : 'var(--bg)') + ';text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:var(--red)">' + critCount + '</div><div style="font-size:10px;color:var(--text-dim)">Critical</div></div>';
+            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:' + (hasHigh ? 'rgba(249,115,22,0.1)' : 'var(--bg)') + ';text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:#f97316">' + highCount + '</div><div style="font-size:10px;color:var(--text-dim)">High</div></div>';
+            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:var(--bg);text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:#eab308">' + medCount + '</div><div style="font-size:10px;color:var(--text-dim)">Medium</div></div>';
+            html += '<div style="padding:8px 14px;border-radius:var(--radius);background:var(--bg);text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:var(--text-dim)">' + lowCount + '</div><div style="font-size:10px;color:var(--text-dim)">Low</div></div>';
             html += '<div style="padding:8px 14px;border-radius:var(--radius);background:var(--bg);text-align:center;min-width:70px"><div style="font-size:18px;font-weight:700;color:var(--accent)">' + (vs.total || r.vuln_findings_count || 0) + '</div><div style="font-size:10px;color:var(--text-dim)">Total</div></div>';
             html += '</div>';
 
