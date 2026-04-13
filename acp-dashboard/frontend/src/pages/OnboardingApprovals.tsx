@@ -266,55 +266,53 @@ export default function OnboardingApprovals() {
     const isCIOPending = detail.status === 'BU_APPROVED' || detail.status === 'PENDING_CIO_APPROVAL';
 
     return (
-      <div>
+      <div style={{ overflow: 'hidden' }}>
         {/* Header bar */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <Space size="middle">
-            <Button icon={<ArrowLeftOutlined />} onClick={() => { setSelectedId(null); setRejectComment(''); }}>
-              Back
-            </Button>
-            <Tag color="purple" style={{ fontFamily: 'monospace', fontSize: 14, padding: '2px 10px' }}>{detail.agent_code}</Tag>
-            <Title level={4} style={{ margin: 0 }}>{detail.agent_name}</Title>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8 }}>
+          <Space size="small" wrap>
+            <Button icon={<ArrowLeftOutlined />} onClick={() => { setSelectedId(null); setRejectComment(''); }}>Back</Button>
+            <Tag color="purple" style={{ fontFamily: 'monospace', fontSize: 13, padding: '2px 8px' }}>{detail.agent_code}</Tag>
+            <Text strong style={{ fontSize: 16 }}>{detail.agent_name}</Text>
             <StatusBadge status={detail.status?.toLowerCase() || 'pending'} />
           </Space>
 
           {/* Approval actions — top right */}
           {isAdmin && (isBUPending || isCIOPending) && (
-            <Space>
+            <Space size="small" wrap>
               {isBUPending && (
-                <Button type="primary" icon={<CheckCircleOutlined />} loading={buApprove.isPending}
+                <Button type="primary" size="small" icon={<CheckCircleOutlined />} loading={buApprove.isPending}
                   onClick={() => handleBUApprove(detail.id)}>BU Approve</Button>
               )}
               {isCIOPending && (
-                <Button type="primary" icon={<CheckCircleOutlined />} loading={cioApprove.isPending}
+                <Button type="primary" size="small" icon={<CheckCircleOutlined />} loading={cioApprove.isPending}
                   onClick={() => handleCIOApprove(detail.id)} style={{ background: '#059669' }}>CIO Approve & Register</Button>
               )}
               <Popconfirm title="Reject?" description={
                 <Input.TextArea value={rejectComment} onChange={e => setRejectComment(e.target.value)}
                   placeholder="Reason" rows={2} style={{ width: 250 }} />
               } onConfirm={() => handleReject(detail.id)}>
-                <Button danger icon={<CloseCircleOutlined />}>Reject</Button>
+                <Button danger size="small" icon={<CloseCircleOutlined />}>Reject</Button>
               </Popconfirm>
             </Space>
           )}
         </div>
 
-        {/* ── 3-column layout ── */}
-        <Row gutter={12}>
+        {/* ── Responsive 3-column layout ── */}
+        <Row gutter={[12, 12]}>
           {/* ── LEFT: Agent Info + Audit Trail ── */}
-          <Col span={7}>
+          <Col xs={24} md={12} xl={6}>
             <Card size="small" title={<Text strong style={{ fontSize: 13 }}>Agent Details</Text>}
               style={{ marginBottom: 8 }} bodyStyle={{ padding: '8px 12px' }}>
-              <Descriptions size="small" column={1} labelStyle={{ fontSize: 11, color: '#6b7280', width: 90 }}
-                contentStyle={{ fontSize: 12 }}>
+              <Descriptions size="small" column={1} labelStyle={{ fontSize: 11, color: '#6b7280', width: 80, padding: '4px 8px' }}
+                contentStyle={{ fontSize: 12, padding: '4px 8px' }}>
                 <Descriptions.Item label="BU"><Tag>{bu}</Tag></Descriptions.Item>
                 <Descriptions.Item label="Process">{detail.process_name || '—'}</Descriptions.Item>
                 <Descriptions.Item label="Framework"><Tag color="blue">{detail.framework}</Tag></Descriptions.Item>
                 <Descriptions.Item label="Criticality"><RiskBadge risk={detail.criticality || 'STANDARD'} /></Descriptions.Item>
                 <Descriptions.Item label="Risk"><RiskBadge risk={detail.risk_level || 'MEDIUM'} /></Descriptions.Item>
                 <Descriptions.Item label="Budget">${budget}</Descriptions.Item>
-                <Descriptions.Item label="Repository">
-                  <Text code style={{ fontSize: 10, wordBreak: 'break-all' }}>{detail.repo_url || 'None'}</Text>
+                <Descriptions.Item label="Repo">
+                  <Text code style={{ fontSize: 9, wordBreak: 'break-all', lineHeight: 1.3 }}>{detail.repo_url || 'None'}</Text>
                 </Descriptions.Item>
               </Descriptions>
             </Card>
@@ -325,7 +323,7 @@ export default function OnboardingApprovals() {
           </Col>
 
           {/* ── MIDDLE: Scan Report + Vulnerability Report ── */}
-          <Col span={9}>
+          <Col xs={24} md={12} xl={9}>
             {scanReport && (
               <Section icon={<FileSearchOutlined />} title="ACP Scan Report"
                 tag={<Tag color="green" style={{ fontSize: 10 }}>Completed</Tag>}>
@@ -392,26 +390,26 @@ export default function OnboardingApprovals() {
           </Col>
 
           {/* ── RIGHT: ACP Applied + 27 Controls ── */}
-          <Col span={8}>
+          <Col xs={24} md={24} xl={9}>
             {hasBranch ? (
               <>
                 <Section icon={<BranchesOutlined style={{ color: '#16a34a' }} />} title="ACP Governance Applied"
                   tag={<Tag color="green" style={{ fontSize: 10 }}>{(detail as any).applied_branch}</Tag>}>
-                  <Descriptions size="small" column={1} labelStyle={{ fontSize: 11, color: '#6b7280', width: 100 }}
-                    contentStyle={{ fontSize: 12 }}>
+                  <Descriptions size="small" column={1} labelStyle={{ fontSize: 11, color: '#6b7280', width: 80, padding: '3px 8px' }}
+                    contentStyle={{ fontSize: 11, padding: '3px 8px' }}>
                     <Descriptions.Item label="Branch">
-                      <Tag color="purple" style={{ fontFamily: 'monospace' }}>{(detail as any).applied_branch}</Tag>
+                      <Tag color="purple" style={{ fontFamily: 'monospace', fontSize: 10, wordBreak: 'break-all' }}>{(detail as any).applied_branch}</Tag>
                     </Descriptions.Item>
                     <Descriptions.Item label="Framework"><Tag color="blue">{primaryFw}</Tag></Descriptions.Item>
-                    <Descriptions.Item label="Files Scanned"><strong>{filesScanned}</strong></Descriptions.Item>
-                    <Descriptions.Item label="Points"><strong>{ips.length}</strong> integration point(s)</Descriptions.Item>
+                    <Descriptions.Item label="Scanned"><strong>{filesScanned}</strong> files</Descriptions.Item>
+                    <Descriptions.Item label="Points"><strong>{ips.length}</strong> integration(s)</Descriptions.Item>
                   </Descriptions>
 
                   {/* Injected code */}
                   <Text strong style={{ fontSize: 11, display: 'block', marginTop: 6 }}>Injected Code:</Text>
                   <pre style={{
                     fontSize: 10, background: '#1e1e1e', color: '#d4d4d4', padding: 10, borderRadius: 6,
-                    overflow: 'auto', maxHeight: 140, margin: '4px 0',
+                    overflow: 'auto', maxHeight: 140, margin: '4px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all',
                   }}>{
 ips.length > 0
   ? `# File: ${ips[0].file}${ips[0].line_number ? ` (line ${ips[0].line_number})` : ''}
