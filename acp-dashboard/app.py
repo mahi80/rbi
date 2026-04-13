@@ -3880,7 +3880,13 @@ async def agent_runtime_monitor(agent_id: str, sub_agent_name: str = ""):
                 (AuditModel.agent_id == agent_id)
             )
         audit_rows = audit_q.order_by(AuditModel.created_at.desc()).limit(50).all()
-        recent_audit = [a.to_dict() for a in audit_rows]
+        recent_audit = [{
+            "id": a.id, "agent_id": a.agent_id, "tool_name": a.tool_name,
+            "bu": a.bu, "user_role": a.user_role, "allowed": a.allowed,
+            "reason": a.reason or "", "cost_usd": a.cost_usd or 0,
+            "tokens": a.tokens or 0,
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+        } for a in audit_rows]
 
         # Traces — filter by sub-agent name if provided
         trace_q = s.query(TraceSpanModel).filter(TraceSpanModel.agent_id == agent_id)

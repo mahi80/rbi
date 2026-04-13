@@ -95,10 +95,20 @@ function MetricBox({ label, value, sub, color }: { label: string; value: string 
 export default function AgentRuntimeMonitor() {
   const { agentId, subAgentName } = useParams<{ agentId: string; subAgentName?: string }>();
   const navigate = useNavigate();
-  const { data, isLoading } = useRuntimeMonitor(agentId || '', subAgentName);
+  const { data, isLoading, error } = useRuntimeMonitor(agentId || '', subAgentName);
 
-  if (isLoading || !data) {
+  if (isLoading) {
     return <div style={{ textAlign: 'center', padding: 80 }}><Spin size="large" /><br /><Text type="secondary">Loading runtime monitor...</Text></div>;
+  }
+
+  if (error || !data || (data as any)?.error) {
+    return (
+      <div style={{ textAlign: 'center', padding: 80 }}>
+        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/agents')} style={{ marginBottom: 16 }}>Back to Agents</Button>
+        <br />
+        <Text type="danger">Failed to load runtime monitor: {(data as any)?.error || (error as any)?.message || 'Unknown error'}</Text>
+      </div>
+    );
   }
 
   const { agent, controls, recent_audit, recent_traces, metrics } = data;
