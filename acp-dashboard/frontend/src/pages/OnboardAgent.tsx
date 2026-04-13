@@ -76,6 +76,7 @@ export default function OnboardAgent() {
   const bus = entConfig?.business_units || [];
 
   // Repo browser state
+  const [hasToken, setHasToken] = useState(false);
   const [repos, setRepos] = useState<any[] | null>(null);
   const [reposLoading, setReposLoading] = useState(false);
   const [selectedRepo, setSelectedRepo] = useState<string>('');
@@ -273,10 +274,10 @@ export default function OnboardAgent() {
 
             <Form.Item name="git_access_token" label="Git Access Token" rules={[{ required: true }]}
               extra="Enter your GitHub/GitLab token to browse repos. Stored encrypted.">
-              <Input.Password placeholder="ghp_... or glpat-..." onChange={() => setRepos(null)} />
+              <Input.Password placeholder="ghp_... or glpat-..." onChange={(e) => { setRepos(null); setHasToken(!!e.target.value); }} />
             </Form.Item>
 
-            {!repos && form.getFieldValue('git_access_token') && (
+            {!repos && hasToken && (
               <Button type="primary" icon={<PlusOutlined />} style={{ marginBottom: 16 }}
                 loading={reposLoading}
                 onClick={async () => {
