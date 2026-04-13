@@ -34,6 +34,7 @@ const IncidentDashboard = lazy(() => import('./pages/IncidentDashboard'));
 const AIRegistry = lazy(() => import('./pages/AIRegistry'));
 const RegulatoryReports = lazy(() => import('./pages/RegulatoryReports'));
 const DPIAWizard = lazy(() => import('./pages/DPIA'));
+const ActivityLogPage = lazy(() => import('./pages/ActivityLog'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -100,6 +101,7 @@ export default function App() {
               <Route path="ai-registry" element={<Suspense fallback={<Loading />}><AIRegistry /></Suspense>} />
               <Route path="reports" element={<Suspense fallback={<Loading />}><RegulatoryReports /></Suspense>} />
               <Route path="dpia" element={<Suspense fallback={<Loading />}><DPIAWizard /></Suspense>} />
+              <Route path="activity-log" element={<Suspense fallback={<Loading />}><ActivityLogPage /></Suspense>} />
             </Route>
           </Routes>
         </BrowserRouter>

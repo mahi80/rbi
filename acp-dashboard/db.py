@@ -399,6 +399,39 @@ class ApiAccessModel(Base):
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
 
 
+class ActivityLogModel(Base):
+    """Immutable activity log — every dashboard action tracked for CISO compliance."""
+
+    __tablename__ = "activity_log"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    timestamp = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    action = Column(String(64), nullable=False, index=True)
+    resource_type = Column(String(32), nullable=False, index=True)
+    resource_id = Column(String(128), default="")
+    actor_email = Column(String(255), default="", index=True)
+    actor_role = Column(String(32), default="")
+    actor_ip = Column(String(45), default="")
+    details_json = Column(Text, default="{}")
+    severity = Column(String(16), default="INFO", index=True)
+    bu = Column(String(64), default="")
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "timestamp": self.timestamp.isoformat() if self.timestamp else None,
+            "action": self.action,
+            "resource_type": self.resource_type,
+            "resource_id": self.resource_id,
+            "actor_email": self.actor_email,
+            "actor_role": self.actor_role,
+            "actor_ip": self.actor_ip,
+            "details": self.details_json,
+            "severity": self.severity,
+            "bu": self.bu,
+        }
+
+
 class ReviewModel(Base):
     __tablename__ = "reviews"
 
