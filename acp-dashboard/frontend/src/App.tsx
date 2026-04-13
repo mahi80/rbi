@@ -35,6 +35,7 @@ const AIRegistry = lazy(() => import('./pages/AIRegistry'));
 const RegulatoryReports = lazy(() => import('./pages/RegulatoryReports'));
 const DPIAWizard = lazy(() => import('./pages/DPIA'));
 const ActivityLogPage = lazy(() => import('./pages/ActivityLog'));
+const VulnOps = lazy(() => import('./pages/VulnOps'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -102,6 +103,7 @@ export default function App() {
               <Route path="reports" element={<Suspense fallback={<Loading />}><RegulatoryReports /></Suspense>} />
               <Route path="dpia" element={<Suspense fallback={<Loading />}><DPIAWizard /></Suspense>} />
               <Route path="activity-log" element={<Suspense fallback={<Loading />}><ActivityLogPage /></Suspense>} />
+              <Route path="vulnops" element={<Suspense fallback={<Loading />}><VulnOps /></Suspense>} />
             </Route>
           </Routes>
         </BrowserRouter>
