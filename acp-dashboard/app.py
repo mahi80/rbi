@@ -3240,7 +3240,12 @@ async def submit_onboarding(request: Request):
             sub_agents_json=json.dumps(sub_agents),
         )
 
-        # Run scanner if repo URL provided
+        # ── Step 1: Run AEGIS Vuln Scanner IMMEDIATELY on submit ──
+        # ACP Scanner + Apply runs later (post-CIO approval)
+        scan_report = {}
+        vuln_findings = []
+        vuln_summary = {}
+        vuln_pdf = None
         if repo_url:
             onb.scan_status = "scanning"
             s.add(onb)
@@ -3253,11 +3258,10 @@ async def submit_onboarding(request: Request):
             else:
                 onb.scan_status = "completed"
                 onb.scan_report_json = json.dumps(scan_report)
-                # Auto-detect framework from scan
                 detected_fw = scan_report.get("primary_framework", "")
                 if detected_fw and detected_fw != "unknown":
                     onb.framework = detected_fw
-            # Store vuln scan results (PDF stored as binary in DB for persistence)
+            # Store vuln results immediately (available for BU/CIO review)
             if vuln_findings:
                 onb.vuln_scan_status = "completed"
                 onb.vuln_report_json = json.dumps(vuln_findings)
@@ -3270,18 +3274,7 @@ async def submit_onboarding(request: Request):
             else:
                 onb.vuln_scan_status = "no_findings" if not scan_error else "failed"
 
-            # Apply govern() and push as branch (only if scan succeeded and has integration points)
-            if not scan_error and scan_report.get("integration_points") and git_token:
-                applied_branch, apply_error = _apply_and_push(
-                    repo_url, git_branch, git_token, git_provider,
-                    scan_report, onb.agent_code, onb.bu_name,
-                    float(body.get("workflow_budget_usd", 50.0)))
-                if applied_branch:
-                    onb.applied_branch = applied_branch
-                    logger.info(f"[ACP_APPLY] Governed code pushed to branch: {applied_branch}")
-                elif apply_error:
-                    logger.warning(f"[ACP_APPLY] Apply failed: {apply_error}")
-
+            # NOTE: ACP Apply + branch push moved to CIO approval step
             s.commit()
         else:
             onb.scan_status = ""
@@ -3440,7 +3433,30 @@ async def cio_approve_onboarding(req_id: str, request: Request):
         req_dict["governance_config"] = gc
         onb.setup_instructions = _generate_setup_instructions(req_dict)
 
+        # ── Post-CIO: Run ACP Scanner + Apply + Push branch ──
+        applied_branch = None
         if onb.repo_url:
+            git_token = ""
+            try:
+                git_token = _decrypt_token(onb.git_token_encrypted) if onb.git_token_encrypted else ""
+            except Exception:
+                pass
+
+            scan_report = json.loads(onb.scan_report_json) if onb.scan_report_json else {}
+            if scan_report.get("integration_points") and git_token:
+                try:
+                    applied_branch, apply_error = _apply_and_push(
+                        onb.repo_url, onb.git_branch or "main", git_token, onb.git_provider or "github",
+                        scan_report, onb.agent_code, onb.bu_name,
+                        onb.workflow_budget_usd or 50.0)
+                    if applied_branch:
+                        onb.applied_branch = applied_branch
+                        logger.info(f"[ACP_APPLY] Post-CIO: govern() pushed to branch: {applied_branch}")
+                    elif apply_error:
+                        logger.warning(f"[ACP_APPLY] Post-CIO apply failed: {apply_error}")
+                except Exception as e:
+                    logger.warning(f"[ACP_APPLY] Post-CIO apply error: {e}")
+
             onb.status = "ACTIVE"
         else:
             onb.status = "AWAITING_SETUP"
@@ -3450,9 +3466,14 @@ async def cio_approve_onboarding(req_id: str, request: Request):
     _log_onboarding_audit(req_id, "CIO_APPROVED", user, role,
                           comments=str(body.get("comments", "")),
                           metadata={"agent_id": agent_id})
+    if applied_branch:
+        _log_onboarding_audit(req_id, "ACP_APPLIED", {"email": "system", "provider": "system"}, "system",
+                              metadata={"branch": applied_branch, "agent_id": agent_id},
+                              comments=f"govern() injected and pushed to branch: {applied_branch}")
     _log_onboarding_audit(req_id, "REGISTERED", {"email": "system", "provider": "system"}, "system",
                           metadata={"agent_id": agent_id, "status": final_status})
-    return {"status": final_status, "request_id": req_id, "agent_id": agent_id}
+    return {"status": final_status, "request_id": req_id, "agent_id": agent_id,
+            "applied_branch": applied_branch}
 
 
 @app.get("/api/onboarding/{req_id}/setup-instructions")
