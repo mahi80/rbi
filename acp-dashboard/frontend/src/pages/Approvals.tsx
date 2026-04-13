@@ -140,16 +140,25 @@ export default function Approvals() {
           </Descriptions>
 
           {/* Action arguments — what exactly the agent wants to do */}
-          {item.args && Object.keys(item.args).length > 0 && (
-            <div style={{ background: '#f8fafc', borderRadius: 6, padding: '6px 10px', marginTop: 2 }}>
-              <Text strong style={{ fontSize: 10, color: '#374151' }}>Action Parameters:</Text>
-              <div style={{ fontSize: 10, fontFamily: 'monospace', color: '#4b5563', marginTop: 2 }}>
-                {Object.entries(item.args).map(([k, v]) => (
-                  <div key={k}><Text type="secondary">{k}:</Text> {String(v).slice(0, 100)}</div>
-                ))}
+          {item.args && (() => {
+            // args can be string or object — normalize to object
+            let parsed: Record<string, unknown> = {};
+            try {
+              parsed = typeof item.args === 'string' ? JSON.parse(item.args) : item.args;
+            } catch { parsed = {}; }
+            const entries = Object.entries(parsed);
+            if (entries.length === 0) return null;
+            return (
+              <div style={{ background: '#f8fafc', borderRadius: 6, padding: '6px 10px', marginTop: 2 }}>
+                <Text strong style={{ fontSize: 10, color: '#374151' }}>Action Parameters:</Text>
+                <div style={{ fontSize: 10, fontFamily: 'monospace', color: '#4b5563', marginTop: 2 }}>
+                  {entries.map(([k, v]) => (
+                    <div key={k}><Text type="secondary">{k}:</Text> {typeof v === 'object' ? JSON.stringify(v) : String(v).slice(0, 100)}</div>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Timing */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
