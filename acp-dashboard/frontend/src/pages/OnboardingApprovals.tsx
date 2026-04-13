@@ -230,25 +230,36 @@ export default function OnboardingApprovals() {
             )}
 
             {/* AEGIS Vulnerability Report */}
-            {(vulnSummary || detail.vuln_status === 'completed') && (
-              <>
-                <Divider />
-                <Collapse items={[{
-                  key: 'vuln',
-                  label: <Space><BugOutlined /> AEGIS Vulnerability Report</Space>,
-                  children: (
-                    <Space direction="vertical" style={{ width: '100%' }} size="middle">
-                      <SeverityBoxes summary={vulnSummary ?? null} />
+            <>
+              <Divider />
+              <Collapse items={[{
+                key: 'vuln',
+                label: <Space><BugOutlined /> AEGIS Vulnerability Report {
+                  vulnSummary ? <Tag color="green">Completed</Tag> :
+                  ((detail as any).vuln_scan_status === 'failed' || detail.vuln_status === 'failed')
+                    ? <Tag color="red">Scan Failed</Tag>
+                    : <Tag color="default">Not Available</Tag>
+                }</Space>,
+                children: vulnSummary ? (
+                  <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                    <SeverityBoxes summary={vulnSummary ?? null} />
+                    {((detail as any).vuln_pdf_path || (detail as any).vuln_pdf_data) && (
                       <Button icon={<DownloadOutlined />} type="primary" ghost
                         loading={pdfLoading}
                         onClick={() => handleDownloadPdf(detail.id)}>
                         Download AEGIS PDF Report
                       </Button>
-                    </Space>
-                  ),
-                }]} />
-              </>
-            )}
+                    )}
+                  </Space>
+                ) : (
+                  <div style={{ color: '#9096ab', fontSize: 13 }}>
+                    {((detail as any).vuln_scan_status === 'failed' || detail.vuln_status === 'failed')
+                      ? 'Vulnerability scan failed — repo may require git access token or the scan encountered an error.'
+                      : 'No vulnerability scan data available for this request.'}
+                  </div>
+                ),
+              }]} />
+            </>
 
             {/* Audit Trail */}
             <Divider />
