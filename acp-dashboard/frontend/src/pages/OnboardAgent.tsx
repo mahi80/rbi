@@ -127,8 +127,9 @@ export default function OnboardAgent() {
       bu_name: v.bu, process_name: v.process_name, subprocess_name: v.sub_process || '',
       risk_level: v.risk_level, risk_justification: v.risk_justification || '',
       agent_code: (v.agent_code || '').toUpperCase(), agent_name: v.agent_name,
-      framework: fw, endpoint: v.endpoint || '',
-      repo_url: v.repo_url || '', git_branch: v.git_branch || 'main',
+      framework: fw, endpoint: '',
+      repo_url: v.repo_url || '', repo_subdir: v.repo_subdir || '',
+      git_branch: v.git_branch || 'main',
       git_token: v.git_access_token || '',
       agent_description: v.description || '', agent_type: agentType,
       is_workflow: agentType === 'workflow',
@@ -263,11 +264,18 @@ export default function OnboardAgent() {
             </Form.Item>
             <Alert type="info" style={{ marginBottom: 16 }}
               message="Framework auto-detected"
-              description="ACP Scanner will automatically detect the framework (LangGraph, CrewAI, Bedrock, Azure AI, etc.) and protocols (MCP, A2A) from your repository code. No manual selection needed." />
-            <Form.Item name="endpoint" label="Endpoint URL"><Input placeholder="http://..." /></Form.Item>
-            <Form.Item name="repo_url" label="Code Repository URL"><Input placeholder="https://github.com/org/repo" /></Form.Item>
+              description="ACP Scanner will automatically detect the framework (LangGraph, CrewAI, Bedrock, Azure AI, etc.) and protocols (MCP, A2A) from your repository code." />
+            <Form.Item name="repo_url" label="Repository URL" rules={[{ required: true }]}
+              extra="Use clone URL format: https://github.com/org/repo.git — GitHub tree URLs are auto-converted.">
+              <Input placeholder="https://github.com/org/repo.git" />
+            </Form.Item>
+            <Form.Item name="repo_subdir" label="Subdirectory (optional)"
+              extra="If agent code is in a subfolder, specify the path. E.g. clients/nivesh">
+              <Input placeholder="e.g. clients/nivesh or src/agent" />
+            </Form.Item>
             <Form.Item name="git_branch" label="Git Branch" initialValue="main"><Input /></Form.Item>
-            <Form.Item name="git_access_token" label="Git Access Token" extra="Stored encrypted. Required for private repos + ACP Apply.">
+            <Form.Item name="git_access_token" label="Git Access Token" rules={[{ required: true }]}
+              extra="Required for vulnerability scanning + ACP Apply. Stored encrypted.">
               <Input.Password placeholder="ghp_... or glpat-..." />
             </Form.Item>
             <Form.Item name="description" label="Description">
