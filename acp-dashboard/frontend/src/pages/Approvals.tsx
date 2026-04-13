@@ -24,13 +24,53 @@ const TIER_BORDER: Record<string, string> = {
   TIER_3: '#dc2626',
 };
 
-/* Why this needs approval — human-readable reason */
-function approvalReason(item: Approval): string {
-  if (item.tier === 'TIER_3') return 'TIER_3 autonomous agent — all actions require CIO approval';
-  if (item.tier === 'TIER_2') return 'TIER_2 supervised agent — high-risk action needs human sign-off';
-  if (item.action?.includes('delete') || item.action?.includes('drop')) return 'Destructive action detected — requires manual approval';
-  if (item.action?.includes('transaction') || item.action?.includes('payment')) return 'Financial transaction — requires authorization';
-  return 'Agent action escalated by autonomy gate (Q6) for human approval';
+/* Why this needs approval — multiple computed reasons */
+function approvalReasons(item: Approval, agent?: Agent): { icon: string; text: string; severity: string }[] {
+  const reasons: { icon: string; text: string; severity: string }[] = [];
+  const action = (item.action || '').toLowerCase();
+
+  // Tier-based
+  if (item.tier === 'TIER_3') reasons.push({ icon: '🔴', text: 'TIER_3 autonomous agent — ALL actions require CIO approval before execution', severity: 'critical' });
+  else if (item.tier === 'TIER_2') reasons.push({ icon: '🟠', text: 'TIER_2 supervised agent — requires human sign-off per governance policy (Q6 Autonomy Gate)', severity: 'high' });
+
+  // Action-based
+  if (action.includes('transaction') || action.includes('payment') || action.includes('transfer'))
+    reasons.push({ icon: '💰', text: `Financial action "${item.action}" — monetary operations require explicit authorization`, severity: 'critical' });
+  if (action.includes('execute'))
+    reasons.push({ icon: '⚡', text: `Execution action "${item.action}" — agent wants to perform an irreversible operation`, severity: 'high' });
+  if (action.includes('delete') || action.includes('drop') || action.includes('remove'))
+    reasons.push({ icon: '🗑️', text: `Destructive action "${item.action}" — data deletion requires manual approval`, severity: 'critical' });
+  if (action.includes('create') || action.includes('insert') || action.includes('write'))
+    reasons.push({ icon: '✏️', text: `Write action "${item.action}" — agent wants to create/modify data`, severity: 'medium' });
+
+  // Args-based (parse and check for high-value indicators)
+  try {
+    const args = typeof item.args === 'string' ? JSON.parse(item.args) : (item.args || {});
+    const argsStr = JSON.stringify(args).toLowerCase();
+    if (argsStr.includes('amount') || argsStr.includes('price') || argsStr.includes('cost'))
+      reasons.push({ icon: '💵', text: 'Action involves monetary amounts — budget control (Q11) escalated for review', severity: 'high' });
+    if (argsStr.includes('customer') || argsStr.includes('client') || argsStr.includes('user'))
+      reasons.push({ icon: '👤', text: 'Action involves customer/client data — consent management (Q19) requires approval', severity: 'medium' });
+    if (argsStr.includes('pii') || argsStr.includes('aadhaar') || argsStr.includes('pan') || argsStr.includes('ssn'))
+      reasons.push({ icon: '🔒', text: 'Action involves PII data — PII/DLP scanner (Q25) flagged for review', severity: 'critical' });
+  } catch { /* ignore parse errors */ }
+
+  // Agent risk-based
+  if (agent) {
+    if (agent.risk === 'CRITICAL' || agent.risk === 'HIGH')
+      reasons.push({ icon: '⚠️', text: `Agent is ${agent.risk} risk (cost ${((agent.cost_usd / (agent.cost_budget || 1)) * 100).toFixed(0)}% utilized, ${((agent.override_rate || 0) * 100).toFixed(0)}% override rate)`, severity: 'high' });
+    if ((agent.iterations || 0) > (agent.max_iterations || 15) * 0.8)
+      reasons.push({ icon: '🔄', text: `Agent near iteration limit (${agent.iterations}/${agent.max_iterations}) — loop guard (Q1) elevated risk`, severity: 'medium' });
+  }
+
+  // BU-based
+  if (item.bu?.toLowerCase().includes('wealth') || item.bu?.toLowerCase().includes('lending') || item.bu?.toLowerCase().includes('banking'))
+    reasons.push({ icon: '🏦', text: `Regulated BU "${item.bu}" — financial services BU requires additional oversight per RBI FREE-AI`, severity: 'medium' });
+
+  if (reasons.length === 0)
+    reasons.push({ icon: 'ℹ️', text: 'Action escalated by autonomy gate (Q6) for human approval', severity: 'low' });
+
+  return reasons;
 }
 
 /* Risk level badge based on action type */
@@ -76,7 +116,7 @@ export default function Approvals() {
   const renderCard = (item: Approval, showActions: boolean) => {
     const agent = agentMap.get(item.agent_id) || agentMap.get(item.agent_name);
     const risk = actionRisk(item.action);
-    const reason = approvalReason(item);
+    const reasons = approvalReasons(item, agent);
 
     return (
       <Card
@@ -96,13 +136,21 @@ export default function Approvals() {
         size="small"
       >
         <Space direction="vertical" style={{ width: '100%' }} size={4}>
-          {/* Why it needs approval — prominent */}
+          {/* Why it needs approval — multiple computed reasons */}
           <div style={{
             background: '#fef3c7', border: '1px solid #fde68a', borderRadius: 6,
-            padding: '6px 10px', fontSize: 11, color: '#92400e',
+            padding: '8px 10px',
           }}>
-            <WarningOutlined style={{ marginRight: 4 }} />
-            {reason}
+            <Text strong style={{ fontSize: 11, color: '#92400e', display: 'block', marginBottom: 4 }}>
+              <WarningOutlined style={{ marginRight: 4 }} />
+              Why This Needs Approval ({reasons.length} reason{reasons.length > 1 ? 's' : ''}):
+            </Text>
+            {reasons.map((r, i) => (
+              <div key={i} style={{ fontSize: 11, color: '#78350f', lineHeight: 1.6, paddingLeft: 4 }}>
+                <span style={{ marginRight: 4 }}>{r.icon}</span>
+                {r.text}
+              </div>
+            ))}
           </div>
 
           {/* Agent context — BU, Process, Framework, Cost */}
