@@ -125,7 +125,8 @@ export default function OnboardingApprovals() {
   const columns = [
     { title: 'Code', dataIndex: 'agent_code', key: 'code',
       render: (v: string) => <Tag color="purple" style={{ fontFamily: 'monospace' }}>{v}</Tag> },
-    { title: 'Agent', dataIndex: 'agent_name', key: 'name', render: (v: string) => <strong>{v}</strong> },
+    { title: 'Agent', dataIndex: 'agent_name', key: 'name', render: (v: string, r: OnboardingRequest) =>
+      <Button type="link" style={{ padding: 0, fontWeight: 600 }} onClick={(e) => { e.stopPropagation(); setSelectedId(r.id); }}>{v}</Button> },
     { title: 'BU', dataIndex: 'bu', key: 'bu', render: (v: string) => <Tag>{v}</Tag> },
     { title: 'Framework', dataIndex: 'framework', key: 'fw' },
     { title: 'Criticality', dataIndex: 'criticality', key: 'crit',
