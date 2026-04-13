@@ -291,7 +291,7 @@ export default function AgentManagement() {
             {selected.governance_config_json && Object.keys(selected.governance_config_json).length > 0 && (
               <Collapse style={{ marginTop: 16 }} items={[{
                 key: 'gov',
-                label: 'Governance Configuration (24 Controls)',
+                label: 'Governance Configuration (35 Controls)',
                 children: (
                   <pre style={{ fontSize: 11, maxHeight: 300, overflow: 'auto', background: '#f5f5f5', padding: 12, borderRadius: 8 }}>
                     {JSON.stringify(selected.governance_config_json, null, 2)}

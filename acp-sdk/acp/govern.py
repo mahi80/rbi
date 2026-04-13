@@ -141,7 +141,7 @@ def govern(
         if _gc_aut.get("default_tier"):
             _tier = tier_map.get(_gc_aut["default_tier"].upper(), _tier)
 
-    # Create config — enable all 24 controls by default for enterprise governance
+    # Create config — enable all 35 controls by default for enterprise governance
     from .config import (
         PolicyEngineConfig, VersioningConfig, TracingConfig, SagaConfig,
         DeterminismConfig, FeedbackConfig, FairnessConfig, ExplainabilityConfig,
@@ -167,7 +167,7 @@ def govern(
         ),
         autonomy=AutonomyConfig(default_tier=_tier),
         tenant=TenantConfig(business_unit=_bu),
-        # Enable all 24 controls for full enterprise governance
+        # Enable all 35 controls for full enterprise governance
         policy_engine=PolicyEngineConfig(enforce_strict=_enable_all),
         versioning=VersioningConfig(enable_shadow_deploy=False, prompt_registry_path="acp_prompts" if _enable_all else ""),
         tracing=TracingConfig(enable_langfuse=_enable_all, enable_otel=_enable_all),

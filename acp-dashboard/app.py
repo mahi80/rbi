@@ -3176,7 +3176,7 @@ def _apply_and_push(repo_url: str, branch: str, token: str, provider: str,
             ["git", "-C", tmpdir, "checkout", "-b", new_branch],
             ["git", "-C", tmpdir, "add", "-A"],
             ["git", "-C", tmpdir, "commit", "-m",
-             f"feat: add ACP governance (24 controls)\n\nAgent: {agent_code}\nBU: {bu}\nApplied by: AEGIS Scanner"],
+             f"feat: add ACP governance (35 controls)\n\nAgent: {agent_code}\nBU: {bu}\nApplied by: AEGIS Scanner"],
             ["git", "-C", tmpdir, "push", "origin", new_branch],
         ]
         for cmd in cmds:

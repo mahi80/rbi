@@ -182,7 +182,7 @@ compiled = graph.compile()
 compiled = govern(compiled, "my-agent", bu="wealth-mgmt", budget=2.0)
 ```
 
-That's it. All 24 controls active. Zero config needed.
+That's it. All 35 controls active. Zero config needed.
 
 ### Step 3: Scan & Auto-Apply (for existing codebases)
 
@@ -235,7 +235,7 @@ graph TB
                 AW[auto_wrap<br/>Framework Detection]
                 MCP_A[MCPAdapter]
                 A2A_A[A2AAdapter]
-                GUARD[ACPGuard<br/>24 Controls]
+                GUARD[ACPGuard<br/>35 Controls]
                 LG --> AW --> GUARD
                 MCP_C --> MCP_A --> GUARD
                 A2A_C --> A2A_A --> GUARD
@@ -361,13 +361,13 @@ sequenceDiagram
     participant Agent as AI Agent
     participant SDK as ACP SDK<br/>(govern)
     participant Scanner as Content<br/>Scanner
-    participant Guard as ACPGuard<br/>(24 Controls)
+    participant Guard as ACPGuard<br/>(35 Controls)
     participant Reporter as Dashboard<br/>Reporter
     participant DB as PostgreSQL
 
     Note over Agent,DB: Agent Startup
     Agent->>SDK: govern(agent, bu, process_name)
-    SDK->>Guard: Init 24 controls
+    SDK->>Guard: Init 35 controls
     SDK->>Reporter: Register agent (POST /api/agents/register)
     Reporter->>DB: Insert agent record
 
@@ -436,7 +436,7 @@ The universal scanner (`acp-scan`) detects **all protocols** in one scan — no 
 
 ---
 
-## The 24 Controls
+## The 35 Controls
 
 | # | Control | What it does | Category |
 |---|---------|-------------|----------|
@@ -619,7 +619,7 @@ alembic upgrade head
 
 ```
 rbi/
-├── acp-sdk/              # Core Python SDK (24 controls + 6 framework adapters)
+├── acp-sdk/              # Core Python SDK (35 controls + 6 framework adapters)
 │   ├── acp/              # Control modules (compliance, consent, fairness, etc.)
 │   ├── scanners/         # Framework scanner + auto-applier
 │   └── tests/            # 40 unit tests
@@ -673,7 +673,7 @@ ACP_ENABLED=true
 
 Contact the ACP team to obtain your license key:
 - **FREE**: 5 agents, 10 controls
-- **PRO**: 50 agents, 24 controls, red teaming
+- **PRO**: 50 agents, 35 controls, red teaming
 - **ENTERPRISE**: Unlimited agents, all features, on-prem, custom adapters
 
 ---
@@ -767,7 +767,7 @@ curl http://YOUR_DASHBOARD:3000/api/compliance | python -m json.tool
 
 | API | Returns |
 |-----|---------|
-| `GET /api/controls` | 24 controls with active/warning/inactive status |
+| `GET /api/controls` | 35 controls with active/warning/inactive status |
 | `GET /api/audit` | All ALLOWED + BLOCKED events with reasons |
 | `GET /api/traces` | Every span: tool calls, LLM prompts, responses, tokens, cost |
 | `GET /api/traces?span_type=llm_call` | LLM calls only with exact prompt + response |
@@ -877,7 +877,7 @@ After running the queries above, verify in the ACP Dashboard:
 |------|--------------|
 | **Overview** | Agent "nivesh-advisor" showing as active |
 | **Audit Log** | Mix of ALLOWED + BLOCKED entries with reasons |
-| **Controls** | 24 controls with active/warning status |
+| **Controls** | 35 controls with active/warning status |
 | **Compliance** | 6 framework score circles (EU AI Act, GDPR, OWASP, RBI FREE-AI, NIST, UK) |
 | **Compliance (scroll down)** | RBI 77 sub-control checklist with 9 recommendation groups |
 | **Approvals** | Pending buy/sell transactions from TIER_2 test |
