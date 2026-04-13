@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import {
   Typography, Card, Form, Input, InputNumber, Button, Space, Table, Tag, Modal,
-  Select, message, Divider, Row, Col, Alert, Tooltip, Switch,
+  Select, message, Divider, Row, Col, Alert, Tooltip, Switch, Upload, Avatar,
 } from 'antd';
 import {
   PlusOutlined, BankOutlined, ApartmentOutlined, SaveOutlined, QuestionCircleOutlined,
+  UploadOutlined, PictureOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../api/client';
@@ -152,26 +153,67 @@ export default function RegisterOrganization() {
       </Text>
 
       {/* Org Info */}
-      <Card title="Organization Details" size="small" style={{ marginBottom: 16 }}>
-        <Form form={orgForm} layout="inline" initialValues={{ org_name: orgName, industry: orgIndustry }}>
-          <Form.Item name="org_name" label="Organization Name">
-            <Input placeholder="e.g. State Bank of India" style={{ width: 300 }} />
-          </Form.Item>
-          <Form.Item name="industry" label="Industry">
-            <Select style={{ width: 220 }} placeholder="Select industry" options={[
-              { value: 'banking', label: 'Banking & Financial Services' },
-              { value: 'insurance', label: 'Insurance' },
-              { value: 'manufacturing', label: 'Manufacturing' },
-              { value: 'healthcare', label: 'Healthcare' },
-              { value: 'government', label: 'Government' },
-              { value: 'telecom', label: 'Telecom' },
-              { value: 'retail', label: 'Retail & E-Commerce' },
-              { value: 'technology', label: 'Technology' },
-              { value: 'other', label: 'Other' },
-            ]} />
-          </Form.Item>
-          <Form.Item><Button type="primary" icon={<SaveOutlined />} onClick={handleSaveOrg}>Save</Button></Form.Item>
-        </Form>
+      <Card title="Organization Profile" size="small" style={{ marginBottom: 16 }}>
+        <Row gutter={24} align="middle">
+          <Col flex="none">
+            <div style={{ textAlign: 'center' }}>
+              {config?.logo_url ? (
+                <Avatar src={config.logo_url} size={80} shape="square" style={{ borderRadius: 12, border: '2px solid #e8e8ec' }} />
+              ) : (
+                <Avatar icon={<BankOutlined />} size={80} shape="square"
+                  style={{ borderRadius: 12, background: '#6366f1', fontSize: 32 }} />
+              )}
+              <div style={{ marginTop: 8 }}>
+                <Upload
+                  accept="image/*"
+                  showUploadList={false}
+                  beforeUpload={(file) => {
+                    const reader = new FileReader();
+                    reader.onload = (e) => {
+                      const dataUrl = e.target?.result as string;
+                      saveConfig.mutate({ ...config, logo_url: dataUrl });
+                    };
+                    reader.readAsDataURL(file);
+                    return false;
+                  }}
+                >
+                  <Button size="small" icon={<UploadOutlined />} type="link">
+                    {config?.logo_url ? 'Change Logo' : 'Upload Logo'}
+                  </Button>
+                </Upload>
+              </div>
+            </div>
+          </Col>
+          <Col flex="auto">
+            <Form form={orgForm} layout="vertical" initialValues={{ org_name: orgName, industry: orgIndustry }}>
+              <Row gutter={16}>
+                <Col span={12}>
+                  <Form.Item name="org_name" label="Organization Name" style={{ marginBottom: 12 }}>
+                    <Input placeholder="e.g. ITC Limited" style={{ fontSize: 16, fontWeight: 600 }} />
+                  </Form.Item>
+                </Col>
+                <Col span={8}>
+                  <Form.Item name="industry" label="Industry" style={{ marginBottom: 12 }}>
+                    <Select placeholder="Select industry" options={[
+                      { value: 'banking', label: 'Banking & Financial Services' },
+                      { value: 'insurance', label: 'Insurance' },
+                      { value: 'manufacturing', label: 'Manufacturing' },
+                      { value: 'healthcare', label: 'Healthcare' },
+                      { value: 'government', label: 'Government' },
+                      { value: 'telecom', label: 'Telecom' },
+                      { value: 'retail', label: 'Retail & E-Commerce' },
+                      { value: 'technology', label: 'Technology' },
+                      { value: 'other', label: 'Other' },
+                    ]} />
+                  </Form.Item>
+                </Col>
+                <Col span={4} style={{ display: 'flex', alignItems: 'center', paddingTop: 8 }}>
+                  <Button type="primary" icon={<SaveOutlined />} onClick={handleSaveOrg}>Save</Button>
+                </Col>
+              </Row>
+            </Form>
+          </Col>
+        </Row>
       </Card>
 
       {/* Business Units */}

@@ -13,6 +13,8 @@ import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
 import { useWSInvalidation } from '../hooks/useWSInvalidation';
 import { useAuth } from '../api/hooks/useAuth';
+import { useQuery } from '@tanstack/react-query';
+import api from '../api/client';
 
 const { Sider, Content } = Layout;
 const { Text } = Typography;
@@ -89,6 +91,13 @@ export default function DashboardLayout() {
   }, [auth, authLoading, navigate]);
 
   const user = auth?.user;
+  const { data: entConfig } = useQuery<any>({
+    queryKey: ['enterprise-config'],
+    queryFn: () => api.get('/api/enterprise/config').then(r => r.data).catch(() => null),
+    retry: false, staleTime: 60000,
+  });
+  const orgLogo = entConfig?.logo_url;
+  const orgName = entConfig?.organization_name;
 
   return (
     <Layout style={{ height: '100vh', overflow: 'hidden' }}>
@@ -126,14 +135,22 @@ export default function DashboardLayout() {
         }}>
           {collapsed ? (
             <Button type="text" size="small" onClick={() => setCollapsed(false)}
-              style={{ color: '#6366f1', fontSize: 18, fontWeight: 800 }}>A</Button>
+              style={{ padding: 0 }}>
+              {orgLogo ? <img src={orgLogo} alt="" style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'contain' }} /> :
+                <span style={{ color: '#6366f1', fontSize: 18, fontWeight: 800 }}>A</span>}
+            </Button>
           ) : (
             <>
-              <div>
-                <Text strong style={{ fontSize: 18, color: '#6366f1', letterSpacing: 1 }}>AEGIS</Text>
-                <br />
-                <Text style={{ fontSize: 10, color: '#9096ab', letterSpacing: 0.5 }}>AI Governance Platform</Text>
-              </div>
+              <Space size={10} align="center">
+                {orgLogo && <img src={orgLogo} alt="" style={{ width: 32, height: 32, borderRadius: 8, objectFit: 'contain' }} />}
+                <div>
+                  <Text strong style={{ fontSize: 16, color: '#6366f1', letterSpacing: 1 }}>
+                    {orgName || 'AEGIS'}
+                  </Text>
+                  <br />
+                  <Text style={{ fontSize: 10, color: '#9096ab', letterSpacing: 0.5 }}>AI Governance Platform</Text>
+                </div>
+              </Space>
               <Button type="text" size="small" onClick={() => setCollapsed(true)}
                 style={{ color: '#9096ab', marginRight: -8 }}>&lsaquo;</Button>
             </>
