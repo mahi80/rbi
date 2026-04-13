@@ -1,0 +1,1 @@
+import{n as e,t}from"./client-Bji9NYxA.js";function n(n=`all`,r=1,i=15){return e({queryKey:[`audit-json`,n,r],queryFn:()=>t.get(`/api/audit?bu=${n}&page=${r}&limit=${i}`).then(e=>e.data),refetchInterval:3e4})}export{n as t};
