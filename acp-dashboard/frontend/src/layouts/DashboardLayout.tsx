@@ -43,7 +43,7 @@ const menuItems = [
     { key: '/onboarding', icon: <SolutionOutlined />, label: 'Onboarding Approvals' },
   ]},
   { type: 'group' as const, label: 'MONITORING', children: [
-    { key: '/controls', icon: <SafetyCertificateOutlined />, label: '27 Controls' },
+    { key: '/controls', icon: <SafetyCertificateOutlined />, label: '35 Controls' },
     { key: '/audit', icon: <AuditOutlined />, label: 'Audit Log' },
     { key: '/traces', icon: <CodeOutlined />, label: 'Traces' },
     { key: '/cost', icon: <DollarOutlined />, label: 'Cost Center' },

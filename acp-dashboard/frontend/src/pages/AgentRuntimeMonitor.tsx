@@ -13,7 +13,7 @@ import type { RuntimeControlEntry, RuntimeAuditEntry, RuntimeTraceEntry } from '
 
 const { Text, Title } = Typography;
 
-/* 27 controls metadata */
+/* 35 controls metadata */
 const CONTROLS_META: Record<string, { q: string; name: string; cat: string }> = {
   Q1_LoopGuard: { q: 'Q1', name: 'Loop Guard', cat: 'critical' },
   _LoopGuardControl: { q: 'Q1', name: 'Loop Guard', cat: 'critical' },
@@ -66,6 +66,15 @@ const CONTROLS_META: Record<string, { q: string; name: string; cat: string }> = 
   Q25_PII: { q: 'Q25', name: 'PII/DLP Scanner', cat: 'critical' },
   Q26_Residency: { q: 'Q26', name: 'Data Residency', cat: 'critical' },
   Q27_Incident: { q: 'Q27', name: 'Incident Escalation', cat: 'critical' },
+  // 2026 controls
+  Q28_Hallucination: { q: 'Q28', name: 'Hallucination Guard', cat: 'critical' },
+  Q29_InjectionFW: { q: 'Q29', name: 'Injection Firewall', cat: 'critical' },
+  Q30_ToolPerms: { q: 'Q30', name: 'Tool Permissions', cat: 'warning' },
+  Q31_MemoryGov: { q: 'Q31', name: 'Memory Governance', cat: 'ops' },
+  Q32_Provenance: { q: 'Q32', name: 'AI Provenance', cat: 'ops' },
+  Q33_RateLimiter: { q: 'Q33', name: 'Rate Limiter', cat: 'warning' },
+  Q34_Confidentiality: { q: 'Q34', name: 'Confidentiality', cat: 'critical' },
+  Q35_DataFlow: { q: 'Q35', name: 'Data Flow Control', cat: 'critical' },
 };
 
 const catColor = (c: string) => c === 'critical' ? 'red' : c === 'warning' ? 'orange' : c === 'ops' ? 'green' : 'blue';
@@ -209,7 +218,7 @@ export default function AgentRuntimeMonitor() {
         {/* CENTER: 27 Control Status */}
         <Col xs={24} md={12} xl={9}>
           <Card size="small"
-            title={<Space size={6}><SafetyCertificateOutlined style={{ color: '#6366f1' }} /><Text strong style={{ fontSize: 13 }}>27 Governance Controls</Text></Space>}
+            title={<Space size={6}><SafetyCertificateOutlined style={{ color: '#6366f1' }} /><Text strong style={{ fontSize: 13 }}>35 Governance Controls</Text></Space>}
             extra={
               <Space size={8}>
                 <Tag color="green">{metrics?.controls_active || 0} Active</Tag>
