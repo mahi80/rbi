@@ -31,8 +31,8 @@ export function useOnboardingRequest(id: string | null) {
 export function useBUApprove() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, comments }: { id: string; comments?: string }) =>
-      api.post(`/api/onboarding/${id}/bu-approve`, { comments }),
+    mutationFn: ({ id, comments, action }: { id: string; comments?: string; action?: string }) =>
+      api.post(`/api/onboarding/${id}/bu-approve`, { comments, action: action || 'approve' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['onboarding'] }),
   });
 }
@@ -40,8 +40,8 @@ export function useBUApprove() {
 export function useCIOApprove() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, comments }: { id: string; comments?: string }) =>
-      api.post(`/api/onboarding/${id}/cio-approve`, { comments }),
+    mutationFn: ({ id, comments, action }: { id: string; comments?: string; action?: string }) =>
+      api.post(`/api/onboarding/${id}/cio-approve`, { comments, action: action || 'approve' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['onboarding'] }),
   });
 }
