@@ -330,22 +330,67 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 - Logout button next to user avatar
 
 ### Phase AJ: Documentation
-- README updated: 27 controls, 27 pages, PII/DLP, Data Residency, Incidents, DPIA, Reports
+- README updated: 27 controls, 30 pages, all security features
 - Word document: `docs/ACP_AEGIS_Platform_Overview.docx` (8-page CISO product overview)
 - Milestone tag: `v1.0-milestone1` on both branches
+
+### Phase AK: Comprehensive Activity Logger
+- `activity_log` PostgreSQL table (migration 012): immutable, append-only, WHO/WHAT/WHEN/WHERE
+- `activity_logger.py`: log_activity() utility + structured JSON stdout for SIEM/ELK
+- Instrumented: DELETE, STOP, PAUSE, KILL, RESUME, LICENSE_ACTIVATE
+- React ActivityLog page (`/activity-log`): filtered, paginated, CSV export
+- API: `GET /api/activity-log`, `GET /api/activity-log/export?format=csv`
+
+### Phase AL: VulnOps — Continuous Vulnerability Management (Mythos-ready)
+- `vuln_ops.py`: scheduled repo re-scanning + 24 runtime CVE exploit patterns
+- React VulnOps page (`/vulnops`): severity breakdown, per-agent findings, re-scan button
+- APIs: `GET /api/vulnops/stats`, `POST /api/vulnops/scan`, `GET /api/vulnops/patterns`
+- Live data: 1 agent scanned, 938 findings, 78 critical
+
+### Phase AM: Antivirus-Grade Supply Chain Protection
+- `behavioral_scanner.py`: sandbox import analyzer (network, env, process, filesystem interception)
+- `quarantine.py`: auto-quarantine system (pause + CRITICAL log + P1 incident + CISO notify)
+- `package_monitor.py`: Levenshtein typosquats (50+ packages), SHA-256 hash baseline, tamper detection
+- `content_scanner.py`: upgraded to 3-layer threat engine (signature + heuristic + context scoring)
+- APIs: quarantine status/release, typosquat detection
+
+---
+
+## Database Status
+
+- **12 Alembic migrations** (001-012), unbroken chain
+- **Tables**: agents, approvals, audit_log, reviews, sessions, evaluations, global_policies, content_violations, notification_config, processes, control_status, compliance_score, drift_snapshot, memory, redteam_run, rbi_compliance_item, trace_span, api_access_log, governance_templates, onboarding_requests, onboarding_audit_trail, **activity_log** (NEW)
+- **22 tables total**
+
+## Platform Stats
+
+| Component | Count |
+|-----------|-------|
+| React Pages | 30 |
+| SDK Control Files | 33 |
+| Vuln Scanner Modules | 6 |
+| Alembic Migrations | 12 |
+| Terraform Configs | 7 (AWS x2, Azure x2, GCP, Databricks, On-Prem) |
+| Runtime CVE Patterns | 24 |
+| PII Detection Types | 15+ |
+| Regulatory Frameworks | 6 |
+| Protocol Adapters | 9 |
 
 ---
 
 ## TODO — Next Session
 
-1. ~~React 19 Dashboard Activation~~ ✅ DONE (Session 4)
-2. ~~Enterprise license activation~~ ✅ DONE (Session 4)
-3. ~~HTMX removal~~ ✅ DONE (Session 4)
-4. ~~CISO security controls (Q25-Q27)~~ ✅ DONE (Session 4)
-5. ~~Regulatory report Word export~~ ✅ DONE (Session 4)
-6. **Generate fresh license** from admin.acpgovernance.com for dashboard VM fingerprint
-7. **RBAC middleware** — role-based endpoint access control (Admin, CISO, DPO, Auditor)
-8. **Session security hardening** — rate limiting, session timeout, CSRF, IP whitelist
-9. **Encryption upgrade** — Replace XOR with Fernet/AES-256 for token storage
+1. ~~React 19 Dashboard Activation~~ ✅ DONE
+2. ~~Enterprise license activation~~ ✅ DONE
+3. ~~HTMX removal~~ ✅ DONE
+4. ~~CISO security controls (Q25-Q27)~~ ✅ DONE
+5. ~~Regulatory report Word export~~ ✅ DONE
+6. ~~Activity logger~~ ✅ DONE
+7. ~~VulnOps continuous scanning~~ ✅ DONE
+8. ~~Antivirus-grade supply chain protection~~ ✅ DONE
+9. **Generate fresh license** from admin.acpgovernance.com for dashboard VM fingerprint
+10. **RBAC middleware** — role-based endpoint access control (Admin, CISO, DPO, Auditor)
+11. **Session security hardening** — rate limiting, session timeout, CSRF, IP whitelist
+12. **Encryption upgrade** — Replace XOR with Fernet/AES-256 for token storage
 10. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
 11. **Patent filing** (3 innovations)
