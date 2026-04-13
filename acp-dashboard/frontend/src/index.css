@@ -201,3 +201,7 @@ code {
 
 /* Blocked audit row highlight */
 .audit-row-blocked td { background: #fef2f2 !important; }
+
+/* Agent action buttons — prevent flicker on status change */
+.ant-table-cell .ant-space { min-height: 32px; align-items: center; }
+.ant-table-cell .ant-btn { transition: opacity 0.2s ease; }
