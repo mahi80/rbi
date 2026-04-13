@@ -111,17 +111,64 @@ export default function OnboardingApprovals() {
       onSuccess: (data: any) => {
         const branch = data?.data?.applied_branch || data?.applied_branch;
         const agentId = data?.data?.agent_id || data?.agent_id;
+        const sr = scanReport || {};
+        const ips: any[] = Array.isArray(sr.integration_points) ? sr.integration_points : [];
+        const fws: string[] = Array.isArray(sr.frameworks_detected) ? sr.frameworks_detected : [];
         if (branch) {
           Modal.success({
             title: 'Agent Registered + Governance Applied',
-            width: 560,
+            width: 640,
             content: (
               <Space direction="vertical" style={{ width: '100%', marginTop: 12 }}>
                 <Descriptions bordered size="small" column={1}>
                   <Descriptions.Item label="Agent ID"><Text code>{agentId}</Text></Descriptions.Item>
                   <Descriptions.Item label="Branch"><Tag color="purple" style={{ fontFamily: 'monospace' }}>{branch}</Tag></Descriptions.Item>
-                  <Descriptions.Item label="What was applied">govern() injected + .env.sample + acp-sdk added to requirements.txt</Descriptions.Item>
+                  <Descriptions.Item label="Frameworks">{fws.length > 0 ? fws.map(f => <Tag key={f} color="blue">{f}</Tag>) : <Tag color="blue">{detail?.framework}</Tag>}</Descriptions.Item>
+                  <Descriptions.Item label="Integration Points">{ips.length} file(s) modified with govern()</Descriptions.Item>
+                  <Descriptions.Item label="Files Modified">
+                    <Space wrap size={4}>
+                      {ips.map((ip: any, i: number) => <Tag key={i} color="green">{ip.file}</Tag>)}
+                      <Tag>.env.sample</Tag><Tag>requirements.txt</Tag><Tag>.acp_scan_report.json</Tag>
+                    </Space>
+                  </Descriptions.Item>
                 </Descriptions>
+                <Collapse size="small" items={[{
+                  key: 'controls',
+                  label: <Text strong style={{ fontSize: 12 }}>27 Governance Controls Applied</Text>,
+                  children: (
+                    <div style={{ fontSize: 11, lineHeight: 1.8 }}>
+                      <Row gutter={[8, 4]}>
+                        <Col span={12}><Tag color="red">Q1</Tag> Loop Guard (SQL Injection)</Col>
+                        <Col span={12}><Tag color="red">Q2</Tag> Content Scanner (3-layer)</Col>
+                        <Col span={12}><Tag color="orange">Q3</Tag> Cost Budget Enforcement</Col>
+                        <Col span={12}><Tag color="orange">Q4</Tag> Autonomy Tier Control</Col>
+                        <Col span={12}><Tag color="blue">Q5</Tag> SLA Monitor</Col>
+                        <Col span={12}><Tag color="blue">Q6</Tag> Security Gateway</Col>
+                        <Col span={12}><Tag color="blue">Q7</Tag> Tracing (OpenTelemetry)</Col>
+                        <Col span={12}><Tag color="blue">Q8</Tag> Fairness / Bias Detection</Col>
+                        <Col span={12}><Tag color="blue">Q9</Tag> Explainability (XAI)</Col>
+                        <Col span={12}><Tag color="blue">Q10</Tag> Consent Management</Col>
+                        <Col span={12}><Tag color="blue">Q11</Tag> Drift Monitor</Col>
+                        <Col span={12}><Tag color="blue">Q12</Tag> Quality Gate</Col>
+                        <Col span={12}><Tag color="blue">Q13</Tag> Versioning</Col>
+                        <Col span={12}><Tag color="blue">Q14</Tag> Dependency Check</Col>
+                        <Col span={12}><Tag color="blue">Q15</Tag> Agent Authentication</Col>
+                        <Col span={12}><Tag color="blue">Q16</Tag> Determinism</Col>
+                        <Col span={12}><Tag color="green">Q17</Tag> Feedback Loop</Col>
+                        <Col span={12}><Tag color="green">Q18</Tag> Compliance Engine</Col>
+                        <Col span={12}><Tag color="green">Q19</Tag> Notification Hub</Col>
+                        <Col span={12}><Tag color="green">Q20</Tag> Policy Engine</Col>
+                        <Col span={12}><Tag color="green">Q21</Tag> Experiment (A/B)</Col>
+                        <Col span={12}><Tag color="green">Q22</Tag> Disaster Recovery</Col>
+                        <Col span={12}><Tag color="green">Q23</Tag> Red Team Defense</Col>
+                        <Col span={12}><Tag color="green">Q24</Tag> Multi-Agent Orchestration</Col>
+                        <Col span={12}><Tag color="red">Q25</Tag> PII/DLP Scanner</Col>
+                        <Col span={12}><Tag color="red">Q26</Tag> Data Residency</Col>
+                        <Col span={12}><Tag color="red">Q27</Tag> Incident Escalation</Col>
+                      </Row>
+                    </div>
+                  ),
+                }]} />
                 {detail?.repo_url && (
                   <Button type="primary" href={`${detail.repo_url.replace('.git', '')}/tree/${branch}`} target="_blank">
                     View Branch on GitHub
@@ -152,7 +199,7 @@ export default function OnboardingApprovals() {
       render: (v: string) => <Tag color="purple" style={{ fontFamily: 'monospace' }}>{v}</Tag> },
     { title: 'Agent', dataIndex: 'agent_name', key: 'name', render: (v: string, r: OnboardingRequest) =>
       <Button type="link" style={{ padding: 0, fontWeight: 600 }} onClick={(e) => { e.stopPropagation(); setSelectedId(r.id); }}>{v}</Button> },
-    { title: 'BU', dataIndex: 'bu', key: 'bu', render: (v: string) => <Tag>{v}</Tag> },
+    { title: 'BU', dataIndex: 'bu_name', key: 'bu', render: (v: string, r: OnboardingRequest) => <Tag>{v || (r as any).bu || '—'}</Tag> },
     { title: 'Framework', dataIndex: 'framework', key: 'fw' },
     { title: 'Criticality', dataIndex: 'criticality', key: 'crit',
       render: (v: string) => <RiskBadge risk={v || 'STANDARD'} /> },
@@ -226,14 +273,28 @@ export default function OnboardingApprovals() {
                   children: (
                     <Space direction="vertical" style={{ width: '100%' }}>
                       <Row gutter={16}>
-                        <Col span={8}><Text type="secondary">Files Scanned:</Text> <strong>{String(scanReport.files_scanned || scanReport.python_files || 0)}</strong></Col>
+                        <Col span={8}><Text type="secondary">Files Scanned:</Text> <strong>{String(scanReport.python_files_scanned || scanReport.files_scanned || 0)}</strong></Col>
                         <Col span={8}><Text type="secondary">Primary Framework:</Text> <Tag color="blue">{String(scanReport.primary_framework || scanReport.framework || '—')}</Tag></Col>
-                        <Col span={8}><Text type="secondary">Integration Points:</Text> <strong>{String(scanReport.integration_count || 0)}</strong></Col>
+                        <Col span={8}><Text type="secondary">Integration Points:</Text> <strong>{String(Array.isArray(scanReport.integration_points) ? scanReport.integration_points.length : (scanReport.integration_count || 0))}</strong></Col>
                       </Row>
-                      {Array.isArray(scanReport.frameworks_detected) && (
+                      {Array.isArray(scanReport.frameworks_detected) && scanReport.frameworks_detected.length > 0 && (
                         <div>
                           <Text strong>Frameworks: </Text>
                           {(scanReport.frameworks_detected as string[]).map((f: string) => <Tag key={f} color="blue">{f}</Tag>)}
+                        </div>
+                      )}
+                      {Array.isArray(scanReport.integration_points) && scanReport.integration_points.length > 0 && (
+                        <div>
+                          <Text strong>Integration Points:</Text>
+                          <Table size="small" pagination={false}
+                            dataSource={scanReport.integration_points.map((ip: any, i: number) => ({ ...ip, _key: i }))}
+                            rowKey="_key"
+                            columns={[
+                              { title: 'File', dataIndex: 'file', render: (v: string) => <Text code style={{ fontSize: 10 }}>{v}</Text> },
+                              { title: 'Line', dataIndex: 'line_number', render: (v: number) => v || '—' },
+                              { title: 'Type', dataIndex: 'type', render: (v: string) => <Tag color="geekblue">{v || 'compile'}</Tag> },
+                              { title: 'Variable', dataIndex: 'variable', render: (v: string) => v ? <Text code style={{ fontSize: 10 }}>{v}</Text> : '—' },
+                            ]} />
                         </div>
                       )}
                       {Array.isArray(scanReport.agents_found) && (scanReport.agents_found as any[]).length > 0 && (
@@ -301,37 +362,147 @@ export default function OnboardingApprovals() {
                 <Collapse items={[{
                   key: 'applied',
                   label: <Space><CheckCircleOutlined style={{ color: '#16a34a' }} /> ACP Governance Applied <Tag color="green">{(detail as any).applied_branch}</Tag></Space>,
-                  children: (
-                    <Space direction="vertical" style={{ width: '100%' }} size="small">
-                      <Descriptions bordered size="small" column={1}>
-                        <Descriptions.Item label="Branch"><Tag color="purple" style={{ fontFamily: 'monospace' }}>{(detail as any).applied_branch}</Tag></Descriptions.Item>
-                        <Descriptions.Item label="Repository"><Text code style={{ fontSize: 11 }}>{detail.repo_url}</Text></Descriptions.Item>
-                      </Descriptions>
-                      <Text strong>What was injected:</Text>
-                      <pre style={{ fontSize: 11, background: '#f5f5f5', padding: 12, borderRadius: 8, overflow: 'auto', maxHeight: 200 }}>{`# ACP Governance — injected by AEGIS
+                  children: (() => {
+                    const sr = scanReport || {};
+                    const ips: any[] = Array.isArray(sr.integration_points) ? sr.integration_points : [];
+                    const fws: string[] = Array.isArray(sr.frameworks_detected) ? sr.frameworks_detected : [];
+                    const primaryFw = sr.primary_framework || detail.framework || '';
+                    const filesScanned = sr.python_files_scanned || sr.files_scanned || 0;
+                    const bu = (detail as any).bu_name || detail.bu || '';
+                    const budget = (detail as any).governance_config?.cost?.workflow_budget_usd || (detail as any).workflow_budget_usd || 5.0;
+
+                    return (
+                      <Space direction="vertical" style={{ width: '100%' }} size="small">
+                        {/* Branch + repo info */}
+                        <Descriptions bordered size="small" column={1}>
+                          <Descriptions.Item label="Branch">
+                            <Tag color="purple" style={{ fontFamily: 'monospace' }}>{(detail as any).applied_branch}</Tag>
+                          </Descriptions.Item>
+                          <Descriptions.Item label="Repository">
+                            <Text code style={{ fontSize: 11 }}>{detail.repo_url}</Text>
+                          </Descriptions.Item>
+                          <Descriptions.Item label="Primary Framework">
+                            <Tag color="blue">{primaryFw}</Tag>
+                          </Descriptions.Item>
+                          <Descriptions.Item label="Files Scanned">
+                            <strong>{filesScanned}</strong>
+                          </Descriptions.Item>
+                          <Descriptions.Item label="Integration Points">
+                            <strong>{ips.length}</strong>
+                          </Descriptions.Item>
+                        </Descriptions>
+
+                        {/* Frameworks detected */}
+                        {fws.length > 0 && (
+                          <div>
+                            <Text strong>Frameworks Detected: </Text>
+                            {fws.map((f: string) => <Tag key={f} color="blue">{f}</Tag>)}
+                          </div>
+                        )}
+
+                        {/* Integration points — where govern() was injected */}
+                        {ips.length > 0 && (
+                          <div>
+                            <Text strong>Integration Points (govern() injected):</Text>
+                            <Table size="small" pagination={false}
+                              dataSource={ips.map((ip: any, i: number) => ({ ...ip, _key: i }))}
+                              rowKey="_key"
+                              style={{ marginTop: 4 }}
+                              columns={[
+                                { title: 'File', dataIndex: 'file', render: (v: string) => <Text code style={{ fontSize: 10 }}>{v}</Text> },
+                                { title: 'Line', dataIndex: 'line_number', width: 60, render: (v: number) => v || '—' },
+                                { title: 'Type', dataIndex: 'type', width: 100, render: (v: string) => <Tag color="geekblue">{v || 'compile'}</Tag> },
+                                { title: 'Variable', dataIndex: 'variable', render: (v: string) => v ? <Text code style={{ fontSize: 10 }}>{v}</Text> : '—' },
+                              ]} />
+                          </div>
+                        )}
+
+                        {/* Injected code preview */}
+                        <Text strong>Injected Code:</Text>
+                        <pre style={{ fontSize: 11, background: '#f5f5f5', padding: 12, borderRadius: 8, overflow: 'auto', maxHeight: 200 }}>{
+ips.length > 0
+  ? `# ACP Governance — injected by AEGIS at ${ips.length} point(s)
+# File: ${ips[0].file || 'detected entry point'}${ips[0].line_number ? ` (line ${ips[0].line_number})` : ''}
+from acp import govern
+${ips[0].variable || 'compiled'} = govern(
+    ${ips[0].variable || 'compiled'},
+    name="${detail.agent_name}",
+    bu="${bu}",
+    budget=${budget},
+    dashboard_url=os.environ.get("ACP_DASHBOARD_URL"),
+    license_key=os.environ.get("ACP_LICENSE_KEY"),
+)
+# All 27 governance controls now active`
+  : `# ACP Governance — injected by AEGIS
 from acp import govern
 compiled = govern(
     compiled,
     name="${detail.agent_name}",
-    bu="${(detail as any).bu_name || detail.bu}",
-    budget=${(detail as any).governance_config?.cost_budget || 5.0},
+    bu="${bu}",
+    budget=${budget},
     dashboard_url=os.environ.get("ACP_DASHBOARD_URL"),
     license_key=os.environ.get("ACP_LICENSE_KEY"),
-)`}</pre>
-                      <Text strong>Files added/modified:</Text>
-                      <Space wrap size={4}>
-                        <Tag>orchestrator/graph.py (+govern())</Tag>
-                        <Tag>.acp_scan_report.json</Tag>
-                        <Tag>.env.sample (+ACP vars)</Tag>
-                        <Tag>requirements.txt (+acp-sdk)</Tag>
+)`
+                        }</pre>
+
+                        {/* Files modified */}
+                        <Text strong>Files Added/Modified:</Text>
+                        <Space wrap size={4}>
+                          {ips.map((ip: any, i: number) => (
+                            <Tag key={i} color="green">{ip.file} (+govern())</Tag>
+                          ))}
+                          <Tag>.acp_scan_report.json</Tag>
+                          <Tag>.env.sample (+ACP vars)</Tag>
+                          <Tag>requirements.txt (+acp-sdk)</Tag>
+                        </Space>
+
+                        {/* 27 Controls applied — for audit */}
+                        <Collapse size="small" style={{ marginTop: 8 }} items={[{
+                          key: 'controls-audit',
+                          label: <Text strong style={{ fontSize: 12 }}>27 Governance Controls Applied (Audit)</Text>,
+                          children: (
+                            <div style={{ fontSize: 11, lineHeight: 1.8 }}>
+                              <Row gutter={[8, 2]}>
+                                <Col span={12}><Tag color="red">Q1</Tag> Loop Guard</Col>
+                                <Col span={12}><Tag color="red">Q2</Tag> Content Scanner</Col>
+                                <Col span={12}><Tag color="orange">Q3</Tag> Cost Budget</Col>
+                                <Col span={12}><Tag color="orange">Q4</Tag> Autonomy Tier</Col>
+                                <Col span={12}><Tag color="blue">Q5</Tag> SLA Monitor</Col>
+                                <Col span={12}><Tag color="blue">Q6</Tag> Security Gateway</Col>
+                                <Col span={12}><Tag color="blue">Q7</Tag> Tracing</Col>
+                                <Col span={12}><Tag color="blue">Q8</Tag> Fairness / Bias</Col>
+                                <Col span={12}><Tag color="blue">Q9</Tag> Explainability</Col>
+                                <Col span={12}><Tag color="blue">Q10</Tag> Consent Mgmt</Col>
+                                <Col span={12}><Tag color="blue">Q11</Tag> Drift Monitor</Col>
+                                <Col span={12}><Tag color="blue">Q12</Tag> Quality Gate</Col>
+                                <Col span={12}><Tag color="blue">Q13</Tag> Versioning</Col>
+                                <Col span={12}><Tag color="blue">Q14</Tag> Dependency Check</Col>
+                                <Col span={12}><Tag color="blue">Q15</Tag> Agent Auth</Col>
+                                <Col span={12}><Tag color="blue">Q16</Tag> Determinism</Col>
+                                <Col span={12}><Tag color="green">Q17</Tag> Feedback Loop</Col>
+                                <Col span={12}><Tag color="green">Q18</Tag> Compliance</Col>
+                                <Col span={12}><Tag color="green">Q19</Tag> Notifications</Col>
+                                <Col span={12}><Tag color="green">Q20</Tag> Policy Engine</Col>
+                                <Col span={12}><Tag color="green">Q21</Tag> Experiment A/B</Col>
+                                <Col span={12}><Tag color="green">Q22</Tag> Disaster Recovery</Col>
+                                <Col span={12}><Tag color="green">Q23</Tag> Red Team Defense</Col>
+                                <Col span={12}><Tag color="green">Q24</Tag> Multi-Agent Orch</Col>
+                                <Col span={12}><Tag color="red">Q25</Tag> PII/DLP Scanner</Col>
+                                <Col span={12}><Tag color="red">Q26</Tag> Data Residency</Col>
+                                <Col span={12}><Tag color="red">Q27</Tag> Incident Escalation</Col>
+                              </Row>
+                            </div>
+                          ),
+                        }]} />
+
+                        {detail.repo_url && (
+                          <Button type="primary" size="small" href={`${detail.repo_url.replace('.git', '')}/tree/${(detail as any).applied_branch}`} target="_blank">
+                            View Branch on GitHub
+                          </Button>
+                        )}
                       </Space>
-                      {detail.repo_url && (
-                        <Button type="primary" size="small" href={`${detail.repo_url.replace('.git', '')}/tree/${(detail as any).applied_branch}`} target="_blank">
-                          View Branch on GitHub
-                        </Button>
-                      )}
-                    </Space>
-                  ),
+                    );
+                  })(),
                 }]} />
               </>
             )}

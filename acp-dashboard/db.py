@@ -311,6 +311,7 @@ class OnboardingRequestModel(Base):
             "cio_review_at": self.cio_review_at.isoformat() if self.cio_review_at else None,
             "cio_comments": self.cio_comments,
             "agent_id": self.agent_id,
+            "applied_branch": self.applied_branch,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 
