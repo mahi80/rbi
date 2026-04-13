@@ -174,18 +174,64 @@ export default function OnboardAgent() {
           <Card title="Organization Details">
             <Form.Item name="bu" label="Business Unit" rules={[{ required: true }]}>
               <Select showSearch placeholder="Select Business Unit"
+                onChange={(val) => {
+                  // Auto-set BU-level defaults
+                  const bu = bus.find((b: any) => b.name === val);
+                  if (bu) {
+                    form.setFieldsValue({
+                      process_name: undefined, sub_process: undefined,
+                    });
+                  }
+                }}
                 options={bus.length > 0 ? bus.filter((b: any) => b.active !== false).map((b: any) => ({ value: b.name, label: `${b.name} (${b.code})` })) : [{ value: 'default', label: 'Default' }]} />
             </Form.Item>
+
+            {/* BU Info Card — auto-populated */}
+            {buData && (
+              <Card size="small" style={{ marginBottom: 16, background: '#fafafa', borderLeft: '4px solid #6366f1' }}>
+                <Space split={<Divider type="vertical" />} wrap>
+                  {buData.cost_center && <Text style={{ fontSize: 12 }}><strong>Cost Center:</strong> {buData.cost_center}</Text>}
+                  {buData.annual_budget > 0 && <Text style={{ fontSize: 12 }}><strong>Annual Budget:</strong> {buData.currency || '$'}{buData.annual_budget?.toLocaleString()}</Text>}
+                  {buData.region && <Text style={{ fontSize: 12 }}><strong>Data Region:</strong> <Tag style={{ fontSize: 11 }}>{buData.region}</Tag></Text>}
+                  {buData.currency && <Text style={{ fontSize: 12 }}><strong>Currency:</strong> {buData.currency}</Text>}
+                </Space>
+              </Card>
+            )}
+
             <Form.Item name="process_name" label="Process" rules={[{ required: true }]}>
               <Select showSearch placeholder={processes.length > 0 ? "Select Process" : "Type process name"} allowClear
+                onChange={(val) => {
+                  // Auto-set process-level defaults
+                  const proc = processes.find((p: any) => p.name === val);
+                  if (proc) {
+                    if (proc.risk_default) form.setFieldValue('risk_level', proc.risk_default);
+                    if (proc.budget_per_agent) form.setFieldValue('cost_budget', proc.budget_per_agent);
+                  }
+                }}
                 options={processes.filter((p: any) => p.active !== false).map((p: any) => ({ value: p.name, label: `${p.name} (${p.code})` }))}
                 {...(processes.length === 0 ? { mode: undefined, showSearch: true } : {})} />
             </Form.Item>
+
+            {/* Process Info Card — auto-populated */}
+            {processData && (
+              <Card size="small" style={{ marginBottom: 16, background: '#fafafa', borderLeft: '4px solid #16a34a' }}>
+                <Space split={<Divider type="vertical" />} wrap>
+                  {processData.owner_email && <Text style={{ fontSize: 12 }}><strong>Owner:</strong> {processData.owner_email}</Text>}
+                  {processData.budget_per_agent > 0 && <Text style={{ fontSize: 12 }}><strong>Budget/Agent:</strong> ${processData.budget_per_agent}</Text>}
+                  {processData.risk_default && <Text style={{ fontSize: 12 }}><strong>Default Risk:</strong> <Tag color={processData.risk_default === 'CRITICAL' ? 'red' : processData.risk_default === 'HIGH' ? 'orange' : 'green'} style={{ fontSize: 11 }}>{processData.risk_default}</Tag></Text>}
+                </Space>
+              </Card>
+            )}
+
             <Form.Item name="sub_process" label="Sub-Process">
               <Select showSearch placeholder="Select Sub-Process" allowClear
                 options={subProcesses.map((sp: string) => ({ value: sp, label: sp }))} />
             </Form.Item>
-            <Form.Item name="risk_level" label={<HelpLabel label="Risk Level" field="criticality" />} rules={[{ required: true }]}>
+
+            <Divider>Risk Assessment</Divider>
+
+            <Form.Item name="risk_level" label={<HelpLabel label="Risk Level" field="criticality" />} rules={[{ required: true }]}
+              extra={processData?.risk_default ? `Default from process: ${processData.risk_default}` : undefined}>
               <Radio.Group>
                 <Radio.Button value="LOW">LOW</Radio.Button>
                 <Radio.Button value="MEDIUM">MEDIUM</Radio.Button>
@@ -407,8 +453,12 @@ export default function OnboardAgent() {
         {step === 4 && (
           <Card title="Review & Submit">
             <Descriptions bordered size="small" column={2}>
-              <Descriptions.Item label="Business Unit">{reviewData.bu}</Descriptions.Item>
-              <Descriptions.Item label="Process">{reviewData.process_name}</Descriptions.Item>
+              <Descriptions.Item label="Business Unit">{reviewData.bu} {buData?.code ? <Tag color="purple" style={{ fontFamily: 'monospace', marginLeft: 4 }}>{buData.code}</Tag> : null}</Descriptions.Item>
+              <Descriptions.Item label="Process">{reviewData.process_name} {processData?.code ? <Tag style={{ fontFamily: 'monospace', marginLeft: 4 }}>{processData.code}</Tag> : null}</Descriptions.Item>
+              {buData?.cost_center && <Descriptions.Item label="Cost Center">{buData.cost_center}</Descriptions.Item>}
+              {buData?.region && <Descriptions.Item label="Data Region"><Tag>{buData.region}</Tag></Descriptions.Item>}
+              {buData?.annual_budget > 0 && <Descriptions.Item label="BU Budget">{buData.currency || '$'}{buData.annual_budget?.toLocaleString()}</Descriptions.Item>}
+              {processData?.owner_email && <Descriptions.Item label="Process Owner">{processData.owner_email}</Descriptions.Item>}
               <Descriptions.Item label="Risk Level"><Tag color={
                 reviewData.risk_level === 'CRITICAL' ? 'red' : reviewData.risk_level === 'HIGH' ? 'orange' : 'green'
               }>{reviewData.risk_level}</Tag></Descriptions.Item>
