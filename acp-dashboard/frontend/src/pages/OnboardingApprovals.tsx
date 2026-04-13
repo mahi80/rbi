@@ -63,12 +63,12 @@ function AuditTimeline({ trail }: { trail: OnboardingAuditEntry[] }) {
       children: (
         <div>
           <Tag color={STATUS_STEPS[e.action]?.color}>{e.action}</Tag>
-          <Text style={{ fontSize: 12 }}> by {e.actor || 'system'}</Text>
+          <Text style={{ fontSize: 12 }}> by {(e as any).actor_email || e.actor || 'system'}</Text>
           <br />
           <Text type="secondary" style={{ fontSize: 11 }}>
-            {new Date(e.created_at).toLocaleString()}
+            {new Date((e as any).timestamp || e.created_at).toLocaleString()}
           </Text>
-          {e.details && <div style={{ fontSize: 11, color: '#5f6580', marginTop: 2 }}>{e.details}</div>}
+          {((e as any).comments || e.details) && <div style={{ fontSize: 11, color: '#5f6580', marginTop: 2 }}>{(e as any).comments || e.details}</div>}
         </div>
       ),
     }))} />
