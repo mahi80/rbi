@@ -574,6 +574,42 @@ class ContentViolationModel(Base):
         }
 
 
+class IncidentModel(Base):
+    """P1-P4 severity incident records with SLA tracking."""
+
+    __tablename__ = "incidents"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"INC-{uuid.uuid4().hex[:8]}")
+    incident_type = Column(String(64), index=True)  # PII_LEAK, AGENT_KILLED, BUDGET_EXCEEDED, etc.
+    severity = Column(String(4), index=True)  # P1, P2, P3, P4
+    agent_id = Column(String(128), nullable=True, index=True)
+    agent_name = Column(String(255), default="")
+    bu = Column(String(64), default="", index=True)
+    title = Column(String(512), default="")
+    details = Column(Text, default="")
+    status = Column(String(32), default="OPEN", index=True)  # OPEN/ACKNOWLEDGED/INVESTIGATING/RESOLVED/CLOSED
+    assigned_to = Column(String(255), default="")
+    sla_target_minutes = Column(Integer, default=1440)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    acknowledged_at = Column(DateTime, nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    resolution_notes = Column(Text, default="")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "incident_type": self.incident_type,
+            "severity": self.severity, "agent_id": self.agent_id,
+            "agent_name": self.agent_name, "bu": self.bu,
+            "title": self.title, "details": self.details,
+            "status": self.status, "assigned_to": self.assigned_to,
+            "sla_target_minutes": self.sla_target_minutes,
+            "created_at": self.created_at.timestamp() if self.created_at else None,
+            "acknowledged_at": self.acknowledged_at.timestamp() if self.acknowledged_at else None,
+            "resolved_at": self.resolved_at.timestamp() if self.resolved_at else None,
+            "resolution_notes": self.resolution_notes,
+        }
+
+
 class NotificationConfigModel(Base):
     """Admin notification settings — single row, upserted."""
 

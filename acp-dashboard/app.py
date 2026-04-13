@@ -579,6 +579,7 @@ try:
         MemoryModel, AuditModel, ReviewModel, RedTeamRunModel,
         RBIComplianceItemModel, TraceSpanModel, GovernanceTemplateModel, AgentModel,
         OnboardingRequestModel, OnboardingAuditTrailModel, ActivityLogModel,
+        IncidentModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -946,6 +947,85 @@ async def report_violation(request: Request):
         return {"status": "recorded"}
     except Exception as e:
         return {"error": str(e)}
+
+
+# ── DLP / PII Stats ─────────────────────────────────────────
+
+@app.get("/api/dlp/stats", dependencies=[Depends(require_api_key)])
+async def dlp_stats():
+    """Aggregate DLP/PII violation statistics for dashboard."""
+    with _db_session() as s:
+        violations = s.query(ContentViolationModel).order_by(
+            ContentViolationModel.created_at.desc()
+        ).limit(200).all()
+
+        by_type: dict = {}
+        blocked = 0
+        redacted = 0
+        for v in violations:
+            t = v.pattern_matched or v.violation_type or "unknown"
+            by_type[t] = by_type.get(t, 0) + 1
+            if v.severity in ("critical", "block"):
+                blocked += 1
+            if v.direction == "output" and v.severity == "warning":
+                redacted += 1
+
+        return {
+            "total_scanned": len(violations),
+            "total_blocked": blocked,
+            "total_redacted": redacted,
+            "block_rate": round(blocked / max(len(violations), 1) * 100, 1),
+            "by_type": by_type,
+            "recent_violations": [v.to_dict() for v in violations[:50]],
+        }
+
+
+# ── Incidents ───────────────────────────────────────────────
+
+@app.get("/api/incidents", dependencies=[Depends(require_api_key)])
+async def list_incidents():
+    """List incidents with SLA + MTTR stats."""
+    with _db_session() as s:
+        incidents = s.query(IncidentModel).order_by(
+            IncidentModel.created_at.desc()
+        ).limit(100).all()
+
+        resolved = [i for i in incidents if i.resolved_at and i.created_at]
+        avg_mttr = 0.0
+        if resolved:
+            mttr_hrs = [(i.resolved_at - i.created_at).total_seconds() / 3600 for i in resolved]
+            avg_mttr = sum(mttr_hrs) / len(mttr_hrs)
+
+        return {
+            "incidents": [i.to_dict() for i in incidents],
+            "stats": {"avg_mttr_hours": round(avg_mttr, 2)},
+        }
+
+
+@app.post("/api/incidents", dependencies=[Depends(require_api_key)])
+async def create_incident(request: Request):
+    """Create a new incident (from SDK or manual)."""
+    try:
+        body = await request.json()
+    except Exception:
+        return {"error": "Invalid JSON"}
+
+    with _db_session() as s:
+        inc = IncidentModel(
+            incident_type=body.get("incident_type", ""),
+            severity=body.get("severity", "P4"),
+            agent_id=body.get("agent_id"),
+            agent_name=body.get("agent_name", ""),
+            bu=body.get("bu", ""),
+            title=body.get("title", ""),
+            details=body.get("details", ""),
+            status=body.get("status", "OPEN"),
+            assigned_to=body.get("assigned_to", ""),
+            sla_target_minutes=body.get("sla_target_minutes", 1440),
+        )
+        s.add(inc)
+        s.commit()
+        return {"status": "created", "id": inc.id}
 
 
 # ── Memory Management Routes ──────────────────────────────
