@@ -91,7 +91,7 @@ export default function OnboardingApprovals() {
   const userEmail = auth?.user?.email || '';
   const isAdmin = userEmail === 'kmsb80@gmail.com';
 
-  const filtered = (requests || []).filter(r => {
+  const filtered = (Array.isArray(requests) ? requests : []).filter(r => {
     if (filter === 'all') return true;
     if (filter === 'pending_bu') return r.status === 'VULN_SCANNED' || r.status === 'SCANNED' || r.status === 'PENDING_BU_REVIEW';
     if (filter === 'pending_cio') return r.status === 'BU_APPROVED' || r.status === 'PENDING_CIO_REVIEW';
