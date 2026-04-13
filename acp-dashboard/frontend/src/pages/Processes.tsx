@@ -67,7 +67,7 @@ function ControlsBar({ agentId, controls }: { agentId: string; controls: Control
     return (
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
         <SafetyCertificateOutlined style={{ color: '#6366f1', fontSize: 12 }} />
-        <Text style={{ fontSize: 10, color: '#9ca3af' }}>27 controls configured</Text>
+        <Text style={{ fontSize: 10, color: '#9ca3af' }}>35 controls configured</Text>
       </div>
     );
   }
