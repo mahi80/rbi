@@ -4287,6 +4287,43 @@ async def update_notification_config(request: Request):
         return {"error": str(e)}
 
 
+# ── VulnOps — Continuous Vulnerability Management ──────
+
+@app.get("/api/vulnops/stats")
+async def vulnops_stats():
+    """Aggregated vulnerability statistics across all agents."""
+    try:
+        from vuln_ops import get_vulnops_stats
+        return get_vulnops_stats(_db_session, {"OnboardingRequestModel": OnboardingRequestModel})
+    except Exception as e:
+        return {"error": str(e), "total_agents_scanned": 0, "total_findings": 0}
+
+
+@app.post("/api/vulnops/scan")
+async def trigger_vulnops_scan(request: Request):
+    """Trigger a re-scan of all onboarded agent repos."""
+    _log(request, "TRIGGER_SCAN", "vulnops", severity="WARNING")
+    try:
+        from vuln_ops import run_scheduled_scans
+        result = run_scheduled_scans(_db_session, {"OnboardingRequestModel": OnboardingRequestModel})
+        return result
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.get("/api/vulnops/patterns")
+async def vulnops_runtime_patterns():
+    """List runtime CVE exploit detection patterns."""
+    try:
+        from vuln_ops import RUNTIME_CVE_PATTERNS
+        return {"patterns": [
+            {"name": n, "regex": r, "severity": s, "description": d}
+            for n, r, s, d in RUNTIME_CVE_PATTERNS
+        ], "total": len(RUNTIME_CVE_PATTERNS)}
+    except Exception as e:
+        return {"error": str(e)}
+
+
 # ── Regulatory Report Generation ───────────────────────
 
 @app.post("/api/reports/generate")

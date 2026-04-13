@@ -47,6 +47,7 @@ const menuItems = [
     { key: '/dlp', icon: <LockOutlined />, label: 'DLP / PII Scanner' },
     { key: '/incidents', icon: <AlertOutlined />, label: 'Incidents' },
     { key: '/ai-registry', icon: <BookOutlined />, label: 'AI Registry' },
+    { key: '/vulnops', icon: <LockOutlined />, label: 'VulnOps' },
   ]},
   { type: 'group' as const, label: 'REGULATORY', children: [
     { key: '/reports', icon: <FileTextOutlined />, label: 'Reports' },
