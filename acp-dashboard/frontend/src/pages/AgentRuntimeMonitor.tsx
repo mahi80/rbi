@@ -215,7 +215,7 @@ export default function AgentRuntimeMonitor() {
           </Card>
         </Col>
 
-        {/* CENTER: 27 Control Status */}
+        {/* CENTER: 35 Control Status */}
         <Col xs={24} md={12} xl={9}>
           <Card size="small"
             title={<Space size={6}><SafetyCertificateOutlined style={{ color: '#6366f1' }} /><Text strong style={{ fontSize: 13 }}>35 Governance Controls</Text></Space>}
@@ -246,7 +246,7 @@ export default function AgentRuntimeMonitor() {
                 ]}
               />
             ) : (
-              /* If no control data yet, show all 27 as defaults */
+              /* If no control data yet, show all 35 as defaults */
               <div style={{ fontSize: 11 }}>
                 <Row gutter={[4, 2]}>
                   {Object.entries(CONTROLS_META)

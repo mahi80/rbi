@@ -42,6 +42,14 @@ ACP (AEGIS Control Platform) is an enterprise governance framework that enforces
 - **PII/DLP Scanner (Q25)** — Multi-jurisdiction PII detection: Aadhaar, PAN, Credit Card (Luhn), SSN, UK NI, EU IBAN, phone, email, API keys. Block/redact/log modes
 - **Data Residency (Q26)** — RBI/GDPR/UK DPA region enforcement. India agent blocked from EU endpoints. Cross-region call prevention
 - **Incident Escalation (Q27)** — P1-P4 severity auto-classification, SLA timers (5min/30min/4hr), Slack/Teams/email webhooks, MTTR tracking
+- **Hallucination Guard (Q28)** — Detects fabricated facts, ungrounded claims, verifies against RAG sources, confidence scoring
+- **Prompt Injection Firewall (Q29)** — Semantic injection detection for MCP/A2A: direct injection, indirect via tool results, role hijacking, jailbreaks (30+ patterns)
+- **Tool Permission Matrix (Q30)** — Per-agent MCP tool allowlist/blocklist, auto-escalate destructive tools, BU-level policies
+- **Agent Memory Governance (Q31)** — GDPR Article 17 "right to forget", retention periods, memory isolation per BU, PII redaction in embeddings
+- **AI Provenance / Watermark (Q32)** — EU AI Act Article 50 compliance: tags AI-generated content with provenance metadata, A2A chain tracking
+- **Semantic Rate Limiter (Q33)** — Per-tool and per-agent rate limits, burst detection, backpressure instead of hard block, DoS prevention
+- **Confidentiality Classifier (Q34)** — Auto-classifies PUBLIC/INTERNAL/CONFIDENTIAL/RESTRICTED, enforces data flow rules between classification levels
+- **Cross-Agent Data Flow Control (Q35)** — A2A data lineage tracking, taint propagation (PII taints follow data), BU flow enforcement
 - **AI Model Registry** — EU AI Act Article 13 model cards per agent, risk classification, compliance mapping
 - **Regulatory Reports (Word Export)** — One-click Word document generation for all 6 frameworks. Agent-wise compliance sections, controls mapping, sign-off page. RBI quarterly, EU AI Act annual, GDPR DPA, UK Framework, NIST AI RMF, OWASP audit
 - **DPIA Wizard** — GDPR Article 35 Data Protection Impact Assessment: 5-step wizard with risk matrix and DPO sign-off
@@ -91,7 +99,7 @@ compiled = govern(
     dashboard_url=os.environ.get("ACP_DASHBOARD_URL"),
     license_key=os.environ.get("ACP_LICENSE_KEY"),
 )
-# All 27 governance controls now active
+# All 35 governance controls now active
 ```
 
 ### Branch Naming
