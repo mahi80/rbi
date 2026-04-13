@@ -20,7 +20,7 @@ const { Title, Text } = Typography;
 
 export default function AgentManagement() {
   const [bu, setBu] = useState('all');
-  const [selected, setSelected] = useState<Agent | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [cleanupHours, setCleanupHours] = useState(24);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -29,6 +29,7 @@ export default function AgentManagement() {
   const [killTarget, setKillTarget] = useState<Agent | null>(null);
 
   const { data, isLoading } = useAgents(bu);
+  const selected = selectedId ? (data?.agents || []).find(a => a.id === selectedId) || null : null;
   const deleteAgent = useDeleteAgent();
   const cleanupAgents = useCleanupAgents();
   const agentAction = useAgentAction();
@@ -117,7 +118,8 @@ export default function AgentManagement() {
   const columns = [
     { title: 'Code', dataIndex: 'agent_code', key: 'code', width: 80,
       render: (v: string) => v ? <Tag color="purple" style={{ fontFamily: 'monospace' }}>{v}</Tag> : '—' },
-    { title: 'Agent', dataIndex: 'name', key: 'name', render: (v: string) => <strong>{v}</strong> },
+    { title: 'Agent', dataIndex: 'name', key: 'name', render: (v: string, r: Agent) =>
+      <Button type="link" style={{ padding: 0, fontWeight: 600 }} onClick={(e) => { e.stopPropagation(); setSelectedId(r.id); }}>{v}</Button> },
     { title: 'BU', dataIndex: 'bu', key: 'bu' },
     { title: 'Framework', dataIndex: 'framework', key: 'framework', width: 100 },
     { title: 'Tier', dataIndex: 'autonomy_tier', key: 'tier', render: (v: string) => <TierBadge tier={v} />, width: 90 },
@@ -193,7 +195,7 @@ export default function AgentManagement() {
             selectedRowKeys: selectedIds,
             onChange: (keys) => setSelectedIds(keys as string[]),
           }}
-          onRow={(record) => ({ onClick: () => setSelected(record), style: { cursor: 'pointer' } })}
+          onRow={(record) => ({ onClick: () => setSelectedId(record.id), style: { cursor: 'pointer' } })}
           pagination={{ pageSize: 15, showTotal: (t) => `${t} agents` }}
           size="middle"
           scroll={{ x: 1100 }}
@@ -208,8 +210,8 @@ export default function AgentManagement() {
             {selected?.name || 'Agent Detail'}
           </Space>
         }
-        open={!!selected}
-        onClose={() => setSelected(null)}
+        open={!!selectedId}
+        onClose={() => setSelectedId(null)}
         width={520}
       >
         {selected && (
@@ -278,7 +280,7 @@ export default function AgentManagement() {
                 title="Delete this agent?"
                 onConfirm={() => {
                   deleteAgent.mutate(selected.id, {
-                    onSuccess: () => { message.success('Agent deleted'); setSelected(null); },
+                    onSuccess: () => { message.success('Agent deleted'); setSelectedId(null); },
                   });
                 }}
               >
