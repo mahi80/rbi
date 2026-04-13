@@ -300,43 +300,25 @@ export default function OnboardAgent() {
             )}
 
             {agentType === 'workflow' && (
-              <Form.List name="sub_agents">
-                {(fields, { add, remove }) => (
-                  <>
-                    {fields.map(({ key, name, ...rest }) => (
-                      <Card key={key} size="small" style={{ marginTop: 8, background: '#fafafa' }}>
-                        <Space style={{ display: 'flex', flexWrap: 'wrap' }} align="baseline">
-                          <Form.Item {...rest} name={[name, 'id_suffix']} label="ID Suffix" rules={[{ required: true }]}>
-                            <Input placeholder="e.g. judge" style={{ width: 120 }} />
-                          </Form.Item>
-                          <Form.Item {...rest} name={[name, 'name']} label="Name" rules={[{ required: true }]}>
-                            <Input placeholder="Sub-agent name" style={{ width: 150 }} />
-                          </Form.Item>
-                          <Form.Item {...rest} name={[name, 'role']} label="Node Type" initialValue="Worker">
-                            <Select style={{ width: 130 }} options={[
-                              { value: 'Supervisor', label: 'Supervisor' },
-                              { value: 'Worker', label: 'Worker' },
-                              { value: 'Judge', label: 'Judge' },
-                              { value: 'Verifier', label: 'Verifier' },
-                              { value: 'Router', label: 'Router' },
-                            ]} />
-                          </Form.Item>
-                          <Form.Item {...rest} name={[name, 'tier']} label="Tier" initialValue="TIER_1">
-                            <Select style={{ width: 100 }} options={[{ value: 'TIER_1' }, { value: 'TIER_2' }, { value: 'TIER_3' }]} />
-                          </Form.Item>
-                          <Form.Item {...rest} name={[name, 'budget']} label="Budget" initialValue={0.5}>
-                            <InputNumber min={0} step={0.1} style={{ width: 90 }} />
-                          </Form.Item>
-                          <MinusCircleOutlined onClick={() => remove(name)} style={{ marginTop: 32 }} />
-                        </Space>
-                      </Card>
-                    ))}
-                    <Button type="dashed" onClick={() => add()} block icon={<PlusOutlined />} style={{ marginTop: 12 }}>
-                      Add Sub-Agent Node
-                    </Button>
-                  </>
-                )}
-              </Form.List>
+              <>
+                <Alert type="info" style={{ marginTop: 16, marginBottom: 12 }}
+                  message="Multi-Step Workflow"
+                  description="Sub-agents are auto-discovered from your repo code by the ACP Scanner. The scanner detects all LangGraph nodes, CrewAI agents, tool definitions, and workflow steps. You don't need to list them manually — just provide the repo URL in Step 2." />
+                <Card size="small" style={{ background: '#fafafa' }}>
+                  <Text strong>What ACP Scanner detects automatically:</Text>
+                  <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <Tag color="blue">LangGraph Nodes</Tag>
+                    <Tag color="green">CrewAI Agents</Tag>
+                    <Tag color="orange">Tool Definitions</Tag>
+                    <Tag color="purple">Supervisor/Router Patterns</Tag>
+                    <Tag color="cyan">Judge/Verifier Nodes</Tag>
+                    <Tag color="red">Human-in-the-Loop Checkpoints</Tag>
+                  </div>
+                  <div style={{ marginTop: 12, fontSize: 12, color: '#5f6580' }}>
+                    Each discovered sub-agent gets its own governance controls (tier, budget, approval requirements) which you can configure after onboarding via the Agent Management page.
+                  </div>
+                </Card>
+              </>
             )}
 
             {agentType === 'single' && (
