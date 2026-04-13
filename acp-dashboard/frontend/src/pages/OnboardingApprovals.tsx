@@ -93,9 +93,9 @@ export default function OnboardingApprovals() {
 
   const filtered = (requests || []).filter(r => {
     if (filter === 'all') return true;
-    if (filter === 'pending_bu') return r.status === 'VULN_SCANNED' || r.status === 'SCANNED';
-    if (filter === 'pending_cio') return r.status === 'BU_APPROVED';
-    if (filter === 'approved') return r.status === 'CIO_APPROVED' || r.status === 'REGISTERED';
+    if (filter === 'pending_bu') return r.status === 'VULN_SCANNED' || r.status === 'SCANNED' || r.status === 'PENDING_BU_REVIEW';
+    if (filter === 'pending_cio') return r.status === 'BU_APPROVED' || r.status === 'PENDING_CIO_REVIEW';
+    if (filter === 'approved') return r.status === 'CIO_APPROVED' || r.status === 'REGISTERED' || r.status === 'ACTIVE';
     if (filter === 'rejected') return r.status === 'REJECTED';
     return true;
   });
@@ -261,7 +261,7 @@ export default function OnboardingApprovals() {
             {isAdmin && (
               <>
                 <Divider />
-                {(detail.status === 'VULN_SCANNED' || detail.status === 'SCANNED') && (
+                {(detail.status === 'VULN_SCANNED' || detail.status === 'SCANNED' || detail.status === 'PENDING_BU_REVIEW') && (
                   <Space>
                     <Button type="primary" icon={<CheckCircleOutlined />}
                       loading={buApprove.isPending}
