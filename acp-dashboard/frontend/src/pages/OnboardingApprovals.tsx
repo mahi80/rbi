@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   Typography, Table, Card, Drawer, Tag, Space, Button, Segmented, Descriptions,
-  Timeline, Collapse, Popconfirm, Input, message, Spin, Divider, Row, Col,
+  Timeline, Collapse, Popconfirm, Input, message, Spin, Divider, Row, Col, Modal,
 } from 'antd';
 import {
   CheckCircleOutlined, CloseCircleOutlined, DownloadOutlined,
@@ -108,7 +108,32 @@ export default function OnboardingApprovals() {
 
   const handleCIOApprove = (id: string) => {
     cioApprove.mutate({ id }, {
-      onSuccess: () => { message.success('CIO approved — agent will be registered'); },
+      onSuccess: (data: any) => {
+        const branch = data?.data?.applied_branch || data?.applied_branch;
+        const agentId = data?.data?.agent_id || data?.agent_id;
+        if (branch) {
+          Modal.success({
+            title: 'Agent Registered + Governance Applied',
+            width: 560,
+            content: (
+              <Space direction="vertical" style={{ width: '100%', marginTop: 12 }}>
+                <Descriptions bordered size="small" column={1}>
+                  <Descriptions.Item label="Agent ID"><Text code>{agentId}</Text></Descriptions.Item>
+                  <Descriptions.Item label="Branch"><Tag color="purple" style={{ fontFamily: 'monospace' }}>{branch}</Tag></Descriptions.Item>
+                  <Descriptions.Item label="What was applied">govern() injected + .env.sample + acp-sdk added to requirements.txt</Descriptions.Item>
+                </Descriptions>
+                {detail?.repo_url && (
+                  <Button type="primary" href={`${detail.repo_url.replace('.git', '')}/tree/${branch}`} target="_blank">
+                    View Branch on GitHub
+                  </Button>
+                )}
+              </Space>
+            ),
+          });
+        } else {
+          message.success('CIO approved — agent registered');
+        }
+      },
     });
   };
 
@@ -268,6 +293,48 @@ export default function OnboardingApprovals() {
               label: <Space><AuditOutlined /> Compliance Audit Trail</Space>,
               children: <AuditTimeline trail={trail || []} />,
             }]} />
+
+            {/* ACP Applied Code — shows after CIO approval */}
+            {(detail as any).applied_branch && (
+              <>
+                <Divider />
+                <Collapse items={[{
+                  key: 'applied',
+                  label: <Space><CheckCircleOutlined style={{ color: '#16a34a' }} /> ACP Governance Applied <Tag color="green">{(detail as any).applied_branch}</Tag></Space>,
+                  children: (
+                    <Space direction="vertical" style={{ width: '100%' }} size="small">
+                      <Descriptions bordered size="small" column={1}>
+                        <Descriptions.Item label="Branch"><Tag color="purple" style={{ fontFamily: 'monospace' }}>{(detail as any).applied_branch}</Tag></Descriptions.Item>
+                        <Descriptions.Item label="Repository"><Text code style={{ fontSize: 11 }}>{detail.repo_url}</Text></Descriptions.Item>
+                      </Descriptions>
+                      <Text strong>What was injected:</Text>
+                      <pre style={{ fontSize: 11, background: '#f5f5f5', padding: 12, borderRadius: 8, overflow: 'auto', maxHeight: 200 }}>{`# ACP Governance — injected by AEGIS
+from acp import govern
+compiled = govern(
+    compiled,
+    name="${detail.agent_name}",
+    bu="${(detail as any).bu_name || detail.bu}",
+    budget=${(detail as any).governance_config?.cost_budget || 5.0},
+    dashboard_url=os.environ.get("ACP_DASHBOARD_URL"),
+    license_key=os.environ.get("ACP_LICENSE_KEY"),
+)`}</pre>
+                      <Text strong>Files added/modified:</Text>
+                      <Space wrap size={4}>
+                        <Tag>orchestrator/graph.py (+govern())</Tag>
+                        <Tag>.acp_scan_report.json</Tag>
+                        <Tag>.env.sample (+ACP vars)</Tag>
+                        <Tag>requirements.txt (+acp-sdk)</Tag>
+                      </Space>
+                      {detail.repo_url && (
+                        <Button type="primary" size="small" href={`${detail.repo_url.replace('.git', '')}/tree/${(detail as any).applied_branch}`} target="_blank">
+                          View Branch on GitHub
+                        </Button>
+                      )}
+                    </Space>
+                  ),
+                }]} />
+              </>
+            )}
 
             {/* Approval Actions */}
             {isAdmin && (
