@@ -3,9 +3,9 @@ import {
   Typography, Card, Tag, Space, Button, Row, Col, Table, Tabs, Descriptions, Spin, Empty,
 } from 'antd';
 import {
-  ArrowLeftOutlined, CheckCircleOutlined, CloseCircleOutlined,
+  ArrowLeftOutlined, CheckCircleOutlined,
   SafetyCertificateOutlined, ThunderboltOutlined, CodeOutlined,
-  ClockCircleOutlined, DollarOutlined,
+  ClockCircleOutlined,
 } from '@ant-design/icons';
 import { useRuntimeMonitor } from '../api/hooks/useRuntimeMonitor';
 import { StatusBadge, RiskBadge, TierBadge, AllowedBadge } from '../components/StatusBadge';
@@ -19,7 +19,7 @@ const CONTROLS_META: Record<string, { q: string; name: string; cat: string }> = 
   _LoopGuardControl: { q: 'Q1', name: 'Loop Guard', cat: 'critical' },
   Q2_Policy: { q: 'Q2', name: 'Content Scanner', cat: 'critical' },
   _PolicyControl: { q: 'Q2', name: 'Content Scanner', cat: 'critical' },
-  Q3_Versioning: { q: 'Q3', name: 'Cost Budget', cat: 'warning' },
+  Q3_Versioning: { q: 'Q3', name: 'Versioning', cat: 'core' },
   _VersioningControl: { q: 'Q3', name: 'Versioning', cat: 'core' },
   Q4_Tracing: { q: 'Q4', name: 'Tracing', cat: 'core' },
   _TracingControl: { q: 'Q4', name: 'Tracing', cat: 'core' },

@@ -3877,10 +3877,9 @@ async def agent_runtime_monitor(agent_id: str, sub_agent_name: str = ""):
         # Audit — filter by sub-agent if provided
         audit_q = s.query(AuditModel).filter(AuditModel.agent_id == agent_id)
         if sub_agent_name:
-            # Sub-agent tool calls often have agent_name as sub-agent name
+            # Filter audit entries matching this sub-agent's tool calls
             audit_q = audit_q.filter(
-                (AuditModel.tool_name.ilike(f"%{sub_agent_name}%")) |
-                (AuditModel.agent_id == agent_id)
+                AuditModel.tool_name.ilike(f"%{sub_agent_name}%")
             )
         audit_rows = audit_q.order_by(AuditModel.created_at.desc()).limit(50).all()
         recent_audit = [{
@@ -3894,10 +3893,10 @@ async def agent_runtime_monitor(agent_id: str, sub_agent_name: str = ""):
         # Traces — filter by sub-agent name if provided
         trace_q = s.query(TraceSpanModel).filter(TraceSpanModel.agent_id == agent_id)
         if sub_agent_name:
+            # Filter traces matching this sub-agent name or span name
             trace_q = trace_q.filter(
                 (TraceSpanModel.agent_name == sub_agent_name) |
-                (TraceSpanModel.name.ilike(f"%{sub_agent_name}%")) |
-                (TraceSpanModel.agent_id == agent_id)
+                (TraceSpanModel.name.ilike(f"%{sub_agent_name}%"))
             )
         trace_rows = trace_q.order_by(TraceSpanModel.started_at.desc()).limit(50).all()
         recent_traces = [t.to_dict() for t in trace_rows]
