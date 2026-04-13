@@ -294,27 +294,9 @@ export default function OnboardAgent() {
             </Form.Item>
 
             {agentType === 'rag' && (
-              <Card size="small" title="RAG Configuration" style={{ marginTop: 16, background: '#fafafa' }}>
-                <Form.Item name="vector_store" label="Vector Store">
-                  <Select placeholder="Select vector store" options={[
-                    { value: 'chromadb', label: 'ChromaDB (Open Source)' },
-                    { value: 'pinecone', label: 'Pinecone (Cloud)' },
-                    { value: 'weaviate', label: 'Weaviate (Hybrid)' },
-                    { value: 'qdrant', label: 'Qdrant (Open Source)' },
-                    { value: 'pgvector', label: 'pgvector (PostgreSQL)' },
-                    { value: 'faiss', label: 'FAISS (Local)' },
-                  ]} />
-                </Form.Item>
-                <Form.Item name="embedding_model" label="Embedding Model">
-                  <Select placeholder="Select embedding model" options={[
-                    { value: 'text-embedding-3-small', label: 'OpenAI text-embedding-3-small' },
-                    { value: 'text-embedding-3-large', label: 'OpenAI text-embedding-3-large' },
-                    { value: 'voyage-3', label: 'Voyage AI voyage-3' },
-                    { value: 'cohere-embed-v3', label: 'Cohere Embed v3' },
-                    { value: 'bge-large', label: 'BGE Large (Open Source)' },
-                  ]} />
-                </Form.Item>
-              </Card>
+              <Alert type="info" style={{ marginTop: 16 }}
+                message="RAG Chatbot Selected"
+                description="AEGIS will govern this agent's runtime behavior — PII scanning on retrieved documents, cost limits on embedding/LLM calls, and audit trail of all queries. Vector store and embedding model details are auto-detected from your repo code." />
             )}
 
             {agentType === 'workflow' && (
