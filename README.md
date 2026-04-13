@@ -2,7 +2,7 @@
 
 **Enterprise AI Agent Governance for Banking & Regulated Industries**
 
-27 controls | 6 regulatory frameworks | 27 React pages | PII/DLP | Incident Escalation | DPIA | Deploy anywhere
+27 controls | 6 regulatory frameworks | 29 React pages | PII/DLP | Incident Escalation | DPIA | Deploy anywhere
 
 ---
 
@@ -36,7 +36,7 @@ ACP (AEGIS Control Platform) is an enterprise governance framework that enforces
 - **Bias Detection** — Fairness monitoring across protected groups in real-time
 - **AEGIS Vulnerability Scanner** — AI-specific security scanner with 1594 CVE entries, runs during agent onboarding for CIO review
 - **Enterprise License Activation** — RSA-4096 + AES-256-GCM + HMAC-SHA512 license system with in-dashboard activation
-- **React 19 SPA** — 27 pages, 27+ API hooks, Ant Design + TanStack Query + WebSocket real-time updates
+- **React 19 SPA** — 27 pages, 30+ API hooks, Ant Design + TanStack Query + WebSocket real-time updates
 - **5-Step Onboarding Wizard** — Organization → Agent Details → Sub-Agents → Governance → Review with 2-level approval
 - **Agent Lifecycle Control** — Play/Pause/Stop/Kill with confirmation modal, bulk template apply
 - **PII/DLP Scanner (Q25)** — Multi-jurisdiction PII detection: Aadhaar, PAN, Credit Card (Luhn), SSN, UK NI, EU IBAN, phone, email, API keys. Block/redact/log modes
@@ -46,6 +46,7 @@ ACP (AEGIS Control Platform) is an enterprise governance framework that enforces
 - **Regulatory Reports (Word Export)** — One-click Word document generation for all 6 frameworks. Agent-wise compliance sections, controls mapping, sign-off page. RBI quarterly, EU AI Act annual, GDPR DPA, UK Framework, NIST AI RMF, OWASP audit
 - **DPIA Wizard** — GDPR Article 35 Data Protection Impact Assessment: 5-step wizard with risk matrix and DPO sign-off
 - **Natural Language Policy Generator** — CIO types English description, LLM generates regex patterns applied to all agents
+- **Comprehensive Activity Logger** — Every action (create, update, delete, kill, approve, login) logged to PostgreSQL with WHO/WHAT/WHEN/WHERE. Structured JSON for SIEM/ELK. CSV export for regulators
 - **85 Tests** — 40 SDK control tests + 45 E2E tests (SQL injection, RBI compliance, consumer protection, red team)
 
 ---
