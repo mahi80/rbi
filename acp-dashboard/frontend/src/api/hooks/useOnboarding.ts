@@ -60,6 +60,7 @@ export function useAuditTrail(id: string | null) {
     queryFn: () => api.get(`/api/onboarding/${id}/audit-trail`).then(r => {
       const d = r.data;
       if (Array.isArray(d)) return d;
+      if (Array.isArray(d?.audit_trail)) return d.audit_trail;
       if (Array.isArray(d?.trail)) return d.trail;
       return [];
     }).catch(() => []),
