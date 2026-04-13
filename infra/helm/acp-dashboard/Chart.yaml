@@ -1,6 +1,6 @@
 apiVersion: v2
 name: acp-dashboard
-description: ACP Governance Dashboard — React 19 SPA, 32 pages, 27 controls, runtime monitor, onboarding
+description: ACP Governance Dashboard — React 19 SPA, 32 pages, 35 controls, runtime monitor, onboarding
 type: application
 version: 0.3.0
 appVersion: "0.3.0"
