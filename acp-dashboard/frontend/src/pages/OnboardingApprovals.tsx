@@ -94,7 +94,7 @@ export default function OnboardingApprovals() {
   const filtered = (Array.isArray(requests) ? requests : []).filter(r => {
     if (filter === 'all') return true;
     if (filter === 'pending_bu') return r.status === 'VULN_SCANNED' || r.status === 'SCANNED' || r.status === 'PENDING_BU_REVIEW';
-    if (filter === 'pending_cio') return r.status === 'BU_APPROVED' || r.status === 'PENDING_CIO_REVIEW';
+    if (filter === 'pending_cio') return r.status === 'BU_APPROVED' || r.status === 'PENDING_CIO_REVIEW' || r.status === 'PENDING_CIO_APPROVAL';
     if (filter === 'approved') return r.status === 'CIO_APPROVED' || r.status === 'REGISTERED' || r.status === 'ACTIVE';
     if (filter === 'rejected') return r.status === 'REJECTED';
     return true;
@@ -137,8 +137,8 @@ export default function OnboardingApprovals() {
       render: (v: string) => v ? new Date(v).toLocaleDateString() : '—' },
   ];
 
-  const scanReport = detail?.scan_report_json;
-  const vulnSummary = detail?.vuln_summary_json;
+  const scanReport = detail?.scan_report_json || (detail as any)?.scan_report;
+  const vulnSummary = detail?.vuln_summary_json || (detail as any)?.vuln_summary;
 
   return (
     <>
@@ -180,8 +180,8 @@ export default function OnboardingApprovals() {
           <>
             {/* Agent Info */}
             <Descriptions bordered size="small" column={2}>
-              <Descriptions.Item label="BU">{detail.bu}</Descriptions.Item>
-              <Descriptions.Item label="Process">{detail.process_name}</Descriptions.Item>
+              <Descriptions.Item label="BU">{detail.bu || (detail as any).bu_name}</Descriptions.Item>
+              <Descriptions.Item label="Process">{detail.process_name || (detail as any).process_name}</Descriptions.Item>
               <Descriptions.Item label="Framework"><Tag color="blue">{detail.framework}</Tag></Descriptions.Item>
               <Descriptions.Item label="Criticality"><RiskBadge risk={detail.criticality || 'STANDARD'} /></Descriptions.Item>
               <Descriptions.Item label="Risk Level"><RiskBadge risk={detail.risk_level || 'MEDIUM'} /></Descriptions.Item>
@@ -278,7 +278,7 @@ export default function OnboardingApprovals() {
                     </Popconfirm>
                   </Space>
                 )}
-                {detail.status === 'BU_APPROVED' && (
+                {(detail.status === 'BU_APPROVED' || detail.status === 'PENDING_CIO_APPROVAL') && (
                   <Space>
                     <Button type="primary" icon={<CheckCircleOutlined />}
                       loading={cioApprove.isPending}
