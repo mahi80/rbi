@@ -37,6 +37,7 @@ const DPIAWizard = lazy(() => import('./pages/DPIA'));
 const ActivityLogPage = lazy(() => import('./pages/ActivityLog'));
 const VulnOps = lazy(() => import('./pages/VulnOps'));
 const RegisterOrganization = lazy(() => import('./pages/RegisterOrganization'));
+const AgentRuntimeMonitor = lazy(() => import('./pages/AgentRuntimeMonitor'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -79,6 +80,7 @@ export default function App() {
               <Route index element={<Overview />} />
               <Route path="agents" element={<AgentManagement />} />
               <Route path="agents/add" element={<Suspense fallback={<Loading />}><AddAgent /></Suspense>} />
+              <Route path="agents/:agentId/monitor/:subAgentName?" element={<Suspense fallback={<Loading />}><AgentRuntimeMonitor /></Suspense>} />
               <Route path="processes" element={<Suspense fallback={<Loading />}><Processes /></Suspense>} />
               <Route path="approvals" element={<Suspense fallback={<Loading />}><Approvals /></Suspense>} />
               <Route path="review" element={<Suspense fallback={<Loading />}><ReviewQueue /></Suspense>} />

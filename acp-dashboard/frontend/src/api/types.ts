@@ -314,3 +314,58 @@ export interface OnboardingAuditEntry {
   details: string;
   created_at: string;
 }
+
+/* ── Agent Runtime Monitor ─────────────────────────── */
+
+export interface RuntimeMetrics {
+  total_tool_calls: number;
+  blocked_calls: number;
+  block_rate: number;
+  total_cost: number;
+  total_tokens: number;
+  avg_duration_ms: number;
+  controls_active: number;
+  controls_warning: number;
+  controls_inactive: number;
+}
+
+export interface RuntimeControlEntry {
+  control_name: string;
+  status: 'active' | 'warning' | 'inactive';
+  details: Record<string, unknown>;
+  updated_at: string | null;
+}
+
+export interface RuntimeAuditEntry {
+  id: string;
+  agent_id: string;
+  tool_name: string;
+  bu: string;
+  user_role: string;
+  allowed: boolean;
+  reason: string;
+  cost_usd: number;
+  tokens: number;
+  created_at: string;
+}
+
+export interface RuntimeTraceEntry {
+  id: string;
+  trace_id: string;
+  name: string;
+  span_type: string;
+  llm_model: string;
+  total_tokens: number;
+  cost_usd: number;
+  duration_ms: number;
+  status: string;
+  started_at: string;
+}
+
+export interface RuntimeMonitorResponse {
+  agent: Agent;
+  controls: RuntimeControlEntry[];
+  recent_audit: RuntimeAuditEntry[];
+  recent_traces: RuntimeTraceEntry[];
+  metrics: RuntimeMetrics;
+}
