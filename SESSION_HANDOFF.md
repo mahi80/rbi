@@ -292,10 +292,60 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 ---
 
+## What Was Built — Session 4 (continued, CISO Security)
+
+### Phase AE: HTMX Removal
+- Deleted all 32 Jinja2 templates + style.css (-6,664 lines)
+- Removed 28 /partials/* routes from app.py
+- Created React Login.tsx with D3 force-directed controls visualization + OAuth
+- GET / and GET /login now serve React SPA
+- Removed jinja2 from requirements.txt
+
+### Phase AF: CISO-Grade Security Controls
+- **Q25 PII/DLP Scanner** (`pii_scanner.py`): Aadhaar, PAN, CC (Luhn), SSN, UK NI, IBAN, email, phone, API keys. Block/redact/log modes
+- **Q26 Data Residency** (`data_residency.py`): RBI/GDPR/UK DPA region enforcement. India agent blocked from EU endpoints
+- **Q27 Incident Escalation** (`incident_manager.py`): P1-P4 severity, SLA timers (5min/30min/4hr/24hr), Slack/Teams/email
+
+### Phase AG: CISO Dashboard Pages (5 new, 27 total)
+- DLP Dashboard (`/dlp`): PII detection stats, violations table
+- Incident Management (`/incidents`): P1 alerts, SLA countdown, MTTR
+- AI System Registry (`/ai-registry`): EU AI Act Article 13 model cards
+- Regulatory Reports (`/reports`): One-click Word export for all 6 frameworks
+- DPIA Wizard (`/dpia`): GDPR Article 35 — 5-step assessment with DPO sign-off
+
+### Phase AH: Regulatory Report Generator (Word Export)
+- `report_generator.py`: python-docx generates branded AEGIS Word documents
+- 6 framework templates: RBI FREE-AI, EU AI Act, GDPR, OWASP, NIST, UK
+- Agent-wise compliance sections with audit summary per agent
+- Controls-to-regulation mapping tables (Q1-Q27 mapped)
+- Sign-off page (CISO, DPO, Compliance Officer, BU Head)
+- POST /api/reports/generate — returns .docx blob download
+
+### Phase AI: UI Polish
+- Sidebar scrolls independently (not with page content)
+- Collapse toggle moved from bottom to top-right of AEGIS header
+- Menu items: 36px compact, 8px rounded, indigo selected state
+- Thin scrollbars (4px) appear only on hover
+- Natural Language Policy Generator (CIO types English → LLM creates patterns)
+- Logout button next to user avatar
+
+### Phase AJ: Documentation
+- README updated: 27 controls, 27 pages, PII/DLP, Data Residency, Incidents, DPIA, Reports
+- Word document: `docs/ACP_AEGIS_Platform_Overview.docx` (8-page CISO product overview)
+- Milestone tag: `v1.0-milestone1` on both branches
+
+---
+
 ## TODO — Next Session
 
 1. ~~React 19 Dashboard Activation~~ ✅ DONE (Session 4)
-2. ~~Enterprise license activation on dashboard~~ ✅ DONE (Session 4)
-3. **Generate fresh license** from admin.acpgovernance.com for dashboard VM fingerprint
-4. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
-5. **Patent filing** (3 innovations)
+2. ~~Enterprise license activation~~ ✅ DONE (Session 4)
+3. ~~HTMX removal~~ ✅ DONE (Session 4)
+4. ~~CISO security controls (Q25-Q27)~~ ✅ DONE (Session 4)
+5. ~~Regulatory report Word export~~ ✅ DONE (Session 4)
+6. **Generate fresh license** from admin.acpgovernance.com for dashboard VM fingerprint
+7. **RBAC middleware** — role-based endpoint access control (Admin, CISO, DPO, Auditor)
+8. **Session security hardening** — rate limiting, session timeout, CSRF, IP whitelist
+9. **Encryption upgrade** — Replace XOR with Fernet/AES-256 for token storage
+10. **Client delivery prep** (MUST_DO_BEFORE_CLIENT_DELIVERY.md)
+11. **Patent filing** (3 innovations)

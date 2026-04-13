@@ -43,7 +43,7 @@ ACP (AEGIS Control Platform) is an enterprise governance framework that enforces
 - **Data Residency (Q26)** — RBI/GDPR/UK DPA region enforcement. India agent blocked from EU endpoints. Cross-region call prevention
 - **Incident Escalation (Q27)** — P1-P4 severity auto-classification, SLA timers (5min/30min/4hr), Slack/Teams/email webhooks, MTTR tracking
 - **AI Model Registry** — EU AI Act Article 13 model cards per agent, risk classification, compliance mapping
-- **Regulatory Reports** — One-click PDF generation for RBI quarterly, EU AI Act annual, GDPR DPA, UK Framework, NIST AI RMF, OWASP audit
+- **Regulatory Reports (Word Export)** — One-click Word document generation for all 6 frameworks. Agent-wise compliance sections, controls mapping, sign-off page. RBI quarterly, EU AI Act annual, GDPR DPA, UK Framework, NIST AI RMF, OWASP audit
 - **DPIA Wizard** — GDPR Article 35 Data Protection Impact Assessment: 5-step wizard with risk matrix and DPO sign-off
 - **Natural Language Policy Generator** — CIO types English description, LLM generates regex patterns applied to all agents
 - **85 Tests** — 40 SDK control tests + 45 E2E tests (SQL injection, RBI compliance, consumer protection, red team)
