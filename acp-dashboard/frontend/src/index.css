@@ -16,11 +16,20 @@
   --radius: 10px;
 }
 
-body {
+* { box-sizing: border-box; }
+
+html, body, #root {
   margin: 0;
+  height: 100%;
+  overflow: hidden;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
+
+/* Smooth scrolling for content areas */
+* { scroll-behavior: smooth; }
 
 code {
   font-family: 'JetBrains Mono', 'Fira Code', monospace;
@@ -30,15 +39,70 @@ code {
   font-size: 12px;
 }
 
+/* ── Sidebar styling ── */
 .ant-layout-sider {
-  box-shadow: 2px 0 8px rgba(0, 0, 0, 0.06);
+  box-shadow: 2px 0 12px rgba(0, 0, 0, 0.04);
 }
 
+/* Sidebar scrollbar — thin, only visible on hover */
+.ant-layout-sider .ant-layout-sider-children > div:nth-child(2) {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.ant-layout-sider .ant-layout-sider-children > div:nth-child(2):hover {
+  scrollbar-color: #d4d4d8 transparent;
+}
+.ant-layout-sider .ant-layout-sider-children > div:nth-child(2)::-webkit-scrollbar {
+  width: 4px;
+}
+.ant-layout-sider .ant-layout-sider-children > div:nth-child(2)::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 4px;
+}
+.ant-layout-sider .ant-layout-sider-children > div:nth-child(2):hover::-webkit-scrollbar-thumb {
+  background: #d4d4d8;
+}
+
+/* Menu group headers */
 .ant-menu-item-group-title {
-  font-size: 11px !important;
+  font-size: 10px !important;
+  font-weight: 700 !important;
+  letter-spacing: 1px;
+  color: #b0b4c0 !important;
+  text-transform: uppercase;
+  padding: 8px 16px 4px !important;
+}
+
+/* Menu items — compact, clean */
+.ant-menu-item {
+  height: 36px !important;
+  line-height: 36px !important;
+  margin: 1px 8px !important;
+  border-radius: 8px !important;
+  font-size: 13px !important;
+}
+.ant-menu-item:hover {
+  background: #f0f0ff !important;
+}
+.ant-menu-item-selected {
+  background: #ede9fe !important;
+  color: #6366f1 !important;
   font-weight: 600 !important;
-  letter-spacing: 0.5px;
-  color: #999 !important;
+}
+.ant-menu-item-selected .anticon {
+  color: #6366f1 !important;
+}
+
+/* Content area scrollbar */
+.ant-layout-content::-webkit-scrollbar {
+  width: 6px;
+}
+.ant-layout-content::-webkit-scrollbar-thumb {
+  background: #d4d4d8;
+  border-radius: 6px;
+}
+.ant-layout-content::-webkit-scrollbar-thumb:hover {
+  background: #a1a1aa;
 }
 
 /* Workflow flow visualization */
