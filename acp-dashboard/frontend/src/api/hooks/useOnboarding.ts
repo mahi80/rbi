@@ -57,8 +57,14 @@ export function useVulnReport(id: string | null) {
 export function useAuditTrail(id: string | null) {
   return useQuery<OnboardingAuditEntry[]>({
     queryKey: ['onboarding', id, 'audit-trail'],
-    queryFn: () => api.get(`/api/onboarding/${id}/audit-trail`).then(r => r.data.trail || r.data),
+    queryFn: () => api.get(`/api/onboarding/${id}/audit-trail`).then(r => {
+      const d = r.data;
+      if (Array.isArray(d)) return d;
+      if (Array.isArray(d?.trail)) return d.trail;
+      return [];
+    }).catch(() => []),
     enabled: !!id,
+    retry: false,
   });
 }
 
