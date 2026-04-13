@@ -182,3 +182,7 @@ code {
 .status-dot.orange { background: var(--orange); }
 .status-dot.red { background: var(--red); }
 .status-dot.gray { background: #9ca3af; }
+
+/* Inactive table rows (deactivated BUs/processes) */
+.ant-table-row-inactive td { opacity: 0.5; }
+.ant-table-row-inactive:hover td { opacity: 0.7; }

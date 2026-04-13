@@ -63,12 +63,12 @@ function AuditTimeline({ trail }: { trail: OnboardingAuditEntry[] }) {
       children: (
         <div>
           <Tag color={STATUS_STEPS[e.action]?.color}>{e.action}</Tag>
-          <Text style={{ fontSize: 12 }}> by {e.actor || 'system'}</Text>
+          <Text style={{ fontSize: 12 }}> by {(e as any).actor_email || e.actor || 'system'}</Text>
           <br />
           <Text type="secondary" style={{ fontSize: 11 }}>
-            {new Date(e.created_at).toLocaleString()}
+            {new Date((e as any).timestamp || e.created_at).toLocaleString()}
           </Text>
-          {e.details && <div style={{ fontSize: 11, color: '#5f6580', marginTop: 2 }}>{e.details}</div>}
+          {((e as any).comments || e.details) && <div style={{ fontSize: 11, color: '#5f6580', marginTop: 2 }}>{(e as any).comments || e.details}</div>}
         </div>
       ),
     }))} />
@@ -91,11 +91,11 @@ export default function OnboardingApprovals() {
   const userEmail = auth?.user?.email || '';
   const isAdmin = userEmail === 'kmsb80@gmail.com';
 
-  const filtered = (requests || []).filter(r => {
+  const filtered = (Array.isArray(requests) ? requests : []).filter(r => {
     if (filter === 'all') return true;
-    if (filter === 'pending_bu') return r.status === 'VULN_SCANNED' || r.status === 'SCANNED';
-    if (filter === 'pending_cio') return r.status === 'BU_APPROVED';
-    if (filter === 'approved') return r.status === 'CIO_APPROVED' || r.status === 'REGISTERED';
+    if (filter === 'pending_bu') return r.status === 'VULN_SCANNED' || r.status === 'SCANNED' || r.status === 'PENDING_BU_REVIEW';
+    if (filter === 'pending_cio') return r.status === 'BU_APPROVED' || r.status === 'PENDING_CIO_REVIEW' || r.status === 'PENDING_CIO_APPROVAL';
+    if (filter === 'approved') return r.status === 'CIO_APPROVED' || r.status === 'REGISTERED' || r.status === 'ACTIVE';
     if (filter === 'rejected') return r.status === 'REJECTED';
     return true;
   });
@@ -125,7 +125,8 @@ export default function OnboardingApprovals() {
   const columns = [
     { title: 'Code', dataIndex: 'agent_code', key: 'code',
       render: (v: string) => <Tag color="purple" style={{ fontFamily: 'monospace' }}>{v}</Tag> },
-    { title: 'Agent', dataIndex: 'agent_name', key: 'name', render: (v: string) => <strong>{v}</strong> },
+    { title: 'Agent', dataIndex: 'agent_name', key: 'name', render: (v: string, r: OnboardingRequest) =>
+      <Button type="link" style={{ padding: 0, fontWeight: 600 }} onClick={(e) => { e.stopPropagation(); setSelectedId(r.id); }}>{v}</Button> },
     { title: 'BU', dataIndex: 'bu', key: 'bu', render: (v: string) => <Tag>{v}</Tag> },
     { title: 'Framework', dataIndex: 'framework', key: 'fw' },
     { title: 'Criticality', dataIndex: 'criticality', key: 'crit',
@@ -136,8 +137,8 @@ export default function OnboardingApprovals() {
       render: (v: string) => v ? new Date(v).toLocaleDateString() : '—' },
   ];
 
-  const scanReport = detail?.scan_report_json;
-  const vulnSummary = detail?.vuln_summary_json;
+  const scanReport = detail?.scan_report_json || (detail as any)?.scan_report;
+  const vulnSummary = detail?.vuln_summary_json || (detail as any)?.vuln_summary;
 
   return (
     <>
@@ -179,8 +180,8 @@ export default function OnboardingApprovals() {
           <>
             {/* Agent Info */}
             <Descriptions bordered size="small" column={2}>
-              <Descriptions.Item label="BU">{detail.bu}</Descriptions.Item>
-              <Descriptions.Item label="Process">{detail.process_name}</Descriptions.Item>
+              <Descriptions.Item label="BU">{detail.bu || (detail as any).bu_name}</Descriptions.Item>
+              <Descriptions.Item label="Process">{detail.process_name || (detail as any).process_name}</Descriptions.Item>
               <Descriptions.Item label="Framework"><Tag color="blue">{detail.framework}</Tag></Descriptions.Item>
               <Descriptions.Item label="Criticality"><RiskBadge risk={detail.criticality || 'STANDARD'} /></Descriptions.Item>
               <Descriptions.Item label="Risk Level"><RiskBadge risk={detail.risk_level || 'MEDIUM'} /></Descriptions.Item>
@@ -229,25 +230,36 @@ export default function OnboardingApprovals() {
             )}
 
             {/* AEGIS Vulnerability Report */}
-            {(vulnSummary || detail.vuln_status === 'completed') && (
-              <>
-                <Divider />
-                <Collapse items={[{
-                  key: 'vuln',
-                  label: <Space><BugOutlined /> AEGIS Vulnerability Report</Space>,
-                  children: (
-                    <Space direction="vertical" style={{ width: '100%' }} size="middle">
-                      <SeverityBoxes summary={vulnSummary ?? null} />
+            <>
+              <Divider />
+              <Collapse items={[{
+                key: 'vuln',
+                label: <Space><BugOutlined /> AEGIS Vulnerability Report {
+                  vulnSummary ? <Tag color="green">Completed</Tag> :
+                  ((detail as any).vuln_scan_status === 'failed' || detail.vuln_status === 'failed')
+                    ? <Tag color="red">Scan Failed</Tag>
+                    : <Tag color="default">Not Available</Tag>
+                }</Space>,
+                children: vulnSummary ? (
+                  <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                    <SeverityBoxes summary={vulnSummary ?? null} />
+                    {((detail as any).vuln_pdf_path || (detail as any).vuln_pdf_data) && (
                       <Button icon={<DownloadOutlined />} type="primary" ghost
                         loading={pdfLoading}
                         onClick={() => handleDownloadPdf(detail.id)}>
                         Download AEGIS PDF Report
                       </Button>
-                    </Space>
-                  ),
-                }]} />
-              </>
-            )}
+                    )}
+                  </Space>
+                ) : (
+                  <div style={{ color: '#9096ab', fontSize: 13 }}>
+                    {((detail as any).vuln_scan_status === 'failed' || detail.vuln_status === 'failed')
+                      ? 'Vulnerability scan failed — repo may require git access token or the scan encountered an error.'
+                      : 'No vulnerability scan data available for this request.'}
+                  </div>
+                ),
+              }]} />
+            </>
 
             {/* Audit Trail */}
             <Divider />
@@ -261,7 +273,7 @@ export default function OnboardingApprovals() {
             {isAdmin && (
               <>
                 <Divider />
-                {(detail.status === 'VULN_SCANNED' || detail.status === 'SCANNED') && (
+                {(detail.status === 'VULN_SCANNED' || detail.status === 'SCANNED' || detail.status === 'PENDING_BU_REVIEW') && (
                   <Space>
                     <Button type="primary" icon={<CheckCircleOutlined />}
                       loading={buApprove.isPending}
@@ -272,12 +284,18 @@ export default function OnboardingApprovals() {
                       description={<Input.TextArea value={rejectComment}
                         onChange={e => setRejectComment(e.target.value)}
                         placeholder="Rejection reason" rows={2} />}
-                      onConfirm={() => message.info('Rejection flow — use backend API')}>
+                      onConfirm={() => {
+                        const isCIO = detail.status === 'BU_APPROVED' || detail.status === 'PENDING_CIO_APPROVAL';
+                        const mutate = isCIO ? cioApprove : buApprove;
+                        mutate.mutate({ id: detail.id, action: 'reject', comments: rejectComment }, {
+                          onSuccess: () => { message.success('Request rejected'); setSelectedId(null); setRejectComment(''); },
+                        });
+                      }}>
                       <Button danger icon={<CloseCircleOutlined />}>Reject</Button>
                     </Popconfirm>
                   </Space>
                 )}
-                {detail.status === 'BU_APPROVED' && (
+                {(detail.status === 'BU_APPROVED' || detail.status === 'PENDING_CIO_APPROVAL') && (
                   <Space>
                     <Button type="primary" icon={<CheckCircleOutlined />}
                       loading={cioApprove.isPending}
@@ -288,7 +306,13 @@ export default function OnboardingApprovals() {
                       description={<Input.TextArea value={rejectComment}
                         onChange={e => setRejectComment(e.target.value)}
                         placeholder="Rejection reason" rows={2} />}
-                      onConfirm={() => message.info('Rejection flow — use backend API')}>
+                      onConfirm={() => {
+                        const isCIO = detail.status === 'BU_APPROVED' || detail.status === 'PENDING_CIO_APPROVAL';
+                        const mutate = isCIO ? cioApprove : buApprove;
+                        mutate.mutate({ id: detail.id, action: 'reject', comments: rejectComment }, {
+                          onSuccess: () => { message.success('Request rejected'); setSelectedId(null); setRejectComment(''); },
+                        });
+                      }}>
                       <Button danger icon={<CloseCircleOutlined />}>Reject</Button>
                     </Popconfirm>
                   </Space>

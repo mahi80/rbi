@@ -31,8 +31,8 @@ export function useOnboardingRequest(id: string | null) {
 export function useBUApprove() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, comments }: { id: string; comments?: string }) =>
-      api.post(`/api/onboarding/${id}/bu-approve`, { comments }),
+    mutationFn: ({ id, comments, action }: { id: string; comments?: string; action?: string }) =>
+      api.post(`/api/onboarding/${id}/bu-approve`, { comments, action: action || 'approve' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['onboarding'] }),
   });
 }
@@ -40,8 +40,8 @@ export function useBUApprove() {
 export function useCIOApprove() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, comments }: { id: string; comments?: string }) =>
-      api.post(`/api/onboarding/${id}/cio-approve`, { comments }),
+    mutationFn: ({ id, comments, action }: { id: string; comments?: string; action?: string }) =>
+      api.post(`/api/onboarding/${id}/cio-approve`, { comments, action: action || 'approve' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['onboarding'] }),
   });
 }
@@ -57,8 +57,15 @@ export function useVulnReport(id: string | null) {
 export function useAuditTrail(id: string | null) {
   return useQuery<OnboardingAuditEntry[]>({
     queryKey: ['onboarding', id, 'audit-trail'],
-    queryFn: () => api.get(`/api/onboarding/${id}/audit-trail`).then(r => r.data.trail || r.data),
+    queryFn: () => api.get(`/api/onboarding/${id}/audit-trail`).then(r => {
+      const d = r.data;
+      if (Array.isArray(d)) return d;
+      if (Array.isArray(d?.audit_trail)) return d.audit_trail;
+      if (Array.isArray(d?.trail)) return d.trail;
+      return [];
+    }).catch(() => []),
     enabled: !!id,
+    retry: false,
   });
 }
 

@@ -3243,7 +3243,12 @@ async def submit_onboarding(request: Request):
             sub_agents_json=json.dumps(sub_agents),
         )
 
-        # Run scanner if repo URL provided
+        # ── Step 1: Run AEGIS Vuln Scanner IMMEDIATELY on submit ──
+        # ACP Scanner + Apply runs later (post-CIO approval)
+        scan_report = {}
+        vuln_findings = []
+        vuln_summary = {}
+        vuln_pdf = None
         if repo_url:
             onb.scan_status = "scanning"
             s.add(onb)
@@ -3256,11 +3261,10 @@ async def submit_onboarding(request: Request):
             else:
                 onb.scan_status = "completed"
                 onb.scan_report_json = json.dumps(scan_report)
-                # Auto-detect framework from scan
                 detected_fw = scan_report.get("primary_framework", "")
                 if detected_fw and detected_fw != "unknown":
                     onb.framework = detected_fw
-            # Store vuln scan results (PDF stored as binary in DB for persistence)
+            # Store vuln results immediately (available for BU/CIO review)
             if vuln_findings:
                 onb.vuln_scan_status = "completed"
                 onb.vuln_report_json = json.dumps(vuln_findings)
@@ -3273,18 +3277,7 @@ async def submit_onboarding(request: Request):
             else:
                 onb.vuln_scan_status = "no_findings" if not scan_error else "failed"
 
-            # Apply govern() and push as branch (only if scan succeeded and has integration points)
-            if not scan_error and scan_report.get("integration_points") and git_token:
-                applied_branch, apply_error = _apply_and_push(
-                    repo_url, git_branch, git_token, git_provider,
-                    scan_report, onb.agent_code, onb.bu_name,
-                    float(body.get("workflow_budget_usd", 50.0)))
-                if applied_branch:
-                    onb.applied_branch = applied_branch
-                    logger.info(f"[ACP_APPLY] Governed code pushed to branch: {applied_branch}")
-                elif apply_error:
-                    logger.warning(f"[ACP_APPLY] Apply failed: {apply_error}")
-
+            # NOTE: ACP Apply + branch push moved to CIO approval step
             s.commit()
         else:
             onb.scan_status = ""
@@ -3443,7 +3436,30 @@ async def cio_approve_onboarding(req_id: str, request: Request):
         req_dict["governance_config"] = gc
         onb.setup_instructions = _generate_setup_instructions(req_dict)
 
+        # ── Post-CIO: Run ACP Scanner + Apply + Push branch ──
+        applied_branch = None
         if onb.repo_url:
+            git_token = ""
+            try:
+                git_token = _decrypt_token(onb.git_token_encrypted) if onb.git_token_encrypted else ""
+            except Exception:
+                pass
+
+            scan_report = json.loads(onb.scan_report_json) if onb.scan_report_json else {}
+            if scan_report.get("integration_points") and git_token:
+                try:
+                    applied_branch, apply_error = _apply_and_push(
+                        onb.repo_url, onb.git_branch or "main", git_token, onb.git_provider or "github",
+                        scan_report, onb.agent_code, onb.bu_name,
+                        onb.workflow_budget_usd or 50.0)
+                    if applied_branch:
+                        onb.applied_branch = applied_branch
+                        logger.info(f"[ACP_APPLY] Post-CIO: govern() pushed to branch: {applied_branch}")
+                    elif apply_error:
+                        logger.warning(f"[ACP_APPLY] Post-CIO apply failed: {apply_error}")
+                except Exception as e:
+                    logger.warning(f"[ACP_APPLY] Post-CIO apply error: {e}")
+
             onb.status = "ACTIVE"
         else:
             onb.status = "AWAITING_SETUP"
@@ -3453,9 +3469,14 @@ async def cio_approve_onboarding(req_id: str, request: Request):
     _log_onboarding_audit(req_id, "CIO_APPROVED", user, role,
                           comments=str(body.get("comments", "")),
                           metadata={"agent_id": agent_id})
+    if applied_branch:
+        _log_onboarding_audit(req_id, "ACP_APPLIED", {"email": "system", "provider": "system"}, "system",
+                              metadata={"branch": applied_branch, "agent_id": agent_id},
+                              comments=f"govern() injected and pushed to branch: {applied_branch}")
     _log_onboarding_audit(req_id, "REGISTERED", {"email": "system", "provider": "system"}, "system",
                           metadata={"agent_id": agent_id, "status": final_status})
-    return {"status": final_status, "request_id": req_id, "agent_id": agent_id}
+    return {"status": final_status, "request_id": req_id, "agent_id": agent_id,
+            "applied_branch": applied_branch}
 
 
 @app.get("/api/onboarding/{req_id}/setup-instructions")
@@ -4288,6 +4309,89 @@ async def update_notification_config(request: Request):
             return {"status": "updated", "config": config.to_dict()}
     except Exception as e:
         return {"error": str(e)}
+
+
+# ── Enterprise Config ──────────────────────────────────
+
+# Default enterprise config (seeded on first GET)
+_DEFAULT_ENTERPRISE_CONFIG = {
+    "business_units": [
+        {"name": "Lending", "code": "LND", "processes": [
+            {"name": "Investment Advisory", "code": "ADV", "sub_processes": ["Portfolio Analysis", "Risk Assessment", "Client Onboarding"]},
+            {"name": "Loan Processing", "code": "LPN", "sub_processes": ["Credit Scoring", "Document Verification", "Disbursement"]},
+        ]},
+        {"name": "Wealth Management", "code": "WLT", "processes": [
+            {"name": "Portfolio Management", "code": "PMG", "sub_processes": ["Rebalancing", "Tax Optimization"]},
+            {"name": "Financial Planning", "code": "FPL", "sub_processes": ["Retirement Planning", "Estate Planning"]},
+        ]},
+        {"name": "Manufacturing", "code": "MFG", "processes": [
+            {"name": "Quality Control", "code": "QCL", "sub_processes": ["Defect Detection", "Compliance Check"]},
+            {"name": "Supply Chain", "code": "SCM", "sub_processes": ["Vendor Management", "Logistics"]},
+        ]},
+        {"name": "Default", "code": "DEF", "processes": [
+            {"name": "General", "code": "GEN", "sub_processes": ["Operations"]},
+        ]},
+    ],
+    "frameworks": [
+        "LangGraph", "CrewAI", "AWS Bedrock", "Azure AI", "Databricks",
+        "Copilot Studio", "OpenAI", "MCP", "A2A", "Custom",
+    ],
+    "agent_types": ["Single Agent", "RAG Chatbot", "Multi-Step Workflow"],
+}
+
+
+@app.get("/api/enterprise/config")
+async def get_enterprise_config():
+    """Get enterprise configuration (BUs, processes, frameworks)."""
+    try:
+        with _db_session() as s:
+            config = s.query(NotificationConfigModel).filter_by(id="enterprise_config").first()
+            if config and config.slack_webhook_url:
+                # Reusing slack_webhook_url field to store enterprise config JSON
+                return json.loads(config.slack_webhook_url)
+    except Exception:
+        pass
+    return _DEFAULT_ENTERPRISE_CONFIG
+
+
+@app.post("/api/enterprise/config")
+async def update_enterprise_config(request: Request):
+    """Update enterprise configuration (admin only)."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON"})
+    try:
+        with _db_session() as s:
+            config = s.query(NotificationConfigModel).filter_by(id="enterprise_config").first()
+            if not config:
+                config = NotificationConfigModel(id="enterprise_config")
+                s.add(config)
+            config.slack_webhook_url = json.dumps(body)
+            s.commit()
+        _log(request, "UPDATE", "enterprise_config", severity="WARNING")
+        return {"status": "updated"}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.get("/api/onboarding/suggest-code")
+async def suggest_agent_code(bu: str = "", process: str = ""):
+    """Auto-generate agent code from BU + Process + sequence number."""
+    bu_prefix = bu[:3].upper() if bu else "AGT"
+    proc_prefix = process[:3].upper() if process else "GEN"
+    prefix = f"{bu_prefix}-{proc_prefix}"
+    # Find next sequence number
+    seq = 1
+    try:
+        with _db_session() as s:
+            existing = s.query(OnboardingRequestModel).filter(
+                OnboardingRequestModel.agent_code.like(f"{prefix}-%")
+            ).count()
+            seq = existing + 1
+    except Exception:
+        pass
+    return {"suggested_code": f"{prefix}-{seq:02d}", "prefix": prefix}
 
 
 # ── VulnOps — Continuous Vulnerability Management ──────
