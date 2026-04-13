@@ -2,7 +2,7 @@
 
 **Enterprise AI Agent Governance for Banking & Regulated Industries**
 
-27 controls | 6 regulatory frameworks | 29 React pages | PII/DLP | Incident Escalation | DPIA | Deploy anywhere
+27 controls | 6 regulatory frameworks | 30 React pages | PII/DLP | Incident Escalation | DPIA | Deploy anywhere
 
 ---
 
@@ -47,6 +47,12 @@ ACP (AEGIS Control Platform) is an enterprise governance framework that enforces
 - **DPIA Wizard** — GDPR Article 35 Data Protection Impact Assessment: 5-step wizard with risk matrix and DPO sign-off
 - **Natural Language Policy Generator** — CIO types English description, LLM generates regex patterns applied to all agents
 - **Comprehensive Activity Logger** — Every action (create, update, delete, kill, approve, login) logged to PostgreSQL with WHO/WHAT/WHEN/WHERE. Structured JSON for SIEM/ELK. CSV export for regulators
+- **VulnOps (Mythos-ready)** — Continuous vulnerability management: scheduled repo re-scanning (1594 CVEs), 24 runtime exploit patterns, severity dashboard
+- **Behavioral Sandbox Scanner** — Kaspersky-grade import-time behavior analysis: intercepts network, filesystem, env, process activity during package import
+- **Agent Quarantine System** — Auto-pause + P1 incident + CISO notification when supply chain threat detected. Release workflow with resolution audit
+- **Typosquat Detection** — Levenshtein distance engine covering 50+ AI/ML packages, catches edit-distance 1-2 fakes
+- **Package Integrity Monitor** — SHA-256 hash baseline, tamper detection, unauthorized install alerts, dangerous transitive dependency analysis
+- **3-Layer Threat Engine** — Signature matching + heuristic analysis (entropy, base64 ratio, code detection) + context-aware scoring (agent tier x BU sensitivity)
 - **85 Tests** — 40 SDK control tests + 45 E2E tests (SQL injection, RBI compliance, consumer protection, red team)
 
 ---
