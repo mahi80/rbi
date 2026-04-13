@@ -3206,9 +3206,18 @@ async def submit_onboarding(request: Request):
 
     # Git provider
     repo_url = str(body.get("repo_url", "")).strip()
+    repo_subdir = str(body.get("repo_subdir", "")).strip()
+    # If user pasted a tree URL, normalize it and extract subdir
+    if repo_url:
+        norm_url, norm_branch, norm_subdir = _normalize_git_url(repo_url, str(body.get("git_branch", "main")))
+        repo_url = norm_url
+        if norm_subdir and not repo_subdir:
+            repo_subdir = norm_subdir
+        if norm_branch != "main":
+            body["git_branch"] = norm_branch
     git_provider = _detect_git_provider(repo_url) if repo_url else ""
     git_branch = str(body.get("git_branch", "main")).strip()
-    git_token = str(body.get("git_token", "")).strip()
+    git_token = str(body.get("git_token", body.get("git_access_token", ""))).strip()
 
     with _db_session() as s:
         onb = OnboardingRequestModel(
