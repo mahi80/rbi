@@ -7,6 +7,7 @@ import {
   BugOutlined, HistoryOutlined, ExperimentOutlined, DatabaseOutlined,
   SettingOutlined, BellOutlined, KeyOutlined, EyeOutlined, CodeOutlined,
   FormOutlined, SolutionOutlined, UserOutlined, LogoutOutlined,
+  LockOutlined, AlertOutlined, BookOutlined, FileTextOutlined, SecurityScanOutlined,
 } from '@ant-design/icons';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
@@ -40,6 +41,15 @@ const menuItems = [
     { key: '/drift', icon: <LineChartOutlined />, label: 'Drift Monitor' },
     { key: '/compliance', icon: <FileProtectOutlined />, label: 'Compliance' },
     { key: '/redteam', icon: <BugOutlined />, label: 'Red Team' },
+  ]},
+  { type: 'group' as const, label: 'SECURITY', children: [
+    { key: '/dlp', icon: <LockOutlined />, label: 'DLP / PII Scanner' },
+    { key: '/incidents', icon: <AlertOutlined />, label: 'Incidents' },
+    { key: '/ai-registry', icon: <BookOutlined />, label: 'AI Registry' },
+  ]},
+  { type: 'group' as const, label: 'REGULATORY', children: [
+    { key: '/reports', icon: <FileTextOutlined />, label: 'Reports' },
+    { key: '/dpia', icon: <SecurityScanOutlined />, label: 'DPIA' },
   ]},
   { type: 'group' as const, label: 'ANALYTICS', children: [
     { key: '/sessions', icon: <HistoryOutlined />, label: 'Sessions' },

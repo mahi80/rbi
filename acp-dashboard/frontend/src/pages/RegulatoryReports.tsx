@@ -1,0 +1,131 @@
+import { useState } from 'react';
+import { Typography, Card, Row, Col, Statistic, Button, Table, Tag, Space, Select, Modal, message, Spin } from 'antd';
+import { FileTextOutlined, DownloadOutlined, ClockCircleOutlined, CheckCircleOutlined, SendOutlined } from '@ant-design/icons';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import api from '../api/client';
+
+interface Report {
+  id: string;
+  report_type: string;
+  regulation: string;
+  period: string;
+  status: string;
+  generated_at: string;
+  submitted_at: string;
+  submitted_by: string;
+  file_size: number;
+}
+
+const REPORT_TYPES = [
+  { value: 'rbi_quarterly', label: 'RBI FREE-AI Quarterly Report', regulation: 'RBI', color: '#f97316' },
+  { value: 'eu_annual', label: 'EU AI Act Annual Report', regulation: 'EU', color: '#3b82f6' },
+  { value: 'gdpr_dpa', label: 'GDPR DPA Annual Assessment', regulation: 'GDPR', color: '#22c55e' },
+  { value: 'uk_framework', label: 'UK AI Framework Report', regulation: 'UK', color: '#ef4444' },
+  { value: 'nist_rmf', label: 'NIST AI RMF Assessment', regulation: 'NIST', color: '#06b6d4' },
+  { value: 'owasp_security', label: 'OWASP LLM Security Audit', regulation: 'OWASP', color: '#8b5cf6' },
+];
+
+const STATUS_COLORS: Record<string, string> = {
+  DRAFT: 'default', GENERATED: 'blue', UNDER_REVIEW: 'orange', SUBMITTED: 'green', ACKNOWLEDGED: 'purple',
+};
+
+export default function RegulatoryReports() {
+  const [genOpen, setGenOpen] = useState(false);
+  const [selectedType, setSelectedType] = useState('rbi_quarterly');
+  const qc = useQueryClient();
+
+  const { data, isLoading } = useQuery<Report[]>({
+    queryKey: ['reports'],
+    queryFn: () => api.get('/api/reports').then(r => r.data.reports || []),
+  });
+
+  const generate = useMutation({
+    mutationFn: (reportType: string) => api.post('/api/reports/generate', { report_type: reportType }).then(r => r.data),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['reports'] }); message.success('Report generated'); setGenOpen(false); },
+    onError: () => message.error('Report generation failed'),
+  });
+
+  const reports = data || [];
+  const submitted = reports.filter(r => r.status === 'SUBMITTED').length;
+  const pending = reports.filter(r => r.status === 'GENERATED' || r.status === 'UNDER_REVIEW').length;
+
+  const columns = [
+    { title: 'Report', dataIndex: 'report_type', key: 'type',
+      render: (v: string) => {
+        const rt = REPORT_TYPES.find(t => t.value === v);
+        return <Space><FileTextOutlined style={{ color: rt?.color }} /><strong>{rt?.label || v}</strong></Space>;
+      }},
+    { title: 'Regulation', dataIndex: 'regulation', key: 'reg',
+      render: (v: string) => {
+        const rt = REPORT_TYPES.find(t => t.regulation === v);
+        return <Tag color={rt?.color}>{v}</Tag>;
+      }},
+    { title: 'Period', dataIndex: 'period', key: 'period' },
+    { title: 'Status', dataIndex: 'status', key: 'status',
+      render: (v: string) => <Tag color={STATUS_COLORS[v]}>{v}</Tag> },
+    { title: 'Generated', dataIndex: 'generated_at', key: 'gen',
+      render: (t: string) => t ? new Date(t).toLocaleDateString() : '-' },
+    { title: 'Submitted', dataIndex: 'submitted_at', key: 'sub',
+      render: (t: string) => t ? new Date(t).toLocaleDateString() : '-' },
+    { title: 'Actions', key: 'actions', render: (_: unknown, r: Report) => (
+      <Space>
+        <Button size="small" icon={<DownloadOutlined />} type="link">PDF</Button>
+        {r.status === 'GENERATED' && <Button size="small" icon={<SendOutlined />} type="primary" ghost>Submit</Button>}
+      </Space>
+    )},
+  ];
+
+  if (isLoading) return <Spin size="large" style={{ display: 'block', margin: '80px auto' }} />;
+
+  return (
+    <>
+      <Typography.Title level={3}>
+        Regulatory Reports
+        <Button type="primary" icon={<FileTextOutlined />} onClick={() => setGenOpen(true)} style={{ float: 'right' }}>
+          Generate Report
+        </Button>
+      </Typography.Title>
+      <Typography.Paragraph type="secondary">
+        One-click regulatory report generation. Auto-populated from compliance scores, audit logs, incident data, and control status.
+      </Typography.Paragraph>
+
+      <Row gutter={16} style={{ marginBottom: 16 }}>
+        <Col span={6}><Card><Statistic title="Total Reports" value={reports.length} prefix={<FileTextOutlined />} /></Card></Col>
+        <Col span={6}><Card><Statistic title="Submitted" value={submitted} prefix={<CheckCircleOutlined />} valueStyle={{ color: '#16a34a' }} /></Card></Col>
+        <Col span={6}><Card><Statistic title="Pending Review" value={pending} prefix={<ClockCircleOutlined />}
+          valueStyle={pending > 0 ? { color: '#ea580c' } : undefined} /></Card></Col>
+        <Col span={6}><Card><Statistic title="Regulations" value={6} suffix="covered" /></Card></Col>
+      </Row>
+
+      {/* Quick generate cards */}
+      <Row gutter={16} style={{ marginBottom: 16 }}>
+        {REPORT_TYPES.slice(0, 4).map(rt => (
+          <Col span={6} key={rt.value}>
+            <Card size="small" hoverable onClick={() => { setSelectedType(rt.value); setGenOpen(true); }}
+              style={{ borderLeft: `4px solid ${rt.color}`, cursor: 'pointer' }}>
+              <div style={{ fontWeight: 600 }}>{rt.label}</div>
+              <div style={{ fontSize: 11, color: '#5f6580', marginTop: 4 }}>Click to generate</div>
+            </Card>
+          </Col>
+        ))}
+      </Row>
+
+      <Card>
+        <Table dataSource={reports} columns={columns} rowKey="id" size="small"
+          pagination={{ pageSize: 20 }} locale={{ emptyText: 'No reports generated yet. Click "Generate Report" to create your first one.' }} />
+      </Card>
+
+      <Modal title="Generate Regulatory Report" open={genOpen}
+        onCancel={() => setGenOpen(false)}
+        footer={[
+          <Button key="cancel" onClick={() => setGenOpen(false)}>Cancel</Button>,
+          <Button key="gen" type="primary" icon={<FileTextOutlined />} loading={generate.isPending}
+            onClick={() => generate.mutate(selectedType)}>Generate PDF Report</Button>,
+        ]}>
+        <Typography.Paragraph>Select the regulatory report to generate. Data is auto-populated from your dashboard.</Typography.Paragraph>
+        <Select value={selectedType} onChange={setSelectedType} style={{ width: '100%' }}
+          options={REPORT_TYPES.map(rt => ({ value: rt.value, label: rt.label }))} />
+      </Modal>
+    </>
+  );
+}

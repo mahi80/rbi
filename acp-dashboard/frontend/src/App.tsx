@@ -29,6 +29,11 @@ const ClientView = lazy(() => import('./pages/ClientView'));
 const Traces = lazy(() => import('./pages/Traces'));
 const OnboardAgent = lazy(() => import('./pages/OnboardAgent'));
 const OnboardingApprovals = lazy(() => import('./pages/OnboardingApprovals'));
+const DLPDashboard = lazy(() => import('./pages/DLPDashboard'));
+const IncidentDashboard = lazy(() => import('./pages/IncidentDashboard'));
+const AIRegistry = lazy(() => import('./pages/AIRegistry'));
+const RegulatoryReports = lazy(() => import('./pages/RegulatoryReports'));
+const DPIAWizard = lazy(() => import('./pages/DPIA'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -90,6 +95,11 @@ export default function App() {
               <Route path="client-view" element={<Suspense fallback={<Loading />}><ClientView /></Suspense>} />
               <Route path="onboard" element={<Suspense fallback={<Loading />}><OnboardAgent /></Suspense>} />
               <Route path="onboarding" element={<Suspense fallback={<Loading />}><OnboardingApprovals /></Suspense>} />
+              <Route path="dlp" element={<Suspense fallback={<Loading />}><DLPDashboard /></Suspense>} />
+              <Route path="incidents" element={<Suspense fallback={<Loading />}><IncidentDashboard /></Suspense>} />
+              <Route path="ai-registry" element={<Suspense fallback={<Loading />}><AIRegistry /></Suspense>} />
+              <Route path="reports" element={<Suspense fallback={<Loading />}><RegulatoryReports /></Suspense>} />
+              <Route path="dpia" element={<Suspense fallback={<Loading />}><DPIAWizard /></Suspense>} />
             </Route>
           </Routes>
         </BrowserRouter>
