@@ -14,8 +14,8 @@ ACP (AEGIS Control Platform) is an enterprise governance framework that enforces
 
 | Framework | Region | Requirements | Controls Mapped |
 |-----------|--------|-------------|-----------------|
-| **RBI FREE-AI** | India | 9 recommendations (77 sub-controls) | Q1-Q24 |
-| **EU AI Act** | Europe | 7 articles (Art 9-15) | Q1-Q24 |
+| **RBI FREE-AI** | India | 9 recommendations (77 sub-controls) | Q1-Q27 |
+| **EU AI Act** | Europe | 7 articles (Art 9-15) | Q1-Q27 |
 | **GDPR** | Europe | 7 articles (Art 5-30) | Q8, Q19, Q4, Q6, Q15, Q18, Q20 |
 | **OWASP LLM Top 10** | Global | 7 risks (LLM01-LLM10) | Q2, Q6, Q8, Q9, Q15, Q16, Q20, Q23 |
 | **US NIST AI RMF** | United States | 7 requirements (GOVERN/MAP/MEASURE/MANAGE) | Q1-Q16, Q23 |
@@ -23,20 +23,20 @@ ACP (AEGIS Control Platform) is an enterprise governance framework that enforces
 
 ## Key Features
 
-- **1-Line Integration** — `govern(agent, "name", bu="team", budget=2.0)` enables all 24 controls
+- **1-Line Integration** — `govern(agent, "name", bu="team", budget=2.0)` enables all 27 controls
 - **Scanner + Auto-Apply** — Scans any codebase, detects framework, auto-inserts governance
 - **RBI 77 Sub-Control Checklist** — Interactive tracker with evidence, owner assignment, auditor export
 - **Pre-Deployment Approval Gate** — 10-item risk assessment checklist before any AI goes live
 - **Consumer Protection** — AI disclosure, complaint tracking, opt-out mechanism
 - **SQL Injection Blocking** — DROP, DELETE, TRUNCATE, ALTER, GRANT blocked in real-time
-- **Content Scanner** — 40 built-in patterns (SQL, shell, code injection, PII, credentials)
+- **Content Scanner** — 40+ built-in patterns (SQL, shell, code injection, PII, credentials) + 24 runtime CVE exploit signatures
 - **3-Tier Budget Enforcement** — 80% warning, 100% approval pause, 200% hard block
 - **Autonomy Tiers** — TIER_1 (read-only), TIER_2 (supervised), TIER_3 (autonomous)
 - **Red Teaming** — OWASP LLM Top 10 attack suite with CVSS scoring
 - **Bias Detection** — Fairness monitoring across protected groups in real-time
-- **AEGIS Vulnerability Scanner** — AI-specific security scanner with 1594 CVE entries, runs during agent onboarding for CIO review
+- **AEGIS Vulnerability Scanner** — AI-specific security scanner with 1594 CVE entries from OSV/NVD/GitHub Advisory/PyPI Yank. 7 scan modules: AST analysis, agent intent analyzer, compromised package detector, token exfiltration detector, Bandit CWE, Semgrep LLM rules, pip-audit. Auto-updates from S3 every 4 hours via GitHub Actions. Runs at onboarding + continuous re-scanning via VulnOps
 - **Enterprise License Activation** — RSA-4096 + AES-256-GCM + HMAC-SHA512 license system with in-dashboard activation
-- **React 19 SPA** — 27 pages, 30+ API hooks, Ant Design + TanStack Query + WebSocket real-time updates
+- **React 19 SPA** — 30 pages, 30+ API hooks, Ant Design + TanStack Query + WebSocket real-time updates
 - **5-Step Onboarding Wizard** — Organization → Agent Details → Sub-Agents → Governance → Review with 2-level approval
 - **Agent Lifecycle Control** — Play/Pause/Stop/Kill with confirmation modal, bulk template apply
 - **PII/DLP Scanner (Q25)** — Multi-jurisdiction PII detection: Aadhaar, PAN, Credit Card (Luhn), SSN, UK NI, EU IBAN, phone, email, API keys. Block/redact/log modes
@@ -140,13 +140,13 @@ graph TB
             end
 
             subgraph DASHBOARD["Governance Dashboard :3000"]
-                DASH[React 22 Pages + HTMX<br/>Onboarding Wizard<br/>License Activation<br/>Traces + Compliance<br/>RBI Checklist]
+                DASH[React 30 Pages<br/>VulnOps + Quarantine<br/>Activity Logger + DPIA<br/>AI Registry + Reports<br/>Traces + Compliance]
                 WS[WebSocket<br/>Real-time Events]
                 DASH --- WS
             end
 
             subgraph DATA["Data Layer"]
-                PG[(PostgreSQL<br/>18 Tables<br/>audit_log + trace_spans)]
+                PG[(PostgreSQL<br/>22 Tables<br/>activity_log + trace_spans)]
                 RD[(Redis<br/>Sessions + Cache)]
             end
 
