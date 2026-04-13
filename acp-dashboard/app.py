@@ -3332,6 +3332,23 @@ async def list_git_repos(request: Request, token: str = ""):
         return {"repos": [], "error": str(e)}
 
 
+@app.get("/api/git/branches")
+async def list_git_branches(request: Request, token: str = "", repo: str = ""):
+    """List all branches in a GitHub repo."""
+    if not token or not repo:
+        return {"branches": [], "error": "Token and repo required"}
+    try:
+        import httpx
+        headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}
+        resp = httpx.get(f"https://api.github.com/repos/{repo}/branches?per_page=100", headers=headers, timeout=10)
+        if resp.status_code != 200:
+            return {"branches": [], "error": f"GitHub API: {resp.status_code}"}
+        branches = [{"name": b["name"], "protected": b.get("protected", False)} for b in resp.json()]
+        return {"branches": branches, "total": len(branches)}
+    except Exception as e:
+        return {"branches": [], "error": str(e)}
+
+
 @app.get("/api/git/dirs")
 async def list_git_dirs(request: Request, token: str = "", repo: str = "", branch: str = "main", path: str = ""):
     """List directories in a GitHub repo (for subdirectory selection)."""
