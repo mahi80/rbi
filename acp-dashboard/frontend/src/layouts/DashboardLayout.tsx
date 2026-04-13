@@ -59,6 +59,7 @@ const menuItems = [
     { key: '/memory', icon: <DatabaseOutlined />, label: 'Memory' },
   ]},
   { type: 'group' as const, label: 'ADMINISTRATION', children: [
+    { key: '/organization', icon: <TeamOutlined />, label: 'Organization' },
     { key: '/policies', icon: <SettingOutlined />, label: 'Global Policies' },
     { key: '/notifications', icon: <BellOutlined />, label: 'Notifications' },
     { key: '/license', icon: <KeyOutlined />, label: 'License' },
