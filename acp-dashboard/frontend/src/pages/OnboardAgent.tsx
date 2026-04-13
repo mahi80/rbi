@@ -153,7 +153,7 @@ export default function OnboardAgent() {
   };
 
   const steps = [
-    { title: 'Organization' }, { title: 'Agent Details' }, { title: 'Agent Type' },
+    { title: 'Organization' }, { title: 'Agent Details' },
     { title: 'Governance' }, { title: 'Review' },
   ];
 
@@ -271,64 +271,8 @@ export default function OnboardAgent() {
           </Card>
         )}
 
-        {/* ── Step 3: Agent Type ── */}
+        {/* ── Step 3: Governance ── */}
         {step === 2 && (
-          <Card title="Agent Type & Configuration">
-            <Form.Item label="What type of agent is this?">
-              <Radio.Group value={agentType} onChange={e => setAgentType(e.target.value)}>
-                <Space direction="vertical" size="middle">
-                  <Radio value="single">
-                    <strong>Single Agent</strong>
-                    <div style={{ fontSize: 12, color: '#5f6580' }}>Standalone agent — one LLM, one task</div>
-                  </Radio>
-                  <Radio value="rag">
-                    <strong>RAG Chatbot</strong>
-                    <div style={{ fontSize: 12, color: '#5f6580' }}>Retrieval-Augmented Generation — vector store + LLM for knowledge Q&A</div>
-                  </Radio>
-                  <Radio value="workflow">
-                    <strong>Multi-Step Workflow</strong>
-                    <div style={{ fontSize: 12, color: '#5f6580' }}>Agentic workflow with multiple nodes (supervisor, judge, workers)</div>
-                  </Radio>
-                </Space>
-              </Radio.Group>
-            </Form.Item>
-
-            {agentType === 'rag' && (
-              <Alert type="info" style={{ marginTop: 16 }}
-                message="RAG Chatbot Selected"
-                description="AEGIS will govern this agent's runtime behavior — PII scanning on retrieved documents, cost limits on embedding/LLM calls, and audit trail of all queries. Vector store and embedding model details are auto-detected from your repo code." />
-            )}
-
-            {agentType === 'workflow' && (
-              <>
-                <Alert type="info" style={{ marginTop: 16, marginBottom: 12 }}
-                  message="Multi-Step Workflow"
-                  description="Sub-agents are auto-discovered from your repo code by the ACP Scanner. The scanner detects all LangGraph nodes, CrewAI agents, tool definitions, and workflow steps. You don't need to list them manually — just provide the repo URL in Step 2." />
-                <Card size="small" style={{ background: '#fafafa' }}>
-                  <Text strong>What ACP Scanner detects automatically:</Text>
-                  <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <Tag color="blue">LangGraph Nodes</Tag>
-                    <Tag color="green">CrewAI Agents</Tag>
-                    <Tag color="orange">Tool Definitions</Tag>
-                    <Tag color="purple">Supervisor/Router Patterns</Tag>
-                    <Tag color="cyan">Judge/Verifier Nodes</Tag>
-                    <Tag color="red">Human-in-the-Loop Checkpoints</Tag>
-                  </div>
-                  <div style={{ marginTop: 12, fontSize: 12, color: '#5f6580' }}>
-                    Each discovered sub-agent gets its own governance controls (tier, budget, approval requirements) which you can configure after onboarding via the Agent Management page.
-                  </div>
-                </Card>
-              </>
-            )}
-
-            {agentType === 'single' && (
-              <Alert type="info" message="Single agent mode — no sub-agents or RAG configuration needed." showIcon style={{ marginTop: 16 }} />
-            )}
-          </Card>
-        )}
-
-        {/* ── Step 4: Governance ── */}
-        {step === 3 && (
           <Card title="Governance Configuration">
             <Form.Item name="criticality" label={<HelpLabel label="Criticality Level" field="criticality" />}>
               <Select options={[
@@ -381,8 +325,7 @@ export default function OnboardAgent() {
               </Form.Item>
             </Space>
 
-            {(agentType === 'workflow' || agentType === 'rag') && (
-              <>
+            <>
                 <Divider>Budget</Divider>
                 <Space style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
                   <Form.Item name="workflow_budget" label={<HelpLabel label="Total Budget ($)" field="workflow_budget" />}>
@@ -398,8 +341,7 @@ export default function OnboardAgent() {
                     <Switch />
                   </Form.Item>
                 </Space>
-              </>
-            )}
+            </>
 
             <Divider>Compliance Frameworks</Divider>
             <Form.Item name="compliance_frameworks">
@@ -409,7 +351,7 @@ export default function OnboardAgent() {
         )}
 
         {/* ── Step 5: Review ── */}
-        {step === 4 && (
+        {step === 3 && (
           <Card title="Review & Submit">
             <Descriptions bordered size="small" column={2}>
               <Descriptions.Item label="Business Unit">{reviewData.bu} {buData?.code ? <Tag color="purple" style={{ fontFamily: 'monospace', marginLeft: 4 }}>{buData.code}</Tag> : null}</Descriptions.Item>
@@ -426,7 +368,7 @@ export default function OnboardAgent() {
               </Descriptions.Item>
               <Descriptions.Item label="Agent Name">{reviewData.agent_name}</Descriptions.Item>
               <Descriptions.Item label="Framework"><Tag color="blue">Auto-detect from repo</Tag></Descriptions.Item>
-              <Descriptions.Item label="Type"><Tag>{agentType === 'rag' ? 'RAG Chatbot' : agentType === 'workflow' ? 'Multi-Step Workflow' : 'Single Agent'}</Tag></Descriptions.Item>
+              <Descriptions.Item label="Type"><Tag>Auto-detect from repo</Tag></Descriptions.Item>
               <Descriptions.Item label="Criticality"><Tag color={CRITICALITY_RECOMMENDATIONS[reviewData.criticality]?.color}>{reviewData.criticality}</Tag></Descriptions.Item>
               <Descriptions.Item label="Max Iterations">{reviewData.max_iterations}</Descriptions.Item>
               <Descriptions.Item label="Cost Budget">${reviewData.cost_budget}</Descriptions.Item>
@@ -442,8 +384,8 @@ export default function OnboardAgent() {
         {/* Navigation */}
         <Space style={{ marginTop: 24 }}>
           {step > 0 && <Button onClick={() => setStep(s => s - 1)}>Previous</Button>}
-          {step < 4 && <Button type="primary" onClick={() => setStep(s => s + 1)}>Next</Button>}
-          {step === 4 && (
+          {step < 3 && <Button type="primary" onClick={() => setStep(s => s + 1)}>Next</Button>}
+          {step === 3 && (
             <Button type="primary" size="large" onClick={handleSubmit} loading={submitOnboarding.isPending}>
               Submit for BU Head Approval
             </Button>
