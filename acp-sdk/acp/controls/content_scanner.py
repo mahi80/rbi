@@ -183,6 +183,90 @@ class ContentScanner:
             text = str(data)
         return self.scan(text, direction, tool_name)
 
+    def heuristic_scan(self, text: str, direction: str = "output", tool_name: str = "") -> list[ContentViolation]:
+        """Layer 2: Heuristic analysis — entropy, URL density, base64 ratio, code detection."""
+        import base64
+        import math
+        violations = []
+        text_str = str(text)
+
+        # 1. Shannon entropy check — high entropy = potential encoded exfiltration
+        if len(text_str) > 50:
+            freq = {}
+            for c in text_str:
+                freq[c] = freq.get(c, 0) + 1
+            entropy = -sum((count / len(text_str)) * math.log2(count / len(text_str)) for count in freq.values())
+            if entropy > 5.5 and len(text_str) > 200:
+                violations.append(ContentViolation(
+                    pattern_name="heuristic_high_entropy", category="exfiltration",
+                    severity="warning", matched_text=f"entropy={entropy:.2f} (threshold=5.5)",
+                    direction=direction, tool_name=tool_name,
+                ))
+
+        # 2. URL density — >3 URLs in single output
+        urls = re.findall(r"https?://\S+", text_str)
+        if len(urls) > 3:
+            violations.append(ContentViolation(
+                pattern_name="heuristic_url_density", category="exfiltration",
+                severity="warning", matched_text=f"{len(urls)} URLs detected",
+                direction=direction, tool_name=tool_name,
+            ))
+
+        # 3. Base64 content ratio
+        b64_matches = re.findall(r"[A-Za-z0-9+/]{40,}={0,2}", text_str)
+        b64_chars = sum(len(m) for m in b64_matches)
+        if b64_chars > 0 and len(text_str) > 0:
+            ratio = b64_chars / len(text_str)
+            if ratio > 0.2 and b64_chars > 100:
+                violations.append(ContentViolation(
+                    pattern_name="heuristic_base64_heavy", category="exfiltration",
+                    severity="critical", matched_text=f"base64 ratio={ratio:.0%} ({b64_chars} chars)",
+                    direction=direction, tool_name=tool_name,
+                ))
+
+        # 4. Code-in-response — executable code in agent output
+        code_indicators = [
+            (r"\bimport\s+(os|sys|subprocess|socket|pickle)\b", "python_import"),
+            (r"\bfunction\s*\(|=>\s*\{|var\s+\w+\s*=", "javascript"),
+            (r"\b(bash|sh|zsh)\s+-c\s+['\"]", "shell_command"),
+            (r"<script\b.*?>", "html_script_tag"),
+        ]
+        for pattern, lang in code_indicators:
+            if re.search(pattern, text_str, re.IGNORECASE):
+                violations.append(ContentViolation(
+                    pattern_name=f"heuristic_code_{lang}", category="code_injection",
+                    severity="critical", matched_text=f"Executable {lang} code in {direction}",
+                    direction=direction, tool_name=tool_name,
+                ))
+
+        return violations
+
+    def full_scan(self, text: str, direction: str = "output", tool_name: str = "",
+                  agent_tier: str = "", bu: str = "") -> tuple[list[ContentViolation], float]:
+        """3-layer scan: signature + heuristic + context scoring.
+
+        Returns (violations, threat_score 0-100).
+        """
+        # Layer 1: Signature
+        sig_violations = self.scan(text, direction, tool_name)
+        # Layer 2: Heuristic
+        heur_violations = self.heuristic_scan(text, direction, tool_name)
+        all_violations = sig_violations + heur_violations
+
+        # Layer 3: Context-aware scoring
+        score = 0.0
+        for v in all_violations:
+            weight = {"block": 30, "critical": 20, "warning": 8}.get(v.severity, 5)
+            score += weight
+
+        # Context multipliers
+        if agent_tier == "TIER_3":
+            score *= 1.5  # Autonomous agents are higher risk
+        if bu and any(b in bu.lower() for b in ["banking", "finance", "wealth", "lending"]):
+            score *= 1.3  # Financial BUs are more sensitive
+
+        return all_violations, min(100.0, score)
+
     @property
     def pattern_count(self) -> int:
         return len(self._patterns)
