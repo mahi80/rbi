@@ -57,6 +57,53 @@ ACP (AEGIS Control Platform) is an enterprise governance framework that enforces
 
 ---
 
+## ACP Apply — What Gets Injected into Your Code
+
+When the CIO approves an agent onboarding request, ACP automatically:
+
+1. **Clones your repo** using the git token provided during onboarding
+2. **Scans for integration points** (where `graph.compile()`, `Crew()`, `Agent()` etc. are called)
+3. **Injects `govern()` wrapper** around the compilation step
+4. **Pushes a new branch** named `acp/govern-{agent-code}` (e.g. `acp/govern-sal-job-01`)
+
+### Files Added/Modified
+
+| File | What Changes |
+|------|-------------|
+| `orchestrator/graph.py` (or detected entry point) | `from acp import govern` + `compiled = govern(compiled, ...)` wrapping the compile step |
+| `.env.sample` | ACP environment variables: `ACP_DASHBOARD_URL`, `ACP_API_KEY`, `ACP_BU`, `ACP_BUDGET`, `ACP_LICENSE_KEY` |
+| `.acp_scan_report.json` | Full scan results (frameworks detected, integration points, findings) |
+| `requirements.txt` | `acp-sdk` added as dependency |
+
+### Example Injected Code
+
+```python
+# Before (your code)
+compiled = graph.compile()
+
+# After (ACP applied)
+from acp import govern
+compiled = govern(
+    graph.compile(),
+    name="sal-job-01",
+    bu="Sales",
+    budget=5.0,
+    dashboard_url=os.environ.get("ACP_DASHBOARD_URL"),
+    license_key=os.environ.get("ACP_LICENSE_KEY"),
+)
+# All 27 governance controls now active
+```
+
+### Branch Naming
+
+Format: `acp/govern-{agent-code}` (lowercase)
+
+Examples: `acp/govern-sal-job-01`, `acp/govern-lnd-adv-01`, `acp/govern-mfg-qcl-01`
+
+The developer creates a PR from this branch to merge governance into their main branch.
+
+---
+
 ## AEGIS Vulnerability Scanner — Antivirus-Grade AI Security
 
 The AEGIS scanner provides Kaspersky-grade supply chain protection for AI agents, operating at three levels:
