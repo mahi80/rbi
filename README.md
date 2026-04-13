@@ -1,14 +1,14 @@
-# ACP — AI Governance for RBI FREE-AI Compliance
+# ACP — AEGIS AI Governance Platform
 
-**Enterprise AI Agent Governance Platform**
+**Enterprise AI Agent Governance for Banking & Regulated Industries**
 
-24 controls | 6 regulatory frameworks | Scanner + Auto-Apply | Deploy anywhere
+27 controls | 6 regulatory frameworks | 27 React pages | PII/DLP | Incident Escalation | DPIA | Deploy anywhere
 
 ---
 
 ## What is ACP?
 
-ACP is a governance framework that enforces **24 runtime controls** on AI agents. It wraps any LangGraph, CrewAI, Azure AI, Bedrock, Databricks, or Copilot Studio agent with compliance, security, and cost controls — with **1 line of code**.
+ACP (AEGIS Control Platform) is an enterprise governance framework that enforces **27 runtime controls** on AI agents across **4 jurisdictions** (India, EU, UK, US). It wraps any LangGraph, CrewAI, Azure AI, Bedrock, Databricks, or Copilot Studio agent with compliance, security, PII protection, and cost controls — with **1 line of code**.
 
 ## 6 Regulatory Frameworks
 
@@ -36,9 +36,16 @@ ACP is a governance framework that enforces **24 runtime controls** on AI agents
 - **Bias Detection** — Fairness monitoring across protected groups in real-time
 - **AEGIS Vulnerability Scanner** — AI-specific security scanner with 1594 CVE entries, runs during agent onboarding for CIO review
 - **Enterprise License Activation** — RSA-4096 + AES-256-GCM + HMAC-SHA512 license system with in-dashboard activation
-- **React 19 SPA** — 22 pages, 22 API hooks, Ant Design + TanStack Query + WebSocket real-time updates
+- **React 19 SPA** — 27 pages, 27+ API hooks, Ant Design + TanStack Query + WebSocket real-time updates
 - **5-Step Onboarding Wizard** — Organization → Agent Details → Sub-Agents → Governance → Review with 2-level approval
 - **Agent Lifecycle Control** — Play/Pause/Stop/Kill with confirmation modal, bulk template apply
+- **PII/DLP Scanner (Q25)** — Multi-jurisdiction PII detection: Aadhaar, PAN, Credit Card (Luhn), SSN, UK NI, EU IBAN, phone, email, API keys. Block/redact/log modes
+- **Data Residency (Q26)** — RBI/GDPR/UK DPA region enforcement. India agent blocked from EU endpoints. Cross-region call prevention
+- **Incident Escalation (Q27)** — P1-P4 severity auto-classification, SLA timers (5min/30min/4hr), Slack/Teams/email webhooks, MTTR tracking
+- **AI Model Registry** — EU AI Act Article 13 model cards per agent, risk classification, compliance mapping
+- **Regulatory Reports** — One-click PDF generation for RBI quarterly, EU AI Act annual, GDPR DPA, UK Framework, NIST AI RMF, OWASP audit
+- **DPIA Wizard** — GDPR Article 35 Data Protection Impact Assessment: 5-step wizard with risk matrix and DPO sign-off
+- **Natural Language Policy Generator** — CIO types English description, LLM generates regex patterns applied to all agents
 - **85 Tests** — 40 SDK control tests + 45 E2E tests (SQL injection, RBI compliance, consumer protection, red team)
 
 ---
