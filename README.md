@@ -57,6 +57,58 @@ ACP (AEGIS Control Platform) is an enterprise governance framework that enforces
 
 ---
 
+## AEGIS Vulnerability Scanner — Antivirus-Grade AI Security
+
+The AEGIS scanner provides Kaspersky-grade supply chain protection for AI agents, operating at three levels:
+
+### Level 1: Code-Level Scanning (7 Modules)
+
+| Module | What It Detects | Severity |
+|--------|----------------|----------|
+| **AST Scanner** | Hardcoded API keys, eval/exec, pickle, SQL injection, unsafe YAML | HIGH-CRITICAL |
+| **Agent Intent Analyzer** | File deletion, shell exec, DB destructive ops, cloud access, RAW sockets. Flags autonomous agents WITHOUT human-in-the-loop | CRITICAL |
+| **Compromised Package Detector** | 1594 CVEs from OSV/NVD/GitHub Advisory/PyPI Yank. Version matching (exact, wildcard, range). LLMite 18.5 token hijacking detection | CRITICAL |
+| **Token Exfiltration Detector** | API keys in HTTP, base64-encoded tokens, monkeypatching, cookie theft, cache poisoning | HIGH-CRITICAL |
+| **Behavioral Sandbox** | Intercepts network, filesystem, env, process activity during package import. Catches backdoors that evade static analysis | CRITICAL |
+| **Bandit + Semgrep** | CWE-mapped Python security patterns + LLM-specific injection rules | MEDIUM-HIGH |
+| **pip-audit** | Installed package CVE cross-reference | MEDIUM-CRITICAL |
+
+### Level 2: Continuous Scanning (VulnOps)
+
+```
+GitHub Actions (every 4hrs) → builds vuln_db.json → uploads to S3
+                                                         ↓
+AEGIS Scanner → scanner_db_loader.py → fetches from S3 (4hr cache)
+                                                         ↓
+                    https://aegis-vuln-db.s3.amazonaws.com/vuln_db.json
+                                                         ↓
+                    1594 CVEs | 58 packages | OSV + NVD + GitHub Advisory + PyPI Yank
+```
+
+- **Scheduled re-scanning**: Re-runs all 7 modules on every onboarded agent's repo
+- **Delta comparison**: Detects NEW findings since last scan
+- **Trigger**: `POST /api/vulnops/scan` or scheduled cron
+
+### Level 3: Runtime Threat Engine (3-Layer)
+
+| Layer | Engine | What It Catches |
+|-------|--------|----------------|
+| **Signature** | 40+ regex patterns + 24 CVE exploit signatures | SQL injection, shell commands, credential leakage, exfiltration URLs |
+| **Heuristic** | Shannon entropy, URL density, base64 ratio, code-in-response | Encoded data exfiltration, obfuscated payloads, executable code in agent output |
+| **Context** | Agent tier x BU sensitivity scoring (0-100) | Banking + TIER_3 + file_write → 95/100 (block). Analytics + TIER_1 + http_get → 15/100 (allow) |
+
+### Supply Chain Protection
+
+| Feature | How It Works |
+|---------|-------------|
+| **Typosquat Detection** | Levenshtein distance engine covers 50+ AI/ML packages. Flags installed packages within edit-distance 1-2 of legitimate names |
+| **Package Integrity** | SHA-256 hash baseline of all packages at deployment. Detects file changes without version bumps (tampering) |
+| **Unauthorized Installs** | Flags packages that appear after baseline creation |
+| **Dangerous Transitive Deps** | Flags paramiko, scapy, docker, kubernetes, pexpect if pulled in as transitive dependencies |
+| **Auto-Quarantine** | Threat detected → agent auto-paused → P1 incident created → CISO notified via Slack/Teams/email |
+
+---
+
 ## Quick Start
 
 ### Step 1: Install
