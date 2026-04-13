@@ -174,11 +174,11 @@ export default function OnboardAgent() {
           <Card title="Organization Details">
             <Form.Item name="bu" label="Business Unit" rules={[{ required: true }]}>
               <Select showSearch placeholder="Select Business Unit"
-                options={bus.length > 0 ? bus.map((b: any) => ({ value: b.name, label: `${b.name} (${b.code})` })) : [{ value: 'default', label: 'Default' }]} />
+                options={bus.length > 0 ? bus.filter((b: any) => b.active !== false).map((b: any) => ({ value: b.name, label: `${b.name} (${b.code})` })) : [{ value: 'default', label: 'Default' }]} />
             </Form.Item>
             <Form.Item name="process_name" label="Process" rules={[{ required: true }]}>
               <Select showSearch placeholder={processes.length > 0 ? "Select Process" : "Type process name"} allowClear
-                options={processes.map((p: any) => ({ value: p.name, label: `${p.name} (${p.code})` }))}
+                options={processes.filter((p: any) => p.active !== false).map((p: any) => ({ value: p.name, label: `${p.name} (${p.code})` }))}
                 {...(processes.length === 0 ? { mode: undefined, showSearch: true } : {})} />
             </Form.Item>
             <Form.Item name="sub_process" label="Sub-Process">
