@@ -94,7 +94,9 @@ export default function DashboardLayout() {
         collapsible
         collapsed={collapsed}
         onCollapse={setCollapsed}
+        trigger={null}
         width={240}
+        collapsedWidth={64}
         style={{
           background: '#fff',
           borderRight: '1px solid #e8e8ec',
@@ -108,32 +110,35 @@ export default function DashboardLayout() {
           flexDirection: 'column',
         }}
       >
-        {/* Brand header — fixed at top */}
+        {/* Brand header + collapse toggle — fixed at top */}
         <div style={{
-          padding: collapsed ? '16px 12px' : '20px 20px',
+          padding: collapsed ? '12px 8px' : '14px 20px',
           borderBottom: '1px solid #e8e8ec',
           background: '#fff',
           flexShrink: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: collapsed ? 'center' : 'space-between',
+          minHeight: 52,
         }}>
           {collapsed ? (
-            <Text strong style={{ fontSize: 16, color: '#6366f1', display: 'block', textAlign: 'center' }}>A</Text>
+            <Button type="text" size="small" onClick={() => setCollapsed(false)}
+              style={{ color: '#6366f1', fontSize: 18, fontWeight: 800 }}>A</Button>
           ) : (
             <>
-              <Text strong style={{ fontSize: 18, color: '#6366f1', letterSpacing: 1 }}>AEGIS</Text>
-              <br />
-              <Text style={{ fontSize: 11, color: '#9096ab', letterSpacing: 0.5 }}>AI Governance Platform</Text>
+              <div>
+                <Text strong style={{ fontSize: 18, color: '#6366f1', letterSpacing: 1 }}>AEGIS</Text>
+                <br />
+                <Text style={{ fontSize: 10, color: '#9096ab', letterSpacing: 0.5 }}>AI Governance Platform</Text>
+              </div>
+              <Button type="text" size="small" onClick={() => setCollapsed(true)}
+                style={{ color: '#9096ab', marginRight: -8 }}>&lsaquo;</Button>
             </>
           )}
         </div>
 
         {/* Menu — scrollable independently */}
-        <div style={{
-          flex: 1,
-          overflowY: 'auto',
-          overflowX: 'hidden',
-          scrollbarWidth: 'thin',
-          scrollbarColor: '#d4d4d8 transparent',
-        }}>
+        <div className="sidebar-menu-scroll">
           <Menu
             mode="inline"
             selectedKeys={[location.pathname]}
@@ -161,7 +166,7 @@ export default function DashboardLayout() {
       </Sider>
 
       {/* ── Main content area ── */}
-      <Layout style={{ marginLeft: collapsed ? 80 : 240, transition: 'margin-left 0.2s' }}>
+      <Layout style={{ marginLeft: collapsed ? 64 : 240, transition: 'margin-left 0.2s' }}>
         {/* Top bar — user info + logout */}
         <div style={{
           padding: '0 24px',
