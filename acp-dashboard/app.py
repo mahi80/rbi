@@ -3303,6 +3303,24 @@ async def submit_onboarding(request: Request):
             "next": "PENDING_BU_REVIEW"}
 
 
+@app.get("/api/onboarding/suggest-code")
+async def suggest_agent_code(bu: str = "", process: str = ""):
+    """Auto-generate agent code from BU + Process + sequence number."""
+    bu_prefix = bu[:3].upper() if bu else "AGT"
+    proc_prefix = process[:3].upper() if process else "GEN"
+    prefix = f"{bu_prefix}-{proc_prefix}"
+    seq = 1
+    try:
+        with _db_session() as s:
+            existing = s.query(OnboardingRequestModel).filter(
+                OnboardingRequestModel.agent_code.like(f"{prefix}-%")
+            ).count()
+            seq = existing + 1
+    except Exception:
+        pass
+    return {"suggested_code": f"{prefix}-{seq:02d}", "prefix": prefix}
+
+
 @app.get("/api/onboarding/{req_id}")
 async def get_onboarding(req_id: str):
     with _db_session() as s:
@@ -4370,25 +4388,6 @@ async def update_enterprise_config(request: Request):
         return {"status": "updated"}
     except Exception as e:
         return {"error": str(e)}
-
-
-@app.get("/api/onboarding/suggest-code")
-async def suggest_agent_code(bu: str = "", process: str = ""):
-    """Auto-generate agent code from BU + Process + sequence number."""
-    bu_prefix = bu[:3].upper() if bu else "AGT"
-    proc_prefix = process[:3].upper() if process else "GEN"
-    prefix = f"{bu_prefix}-{proc_prefix}"
-    # Find next sequence number
-    seq = 1
-    try:
-        with _db_session() as s:
-            existing = s.query(OnboardingRequestModel).filter(
-                OnboardingRequestModel.agent_code.like(f"{prefix}-%")
-            ).count()
-            seq = existing + 1
-    except Exception:
-        pass
-    return {"suggested_code": f"{prefix}-{seq:02d}", "prefix": prefix}
 
 
 # ── VulnOps — Continuous Vulnerability Management ──────
