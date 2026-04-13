@@ -4311,6 +4311,48 @@ async def trigger_vulnops_scan(request: Request):
         return {"error": str(e)}
 
 
+@app.get("/api/vulnops/quarantine")
+async def vulnops_quarantine():
+    """Get quarantined agents."""
+    try:
+        from vuln_scanner.quarantine import get_quarantined_agents, get_quarantine_history
+        return {"quarantined": get_quarantined_agents(), "history": get_quarantine_history()}
+    except Exception as e:
+        return {"quarantined": [], "history": [], "error": str(e)}
+
+
+@app.post("/api/vulnops/quarantine/{agent_id}/release")
+async def release_quarantine(request: Request, agent_id: str):
+    """Release an agent from quarantine."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        from vuln_scanner.quarantine import release_agent
+        user = get_user(request) or {}
+        ok = release_agent(agent_id, released_by=user.get("email", "admin"), resolution=body.get("resolution", ""))
+        if ok:
+            _log(request, "QUARANTINE_RELEASE", "agent", agent_id, severity="WARNING")
+            return {"status": "released"}
+        return {"error": "Agent not in quarantine"}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.get("/api/vulnops/typosquats")
+async def vulnops_typosquats():
+    """Detect typosquat packages using Levenshtein distance."""
+    try:
+        from vuln_scanner.package_monitor import detect_typosquats
+        from importlib.metadata import distributions
+        installed = [d.metadata.get("Name", "") for d in distributions() if d.metadata.get("Name")]
+        findings = detect_typosquats(installed)
+        return {"findings": findings, "packages_checked": len(installed)}
+    except Exception as e:
+        return {"findings": [], "error": str(e)}
+
+
 @app.get("/api/vulnops/patterns")
 async def vulnops_runtime_patterns():
     """List runtime CVE exploit detection patterns."""
