@@ -6,6 +6,7 @@ import Overview from './pages/Overview';
 import AgentManagement from './pages/AgentManagement';
 import AuditLog from './pages/AuditLog';
 import Controls from './pages/Controls';
+import Login from './pages/Login';
 import { lazy, Suspense } from 'react';
 import { Spin } from 'antd';
 
@@ -62,6 +63,10 @@ export default function App() {
       >
         <BrowserRouter>
           <Routes>
+            {/* Login — outside DashboardLayout (no sidebar) */}
+            <Route path="login" element={<Login />} />
+
+            {/* Dashboard — all pages with sidebar */}
             <Route element={<DashboardLayout />}>
               <Route index element={<Overview />} />
               <Route path="agents" element={<AgentManagement />} />
