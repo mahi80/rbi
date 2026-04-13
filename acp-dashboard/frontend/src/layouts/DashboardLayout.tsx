@@ -41,6 +41,7 @@ const menuItems = [
     { key: '/drift', icon: <LineChartOutlined />, label: 'Drift Monitor' },
     { key: '/compliance', icon: <FileProtectOutlined />, label: 'Compliance' },
     { key: '/redteam', icon: <BugOutlined />, label: 'Red Team' },
+    { key: '/activity-log', icon: <AuditOutlined />, label: 'Activity Log' },
   ]},
   { type: 'group' as const, label: 'SECURITY', children: [
     { key: '/dlp', icon: <LockOutlined />, label: 'DLP / PII Scanner' },

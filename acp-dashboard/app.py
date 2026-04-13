@@ -578,7 +578,7 @@ try:
         ControlStatusModel, ComplianceScoreModel, DriftSnapshotModel,
         MemoryModel, AuditModel, ReviewModel, RedTeamRunModel,
         RBIComplianceItemModel, TraceSpanModel, GovernanceTemplateModel, AgentModel,
-        OnboardingRequestModel, OnboardingAuditTrailModel,
+        OnboardingRequestModel, OnboardingAuditTrailModel, ActivityLogModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -596,6 +596,70 @@ def _db_session() -> "SASession":
     if not _db_available or not hasattr(agent_store, "_Session"):
         raise RuntimeError("Database not available")
     return agent_store._Session()
+
+
+# ── Activity Logger ──────────────────────────────────────
+
+from activity_logger import log_activity as _log_activity_raw
+
+def _log(request, action, resource_type, resource_id="", details=None, severity="INFO", bu=""):
+    """Convenience wrapper that auto-wires DB session + model."""
+    try:
+        _log_activity_raw(
+            request=request, action=action, resource_type=resource_type,
+            resource_id=resource_id, details=details, severity=severity, bu=bu,
+            _db_session=_db_session if _db_available else None,
+            _ActivityLogModel=ActivityLogModel if _db_available else None,
+        )
+    except Exception:
+        pass  # Never break the main flow due to logging
+
+
+@app.get("/api/activity-log")
+async def get_activity_log(
+    action: str = "", resource_type: str = "", actor: str = "",
+    severity: str = "", bu: str = "", page: int = 1, limit: int = 50,
+):
+    """Query activity log with filters for CISO audit dashboard."""
+    try:
+        with _db_session() as s:
+            q = s.query(ActivityLogModel).order_by(ActivityLogModel.timestamp.desc())
+            if action:
+                q = q.filter(ActivityLogModel.action == action)
+            if resource_type:
+                q = q.filter(ActivityLogModel.resource_type == resource_type)
+            if actor:
+                q = q.filter(ActivityLogModel.actor_email.ilike(f"%{actor}%"))
+            if severity:
+                q = q.filter(ActivityLogModel.severity == severity)
+            if bu:
+                q = q.filter(ActivityLogModel.bu == bu)
+            total = q.count()
+            entries = q.offset((page - 1) * limit).limit(limit).all()
+            return {"entries": [e.to_dict() for e in entries], "total": total, "page": page}
+    except Exception as e:
+        return {"entries": [], "total": 0, "error": str(e)}
+
+
+@app.get("/api/activity-log/export")
+async def export_activity_log(format: str = "csv"):
+    """Export activity log as CSV for regulators."""
+    try:
+        with _db_session() as s:
+            entries = s.query(ActivityLogModel).order_by(ActivityLogModel.timestamp.desc()).limit(10000).all()
+        if format == "csv":
+            import csv, io
+            output = io.StringIO()
+            writer = csv.writer(output)
+            writer.writerow(["Timestamp", "Action", "Resource Type", "Resource ID", "Actor", "Role", "IP", "Severity", "BU", "Details"])
+            for e in entries:
+                writer.writerow([e.timestamp, e.action, e.resource_type, e.resource_id, e.actor_email, e.actor_role, e.actor_ip, e.severity, e.bu, e.details_json])
+            from starlette.responses import Response
+            return Response(content=output.getvalue(), media_type="text/csv",
+                          headers={"Content-Disposition": f'attachment; filename="aegis_activity_log_{int(time.time())}.csv"'})
+        return {"error": "Unsupported format"}
+    except Exception as e:
+        return {"error": str(e)}
 
 
 # ── Dashboard Routes ─────────────────────────────────────
@@ -3576,12 +3640,12 @@ async def stop_agent(agent_id: str, request: Request):
             db_agent.status = "stopping"
             s.commit()
     await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "stopping", "name": agent.get("name", "")})
-    logger.info(f"[STOP] Agent {agent_id} flagged for graceful shutdown")
+    _log(request, "STOP", "agent", agent_id, severity="WARNING")
     return {"status": "stopping", "agent_id": agent_id, "message": "Agent will stop on next heartbeat (~10s)"}
 
 
 @app.post("/api/agents/{agent_id}/pause")
-async def pause_agent(agent_id: str):
+async def pause_agent(request: Request, agent_id: str):
     """Pause agent governance — agent keeps running but controls suspended."""
     agent = agent_store.get(agent_id)
     if not agent:
@@ -3592,12 +3656,12 @@ async def pause_agent(agent_id: str):
             db_agent.status = "paused"
             s.commit()
     await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "paused", "name": agent.get("name", "")})
-    logger.info(f"[PAUSE] Agent {agent_id} governance paused")
+    _log(request, "PAUSE", "agent", agent_id)
     return {"status": "paused", "agent_id": agent_id}
 
 
 @app.post("/api/agents/{agent_id}/kill")
-async def kill_agent(agent_id: str):
+async def kill_agent(request: Request, agent_id: str):
     """Kill a rogue agent immediately. Sets status to 'killed' and sends force-stop on next heartbeat."""
     agent = agent_store.get(agent_id)
     if not agent:
@@ -3611,12 +3675,12 @@ async def kill_agent(agent_id: str):
     agent_store.log_audit(agent_id, "AGENT_KILLED", agent.get("bu", ""), "admin", False,
                           reason=f"Rogue agent killed from dashboard")
     await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "killed", "name": agent.get("name", "")})
-    logger.warning(f"[KILL] Agent {agent_id} KILLED — rogue behavior flagged")
+    _log(request, "KILL", "agent", agent_id, severity="CRITICAL")
     return {"status": "killed", "agent_id": agent_id, "message": "Agent force-killed. Will terminate on next heartbeat."}
 
 
 @app.post("/api/agents/{agent_id}/resume")
-async def resume_agent(agent_id: str):
+async def resume_agent(request: Request, agent_id: str):
     """Resume agent governance after pause."""
     agent = agent_store.get(agent_id)
     if not agent:
@@ -3627,13 +3691,14 @@ async def resume_agent(agent_id: str):
             db_agent.status = "running"
             s.commit()
     await _broadcast_event("heartbeat", {"agent_id": agent_id})
-    logger.info(f"[RESUME] Agent {agent_id} governance resumed")
+    _log(request, "RESUME", "agent", agent_id)
     return {"status": "running", "agent_id": agent_id}
 
 
 @app.delete("/api/agents/{agent_id}", dependencies=[Depends(require_api_key)])
-async def delete_agent(agent_id: str):
+async def delete_agent(request: Request, agent_id: str):
     ok = agent_store.delete(agent_id)
+    _log(request, "DELETE", "agent", agent_id, severity="CRITICAL")
     return {"status": "deleted" if ok else "not_found"}
 
 
@@ -4308,6 +4373,8 @@ async def activate_license(request: Request):
             _license_cache.update(result)
         logger.info(f"[License] Activated: {result.get('tier')} | {result.get('customer')} | "
                    f"{result.get('max_agents')} agents | {result.get('days_remaining')} days")
+        _log(request, "ACTIVATE", "license", result.get("license_id", ""),
+             details={"tier": result.get("tier"), "customer": result.get("customer")}, severity="CRITICAL")
         return {"status": "activated", "license": result}
     else:
         # Restore old key
