@@ -57,6 +57,15 @@ const CONTROLS_DATA = [
   { q: 'Q25', name: 'PII/DLP Scanner', cat: 'critical' },
   { q: 'Q26', name: 'Data Residency', cat: 'critical' },
   { q: 'Q27', name: 'Incident Escalation', cat: 'critical' },
+  // 2026 controls
+  { q: 'Q28', name: 'Hallucination Guard', cat: 'critical' },
+  { q: 'Q29', name: 'Injection Firewall', cat: 'critical' },
+  { q: 'Q30', name: 'Tool Permissions', cat: 'warning' },
+  { q: 'Q31', name: 'Memory Governance', cat: 'ops' },
+  { q: 'Q32', name: 'AI Provenance', cat: 'ops' },
+  { q: 'Q33', name: 'Rate Limiter', cat: 'warning' },
+  { q: 'Q34', name: 'Confidentiality', cat: 'critical' },
+  { q: 'Q35', name: 'Data Flow Control', cat: 'critical' },
 ];
 
 const catColor = (c: string) => c === 'critical' ? 'red' : c === 'warning' ? 'orange' : c === 'ops' ? 'green' : 'blue';
@@ -198,7 +207,7 @@ export default function OnboardingApprovals() {
                     )}
                   </Col>
                   <Col span={12}>
-                    <Text strong style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>27 Governance Controls Applied:</Text>
+                    <Text strong style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>35 Governance Controls Applied:</Text>
                     <div style={{ fontSize: 11, lineHeight: 1.6 }}>
                       <Row gutter={[4, 2]}>
                         {CONTROLS_DATA.map(c => (
@@ -389,7 +398,7 @@ export default function OnboardingApprovals() {
             </Section>
           </Col>
 
-          {/* ── RIGHT: ACP Applied + 27 Controls ── */}
+          {/* ── RIGHT: ACP Applied + 35 Controls ── */}
           <Col xs={24} md={24} xl={9}>
             {hasBranch ? (
               <>
@@ -420,7 +429,7 @@ ${ips[0].variable || 'compiled'} = govern(
     bu="${bu}", budget=${budget},
     dashboard_url=os.environ.get("ACP_DASHBOARD_URL"),
     license_key=os.environ.get("ACP_LICENSE_KEY"),
-)  # 27 controls active`
+)  # 35 controls active`
   : `from acp import govern
 compiled = govern(compiled, name="${detail.agent_name}",
     bu="${bu}", budget=${budget})`
@@ -447,10 +456,10 @@ compiled = govern(compiled, name="${detail.agent_name}",
                   )}
                 </Section>
 
-                {/* 27 Controls — always visible, not collapsed */}
+                {/* 35 Controls — always visible, not collapsed */}
                 <Card size="small" style={{ marginBottom: 8 }}
                   title={<Space size={6}><SafetyCertificateOutlined style={{ color: '#6366f1' }} />
-                    <Text strong style={{ fontSize: 13 }}>27 Controls Applied</Text></Space>}
+                    <Text strong style={{ fontSize: 13 }}>35 Controls Applied</Text></Space>}
                   styles={{ body: { padding: '6px 12px' } }}>
                   <Row gutter={[4, 1]}>
                     {CONTROLS_DATA.map(c => (
@@ -476,13 +485,13 @@ compiled = govern(compiled, name="${detail.agent_name}",
                   <li>Create branch <code>acp/govern-{detail.agent_code?.toLowerCase()}</code></li>
                   <li>Add <code>.env.sample</code> with ACP config</li>
                   <li>Add <code>acp-sdk</code> to requirements.txt</li>
-                  <li>Enable all 27 governance controls</li>
+                  <li>Enable all 35 governance controls</li>
                 </ul>
 
                 {/* Still show 27 controls for preview */}
                 <Collapse size="small" items={[{
                   key: 'controls-preview',
-                  label: <Text style={{ fontSize: 11 }}>27 Controls (will be applied)</Text>,
+                  label: <Text style={{ fontSize: 11 }}>35 Controls (will be applied)</Text>,
                   children: (
                     <Row gutter={[4, 1]}>
                       {CONTROLS_DATA.map(c => (

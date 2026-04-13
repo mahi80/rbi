@@ -1,17 +1,17 @@
-"""ACP Controls — All 24 governance control implementations.
+"""ACP Controls — All 35 governance control implementations.
 
-Q1:  LoopGuard          Q13: ComplianceTracker
-Q2:  PolicyEngine       Q14: FairnessChecker
-Q3:  PromptRegistry     Q15: ExplainabilityEngine
-Q4:  Tracer             Q16: DependencyManager
-Q5:  Saga               Q17: Experiment
-Q6:  AutonomyGate       Q18: TenantIsolator
-Q7:  QualityTracker     Q19: ConsentManager
-Q8:  SecurityGuard      Q20: AgentAuthenticator
-Q9:  DeterminismGuard   Q21: StateManager
-Q10: DriftDetector      Q22: SLAMonitor
-Q11: CostGate           Q23: RedTeamRunner
-Q12: FeedbackCollector  Q24: Orchestrator
+Q1:  LoopGuard            Q13: ComplianceTracker     Q25: PIIScanner
+Q2:  PolicyEngine         Q14: FairnessChecker       Q26: DataResidencyGuard
+Q3:  PromptRegistry       Q15: ExplainabilityEngine  Q27: IncidentManager
+Q4:  Tracer               Q16: DependencyManager     Q28: HallucinationGuard
+Q5:  Saga                 Q17: Experiment            Q29: InjectionFirewall
+Q6:  AutonomyGate         Q18: TenantIsolator        Q30: ToolPermissionMatrix
+Q7:  QualityTracker       Q19: ConsentManager        Q31: MemoryGovernor
+Q8:  SecurityGuard        Q20: AgentAuthenticator    Q32: ProvenanceMarker
+Q9:  DeterminismGuard     Q21: StateManager          Q33: SemanticRateLimiter
+Q10: DriftDetector        Q22: SLAMonitor            Q34: ConfidentialityClassifier
+Q11: CostGate             Q23: RedTeamRunner         Q35: DataFlowController
+Q12: FeedbackCollector    Q24: Orchestrator
 """
 
 from .loop_guard import LoopGuard, LoopViolation, CircuitBreakerOpen
@@ -42,6 +42,17 @@ from .swarm import ACPSwarm, SwarmBudgetExceeded, CrossAgentLoop
 from .orchestrator_planner import PlannerAgent, OrchestratorAgent
 from .content_scanner import ContentScanner, ContentViolation
 from .policy_llm import PolicyLLM, PATTERN_LIBRARY
+from .pii_scanner import PIIScanner, PIIScanResult, PIIViolation
+from .data_residency import DataResidencyGuard, DataResidencyException
+from .incident_manager import IncidentManager, Incident
+from .hallucination_guard import HallucinationGuard, HallucinationViolation
+from .injection_firewall import InjectionFirewall, InjectionBlocked
+from .tool_permissions import ToolPermissionMatrix, ToolAccessDenied
+from .memory_governance import MemoryGovernor, MemoryPIIBlocked
+from .provenance import ProvenanceMarker, ProvenanceRecord
+from .rate_limiter import SemanticRateLimiter, RateLimitResult
+from .confidentiality import ConfidentialityClassifier, ConfidentialityViolation
+from .data_flow import DataFlowController, DataFlowBlocked
 
 __all__ = [
     "LoopGuard", "LoopViolation", "CircuitBreakerOpen",
@@ -62,4 +73,17 @@ __all__ = [
     "PlannerAgent", "OrchestratorAgent",
     "ContentScanner", "ContentViolation",
     "PolicyLLM", "PATTERN_LIBRARY",
+    # Q25-Q27
+    "PIIScanner", "PIIScanResult", "PIIViolation",
+    "DataResidencyGuard", "DataResidencyException",
+    "IncidentManager", "Incident",
+    # Q28-Q35
+    "HallucinationGuard", "HallucinationViolation",
+    "InjectionFirewall", "InjectionBlocked",
+    "ToolPermissionMatrix", "ToolAccessDenied",
+    "MemoryGovernor", "MemoryPIIBlocked",
+    "ProvenanceMarker", "ProvenanceRecord",
+    "SemanticRateLimiter", "RateLimitResult",
+    "ConfidentialityClassifier", "ConfidentialityViolation",
+    "DataFlowController", "DataFlowBlocked",
 ]

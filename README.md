@@ -2,20 +2,20 @@
 
 **Enterprise AI Agent Governance for Banking & Regulated Industries**
 
-27 controls | 6 regulatory frameworks | 30 React pages | PII/DLP | Incident Escalation | DPIA | Deploy anywhere
+35 controls | 6 regulatory frameworks | 30 React pages | PII/DLP | Incident Escalation | DPIA | Deploy anywhere
 
 ---
 
 ## What is ACP?
 
-ACP (AEGIS Control Platform) is an enterprise governance framework that enforces **27 runtime controls** on AI agents across **4 jurisdictions** (India, EU, UK, US). It wraps any LangGraph, CrewAI, Azure AI, Bedrock, Databricks, or Copilot Studio agent with compliance, security, PII protection, and cost controls — with **1 line of code**.
+ACP (AEGIS Control Platform) is an enterprise governance framework that enforces **35 runtime controls** on AI agents across **4 jurisdictions** (India, EU, UK, US). It wraps any LangGraph, CrewAI, Azure AI, Bedrock, Databricks, or Copilot Studio agent with compliance, security, PII protection, and cost controls — with **1 line of code**.
 
 ## 6 Regulatory Frameworks
 
 | Framework | Region | Requirements | Controls Mapped |
 |-----------|--------|-------------|-----------------|
-| **RBI FREE-AI** | India | 9 recommendations (77 sub-controls) | Q1-Q27 |
-| **EU AI Act** | Europe | 7 articles (Art 9-15) | Q1-Q27 |
+| **RBI FREE-AI** | India | 9 recommendations (77 sub-controls) | Q1-Q35 |
+| **EU AI Act** | Europe | 7 articles (Art 9-15) | Q1-Q35 |
 | **GDPR** | Europe | 7 articles (Art 5-30) | Q8, Q19, Q4, Q6, Q15, Q18, Q20 |
 | **OWASP LLM Top 10** | Global | 7 risks (LLM01-LLM10) | Q2, Q6, Q8, Q9, Q15, Q16, Q20, Q23 |
 | **US NIST AI RMF** | United States | 7 requirements (GOVERN/MAP/MEASURE/MANAGE) | Q1-Q16, Q23 |
@@ -23,7 +23,7 @@ ACP (AEGIS Control Platform) is an enterprise governance framework that enforces
 
 ## Key Features
 
-- **1-Line Integration** — `govern(agent, "name", bu="team", budget=2.0)` enables all 27 controls
+- **1-Line Integration** — `govern(agent, "name", bu="team", budget=2.0)` enables all 35 controls
 - **Scanner + Auto-Apply** — Scans any codebase, detects framework, auto-inserts governance
 - **RBI 77 Sub-Control Checklist** — Interactive tracker with evidence, owner assignment, auditor export
 - **Pre-Deployment Approval Gate** — 10-item risk assessment checklist before any AI goes live
