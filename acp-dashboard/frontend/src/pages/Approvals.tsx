@@ -1,9 +1,16 @@
 import { useState } from 'react';
-import { List, Card, Typography, Space, Button, Tag, Popconfirm, Input, message, Segmented, Collapse } from 'antd';
-import { CheckOutlined, CloseOutlined } from '@ant-design/icons';
+import {
+  List, Card, Typography, Space, Button, Tag, Popconfirm, Input, message,
+  Segmented, Collapse, Descriptions, Row, Col, Divider,
+} from 'antd';
+import {
+  CheckOutlined, CloseOutlined, WarningOutlined, DollarOutlined,
+  SafetyCertificateOutlined, ClockCircleOutlined, UserOutlined,
+} from '@ant-design/icons';
 import { useApprovals, useApproveAction, useRejectAction } from '../api/hooks/useApprovals';
-import { StatusBadge, TierBadge } from '../components/StatusBadge';
-import type { Approval } from '../api/types';
+import { useAgents } from '../api/hooks/useAgents';
+import { StatusBadge, TierBadge, RiskBadge } from '../components/StatusBadge';
+import type { Approval, Agent } from '../api/types';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 
@@ -17,12 +24,35 @@ const TIER_BORDER: Record<string, string> = {
   TIER_3: '#dc2626',
 };
 
+/* Why this needs approval — human-readable reason */
+function approvalReason(item: Approval): string {
+  if (item.tier === 'TIER_3') return 'TIER_3 autonomous agent — all actions require CIO approval';
+  if (item.tier === 'TIER_2') return 'TIER_2 supervised agent — high-risk action needs human sign-off';
+  if (item.action?.includes('delete') || item.action?.includes('drop')) return 'Destructive action detected — requires manual approval';
+  if (item.action?.includes('transaction') || item.action?.includes('payment')) return 'Financial transaction — requires authorization';
+  return 'Agent action escalated by autonomy gate (Q6) for human approval';
+}
+
+/* Risk level badge based on action type */
+function actionRisk(action: string): { color: string; label: string } {
+  if (action?.includes('delete') || action?.includes('drop') || action?.includes('kill')) return { color: 'red', label: 'CRITICAL' };
+  if (action?.includes('transaction') || action?.includes('execute') || action?.includes('create')) return { color: 'orange', label: 'HIGH' };
+  if (action?.includes('update') || action?.includes('modify')) return { color: 'gold', label: 'MEDIUM' };
+  return { color: 'blue', label: 'LOW' };
+}
+
 export default function Approvals() {
   const { data: approvals, isLoading } = useApprovals();
+  const { data: agentData } = useAgents();
   const approve = useApproveAction();
   const reject = useRejectAction();
   const [rejectReason, setRejectReason] = useState('');
   const [filter, setFilter] = useState('all');
+
+  // Agent lookup for enrichment
+  const agents = agentData?.agents || [];
+  const agentMap = new Map<string, Agent>();
+  agents.forEach(a => { agentMap.set(a.id, a); agentMap.set(a.name, a); });
 
   const handleApprove = (id: string) => {
     approve.mutate(id, { onSuccess: () => message.success('Approval granted') });
@@ -43,6 +73,139 @@ export default function Approvals() {
   const pending = filtered.filter(a => a.status === 'pending');
   const resolved = filtered.filter(a => a.status !== 'pending');
 
+  const renderCard = (item: Approval, showActions: boolean) => {
+    const agent = agentMap.get(item.agent_id) || agentMap.get(item.agent_name);
+    const risk = actionRisk(item.action);
+    const reason = approvalReason(item);
+
+    return (
+      <Card
+        style={{
+          borderLeft: `4px solid ${TIER_BORDER[item.tier] || '#e2e5ed'}`,
+          ...(item.status === 'rejected' ? { opacity: 0.85 } : {}),
+        }}
+        title={
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Space size={6}>
+              <Text strong style={{ fontSize: 14 }}>{item.agent_name}</Text>
+              {agent?.agent_code && <Tag color="purple" style={{ fontFamily: 'monospace', fontSize: 10 }}>{agent.agent_code}</Tag>}
+            </Space>
+            <StatusBadge status={item.status} />
+          </div>
+        }
+        size="small"
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={4}>
+          {/* Why it needs approval — prominent */}
+          <div style={{
+            background: '#fef3c7', border: '1px solid #fde68a', borderRadius: 6,
+            padding: '6px 10px', fontSize: 11, color: '#92400e',
+          }}>
+            <WarningOutlined style={{ marginRight: 4 }} />
+            {reason}
+          </div>
+
+          {/* Agent context — BU, Process, Framework, Cost */}
+          <Descriptions size="small" column={2}
+            labelStyle={{ fontSize: 10, color: '#6b7280', padding: '2px 6px' }}
+            contentStyle={{ fontSize: 11, padding: '2px 6px' }}>
+            <Descriptions.Item label="BU"><Tag>{item.bu}</Tag></Descriptions.Item>
+            <Descriptions.Item label="Tier"><TierBadge tier={item.tier} /></Descriptions.Item>
+            <Descriptions.Item label="Action">
+              <Tag color={risk.color} style={{ fontFamily: 'monospace', fontSize: 10 }}>{item.action}</Tag>
+            </Descriptions.Item>
+            <Descriptions.Item label="Action Risk">
+              <Tag color={risk.color} style={{ fontSize: 10 }}>{risk.label}</Tag>
+            </Descriptions.Item>
+            {agent && (
+              <>
+                <Descriptions.Item label="Framework"><Tag color="blue" style={{ fontSize: 10 }}>{agent.framework}</Tag></Descriptions.Item>
+                <Descriptions.Item label="Agent Risk"><RiskBadge risk={agent.risk || 'LOW'} /></Descriptions.Item>
+                <Descriptions.Item label="Cost">
+                  <Text style={{ fontSize: 11 }}>
+                    <DollarOutlined style={{ color: '#16a34a', marginRight: 2 }} />
+                    ${(agent.cost_usd || 0).toFixed(2)} / ${agent.cost_budget || 1}
+                  </Text>
+                </Descriptions.Item>
+                <Descriptions.Item label="Iterations">
+                  {agent.iterations || 0} / {agent.max_iterations || 15}
+                </Descriptions.Item>
+              </>
+            )}
+            {item.sub_agent_name && (
+              <Descriptions.Item label="Sub-Agent" span={2}>
+                <Tag color="geekblue" style={{ fontSize: 10 }}>{item.sub_agent_name}</Tag>
+              </Descriptions.Item>
+            )}
+          </Descriptions>
+
+          {/* Action arguments — what exactly the agent wants to do */}
+          {item.args && Object.keys(item.args).length > 0 && (
+            <div style={{ background: '#f8fafc', borderRadius: 6, padding: '6px 10px', marginTop: 2 }}>
+              <Text strong style={{ fontSize: 10, color: '#374151' }}>Action Parameters:</Text>
+              <div style={{ fontSize: 10, fontFamily: 'monospace', color: '#4b5563', marginTop: 2 }}>
+                {Object.entries(item.args).map(([k, v]) => (
+                  <div key={k}><Text type="secondary">{k}:</Text> {String(v).slice(0, 100)}</div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Timing */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+            <Text type="secondary" style={{ fontSize: 10 }}>
+              <ClockCircleOutlined style={{ marginRight: 3 }} />
+              Requested {dayjs(item.created_at).fromNow()}
+            </Text>
+            <Text type="secondary" style={{ fontSize: 10, fontFamily: 'monospace' }}>
+              {item.id.slice(0, 12)}
+            </Text>
+          </div>
+
+          {/* Resolution info for resolved items */}
+          {item.status !== 'pending' && (
+            <div style={{
+              background: item.status === 'approved' ? '#f0fdf4' : '#fef2f2',
+              border: `1px solid ${item.status === 'approved' ? '#bbf7d0' : '#fecaca'}`,
+              borderRadius: 6, padding: '6px 10px', marginTop: 4,
+            }}>
+              <Text style={{ fontSize: 11 }}>
+                <UserOutlined style={{ marginRight: 4 }} />
+                <strong>{item.status === 'approved' ? 'Approved' : 'Rejected'}</strong>
+                {item.decided_by && <> by <Text strong>{item.decided_by}</Text></>}
+                {item.decided_at && <> — {dayjs(item.decided_at).fromNow()}</>}
+              </Text>
+              {item.reject_reason && (
+                <div style={{ fontSize: 10, color: '#dc2626', marginTop: 2 }}>
+                  Reason: {item.reject_reason}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Approve / Reject buttons for pending */}
+          {showActions && item.status === 'pending' && (
+            <Space style={{ marginTop: 8 }}>
+              <Button type="primary" icon={<CheckOutlined />} size="small"
+                loading={approve.isPending} onClick={() => handleApprove(item.id)}>
+                Approve
+              </Button>
+              <Popconfirm title="Reject this action?"
+                description={<Input placeholder="Reason (optional)" value={rejectReason}
+                  onChange={e => setRejectReason(e.target.value)} style={{ width: 250 }} />}
+                onConfirm={() => handleReject(item.id)}
+                onCancel={() => setRejectReason('')}>
+                <Button danger icon={<CloseOutlined />} size="small" loading={reject.isPending}>
+                  Reject
+                </Button>
+              </Popconfirm>
+            </Space>
+          )}
+        </Space>
+      </Card>
+    );
+  };
+
   return (
     <>
       <Title level={3}>Approvals</Title>
@@ -59,90 +222,28 @@ export default function Approvals() {
         style={{ marginBottom: 16 }}
       />
 
+      {/* Pending approvals — large cards with full context */}
       <List
-        grid={{ gutter: 16, xs: 1, sm: 1, md: 2, lg: 2, xl: 3 }}
+        grid={{ gutter: 16, xs: 1, sm: 1, md: 2, lg: 2, xl: 2 }}
         loading={isLoading}
         dataSource={pending}
         locale={{ emptyText: 'No pending approvals' }}
         renderItem={(item: Approval) => (
-          <List.Item>
-            <Card
-              style={{ borderLeft: `4px solid ${TIER_BORDER[item.tier] || '#e2e5ed'}` }}
-              title={
-                <Space>
-                  <Text strong>{item.agent_name}</Text>
-                  <TierBadge tier={item.tier} />
-                </Space>
-              }
-              extra={<StatusBadge status={item.status} />}
-              size="small"
-            >
-              <Space direction="vertical" style={{ width: '100%' }} size="small">
-                <div>
-                  <Text type="secondary" style={{ fontSize: 11, fontFamily: 'monospace' }}>
-                    {item.id.slice(0, 12)}
-                  </Text>
-                  <Text type="secondary" style={{ float: 'right', fontSize: 11 }}>
-                    {dayjs(item.created_at).fromNow()}
-                  </Text>
-                </div>
-                <div>
-                  <Text type="secondary">Action: </Text>
-                  <Tag color="blue" style={{ fontFamily: 'monospace' }}>{item.action}</Tag>
-                </div>
-                <div>
-                  <Text type="secondary">BU: </Text><Text>{item.bu}</Text>
-                </div>
-                {item.args && Object.keys(item.args).length > 0 && (
-                  <div style={{ fontSize: 11, color: '#5f6580' }}>
-                    {Object.entries(item.args).slice(0, 3).map(([k, v]) => (
-                      <div key={k}>{k}: {String(v)}</div>
-                    ))}
-                  </div>
-                )}
-                <Space style={{ marginTop: 8 }}>
-                  <Button type="primary" icon={<CheckOutlined />} size="small"
-                    loading={approve.isPending} onClick={() => handleApprove(item.id)}>
-                    Approve
-                  </Button>
-                  <Popconfirm title="Reject this approval?"
-                    description={<Input placeholder="Reason (optional)" value={rejectReason}
-                      onChange={e => setRejectReason(e.target.value)} />}
-                    onConfirm={() => handleReject(item.id)}
-                    onCancel={() => setRejectReason('')}>
-                    <Button danger icon={<CloseOutlined />} size="small" loading={reject.isPending}>
-                      Reject
-                    </Button>
-                  </Popconfirm>
-                </Space>
-              </Space>
-            </Card>
-          </List.Item>
+          <List.Item>{renderCard(item, true)}</List.Item>
         )}
       />
 
+      {/* Resolved approvals */}
       {resolved.length > 0 && (
-        <Collapse style={{ marginTop: 24 }} items={[{
+        <Collapse style={{ marginTop: 24 }} defaultActiveKey={['history']} items={[{
           key: 'history',
           label: `Resolved Approvals (${resolved.length})`,
           children: (
             <List
-              grid={{ gutter: 16, xs: 1, sm: 1, md: 2, lg: 3, xl: 4 }}
+              grid={{ gutter: 12, xs: 1, sm: 1, md: 2, lg: 2, xl: 3 }}
               dataSource={resolved}
               renderItem={(item: Approval) => (
-                <List.Item>
-                  <Card size="small"
-                    style={{ borderLeft: `4px solid ${TIER_BORDER[item.tier] || '#e2e5ed'}` }}
-                    title={item.agent_name}
-                    extra={<StatusBadge status={item.status} />}>
-                    <Text type="secondary" style={{ fontSize: 11, fontFamily: 'monospace' }}>{item.action}</Text>
-                    <br />
-                    <Text type="secondary">{item.bu}</Text>
-                    {item.decided_by && <><br /><Text type="secondary" style={{ fontSize: 11 }}>By: {item.decided_by}</Text></>}
-                    {item.decided_at && <><br /><Text type="secondary" style={{ fontSize: 11 }}>{dayjs(item.decided_at).fromNow()}</Text></>}
-                    {item.reject_reason && <><br /><Text type="warning" style={{ fontSize: 11 }}>Reason: {item.reject_reason}</Text></>}
-                  </Card>
-                </List.Item>
+                <List.Item>{renderCard(item, false)}</List.Item>
               )}
             />
           ),
