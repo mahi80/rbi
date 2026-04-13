@@ -118,7 +118,7 @@ export default function OnboardAgent() {
 
   const handleSubmit = async () => {
     const v = form.getFieldsValue(true);
-    const fw = v.framework === 'Custom' ? (customFw || 'Custom') : v.framework;
+    const fw = 'auto-detect'; // ACP Scanner detects from repo code
     const payload = {
       bu_name: v.bu, process_name: v.process_name, subprocess_name: v.sub_process || '',
       risk_level: v.risk_level, risk_justification: v.risk_justification || '',
@@ -256,14 +256,9 @@ export default function OnboardAgent() {
             <Form.Item name="agent_name" label="Agent Name" rules={[{ required: true }]}>
               <Input placeholder="e.g. investment-advisor-bot" />
             </Form.Item>
-            <Form.Item name="framework" label="Framework" rules={[{ required: true }]}>
-              <Select options={frameworks.map((f: string) => ({ value: f, label: f }))} />
-            </Form.Item>
-            {selectedFramework === 'Custom' && (
-              <Form.Item label="Custom Framework Name" rules={[{ required: true }]}>
-                <Input value={customFw} onChange={e => setCustomFw(e.target.value)} placeholder="e.g. MyCustomAgent" />
-              </Form.Item>
-            )}
+            <Alert type="info" style={{ marginBottom: 16 }}
+              message="Framework auto-detected"
+              description="ACP Scanner will automatically detect the framework (LangGraph, CrewAI, Bedrock, Azure AI, etc.) and protocols (MCP, A2A) from your repository code. No manual selection needed." />
             <Form.Item name="endpoint" label="Endpoint URL"><Input placeholder="http://..." /></Form.Item>
             <Form.Item name="repo_url" label="Code Repository URL"><Input placeholder="https://github.com/org/repo" /></Form.Item>
             <Form.Item name="git_branch" label="Git Branch" initialValue="main"><Input /></Form.Item>
@@ -466,7 +461,7 @@ export default function OnboardAgent() {
                 <Tag color="purple" style={{ fontFamily: 'monospace' }}>{(reviewData.agent_code || '').toUpperCase()}</Tag>
               </Descriptions.Item>
               <Descriptions.Item label="Agent Name">{reviewData.agent_name}</Descriptions.Item>
-              <Descriptions.Item label="Framework"><Tag color="blue">{reviewData.framework === 'Custom' ? customFw : reviewData.framework}</Tag></Descriptions.Item>
+              <Descriptions.Item label="Framework"><Tag color="blue">Auto-detect from repo</Tag></Descriptions.Item>
               <Descriptions.Item label="Type"><Tag>{agentType === 'rag' ? 'RAG Chatbot' : agentType === 'workflow' ? 'Multi-Step Workflow' : 'Single Agent'}</Tag></Descriptions.Item>
               <Descriptions.Item label="Criticality"><Tag color={CRITICALITY_RECOMMENDATIONS[reviewData.criticality]?.color}>{reviewData.criticality}</Tag></Descriptions.Item>
               <Descriptions.Item label="Max Iterations">{reviewData.max_iterations}</Descriptions.Item>
