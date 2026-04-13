@@ -36,7 +36,8 @@ export default function RegulatoryReports() {
 
   const { data, isLoading } = useQuery<Report[]>({
     queryKey: ['reports'],
-    queryFn: () => api.get('/api/reports').then(r => r.data.reports || []),
+    queryFn: () => api.get('/api/reports').then(r => r.data?.reports || []).catch(() => []),
+    retry: false,
   });
 
   const generate = useMutation({

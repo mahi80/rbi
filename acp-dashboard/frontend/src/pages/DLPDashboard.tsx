@@ -22,8 +22,9 @@ interface DLPStats {
 function useDLPStats() {
   return useQuery<DLPStats>({
     queryKey: ['dlp-stats'],
-    queryFn: () => api.get('/api/dlp/stats').then(r => r.data),
+    queryFn: () => api.get('/api/dlp/stats').then(r => r.data).catch(() => null),
     refetchInterval: 30000,
+    retry: false,
   });
 }
 
@@ -38,7 +39,13 @@ export default function DLPDashboard() {
 
   if (isLoading) return <Spin size="large" style={{ display: 'block', margin: '80px auto' }} />;
 
-  const stats = data || { total_scanned: 0, total_blocked: 0, total_redacted: 0, by_type: {}, recent_violations: [] };
+  const stats = {
+    total_scanned: data?.total_scanned || 0,
+    total_blocked: data?.total_blocked || 0,
+    total_redacted: data?.total_redacted || 0,
+    by_type: data?.by_type || {},
+    recent_violations: data?.recent_violations || [],
+  };
   const blockRate = stats.total_scanned > 0 ? ((stats.total_blocked / stats.total_scanned) * 100).toFixed(1) : '0';
 
   const columns = [
