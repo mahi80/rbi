@@ -363,10 +363,10 @@ export default function OnboardAgent() {
             <Form.Item name="repo_subdir" label="Subdirectory" extra="Selected from browser or type manually">
               <Input placeholder="e.g. clients/nivesh" />
             </Form.Item>
-            <Form.Item name="git_branch" label="Git Branch" initialValue="main"><Input /></Form.Item>
+            <Form.Item name="git_branch" initialValue="main" hidden><Input /></Form.Item>
 
             <Alert type="info" style={{ marginTop: 8 }}
-              message="ACP Scanner will auto-detect framework + run AEGIS vulnerability scan on submit" />
+              message="On submit: AEGIS vulnerability scan runs immediately. Framework, sub-agents, and protocols auto-detected from code." />
 
             <Form.Item name="description" label="Description">
               <Input.TextArea rows={2} placeholder="What does this agent do?" />
