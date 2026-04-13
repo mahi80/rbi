@@ -24,8 +24,9 @@ interface Incident {
 function useIncidents() {
   return useQuery<{ incidents: Incident[]; stats: Record<string, number> }>({
     queryKey: ['incidents'],
-    queryFn: () => api.get('/api/incidents').then(r => r.data),
+    queryFn: () => api.get('/api/incidents').then(r => r.data).catch(() => ({ incidents: [], stats: {} })),
     refetchInterval: 15000,
+    retry: false,
   });
 }
 
