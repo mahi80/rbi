@@ -3844,6 +3844,84 @@ async def auth_me(request: Request):
     }
 
 
+# ── Agent Runtime Monitor (CIO per-agent control logs) ──────
+
+@app.get("/api/agents/{agent_id}/runtime-monitor", dependencies=[Depends(require_api_key)])
+async def agent_runtime_monitor(agent_id: str, sub_agent_name: str = ""):
+    """Composite endpoint: agent + controls + audit + traces for CIO runtime view."""
+    agent = agent_store.get(agent_id)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+
+    with _db_session() as s:
+        # Controls — reported at parent workflow level
+        ctrl_rows = s.query(ControlStatusModel).filter(
+            ControlStatusModel.agent_id == agent_id
+        ).order_by(ControlStatusModel.updated_at.desc()).all()
+        controls = []
+        for c in ctrl_rows:
+            details = {}
+            try:
+                details = json.loads(c.details_json) if c.details_json else {}
+            except Exception:
+                pass
+            controls.append({
+                "control_name": c.control_name, "status": c.status,
+                "details": details,
+                "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+            })
+
+        # Audit — filter by sub-agent if provided
+        audit_q = s.query(AuditModel).filter(AuditModel.agent_id == agent_id)
+        if sub_agent_name:
+            # Sub-agent tool calls often have agent_name as sub-agent name
+            audit_q = audit_q.filter(
+                (AuditModel.tool_name.ilike(f"%{sub_agent_name}%")) |
+                (AuditModel.agent_id == agent_id)
+            )
+        audit_rows = audit_q.order_by(AuditModel.created_at.desc()).limit(50).all()
+        recent_audit = [a.to_dict() for a in audit_rows]
+
+        # Traces — filter by sub-agent name if provided
+        trace_q = s.query(TraceSpanModel).filter(TraceSpanModel.agent_id == agent_id)
+        if sub_agent_name:
+            trace_q = trace_q.filter(
+                (TraceSpanModel.agent_name == sub_agent_name) |
+                (TraceSpanModel.name.ilike(f"%{sub_agent_name}%")) |
+                (TraceSpanModel.agent_id == agent_id)
+            )
+        trace_rows = trace_q.order_by(TraceSpanModel.started_at.desc()).limit(50).all()
+        recent_traces = [t.to_dict() for t in trace_rows]
+
+    # Compute aggregates
+    total_audit = len(recent_audit)
+    blocked = sum(1 for a in recent_audit if not a.get("allowed", True))
+    c_active = sum(1 for c in controls if c["status"] == "active")
+    c_warn = sum(1 for c in controls if c["status"] == "warning")
+    c_inactive = sum(1 for c in controls if c["status"] == "inactive")
+    total_cost = sum(t.get("cost_usd", 0) or 0 for t in recent_traces)
+    total_tokens = sum(t.get("total_tokens", 0) or 0 for t in recent_traces)
+    avg_duration = (sum(t.get("duration_ms", 0) or 0 for t in recent_traces) / max(len(recent_traces), 1))
+
+    return {
+        "agent": agent,
+        "controls": controls,
+        "recent_audit": recent_audit,
+        "recent_traces": recent_traces,
+        "metrics": {
+            "total_tool_calls": total_audit,
+            "blocked_calls": blocked,
+            "block_rate": round(blocked / max(total_audit, 1) * 100, 1),
+            "total_cost": round(total_cost, 4),
+            "total_tokens": total_tokens,
+            "avg_duration_ms": round(avg_duration, 1),
+            "controls_active": c_active,
+            "controls_warning": c_warn,
+            "controls_inactive": c_inactive,
+        },
+    }
+
+
 @app.get("/api/agents", dependencies=[Depends(require_api_key)])
 async def list_agents_api(bu: str = "all"):
     return {"agents": agent_store.get_all(bu=bu), "global": agent_store.get_global_metrics()}

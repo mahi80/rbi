@@ -1,11 +1,12 @@
 import { useState, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Table, Card, Drawer, Descriptions, Typography, Space, Button, Popconfirm,
   message, InputNumber, Input, Select, Tag, Collapse, Tooltip, Divider,
 } from 'antd';
 import {
   ClearOutlined, SearchOutlined, PlayCircleOutlined, PauseCircleOutlined,
-  StopOutlined, CloseCircleOutlined, ThunderboltOutlined,
+  StopOutlined, CloseCircleOutlined, ThunderboltOutlined, MonitorOutlined,
 } from '@ant-design/icons';
 import { useAgents, useDeleteAgent, useCleanupAgents, useAgentAction, useKillAgent } from '../api/hooks/useAgents';
 import { useTemplates, useApplyTemplate, useUnlinkTemplate } from '../api/hooks/useTemplates';
@@ -13,12 +14,13 @@ import { StatusBadge, RiskBadge, TierBadge } from '../components/StatusBadge';
 import BUFilter from '../components/BUFilter';
 import WorkflowFlow from '../components/WorkflowFlow';
 import KillConfirmModal from '../components/KillConfirmModal';
-import type { Agent } from '../api/types';
+import type { Agent, SubAgent } from '../api/types';
 import dayjs from 'dayjs';
 
 const { Title, Text } = Typography;
 
 export default function AgentManagement() {
+  const navigate = useNavigate();
   const [bu, setBu] = useState('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [cleanupHours, setCleanupHours] = useState(24);
@@ -257,9 +259,20 @@ export default function AgentManagement() {
             {/* Sub-agents / Workflow Flow */}
             {selected.is_workflow && selected.sub_agents && selected.sub_agents.length > 0 && (
               <>
-                <Divider>Workflow Flow</Divider>
-                <WorkflowFlow subAgents={selected.sub_agents} />
+                <Divider>Workflow Flow <Text type="secondary" style={{ fontSize: 11 }}>(click a node to monitor)</Text></Divider>
+                <WorkflowFlow subAgents={selected.sub_agents}
+                  onNodeClick={(sa: SubAgent) => navigate(`/agents/${selected.id}/monitor/${sa.name}`)} />
               </>
+            )}
+
+            {/* Runtime Monitor button for non-workflow agents */}
+            {!selected.is_workflow && (
+              <div style={{ marginTop: 12 }}>
+                <Button type="default" icon={<MonitorOutlined />} block
+                  onClick={() => navigate(`/agents/${selected.id}/monitor`)}>
+                  Runtime Monitor
+                </Button>
+              </div>
             )}
 
             {/* Governance Config */}
