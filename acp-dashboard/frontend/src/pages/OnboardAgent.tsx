@@ -83,6 +83,7 @@ export default function OnboardAgent() {
   const [dirs, setDirs] = useState<any[] | null>(null);
   const [dirsLoading, setDirsLoading] = useState(false);
   const [currentPath, setCurrentPath] = useState('');
+  const [branches, setBranches] = useState<any[] | null>(null);
 
   // Auto-load dirs when path changes
   const loadDirs = async (path: string) => {
@@ -310,17 +311,36 @@ export default function OnboardAgent() {
             {repos && repos.length > 0 && (
               <Form.Item name="repo_url" label={`Select Repository (${repos.length} found)`} rules={[{ required: true }]}>
                 <Select showSearch placeholder="Search and select repo..." optionFilterProp="label"
-                  onChange={(val: string) => {
+                  onChange={async (val: string) => {
                     const repo = repos.find((r: any) => r.url === val);
                     if (repo) {
                       form.setFieldValue('git_branch', repo.default_branch || 'main');
                       setSelectedRepo(repo.name);
                       setDirs(null);
+                      setCurrentPath('');
+                      setBranches(null);
+                      // Auto-load branches
+                      try {
+                        const t = form.getFieldValue('git_access_token');
+                        const br = await api.get(`/api/git/branches?token=${encodeURIComponent(t)}&repo=${encodeURIComponent(repo.name)}`);
+                        setBranches(br.data?.branches || []);
+                      } catch {}
                     }
                   }}
                   options={repos.map((r: any) => ({
                     value: r.url,
                     label: `${r.name} ${r.private ? '🔒' : '🌐'} ${r.language || ''}`,
+                  }))} />
+              </Form.Item>
+            )}
+
+            {branches && branches.length > 0 && (
+              <Form.Item name="git_branch" label={`Branch (${branches.length} found)`}>
+                <Select showSearch placeholder="Select branch"
+                  onChange={() => { setDirs(null); setCurrentPath(''); }}
+                  options={branches.map((b: any) => ({
+                    value: b.name,
+                    label: `${b.name} ${b.protected ? '🔒' : ''}`,
                   }))} />
               </Form.Item>
             )}
@@ -363,7 +383,7 @@ export default function OnboardAgent() {
             <Form.Item name="repo_subdir" label="Subdirectory" extra="Selected from browser or type manually">
               <Input placeholder="e.g. clients/nivesh" />
             </Form.Item>
-            <Form.Item name="git_branch" initialValue="main" hidden><Input /></Form.Item>
+            {/* git_branch set by branch selector above */}
 
             <Alert type="info" style={{ marginTop: 8 }}
               message="On submit: AEGIS vulnerability scan runs immediately. Framework, sub-agents, and protocols auto-detected from code." />
