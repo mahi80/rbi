@@ -306,7 +306,7 @@ export default function Login() {
           </div>
 
           <div style={{ marginTop: 32, fontSize: 12, color: '#888880' }}>
-            <p>24 Controls | 6 Frameworks | Runtime Enforcement</p>
+            <p>35 Controls | 6 Frameworks | Runtime Enforcement</p>
           </div>
         </div>
       </div>
