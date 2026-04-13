@@ -114,13 +114,24 @@ export default function Processes() {
   const totalPending = processes.reduce((sum, p) => sum + (p.pending_approvals || 0), 0);
   const totalCost = processes.reduce((sum, p) => sum + (p.cost_today || 0), 0);
 
-  // Build agent lookup by name or ID
+  // Build agent lookup by name, ID, or code — plus fuzzy BU match
   const agentMap = new Map<string, Agent>();
   agents.forEach(a => {
     agentMap.set(a.id, a);
     agentMap.set(a.name, a);
     if (a.agent_code) agentMap.set(a.agent_code, a);
   });
+
+  // Fuzzy: find agent by matching BU or partial name
+  const findAgent = (p: Process): Agent | undefined => {
+    if (p.agent_id && agentMap.has(p.agent_id)) return agentMap.get(p.agent_id);
+    if (p.agent_name && agentMap.has(p.agent_name)) return agentMap.get(p.agent_name);
+    if (p.name && agentMap.has(p.name)) return agentMap.get(p.name);
+    // Fallback: find agent in same BU
+    return agents.find(a => a.bu === p.bu) || agents.find(a =>
+      a.name.includes(p.name.split('-')[0]) || p.name.includes(a.name.split('-')[0])
+    );
+  };
 
   const handleAdd = async () => {
     const values = await form.validateFields();
@@ -159,9 +170,9 @@ export default function Processes() {
       {/* Enhanced Process Cards */}
       <Row gutter={[12, 12]} style={{ marginTop: 16 }}>
         {processes.map((p: Process) => {
-          // Enrich with full agent data
-          const agent = agentMap.get(p.agent_id) || agentMap.get(p.agent_name) || agentMap.get(p.name);
-          const agentId = agent?.id || p.agent_id;
+          // Enrich with full agent data (fuzzy lookup)
+          const agent = findAgent(p);
+          const agentId = agent?.id || p.agent_id || p.id;
           const subAgents = agent?.sub_agents || [];
           const isWorkflow = agent?.is_workflow || false;
           const framework = agent?.framework || '';
@@ -179,7 +190,7 @@ export default function Processes() {
                 size="small"
                 hoverable
                 style={{ marginBottom: 0, cursor: 'pointer', borderLeft: `3px solid ${statusDotColor(p.status) === 'green' ? '#16a34a' : statusDotColor(p.status) === 'orange' ? '#ea580c' : statusDotColor(p.status) === 'red' ? '#dc2626' : '#d1d5db'}` }}
-                onClick={() => navigate(`/agents/${agentId}/monitor`)}
+                onClick={() => agent ? navigate(`/agents/${agentId}/monitor`) : message.info('No linked agent found — open from All Agents instead')}
                 title={
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Space size={6}>
@@ -188,9 +199,9 @@ export default function Processes() {
                       {agentCode && <Tag color="purple" style={{ fontFamily: 'monospace', fontSize: 10, padding: '0 4px' }}>{agentCode}</Tag>}
                     </Space>
                     <Space size={4}>
-                      <Tooltip title="Open Runtime Monitor">
-                        <Button type="text" size="small" icon={<MonitorOutlined style={{ color: '#6366f1' }} />}
-                          onClick={(e) => { e.stopPropagation(); navigate(`/agents/${agentId}/monitor`); }} />
+                      <Tooltip title={agent ? "Open Runtime Monitor" : "No linked agent"}>
+                        <Button type="text" size="small" icon={<MonitorOutlined style={{ color: agent ? '#6366f1' : '#d1d5db' }} />}
+                          onClick={(e) => { e.stopPropagation(); agent ? navigate(`/agents/${agentId}/monitor`) : message.info('No linked agent'); }} />
                       </Tooltip>
                       <Popconfirm title="Delete this process?" onConfirm={(e) => {
                         e?.stopPropagation();
