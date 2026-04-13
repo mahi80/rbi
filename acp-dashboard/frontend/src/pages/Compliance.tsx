@@ -287,7 +287,7 @@ export default function Compliance() {
         </Col>
       </Row>
 
-      <Card title="Control-to-Framework Mapping (24 Controls)" style={{ marginBottom: 24 }}>
+      <Card title="Control-to-Framework Mapping (35 Controls)" style={{ marginBottom: 24 }}>
         <Table
           dataSource={controlRows}
           columns={controlColumns}
