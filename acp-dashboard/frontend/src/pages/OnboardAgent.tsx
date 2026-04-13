@@ -87,17 +87,21 @@ export default function OnboardAgent() {
   const processData = useMemo(() => processes.find((p: any) => p.name === selectedProcess), [processes, selectedProcess]);
   const subProcesses = processData?.sub_processes || [];
 
-  // Auto-generate agent code
+  // Auto-generate agent code + agent name
+  const selectedSubProcess = Form.useWatch('sub_process', form);
   useEffect(() => {
     if (selectedBU && selectedProcess) {
+      // Auto code
       api.get(`/api/onboarding/suggest-code?bu=${encodeURIComponent(selectedBU)}&process=${encodeURIComponent(selectedProcess)}`)
         .then(r => {
-          if (r.data?.suggested_code) {
-            form.setFieldValue('agent_code', r.data.suggested_code);
-          }
+          if (r.data?.suggested_code) form.setFieldValue('agent_code', r.data.suggested_code);
         }).catch(() => {});
+      // Auto name: bu-process-subprocess (lowercase, hyphenated)
+      const parts = [selectedBU, selectedProcess, selectedSubProcess].filter(Boolean);
+      const autoName = parts.join('-').toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-');
+      form.setFieldValue('agent_name', autoName);
     }
-  }, [selectedBU, selectedProcess, form]);
+  }, [selectedBU, selectedProcess, selectedSubProcess, form]);
 
   // Load recommended template when criticality changes
   const recommendation = CRITICALITY_RECOMMENDATIONS[selectedCriticality || 'STANDARD'];
@@ -253,8 +257,9 @@ export default function OnboardAgent() {
               <Input placeholder="e.g. LND-ADV-01" style={{ textTransform: 'uppercase' }} maxLength={20}
                 onChange={e => form.setFieldValue('agent_code', e.target.value.toUpperCase())} />
             </Form.Item>
-            <Form.Item name="agent_name" label="Agent Name" rules={[{ required: true }]}>
-              <Input placeholder="e.g. investment-advisor-bot" />
+            <Form.Item name="agent_name" label="Agent Name (auto-generated)" rules={[{ required: true }]}
+              extra="Auto-generated from BU + Process + Sub-Process. You can override.">
+              <Input placeholder="e.g. lending-investment-advisory-portfolio-analysis" />
             </Form.Item>
             <Alert type="info" style={{ marginBottom: 16 }}
               message="Framework auto-detected"
