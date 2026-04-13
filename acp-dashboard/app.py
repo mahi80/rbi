@@ -4225,6 +4225,64 @@ async def update_notification_config(request: Request):
         return {"error": str(e)}
 
 
+# ── Regulatory Report Generation ───────────────────────
+
+@app.post("/api/reports/generate")
+async def generate_regulatory_report(request: Request):
+    """Generate a Word document regulatory report for a specific framework."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON"})
+
+    report_type = body.get("report_type", "rbi_quarterly")
+
+    try:
+        from report_generator import generate_report
+
+        # Gather data from dashboard
+        agents_list = agent_store.get_all()
+        compliance = {}
+        try:
+            if hasattr(agent_store, "get_compliance_scores"):
+                scores = agent_store.get_compliance_scores()
+                compliance = {"frameworks": {fw: {"score": round(s)} for fw, s in scores.items()}}
+        except Exception:
+            pass
+
+        audit = []
+        try:
+            with _db_session() as s:
+                logs = s.query(AuditModel).order_by(AuditModel.created_at.desc()).limit(500).all()
+                audit = [l.to_dict() for l in logs]
+        except Exception:
+            pass
+
+        docx_bytes = generate_report(
+            report_type=report_type,
+            agents=agents_list,
+            compliance_data=compliance,
+            audit_entries=audit,
+        )
+
+        from starlette.responses import Response
+        filename = f"AEGIS_{report_type}_{int(time.time())}.docx"
+        return Response(
+            content=docx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except Exception as e:
+        logger.error(f"[Reports] Generation failed: {e}", exc_info=True)
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.get("/api/reports")
+async def list_reports():
+    """List available report types (no persistence yet — returns template list)."""
+    return {"reports": []}
+
+
 # ── License Activation ──────────────────────────────────
 
 @app.post("/api/license/activate")

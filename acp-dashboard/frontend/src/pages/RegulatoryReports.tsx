@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Typography, Card, Row, Col, Statistic, Button, Table, Tag, Space, Select, Modal, message, Spin } from 'antd';
 import { FileTextOutlined, DownloadOutlined, ClockCircleOutlined, CheckCircleOutlined, SendOutlined } from '@ant-design/icons';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import api from '../api/client';
 
 interface Report {
@@ -32,7 +32,6 @@ const STATUS_COLORS: Record<string, string> = {
 export default function RegulatoryReports() {
   const [genOpen, setGenOpen] = useState(false);
   const [selectedType, setSelectedType] = useState('rbi_quarterly');
-  const qc = useQueryClient();
 
   const { data, isLoading } = useQuery<Report[]>({
     queryKey: ['reports'],
@@ -40,11 +39,28 @@ export default function RegulatoryReports() {
     retry: false,
   });
 
-  const generate = useMutation({
-    mutationFn: (reportType: string) => api.post('/api/reports/generate', { report_type: reportType }).then(r => r.data),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['reports'] }); message.success('Report generated'); setGenOpen(false); },
-    onError: () => message.error('Report generation failed'),
-  });
+  const [generating, setGenerating] = useState(false);
+
+  const handleGenerate = async (reportType: string) => {
+    setGenerating(true);
+    try {
+      const response = await api.post('/api/reports/generate', { report_type: reportType }, { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      const filename = response.headers['content-disposition']?.match(/filename="(.+)"/)?.[1] || `AEGIS_${reportType}.docx`;
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      message.success('Report downloaded');
+      setGenOpen(false);
+    } catch {
+      message.error('Report generation failed');
+    }
+    setGenerating(false);
+  };
 
   const reports = data || [];
   const submitted = reports.filter(r => r.status === 'SUBMITTED').length;
@@ -120,8 +136,8 @@ export default function RegulatoryReports() {
         onCancel={() => setGenOpen(false)}
         footer={[
           <Button key="cancel" onClick={() => setGenOpen(false)}>Cancel</Button>,
-          <Button key="gen" type="primary" icon={<FileTextOutlined />} loading={generate.isPending}
-            onClick={() => generate.mutate(selectedType)}>Generate PDF Report</Button>,
+          <Button key="gen" type="primary" icon={<FileTextOutlined />} loading={generating}
+            onClick={() => handleGenerate(selectedType)}>Generate Word Report</Button>,
         ]}>
         <Typography.Paragraph>Select the regulatory report to generate. Data is auto-populated from your dashboard.</Typography.Paragraph>
         <Select value={selectedType} onChange={setSelectedType} style={{ width: '100%' }}
