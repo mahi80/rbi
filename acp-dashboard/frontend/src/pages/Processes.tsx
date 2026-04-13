@@ -6,7 +6,7 @@ import {
 } from 'antd';
 import {
   PartitionOutlined, PlusOutlined, DeleteOutlined, MonitorOutlined,
-  SafetyCertificateOutlined, ThunderboltOutlined,
+  SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import { useProcesses, useCreateProcess, useDeleteProcess } from '../api/hooks/useProcesses';
 import { useAgents } from '../api/hooks/useAgents';
@@ -127,9 +127,11 @@ export default function Processes() {
     if (p.agent_id && agentMap.has(p.agent_id)) return agentMap.get(p.agent_id);
     if (p.agent_name && agentMap.has(p.agent_name)) return agentMap.get(p.agent_name);
     if (p.name && agentMap.has(p.name)) return agentMap.get(p.name);
-    // Fallback: find agent in same BU
-    return agents.find(a => a.bu === p.bu) || agents.find(a =>
-      a.name.includes(p.name.split('-')[0]) || p.name.includes(a.name.split('-')[0])
+    // Fallback: find agent in same BU, then fuzzy name match (guard against empty names)
+    return agents.find(a => a.bu === p.bu) || (
+      p.name && p.name.length > 2
+        ? agents.find(a => a.name.includes(p.name.split('-')[0]) || p.name.includes(a.name.split('-')[0]))
+        : undefined
     );
   };
 
@@ -231,8 +233,8 @@ export default function Processes() {
                   <Metric label="Override" value={`${overrideRate}%`} color={parseFloat(overrideRate) > 15 ? '#dc2626' : '#6b7280'} />
                 </div>
 
-                {/* Workflow pipeline — clickable sub-agents */}
-                {isWorkflow && subAgents.length > 0 && (
+                {/* Workflow pipeline — clickable sub-agents (only if real agent found) */}
+                {agent && isWorkflow && subAgents.length > 0 && (
                   <MiniWorkflow subAgents={subAgents} agentId={agentId} navigate={navigate} />
                 )}
 

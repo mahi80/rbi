@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   List, Card, Typography, Space, Button, Tag, Popconfirm, Input, message,
-  Segmented, Collapse, Descriptions, Row, Col, Divider,
+  Segmented, Collapse, Descriptions,
 } from 'antd';
 import {
   CheckOutlined, CloseOutlined, WarningOutlined, DollarOutlined,
