@@ -84,6 +84,19 @@ export default function OnboardAgent() {
   const [dirsLoading, setDirsLoading] = useState(false);
   const [currentPath, setCurrentPath] = useState('');
 
+  // Auto-load dirs when path changes
+  const loadDirs = async (path: string) => {
+    if (!selectedRepo) return;
+    setDirsLoading(true);
+    try {
+      const t = form.getFieldValue('git_access_token');
+      const b = form.getFieldValue('git_branch') || 'main';
+      const r = await api.get(`/api/git/dirs?token=${encodeURIComponent(t)}&repo=${encodeURIComponent(selectedRepo)}&branch=${b}&path=${path}`);
+      setDirs(r.data?.dirs || []);
+    } catch { message.error('Failed to browse'); }
+    setDirsLoading(false);
+  };
+
   const selectedBU = Form.useWatch('bu', form);
   const selectedProcess = Form.useWatch('process_name', form);
   const selectedCriticality = Form.useWatch('criticality', form);
@@ -314,23 +327,15 @@ export default function OnboardAgent() {
 
             {selectedRepo && (
               <Space style={{ marginBottom: 16 }}>
-                <Button size="small" loading={dirsLoading} onClick={async () => {
-                  setDirsLoading(true);
-                  try {
-                    const t = form.getFieldValue('git_access_token');
-                    const b = form.getFieldValue('git_branch') || 'main';
-                    const r = await api.get(`/api/git/dirs?token=${encodeURIComponent(t)}&repo=${encodeURIComponent(selectedRepo)}&branch=${b}&path=${currentPath}`);
-                    setDirs(r.data?.dirs || []);
-                  } catch { message.error('Failed to browse'); }
-                  setDirsLoading(false);
-                }}>
+                <Button size="small" loading={dirsLoading} onClick={() => loadDirs(currentPath)}>
                   {dirs ? 'Refresh' : 'Browse Folders'}
                 </Button>
                 {currentPath && (
                   <Button size="small" onClick={() => {
                     const parent = currentPath.split('/').slice(0, -1).join('/');
                     setCurrentPath(parent);
-                    setDirs(null);
+                    form.setFieldValue('repo_subdir', parent);
+                    loadDirs(parent);
                   }}>.. Up</Button>
                 )}
                 {currentPath && <Tag color="blue">{currentPath}</Tag>}
@@ -342,11 +347,11 @@ export default function OnboardAgent() {
                 <Space wrap size={4}>
                   {dirs.map((d: any) => (
                     <Button key={d.path} size="small" type={form.getFieldValue('repo_subdir') === d.path ? 'primary' : 'default'}
+                      loading={dirsLoading}
                       onClick={() => {
                         form.setFieldValue('repo_subdir', d.path);
                         setCurrentPath(d.path);
-                        setDirs(null); // reload on next click
-                        message.success(`Selected: ${d.path}`);
+                        loadDirs(d.path); // auto-load next level
                       }}>
                       📁 {d.name}
                     </Button>
