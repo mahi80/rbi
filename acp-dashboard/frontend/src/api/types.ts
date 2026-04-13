@@ -271,7 +271,9 @@ export interface OnboardingRequest {
   agent_code: string;
   agent_name: string;
   bu: string;
+  bu_name?: string; // Backend to_dict() returns bu_name
   process_name: string;
+  subprocess_name?: string;
   sub_process: string;
   risk_level: string;
   risk_justification: string;
@@ -280,21 +282,34 @@ export interface OnboardingRequest {
   repo_url: string;
   git_provider: string;
   git_branch: string;
+  agent_description?: string;
   description: string;
   is_workflow: boolean;
   sub_agents_json: Record<string, unknown>[];
   governance_config_json: Record<string, unknown>;
+  governance_config?: Record<string, unknown>; // Backend returns parsed
   criticality: string;
+  workflow_budget_usd?: number;
   workflow_budget: number;
+  per_million_tokens_usd?: number;
   per_million_token_cost: number;
+  budget_extension_limit_usd?: number;
   budget_extension_limit: number;
   budget_extendable: boolean;
   compliance_frameworks: string[];
   status: string;
   scan_status: string;
   scan_report_json: Record<string, unknown> | null;
+  scan_report?: Record<string, unknown> | null; // Backend returns parsed
   vuln_status: string;
+  vuln_scan_status?: string;
   vuln_summary_json: Record<string, unknown> | null;
+  vuln_summary?: Record<string, unknown> | null; // Backend returns parsed
+  vuln_pdf_path?: string;
+  vuln_pdf_data?: boolean;
+  applied_branch?: string | null;
+  agent_id?: string | null;
+  setup_instructions?: string;
   bu_reviewer: string;
   bu_reviewed_at: string;
   bu_comments: string;

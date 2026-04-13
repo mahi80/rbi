@@ -302,7 +302,7 @@ export default function OnboardingApprovals() {
           {/* ── LEFT: Agent Info + Audit Trail ── */}
           <Col xs={24} md={12} xl={6}>
             <Card size="small" title={<Text strong style={{ fontSize: 13 }}>Agent Details</Text>}
-              style={{ marginBottom: 8 }} bodyStyle={{ padding: '8px 12px' }}>
+              style={{ marginBottom: 8 }} styles={{ body: { padding: '8px 12px' } }}>
               <Descriptions size="small" column={1} labelStyle={{ fontSize: 11, color: '#6b7280', width: 80, padding: '4px 8px' }}
                 contentStyle={{ fontSize: 12, padding: '4px 8px' }}>
                 <Descriptions.Item label="BU"><Tag>{bu}</Tag></Descriptions.Item>
@@ -451,7 +451,7 @@ compiled = govern(compiled, name="${detail.agent_name}",
                 <Card size="small" style={{ marginBottom: 8 }}
                   title={<Space size={6}><SafetyCertificateOutlined style={{ color: '#6366f1' }} />
                     <Text strong style={{ fontSize: 13 }}>27 Controls Applied</Text></Space>}
-                  bodyStyle={{ padding: '6px 12px' }}>
+                  styles={{ body: { padding: '6px 12px' } }}>
                   <Row gutter={[4, 1]}>
                     {CONTROLS_DATA.map(c => (
                       <Col span={12} key={c.q} style={{ fontSize: 11, lineHeight: 1.7 }}>
@@ -467,7 +467,7 @@ compiled = govern(compiled, name="${detail.agent_name}",
                 title={<Space size={6}><BranchesOutlined style={{ color: '#9096ab' }} />
                   <Text strong style={{ fontSize: 13, color: '#9096ab' }}>ACP Governance</Text>
                   <Tag>Pending CIO Approval</Tag></Space>}
-                bodyStyle={{ padding: '12px' }}>
+                styles={{ body: { padding: '12px' } }}>
                 <Text type="secondary" style={{ fontSize: 12 }}>
                   After CIO approves, ACP will:
                 </Text>
