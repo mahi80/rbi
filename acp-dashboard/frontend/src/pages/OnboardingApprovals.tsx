@@ -273,7 +273,13 @@ export default function OnboardingApprovals() {
                       description={<Input.TextArea value={rejectComment}
                         onChange={e => setRejectComment(e.target.value)}
                         placeholder="Rejection reason" rows={2} />}
-                      onConfirm={() => message.info('Rejection flow — use backend API')}>
+                      onConfirm={() => {
+                        const isCIO = detail.status === 'BU_APPROVED' || detail.status === 'PENDING_CIO_APPROVAL';
+                        const mutate = isCIO ? cioApprove : buApprove;
+                        mutate.mutate({ id: detail.id, action: 'reject', comments: rejectComment }, {
+                          onSuccess: () => { message.success('Request rejected'); setSelectedId(null); setRejectComment(''); },
+                        });
+                      }}>
                       <Button danger icon={<CloseCircleOutlined />}>Reject</Button>
                     </Popconfirm>
                   </Space>
@@ -289,7 +295,13 @@ export default function OnboardingApprovals() {
                       description={<Input.TextArea value={rejectComment}
                         onChange={e => setRejectComment(e.target.value)}
                         placeholder="Rejection reason" rows={2} />}
-                      onConfirm={() => message.info('Rejection flow — use backend API')}>
+                      onConfirm={() => {
+                        const isCIO = detail.status === 'BU_APPROVED' || detail.status === 'PENDING_CIO_APPROVAL';
+                        const mutate = isCIO ? cioApprove : buApprove;
+                        mutate.mutate({ id: detail.id, action: 'reject', comments: rejectComment }, {
+                          onSuccess: () => { message.success('Request rejected'); setSelectedId(null); setRejectComment(''); },
+                        });
+                      }}>
                       <Button danger icon={<CloseCircleOutlined />}>Reject</Button>
                     </Popconfirm>
                   </Space>
