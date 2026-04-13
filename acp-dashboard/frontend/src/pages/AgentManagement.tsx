@@ -86,52 +86,64 @@ export default function AgentManagement() {
 
   const actionButtons = (agent: Agent) => {
     const s = agent.status;
-    if (s === 'stopped' || s === 'killed') return null;
+    const isStopped = s === 'stopped' || s === 'killed';
+    const isPaused = s === 'paused';
+    const isActive = s === 'running' || s === 'active' || s === 'escalated' || s === 'degraded';
+
     return (
-      <Space size={4}>
-        {s === 'paused' && (
+      <Space size={6}>
+        {/* Resume — only when paused */}
+        {isPaused && (
           <Tooltip title="Resume">
-            <Button type="text" size="small" icon={<PlayCircleOutlined style={{ color: '#16a34a' }} />}
+            <Button size="small" icon={<PlayCircleOutlined />}
+              style={{ color: '#16a34a', borderColor: '#16a34a' }}
               onClick={(e) => { e.stopPropagation(); handleAction(agent.id, 'resume'); }} />
           </Tooltip>
         )}
-        {(s === 'running' || s === 'active') && (
+        {/* Pause — when active/running */}
+        {isActive && (
           <Tooltip title="Pause">
-            <Button type="text" size="small" icon={<PauseCircleOutlined style={{ color: '#ea580c' }} />}
+            <Button size="small" icon={<PauseCircleOutlined />}
+              style={{ color: '#ea580c', borderColor: '#ea580c' }}
               onClick={(e) => { e.stopPropagation(); handleAction(agent.id, 'pause'); }} />
           </Tooltip>
         )}
-        {s !== 'stopping' && (
+        {/* Stop — always visible unless already stopped */}
+        {!isStopped && (
           <Tooltip title="Stop">
-            <Button type="text" size="small" icon={<StopOutlined style={{ color: '#dc2626' }} />}
+            <Button size="small" danger icon={<StopOutlined />}
               onClick={(e) => { e.stopPropagation(); handleAction(agent.id, 'stop'); }} />
           </Tooltip>
         )}
-        {s !== 'stopping' && (
+        {/* Kill — always visible unless already stopped */}
+        {!isStopped && (
           <Tooltip title="Kill">
-            <Button type="text" size="small" icon={<CloseCircleOutlined style={{ color: '#7f1d1d' }} />}
+            <Button size="small" danger type="primary" icon={<CloseCircleOutlined />}
+              style={{ background: '#7f1d1d', borderColor: '#7f1d1d' }}
               onClick={(e) => { e.stopPropagation(); setKillTarget(agent); }} />
           </Tooltip>
         )}
+        {/* Restart indicator for stopped */}
+        {isStopped && <Tag color="default" style={{ fontSize: 10 }}>Stopped</Tag>}
       </Space>
     );
   };
 
   const columns = [
-    { title: 'Code', dataIndex: 'agent_code', key: 'code', width: 80,
-      render: (v: string) => v ? <Tag color="purple" style={{ fontFamily: 'monospace' }}>{v}</Tag> : '—' },
-    { title: 'Agent', dataIndex: 'name', key: 'name', render: (v: string, r: Agent) =>
-      <Button type="link" style={{ padding: 0, fontWeight: 600 }} onClick={(e) => { e.stopPropagation(); setSelectedId(r.id); }}>{v}</Button> },
-    { title: 'BU', dataIndex: 'bu', key: 'bu' },
+    { title: 'Code', dataIndex: 'agent_code', key: 'code', width: 90, fixed: 'left' as const,
+      render: (v: string) => v ? <Tag color="purple" style={{ fontFamily: 'monospace', fontSize: 12 }}>{v}</Tag> : '—' },
+    { title: 'Agent', dataIndex: 'name', key: 'name', width: 180, ellipsis: true, render: (v: string, r: Agent) =>
+      <Button type="link" style={{ padding: 0, fontWeight: 600, fontSize: 13 }} onClick={(e) => { e.stopPropagation(); setSelectedId(r.id); }}>{v}</Button> },
+    { title: 'BU', dataIndex: 'bu', key: 'bu', width: 140, ellipsis: true },
     { title: 'Framework', dataIndex: 'framework', key: 'framework', width: 100 },
-    { title: 'Tier', dataIndex: 'autonomy_tier', key: 'tier', render: (v: string) => <TierBadge tier={v} />, width: 90 },
-    { title: 'Risk', dataIndex: 'risk', key: 'risk', render: (v: string) => <RiskBadge risk={v} />, width: 80 },
-    { title: 'Cost / Budget', key: 'cost', render: (_: unknown, r: Agent) =>
-      `$${r.cost_usd.toFixed(2)} / $${r.cost_budget.toFixed(2)}`, width: 130 },
-    { title: 'Status', dataIndex: 'status', key: 'status', render: (v: string) => <StatusBadge status={v} />, width: 90 },
-    { title: 'Heartbeat', dataIndex: 'last_heartbeat', key: 'hb',
-      render: (v: number) => v ? dayjs.unix(v).format('HH:mm:ss') : '—', width: 90 },
-    { title: 'Actions', key: 'actions', width: 120, render: (_: unknown, r: Agent) => actionButtons(r) },
+    { title: 'Tier', dataIndex: 'autonomy_tier', key: 'tier', render: (v: string) => <TierBadge tier={v} />, width: 85 },
+    { title: 'Risk', dataIndex: 'risk', key: 'risk', render: (v: string) => <RiskBadge risk={v} />, width: 75 },
+    { title: 'Cost / Budget', key: 'cost', width: 130, render: (_: unknown, r: Agent) =>
+      <Text style={{ fontSize: 12 }}>${r.cost_usd.toFixed(2)} / ${r.cost_budget.toFixed(2)}</Text> },
+    { title: 'Status', dataIndex: 'status', key: 'status', render: (v: string) => <StatusBadge status={v} />, width: 100 },
+    { title: 'Heartbeat', dataIndex: 'last_heartbeat', key: 'hb', width: 85,
+      render: (v: number) => v ? <Text type="secondary" style={{ fontSize: 11 }}>{dayjs.unix(v).format('HH:mm:ss')}</Text> : '—' },
+    { title: 'Actions', key: 'actions', width: 160, fixed: 'right' as const, render: (_: unknown, r: Agent) => actionButtons(r) },
   ];
 
   return (
@@ -200,7 +212,7 @@ export default function AgentManagement() {
           onRow={(record) => ({ onClick: () => setSelectedId(record.id), style: { cursor: 'pointer' } })}
           pagination={{ pageSize: 15, showTotal: (t) => `${t} agents` }}
           size="middle"
-          scroll={{ x: 1100 }}
+          scroll={{ x: 1200 }}
         />
       </Card>
 
