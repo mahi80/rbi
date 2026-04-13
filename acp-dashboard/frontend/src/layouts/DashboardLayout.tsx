@@ -70,12 +70,11 @@ export default function DashboardLayout() {
   useWSInvalidation();
 
   // Auth gate: redirect to login if auth is enabled but user is not authenticated
-  // Wait for auth query to finish loading before checking
   useEffect(() => {
     if (!authLoading && auth && auth.auth_enabled && !auth.authenticated) {
-      window.location.href = '/login';
+      navigate('/login');
     }
-  }, [auth, authLoading]);
+  }, [auth, authLoading, navigate]);
 
   const user = auth?.user;
 

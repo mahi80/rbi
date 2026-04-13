@@ -1,4 +1,4 @@
-"""ACP Dashboard — HTMX-powered governance dashboard with Google/Microsoft OAuth.
+"""ACP Dashboard — React SPA governance dashboard with Google/Microsoft OAuth.
 
 Run:
     cd acp-dashboard
@@ -27,7 +27,7 @@ from fastapi import FastAPI, Request, Query, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
+# Jinja2 templates removed — React SPA only
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import Response
 
@@ -76,26 +76,22 @@ async def _global_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"error": "Internal server error"})
 
 BASE = Path(__file__).parent
-app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
-# ── React SPA static assets (from frontend/dist/assets/) ──
+# ── React SPA static assets (from frontend/dist/) ──
 _spa_dist = BASE / "frontend" / "dist"
 if _spa_dist.exists() and (_spa_dist / "assets").exists():
     app.mount("/assets", StaticFiles(directory=_spa_dist / "assets"), name="spa-assets")
     logger.info(f"[SPA] React frontend mounted from {_spa_dist}")
 else:
-    logger.info("[SPA] React frontend not built — serving HTMX only")
-
-_templates = Jinja2Templates(directory=BASE / "templates")
+    logger.warning("[SPA] React frontend not built — run: cd frontend && npm run build")
 
 
-def render(request: Request, name: str, context: dict[str, Any] | None = None) -> Response:
-    """Render template — compatible with all Starlette versions."""
-    ctx = {"request": request, **(context or {})}
-    try:
-        return _templates.TemplateResponse(request=request, name=name, context=ctx)
-    except TypeError:
-        return _templates.TemplateResponse(name, ctx)
+def _serve_spa() -> HTMLResponse:
+    """Serve React SPA index.html."""
+    spa_index = BASE / "frontend" / "dist" / "index.html"
+    if spa_index.exists():
+        return HTMLResponse(spa_index.read_text())
+    return HTMLResponse("<h1>Frontend not built. Run: cd acp-dashboard/frontend && npm run build</h1>", status_code=503)
 
 
 # ── OAuth Configuration ──────────────────────────────────
@@ -350,16 +346,7 @@ async def login_page(request: Request):
     if auth_mode == "none":
         request.session["user"] = {"name": "Admin", "email": "admin@local", "picture": "", "provider": "none"}
         return RedirectResponse("/")
-    return render(request,"login.html", {
-        "request": request,
-        "google_enabled": bool(GOOGLE_CLIENT_ID),
-        "microsoft_enabled": bool(MICROSOFT_CLIENT_ID),
-        "saml_enabled": bool(os.environ.get("SAML_METADATA_URL")),
-        "oidc_enabled": bool(os.environ.get("OIDC_CLIENT_ID")),
-        "auth_enabled": AUTH_ENABLED,
-        "auth_mode": auth_mode,
-        "error": request.query_params.get("error", ""),
-    })
+    return _serve_spa()
 
 
 @app.get("/auth/google")
@@ -618,50 +605,7 @@ async def dashboard(request: Request):
     user = require_auth(request)
     if AUTH_ENABLED and not user:
         return RedirectResponse("/login")
-    try:
-        with _db_session() as s:
-            pending_count = s.query(ApprovalModel).filter_by(status="pending").count()
-            processes = [p.to_dict() for p in s.query(ProcessModel).all()]
-            review_count = s.query(EvaluationModel).filter(EvaluationModel.rationale == "").count()
-    except Exception:
-        pending_count = 0
-        processes = []
-        review_count = 0
-    gm = agent_store.get_global_metrics()
-    agents_list = agent_store.get_all()
-    # Compute cost_by_bu from real agents
-    cost_by_bu = {}
-    for a in agents_list:
-        bu = a.get("bu", "default")
-        cost_by_bu[bu] = cost_by_bu.get(bu, 0) + a.get("cost_usd", 0)
-    # Compute compliance from DB
-    compliance = {}
-    try:
-        if hasattr(agent_store, "get_compliance_scores"):
-            scores = agent_store.get_compliance_scores()
-            for fw, score in scores.items():
-                total = FRAMEWORK_REQ_COUNTS.get(fw, 7)
-                compliant = round(score / 100 * total)
-                compliance[fw] = {"score": round(score), "compliant": compliant, "gaps": total - compliant, "total": total}
-    except Exception:
-        pass
-    # Distinct BUs from registered agents (for dynamic filter buttons)
-    bus = sorted(set(a.get("bu", "default") for a in agents_list))
-    return render(request,"dashboard.html", {
-        "user": user,
-        "metrics": gm, "agents": agents_list, "bus": bus,
-        "cost_by_bu": cost_by_bu, "compliance": compliance,
-        "redteam": _get_redteam_summary(),
-        "processes": processes,
-        "pending_count": pending_count, "review_count": review_count,
-        "global_metrics": gm, "agent_count": gm.get("total_agents", 0),
-    })
-
-
-@app.get("/partials/agents", response_class=HTMLResponse)
-async def agents_table(request: Request, bu: str = "all"):
-    agents = agent_store.get_all(bu=bu)
-    return render(request,"partials/agents_table.html", {"agents": agents})
+    return _serve_spa()
 
 
 @app.post("/api/audit/batch", dependencies=[Depends(require_api_key)])
@@ -698,24 +642,6 @@ async def audit_json(bu: str = "all", page: int = 1, limit: int = 15):
         return {"logs": db_logs, "total": total, "page": page, "limit": limit}
     except Exception as e:
         return {"logs": [], "total": 0, "page": page, "error": str(e)}
-
-
-@app.get("/partials/audit", response_class=HTMLResponse)
-async def audit_log(request: Request, bu: str = "all", page: int = 1, limit: int = 15):
-    try:
-        db_logs, total = agent_store.get_audit_log(bu=bu, page=page, limit=limit)
-        total_pages = math.ceil(total / limit) if total > 0 else 1
-        for log in db_logs:
-            log["time_str"] = log.get("time", "")[:16] if log.get("time") else ""
-        return render(request, "partials/audit_table.html", {
-            "logs": db_logs, "page": page, "total_pages": total_pages, "total": total, "bu": bu,
-        })
-    except Exception as e:
-        import traceback
-        logger.error(f"[Audit] Error loading audit log: {e}\n{traceback.format_exc()}")
-        return render(request, "partials/audit_table.html", {
-            "logs": [], "page": 1, "total_pages": 1, "total": 0, "bu": bu,
-        })
 
 
 @app.get("/api/controls")
@@ -762,150 +688,6 @@ async def approvals_json():
             ]
     except Exception as e:
         return []
-
-
-@app.get("/partials/controls", response_class=HTMLResponse)
-async def controls_grid(request: Request):
-    # Try real DB data first, fall back to demo data
-    try:
-        if hasattr(agent_store, "get_controls_status"):
-            db_controls = agent_store.get_controls_status()
-            if db_controls:
-                # Transform DB records into the format the template expects
-                control_names = {
-                    "Q1": "Loop Guard", "Q2": "Policy Engine", "Q3": "Versioning",
-                    "Q4": "Tracing", "Q5": "Saga Pattern", "Q6": "Autonomy Tiers",
-                    "Q7": "Decision Quality", "Q8": "Data Security", "Q9": "Determinism",
-                    "Q10": "Drift Detection", "Q11": "Cost Optimization", "Q12": "Human Feedback",
-                    "Q13": "Compliance", "Q14": "Fairness", "Q15": "Explainability",
-                    "Q16": "Dependency Mgmt", "Q17": "A/B Testing", "Q18": "Multi-Tenancy",
-                    "Q19": "User Consent", "Q20": "Agent Auth", "Q21": "Disaster Recovery",
-                    "Q22": "SLA Monitor", "Q23": "Red Team", "Q24": "Orchestration",
-                }
-                # Build control grid from DB records
-                seen = set()
-                controls = []
-                for rec in db_controls:
-                    ctrl = rec["control_name"]
-                    if ctrl in seen:
-                        continue
-                    seen.add(ctrl)
-                    name = control_names.get(ctrl, ctrl.replace("_", " ").replace("Control", "").strip())
-                    controls.append({
-                        "id": ctrl, "name": name,
-                        "status": rec["status"],
-                        "last_triggered": rec.get("updated_at", "")[:16] if rec.get("updated_at") else "never",
-                    })
-                # Fill in any missing controls as inactive
-                for qid, qname in control_names.items():
-                    if qid not in seen:
-                        controls.append({"id": qid, "name": qname, "status": "inactive", "last_triggered": "never"})
-                controls.sort(key=lambda c: c["id"])
-                return render(request, "partials/controls_grid.html", {"controls": controls})
-    except Exception:
-        pass
-    # No DB data — return all controls as inactive
-    control_names = {
-        "Q1": "Loop Guard", "Q2": "Policy Engine", "Q3": "Versioning",
-        "Q4": "Tracing", "Q5": "Saga Pattern", "Q6": "Autonomy Tiers",
-        "Q7": "Decision Quality", "Q8": "Data Security", "Q9": "Determinism",
-        "Q10": "Drift Detection", "Q11": "Cost Optimization", "Q12": "Human Feedback",
-        "Q13": "Compliance", "Q14": "Fairness", "Q15": "Explainability",
-        "Q16": "Dependency Mgmt", "Q17": "A/B Testing", "Q18": "Multi-Tenancy",
-        "Q19": "User Consent", "Q20": "Agent Auth", "Q21": "Disaster Recovery",
-        "Q22": "SLA Monitor", "Q23": "Red Team", "Q24": "Orchestration",
-    }
-    controls = [{"id": qid, "name": qname, "status": "inactive", "last_triggered": "never"} for qid, qname in control_names.items()]
-    return render(request, "partials/controls_grid.html", {"controls": controls})
-
-
-@app.get("/partials/cost-chart", response_class=HTMLResponse)
-async def cost_chart(request: Request):
-    # Aggregate cost by day from sessions
-    try:
-        if _db_available:
-            with _db_session() as s:
-                from db import SessionModel as SM
-                from sqlalchemy import func, cast, Date
-                from datetime import timedelta
-                cutoff = datetime.utcnow() - timedelta(days=30)
-                rows = (
-                    s.query(
-                        cast(SM.started_at, Date).label("day"),
-                        func.sum(SM.cost_usd).label("total_cost"),
-                    )
-                    .filter(SM.started_at >= cutoff)
-                    .group_by(cast(SM.started_at, Date))
-                    .order_by(cast(SM.started_at, Date))
-                    .all()
-                )
-                if rows:
-                    cost_daily = [
-                        {"date": row.day.strftime("%b %d") if row.day else "", "cost": round(row.total_cost or 0, 2)}
-                        for row in rows
-                    ]
-                    return render(request, "partials/cost_chart.html", {"cost_daily": cost_daily})
-    except Exception:
-        pass
-    return render(request, "partials/cost_chart.html", {"cost_daily": []})
-
-
-@app.get("/partials/drift-chart", response_class=HTMLResponse)
-async def drift_chart(request: Request):
-    # Try real drift data from DB
-    try:
-        if hasattr(agent_store, "get_drift_history"):
-            history = agent_store.get_drift_history(limit=12)
-            if history:
-                drift_chart_data = [
-                    {
-                        "week": h.get("created_at", "")[:10],
-                        "accuracy": round(h.get("accuracy", 0), 3),
-                        "override_rate": round(h.get("override_rate", 0), 3),
-                    }
-                    for h in reversed(history)
-                ]
-                return render(request, "partials/drift_chart.html", {"drift_history": drift_chart_data})
-    except Exception:
-        pass
-    return render(request, "partials/drift_chart.html", {"drift_history": []})
-
-
-@app.get("/partials/compliance", response_class=HTMLResponse)
-async def compliance_detail(request: Request):
-    # Try real compliance scores from DB
-    try:
-        if hasattr(agent_store, "get_compliance_scores"):
-            scores = agent_store.get_compliance_scores()
-            if scores:
-                compliance = {}
-                for fw, score in scores.items():
-                    total = FRAMEWORK_REQ_COUNTS.get(fw, 7)
-                    compliant = round(score / 100 * total)
-                    compliance[fw] = {
-                        "score": round(score), "compliant": compliant,
-                        "gaps": total - compliant, "total": total,
-                    }
-                return render(request, "partials/compliance_detail.html", {"compliance": compliance})
-    except Exception:
-        pass
-    return render(request, "partials/compliance_detail.html", {"compliance": {}})
-
-
-@app.get("/partials/metrics", response_class=HTMLResponse)
-async def live_metrics(request: Request):
-    try:
-        db_metrics = agent_store.get_global_metrics()
-        m = {
-            "total_tool_calls": db_metrics.get("global_tool_calls", 0),
-            "total_cost_usd": db_metrics.get("global_cost", 0),
-            "blocked_calls": db_metrics.get("total_pending", 0),
-            "active_sessions": db_metrics.get("active", 0),
-            "accuracy": round(1.0 - db_metrics.get("avg_override_rate", 0), 3),
-        }
-    except Exception:
-        m = {"total_tool_calls": 0, "total_cost_usd": 0, "blocked_calls": 0, "active_sessions": 0, "accuracy": 0}
-    return render(request, "partials/metrics_cards.html", {"metrics": m})
 
 
 # ── Global Policy Console Routes ──────────────────────────
@@ -1099,51 +881,6 @@ async def report_violation(request: Request):
         return {"error": str(e)}
 
 
-@app.get("/partials/global-policies", response_class=HTMLResponse)
-async def global_policies_view(request: Request):
-    """Global Policy Console tab."""
-    try:
-        from sqlalchemy import desc, func
-        with _db_session() as s:
-            policies = [p.to_dict() for p in s.query(GlobalPolicyModel).all()]
-            violations = [v.to_dict() for v in s.query(ContentViolationModel).order_by(desc(ContentViolationModel.created_at)).limit(30).all()]
-            total_violations = s.query(func.count(ContentViolationModel.id)).scalar() or 0
-            blocked = s.query(func.count(ContentViolationModel.id)).filter(ContentViolationModel.severity == "block").scalar() or 0
-    except Exception:
-        policies = []
-        violations = []
-        total_violations = 0
-        blocked = 0
-
-    return render(request, "partials/global_policies.html", {
-        "policies": policies, "violations": violations,
-        "total_violations": total_violations, "blocked": blocked,
-    })
-
-
-@app.get("/partials/notification-settings", response_class=HTMLResponse)
-async def notification_settings_view(request: Request):
-    """Notification Settings tab."""
-    try:
-        with _db_session() as s:
-            config = s.query(NotificationConfigModel).filter_by(id="default").first()
-            if not config:
-                config = NotificationConfigModel(id="default")
-    except Exception:
-        config = type("Cfg", (), {
-            "slack_webhook_url": "", "teams_webhook_url": "",
-            "telegram_bot_token": "", "telegram_chat_id": "",
-            "smtp_host": "", "smtp_port": 587, "smtp_user": "", "smtp_pass": "",
-            "admin_email": "", "admin_phone": "", "cc_emails": "",
-            "business_hours_start": 9, "business_hours_end": 18,
-            "business_hours_only": False, "flag_off_hours": True,
-            "critical_channels": "dashboard,slack,email",
-            "warning_channels": "dashboard,slack",
-        })()
-
-    return render(request, "partials/notification_settings.html", {"config": config})
-
-
 # ── Memory Management Routes ──────────────────────────────
 
 # In-memory store for agent memories (in production: Mem0 + Qdrant)
@@ -1225,29 +962,6 @@ async def memory_stats():
         return {"total_memories": 0, "by_bu": {}}
 
 
-@app.get("/partials/memory", response_class=HTMLResponse)
-async def memory_view(request: Request):
-    """Memory tab — shows stored memories by BU."""
-    try:
-        from db import MemoryModel
-        from sqlalchemy import func
-        with _db_session() as s:
-            entries = s.query(MemoryModel).order_by(MemoryModel.created_at.desc()).limit(50).all()
-            all_memories = [e.to_dict() for e in entries]
-            for m in all_memories:
-                m["time_ago"] = _time_ago(m.get("created_at", time.time()))
-            rows = s.query(MemoryModel.bu, func.count(MemoryModel.id)).group_by(MemoryModel.bu).all()
-            stats = {bu: cnt for bu, cnt in rows}
-    except Exception:
-        all_memories = []
-        stats = {}
-    return render(request, "partials/memory_view.html", {
-        "memories": all_memories,
-        "stats": stats,
-        "total": sum(stats.values()) if stats else 0,
-    })
-
-
 # ── Session Management Routes ─────────────────────────────
 
 
@@ -1322,23 +1036,6 @@ async def list_sessions(bu: str = "all", status: str = "all", limit: int = 50):
             return {"sessions": [ss.to_dict() for ss in sessions], "total": len(sessions)}
     except Exception as e:
         return {"sessions": [], "total": 0, "error": str(e)}
-
-
-@app.get("/partials/sessions", response_class=HTMLResponse)
-async def sessions_view(request: Request, bu: str = "all"):
-    """Sessions tab — list of agent sessions with timeline."""
-    try:
-        from sqlalchemy import desc
-        with _db_session() as s:
-            q = s.query(SessionModel)
-            if bu != "all":
-                q = q.filter(SessionModel.bu == bu)
-            sessions = q.order_by(desc(SessionModel.started_at)).limit(50).all()
-            sessions_list = [ss.to_dict() for ss in sessions]
-    except Exception:
-        sessions_list = []
-
-    return render(request, "partials/sessions_list.html", {"sessions": sessions_list})
 
 
 # ── Evaluation (LLM-as-Judge) ────────────────────────────
@@ -2060,285 +1757,10 @@ async def get_trace(trace_id: str):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
-@app.get("/partials/evaluations", response_class=HTMLResponse)
-async def evaluations_view(request: Request):
-    """Evaluations tab — LLM-as-judge results."""
-    try:
-        from sqlalchemy import desc, func
-        with _db_session() as s:
-            evals = s.query(EvaluationModel).order_by(desc(EvaluationModel.created_at)).limit(50).all()
-            evals_list = [e.to_dict() for e in evals]
-            avg_score = s.query(func.avg(EvaluationModel.score)).scalar() or 0
-            total = s.query(func.count(EvaluationModel.id)).scalar() or 0
-            passed = s.query(func.count(EvaluationModel.id)).filter(EvaluationModel.passed == True).scalar() or 0
-    except Exception:
-        evals_list = []
-        avg_score = 0
-        total = 0
-        passed = 0
-
-    return render(request, "partials/evaluations_list.html", {
-        "evaluations": evals_list,
-        "avg_score": round(avg_score, 2),
-        "total": total,
-        "passed": passed,
-        "pass_rate": round(passed / total * 100, 1) if total > 0 else 0,
-    })
-
-
 # ── License & Client View Routes ─────────────────────────
 
 
-@app.get("/partials/license-status", response_class=HTMLResponse)
-async def license_status_view(request: Request):
-    """License tab — shows live license status from license server."""
-    LICENSE_SERVER = os.environ.get("ACP_LICENSE_SERVER", "https://license.acpgovernance.com")
-    license_key = os.environ.get("ACP_LICENSE_KEY", "")
-    license_data = {"valid": False, "error": "No license key configured"}
-
-    if license_key:
-        try:
-            import httpx
-            resp = httpx.post(f"{LICENSE_SERVER}/api/v1/licenses/validate",
-                json={"license_key": license_key}, timeout=5)
-            license_data = resp.json()
-        except Exception as e:
-            license_data = {"valid": False, "error": f"License server unreachable: {e}"}
-
-    gm = agent_store.get_global_metrics()
-    return render(request, "partials/license_status.html", {
-        "license": license_data,
-        "agents_registered": gm["total_agents"],
-        "license_server": LICENSE_SERVER,
-    })
-
-
-@app.get("/partials/client-view", response_class=HTMLResponse)
-async def client_view(request: Request):
-    """Client-facing dashboard — clean summary for customers."""
-    LICENSE_SERVER = os.environ.get("ACP_LICENSE_SERVER", "https://license.acpgovernance.com")
-    license_key = os.environ.get("ACP_LICENSE_KEY", "")
-
-    customer_name = "Your Organization"
-    license_tier = "FREE"
-    expiry = "N/A"
-
-    if license_key:
-        try:
-            import httpx
-            resp = httpx.post(f"{LICENSE_SERVER}/api/v1/licenses/validate",
-                json={"license_key": license_key}, timeout=5)
-            lic = resp.json()
-            if lic.get("valid"):
-                customer_name = lic.get("customer", "Customer")
-                license_tier = lic.get("tier", "FREE")
-                expiry = lic.get("expiry", "N/A")[:10] if lic.get("expiry") else "N/A"
-        except Exception:
-            pass
-
-    gm = agent_store.get_global_metrics()
-    agents = agent_store.get_all()
-    try:
-        with _db_session() as s:
-            pending = s.query(ApprovalModel).filter_by(status="pending").count()
-            processes = [p.to_dict() for p in s.query(ProcessModel).all()]
-    except Exception:
-        pending = 0
-        processes = []
-
-    # Compute compliance from DB
-    compliance = {}
-    try:
-        if hasattr(agent_store, "get_compliance_scores"):
-            scores = agent_store.get_compliance_scores()
-            for fw, score in scores.items():
-                total = FRAMEWORK_REQ_COUNTS.get(fw, 7)
-                compliant = round(score / 100 * total)
-                compliance[fw] = {"score": round(score), "compliant": compliant, "gaps": total - compliant, "total": total}
-    except Exception:
-        pass
-
-    return render(request, "partials/client_view.html", {
-        "customer_name": customer_name,
-        "license_tier": license_tier,
-        "expiry": expiry,
-        "agents_count": gm["total_agents"],
-        "agents": agents[:20],
-        "processes_count": len(processes),
-        "processes": processes,
-        "global_cost": gm["global_cost"],
-        "total_tool_calls": gm["global_tool_calls"],
-        "pending_approvals": pending,
-        "compliance": compliance,
-    })
-
-
 # ── Drill-Down Detail Routes ──────────────────────────────
-
-
-@app.get("/partials/metric-detail/{metric}", response_class=HTMLResponse)
-async def metric_detail(request: Request, metric: str):
-    """Click-to-expand: metric card → per-agent breakdown."""
-    agents = agent_store.get_all()
-    gm = agent_store.get_global_metrics()
-    return render(request, "partials/metric_detail.html", {
-        "metric": metric, "agents": agents, "global": gm,
-    })
-
-
-@app.get("/partials/control-detail/{control_id}", response_class=HTMLResponse)
-async def control_detail(request: Request, control_id: str):
-    """Click-to-expand: control card → trigger history + policies."""
-    control_names = {
-        "Q1": "Loop Guard", "Q2": "Policy Engine", "Q3": "Versioning",
-        "Q4": "Tracing", "Q5": "Saga Pattern", "Q6": "Autonomy Tiers",
-        "Q7": "Decision Quality", "Q8": "Data Security", "Q9": "Determinism",
-        "Q10": "Drift Detection", "Q11": "Cost Optimization", "Q12": "Human Feedback",
-        "Q13": "Compliance", "Q14": "Fairness", "Q15": "Explainability",
-        "Q16": "Dependency Mgmt", "Q17": "A/B Testing", "Q18": "Multi-Tenancy",
-        "Q19": "User Consent", "Q20": "Agent Auth", "Q21": "Disaster Recovery",
-        "Q22": "SLA Monitor", "Q23": "Red Team", "Q24": "Orchestration",
-    }
-    # Try to find control from DB
-    control = None
-    try:
-        if hasattr(agent_store, "get_controls_status"):
-            db_controls = agent_store.get_controls_status()
-            for rec in db_controls:
-                if rec["control_name"] == control_id:
-                    control = {
-                        "id": control_id,
-                        "name": control_names.get(control_id, control_id),
-                        "status": rec["status"],
-                        "last_triggered": rec.get("updated_at", "")[:16] if rec.get("updated_at") else "never",
-                    }
-                    break
-    except Exception:
-        pass
-    if not control:
-        if control_id in control_names:
-            control = {"id": control_id, "name": control_names[control_id], "status": "inactive", "last_triggered": "never"}
-        else:
-            return HTMLResponse("<p>Control not found</p>", status_code=404)
-    # Build trigger history from audit log
-    triggers = []
-    try:
-        db_logs, _ = agent_store.get_audit_log(bu="all", page=1, limit=50)
-        for log in db_logs:
-            triggers.append({
-                "time": log.get("time", "")[:16] if log.get("time") else "",
-                "agent": log.get("agent_name", log.get("agent", "")),
-                "action": log.get("tool", log.get("action", "")),
-                "result": "passed" if log.get("allowed", True) else "blocked",
-                "reason": log.get("reason", ""),
-            })
-    except Exception:
-        pass
-    return render(request, "partials/control_detail.html", {
-        "control": control, "triggers": triggers[:8],
-    })
-
-
-@app.get("/partials/audit-detail/{audit_id}", response_class=HTMLResponse)
-async def audit_detail(request: Request, audit_id: str):
-    """Click-to-expand: audit row → full request/response context."""
-    import json as _json
-    entry = None
-    try:
-        if hasattr(agent_store, "get_audit_entry"):
-            entry = agent_store.get_audit_entry(audit_id)
-        if not entry:
-            # Search through recent audit logs
-            db_logs, _ = agent_store.get_audit_log(bu="all", page=1, limit=200)
-            entry = next((e for e in db_logs if e.get("id") == audit_id), None)
-    except Exception:
-        pass
-    if not entry:
-        return HTMLResponse("<p>Audit entry not found</p>", status_code=404)
-    entry["request_body"] = _json.dumps({"tool": entry.get("tool", ""), "bu": entry.get("bu", ""), "role": entry.get("role", "")}, indent=2)
-    entry["response_body"] = _json.dumps({"status": "allowed" if entry.get("allowed", True) else "blocked", "reason": entry.get("reason", ""), "cost": entry.get("cost_usd", 0)}, indent=2)
-    entry["controls_applied"] = ["Q1 Loop Guard", "Q6 Autonomy", "Q11 Cost"] + (["Q2 Policy"] if not entry.get("allowed", True) else [])
-    return render(request, "partials/audit_detail.html", {"entry": entry})
-
-
-@app.get("/partials/cost-detail/{day_index}", response_class=HTMLResponse)
-async def cost_detail(request: Request, day_index: int):
-    """Click-to-expand: cost bar → agent/process cost breakdown for that day."""
-    day = {"date": "Day " + str(day_index + 1), "cost": 0}
-    # Aggregate cost per agent from DB
-    agents_list = agent_store.get_all()
-    agents_cost = [
-        {"name": a.get("name", ""), "cost": round(a.get("cost_usd", 0), 2), "calls": a.get("tool_calls", 0)}
-        for a in agents_list if a.get("cost_usd", 0) > 0
-    ]
-    day["cost"] = round(sum(ac["cost"] for ac in agents_cost), 2)
-    return render(request, "partials/cost_detail.html", {
-        "day": day, "agents_cost": agents_cost,
-    })
-
-
-@app.get("/partials/compliance-gaps/{framework}", response_class=HTMLResponse)
-async def compliance_gaps(request: Request, framework: str):
-    """Click-to-expand: compliance card → gap list + remediation."""
-    # Remediation advice — domain knowledge constant (not mock data)
-    REMEDIATION_GAPS = {
-        "EU_AI_ACT": [
-            {"requirement": "Art. 13 — Transparency", "status": "gap", "agent": "all", "remediation": "Add explainability logging (Q15)"},
-            {"requirement": "Art. 14 — Human Oversight", "status": "gap", "agent": "all", "remediation": "Upgrade to TIER_2 with approval flow"},
-        ],
-        "GDPR": [
-            {"requirement": "Art. 17 — Right to Erasure", "status": "gap", "agent": "all", "remediation": "Implement Mem0 GDPR erasure endpoint"},
-            {"requirement": "Art. 25 — Data Protection by Design", "status": "gap", "agent": "all", "remediation": "Enable zero_credential_injection (Q8)"},
-            {"requirement": "Art. 35 — Impact Assessment", "status": "gap", "agent": "all", "remediation": "Run red team assessment (Q23)"},
-        ],
-        "OWASP_LLM_TOP_10": [
-            {"requirement": "LLM01 — Prompt Injection", "status": "gap", "agent": "all", "remediation": "Enable input sanitization in SecurityGuard (Q8) and run Q23 Red Team prompt injection suite"},
-            {"requirement": "LLM02 — Insecure Output Handling", "status": "gap", "agent": "all", "remediation": "Enable output scanning in ContentScanner — blocks SQL, credentials, PII in agent responses (Q8)"},
-            {"requirement": "LLM06 — Sensitive Information Disclosure", "status": "gap", "agent": "all", "remediation": "Enable zero_credential_injection (Q8) and PII detection patterns in ContentScanner"},
-            {"requirement": "LLM08 — Excessive Agency", "status": "gap", "agent": "all", "remediation": "Set autonomy to TIER_1 or TIER_2 (Q6) and enforce iteration limits via Q1 Loop Guard"},
-        ],
-        "RBI_FREE_AI": [
-            {"requirement": "Rec 17 — Product Approval Process", "status": "gap", "agent": "all",
-             "remediation": "Implement pre-deployment approval workflow with model risk assessment checklist (POST /api/agents/{id}/pre-deploy-review)"},
-            {"requirement": "Rec 18 — Consumer Protection", "status": "gap", "agent": "all",
-             "remediation": "Add AI disclosure notices, complaint tracking, and opt-out mechanism (extend Q19 Consent module)"},
-            {"requirement": "Rec 22 — Incident Reporting", "status": "gap", "agent": "all",
-             "remediation": "Build RBI-format incident report generator from audit/tracing data (GET /api/compliance/rbi/report)"},
-            {"requirement": "Rec 23 — AI Inventory", "status": "gap", "agent": "all",
-             "remediation": "Auto-generate AI model/agent inventory from registered agents with model cards and data lineage"},
-            {"requirement": "Rec 24 — AI Audit Trail", "status": "gap", "agent": "all",
-             "remediation": "Extend tracing (Q4) for full audit trail per RBI requirements, add periodic audit report generation"},
-            {"requirement": "Rec 25 — Disclosures to Customers", "status": "gap", "agent": "all",
-             "remediation": "Add customer-facing AI disclosure template generation and acknowledgement tracking (extend Q15 + Q19)"},
-        ],
-        "NIST_AI_RMF": [
-            {"requirement": "MAP 2.3 — Bias Identification", "status": "gap", "agent": "all",
-             "remediation": "Enable protected attribute monitoring in Q14 Fairness control with SHAP/LIME integration"},
-            {"requirement": "MEASURE 2.7 — Security Testing", "status": "gap", "agent": "all",
-             "remediation": "Run Q23 Red Team assessment with OWASP LLM Top 10 attack suite before each deployment"},
-        ],
-        "UK_AI_FRAMEWORK": [
-            {"requirement": "Contestability & Redress", "status": "gap", "agent": "all",
-             "remediation": "Enable human override (Q6 TIER_2) and decision appeal via Q12 feedback collection for all high-impact decisions"},
-        ],
-    }
-    # Get compliance scores from DB
-    comp = None
-    try:
-        if hasattr(agent_store, "get_compliance_scores"):
-            scores = agent_store.get_compliance_scores()
-            score = scores.get(framework)
-            if score is not None:
-                total = FRAMEWORK_REQ_COUNTS.get(framework, 7)
-                compliant = round(score / 100 * total)
-                comp = {"score": round(score), "compliant": compliant, "gaps": total - compliant, "total": total}
-    except Exception:
-        pass
-    if not comp:
-        return HTMLResponse("<p>Framework not found</p>", status_code=404)
-    return render(request, "partials/compliance_gaps.html", {
-        "framework": framework, "comp": comp, "gaps": REMEDIATION_GAPS.get(framework, []),
-    })
 
 
 # ── WebSocket — Real-time updates ────────────────────────
@@ -2575,60 +1997,6 @@ async def get_api_access_log(
 
 # ── New Routes: Processes, Approvals, Review, Feedback ──
 
-@app.get("/partials/processes", response_class=HTMLResponse)
-async def processes_list(request: Request, bu: str = "all"):
-    try:
-        with _db_session() as s:
-            q = s.query(ProcessModel)
-            if bu != "all":
-                q = q.filter(ProcessModel.bu == bu)
-            procs = [p.to_dict() for p in q.all()]
-    except Exception:
-        procs = []
-    return render(request, "partials/process_cards.html", {"processes": procs})
-
-
-@app.get("/partials/approvals", response_class=HTMLResponse)
-async def approvals_queue(request: Request):
-    try:
-        with _db_session() as s:
-            rows = s.query(ApprovalModel).filter_by(status="pending").all()
-            pending = [a.to_dict() for a in rows]
-    except Exception:
-        pending = []
-    for a in pending:
-        a["time_ago"] = _time_ago(a.get("requested_at", time.time()))
-    return render(request, "partials/approvals_queue.html", {"approvals": pending, "count": len(pending)})
-
-
-@app.get("/partials/review", response_class=HTMLResponse)
-async def review_queue(request: Request, bu: str = "all"):
-    try:
-        from sqlalchemy import desc
-        with _db_session() as s:
-            q = s.query(EvaluationModel).filter(EvaluationModel.rationale == "")
-            evals = q.order_by(desc(EvaluationModel.created_at)).limit(50).all()
-            items = [e.to_dict() for e in evals]
-            if bu != "all":
-                items = [r for r in items if r.get("bu") == bu]
-    except Exception:
-        items = []
-    for r in items:
-        # Ensure template-required fields have safe defaults
-        r.setdefault("confidence", r.get("score", 0.0))
-        r.setdefault("input", r.get("input_text", ""))
-        r.setdefault("output", r.get("output_text", ""))
-        r.setdefault("reasoning", r.get("rationale", ""))
-        r.setdefault("agent", r.get("agent_name", ""))
-        r.setdefault("bu", "default")
-        ts = r.get("timestamp") or r.get("created_at")
-        if isinstance(ts, (int, float)):
-            r["time_ago"] = _time_ago(ts)
-        else:
-            r["time_ago"] = ""
-    return render(request, "partials/review_queue.html", {"reviews": items, "bu": bu})
-
-
 @app.post("/api/approvals/{approval_id}/approve")
 async def approve_action(approval_id: str, request: Request):
     user = require_auth(request)
@@ -2864,38 +2232,6 @@ def _time_ago(ts: float) -> str:
 
 
 # ── Agent Management Routes ──────────────────────────────
-
-@app.get("/partials/managed-agents", response_class=HTMLResponse)
-async def managed_agents_list(request: Request, bu: str = "all"):
-    agents = agent_store.get_all(bu=bu)
-    gm = agent_store.get_global_metrics()
-    # Get unique BUs and templates for filters
-    bus = sorted(set(a.get("bu", "") for a in agents if a.get("bu")))
-    try:
-        with _db_session() as s:
-            templates = [t.to_dict() for t in s.query(GovernanceTemplateModel).all()]
-    except Exception:
-        templates = []
-    return render(request, "partials/managed_agents.html",
-                  {"agents": agents, "global": gm, "bu": bu, "bus": bus, "templates": templates})
-
-
-@app.get("/partials/agent-detail/{agent_id}", response_class=HTMLResponse)
-async def agent_detail(request: Request, agent_id: str):
-    agent = agent_store.get(agent_id)
-    if not agent:
-        return HTMLResponse("<p>Agent not found</p>", status_code=404)
-    if agent.get("last_heartbeat"):
-        agent["heartbeat_ago"] = _time_ago(agent["last_heartbeat"])
-    else:
-        agent["heartbeat_ago"] = "never"
-    return render(request, "partials/agent_detail.html", {"agent": agent})
-
-
-@app.get("/partials/agent-register", response_class=HTMLResponse)
-async def agent_register_form(request: Request):
-    return render(request, "partials/agent_register_form.html", {})
-
 
 @app.post("/api/agents/register", dependencies=[Depends(require_api_key)])
 async def register_agent(request: Request):
@@ -3401,30 +2737,6 @@ async def unlink_agent_from_template(agent_ref: str):
 
 # ── Agent Repository + Config Templates Pages ──────────
 
-@app.get("/partials/agent-repo", response_class=HTMLResponse)
-async def agent_repo_page(request: Request):
-    agents = agent_store.get_all()
-    with _db_session() as s:
-        templates = s.query(GovernanceTemplateModel).order_by(GovernanceTemplateModel.name).all()
-        tmpl_list = [t.to_dict() for t in templates]
-    return render(request, "partials/agent_repo.html", {"agents": agents, "templates": tmpl_list})
-
-
-@app.get("/partials/config-repo", response_class=HTMLResponse)
-async def config_repo_page(request: Request):
-    with _db_session() as s:
-        templates = s.query(GovernanceTemplateModel).order_by(
-            GovernanceTemplateModel.is_builtin.desc(), GovernanceTemplateModel.name
-        ).all()
-        result = []
-        for t in templates:
-            d = t.to_dict()
-            d["usage_count"] = s.query(AgentModel).filter_by(linked_template_id=t.id).count()
-            result.append(d)
-    agents = agent_store.get_all()
-    return render(request, "partials/config_repo.html", {"templates": result, "agents": agents})
-
-
 # ── Agent Onboarding Portal ─────────────────────────────
 
 # Role-based access: CIO and BU Head emails from env vars
@@ -3790,33 +3102,6 @@ python your_agent.py
 - **Budget:** ${gc.get('cost', {}).get('budget_per_task_usd', 5.0)}
 - **Max Iterations:** {gc.get('loop_guard', {}).get('max_iterations', 25)}
 """
-
-
-@app.get("/partials/onboarding-form", response_class=HTMLResponse)
-async def onboarding_form_page(request: Request):
-    user, role = _get_user_role(request)
-    with _db_session() as s:
-        templates = s.query(GovernanceTemplateModel).order_by(GovernanceTemplateModel.name).all()
-        tmpl_list = [t.to_dict() for t in templates]
-    return render(request, "partials/onboarding_form.html", {"user": user, "role": role, "templates": tmpl_list})
-
-
-@app.get("/partials/onboarding-approvals", response_class=HTMLResponse)
-async def onboarding_approvals_page(request: Request):
-    user, role = _get_user_role(request)
-    with _db_session() as s:
-        if role in ("admin", "cio"):
-            reqs = s.query(OnboardingRequestModel).order_by(
-                OnboardingRequestModel.created_at.desc()).all()
-        elif role == "bu_head":
-            reqs = s.query(OnboardingRequestModel).filter(
-                OnboardingRequestModel.status.in_(["PENDING_BU_REVIEW", "PENDING_CIO_APPROVAL", "APPROVED", "ACTIVE", "AWAITING_SETUP", "REJECTED"])
-            ).order_by(OnboardingRequestModel.created_at.desc()).all()
-        else:
-            reqs = s.query(OnboardingRequestModel).filter_by(submitted_by=user.get("email", "")).order_by(
-                OnboardingRequestModel.created_at.desc()).all()
-        requests_list = [r.to_dict() for r in reqs]
-    return render(request, "partials/onboarding_approvals.html", {"requests": requests_list, "user": user, "role": role})
 
 
 @app.post("/api/onboarding")
@@ -4976,12 +4261,8 @@ async def activate_license(request: Request):
 
 @app.get("/{full_path:path}")
 async def spa_catchall(full_path: str):
-    """Serve React SPA for any path not matched by API/partial/static routes."""
-    spa_index = BASE / "frontend" / "dist" / "index.html"
-    if spa_index.exists():
-        return HTMLResponse(spa_index.read_text())
-    # Fallback to login if SPA not built
-    return RedirectResponse("/login")
+    """Serve React SPA for any path not matched by API routes."""
+    return _serve_spa()
 
 
 if __name__ == "__main__":

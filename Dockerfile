@@ -64,8 +64,7 @@ COPY acp-dashboard/app.py /app/acp-dashboard/app.py
 COPY acp-dashboard/db.py /app/acp-dashboard/db.py
 COPY acp-dashboard/default_policies.py /app/acp-dashboard/default_policies.py
 COPY acp-dashboard/metrics.py /app/acp-dashboard/metrics.py
-COPY acp-dashboard/templates/ /app/acp-dashboard/templates/
-COPY acp-dashboard/static/ /app/acp-dashboard/static/
+# Templates and static removed — React SPA serves from frontend/dist/
 COPY acp-dashboard/alembic.ini /app/acp-dashboard/alembic.ini
 COPY acp-dashboard/alembic/ /app/acp-dashboard/alembic/
 
