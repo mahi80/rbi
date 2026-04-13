@@ -140,6 +140,11 @@ code {
 .workflow-node.waiting_approval { background: #fed7aa; color: #9a3412; }
 .workflow-node.pending { background: #f3f4f6; color: #6b7280; }
 .workflow-node.failed { background: #fee2e2; color: #991b1b; }
+.workflow-node:hover {
+  box-shadow: 0 0 0 2px #6366f1;
+  transform: translateY(-1px);
+  transition: all 0.15s ease;
+}
 
 .workflow-arrow {
   color: var(--text-muted);
@@ -186,3 +191,13 @@ code {
 /* Inactive table rows (deactivated BUs/processes) */
 .ant-table-row-inactive td { opacity: 0.5; }
 .ant-table-row-inactive:hover td { opacity: 0.7; }
+
+/* Live pulse indicator for runtime monitor */
+@keyframes pulse {
+  0% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(1.3); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+/* Blocked audit row highlight */
+.audit-row-blocked td { background: #fef2f2 !important; }
