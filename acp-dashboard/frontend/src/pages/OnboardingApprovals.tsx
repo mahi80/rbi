@@ -488,7 +488,7 @@ compiled = govern(compiled, name="${detail.agent_name}",
                   <li>Enable all 35 governance controls</li>
                 </ul>
 
-                {/* Still show 27 controls for preview */}
+                {/* Still show 35 controls for preview */}
                 <Collapse size="small" items={[{
                   key: 'controls-preview',
                   label: <Text style={{ fontSize: 11 }}>35 Controls (will be applied)</Text>,
