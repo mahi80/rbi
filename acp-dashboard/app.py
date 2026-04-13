@@ -967,13 +967,28 @@ async def dlp_stats():
             if v.direction == "output" and v.severity == "warning":
                 redacted += 1
 
+        # Map to frontend expected field names
+        recent = []
+        for v in violations[:50]:
+            sev = v.severity or "info"
+            action = "blocked" if sev in ("critical", "block") else "redacted" if sev == "warning" else "monitored"
+            recent.append({
+                "id": v.id,
+                "agent_name": v.agent_name or "",
+                "bu": "",  # ContentViolationModel doesn't have BU — derive from agent
+                "pii_type": v.pattern_matched or v.violation_type or "unknown",
+                "action": action,
+                "redacted_preview": v.content_snippet or "",
+                "created_at": v.created_at.isoformat() if v.created_at else None,
+            })
+
         return {
             "total_scanned": len(violations),
             "total_blocked": blocked,
             "total_redacted": redacted,
             "block_rate": round(blocked / max(len(violations), 1) * 100, 1),
             "by_type": by_type,
-            "recent_violations": [v.to_dict() for v in violations[:50]],
+            "recent_violations": recent,
         }
 
 
