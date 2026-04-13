@@ -6,7 +6,6 @@ import {
   ReloadOutlined,
   DashboardOutlined,
 } from '@ant-design/icons';
-import { Line } from '@ant-design/charts';
 import { useDrift } from '../api/hooks/useDrift';
 import { useAgents } from '../api/hooks/useAgents';
 import type { DriftSnapshot } from '../types';
@@ -16,8 +15,6 @@ export default function DriftMonitor() {
   const { data: agentData } = useAgents();
   const { data, isLoading } = useDrift(agentFilter);
 
-  if (isLoading) return <Spin size="large" style={{ display: 'block', margin: '80px auto' }} />;
-
   const snapshots = data?.snapshots || [];
   const needsRetraining = data?.needs_retraining_count || 0;
   const totalAlerts = data?.total_alerts || 0;
@@ -25,32 +22,8 @@ export default function DriftMonitor() {
     ? snapshots.reduce((s, d) => s + (d.accuracy || 0), 0) / snapshots.length
     : 0;
 
-  // Chart data: reverse to chronological order, format for @ant-design/charts
-  const chartData = useMemo(() => {
-    const sorted = [...snapshots].reverse();
-    const rows: Array<{ time: string; value: number; metric: string; agent: string }> = [];
-    for (const s of sorted) {
-      const time = s.created_at ? new Date(s.created_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-      const agent = s.agent_id?.replace(/^agent_/, '').slice(0, 16) || 'unknown';
-      rows.push({ time, value: Math.round((s.accuracy || 0) * 100), metric: 'Accuracy %', agent });
-      rows.push({ time, value: Math.round((s.override_rate || 0) * 100), metric: 'Override Rate %', agent });
-    }
-    return rows;
-  }, [snapshots]);
-
-  // Flatten alerts
-  const alertRows = useMemo(() => {
-    const rows: Array<{ key: string; agent_id: string; alert: string; created_at: string }> = [];
-    snapshots.forEach((s, i) => {
-      (s.alerts || []).forEach((alert, j) => {
-        rows.push({ key: `${i}-${j}`, agent_id: s.agent_id, alert, created_at: s.created_at });
-      });
-    });
-    return rows;
-  }, [snapshots]);
-
   const snapshotColumns = [
-    { title: 'Agent ID', dataIndex: 'agent_id', key: 'agent', render: (n: string) => <strong>{n}</strong> },
+    { title: 'Agent ID', dataIndex: 'agent_id', key: 'agent', render: (n: string) => <strong>{n?.replace(/^agent_/, '').slice(0, 20)}</strong> },
     { title: 'Accuracy', dataIndex: 'accuracy', key: 'accuracy',
       render: (v: number) => <span style={{ color: v >= 0.8 ? '#389e0d' : v >= 0.5 ? '#d48806' : '#cf1322' }}>{((v || 0) * 100).toFixed(1)}%</span> },
     { title: 'Override Rate', dataIndex: 'override_rate', key: 'override',
@@ -63,12 +36,24 @@ export default function DriftMonitor() {
       render: (t: string) => t ? new Date(t).toLocaleString() : '-' },
   ];
 
+  const alertRows = useMemo(() => {
+    const rows: Array<{ key: string; agent_id: string; alert: string; created_at: string }> = [];
+    snapshots.forEach((s, i) => {
+      (s.alerts || []).forEach((alert, j) => {
+        rows.push({ key: `${i}-${j}`, agent_id: s.agent_id, alert, created_at: s.created_at });
+      });
+    });
+    return rows;
+  }, [snapshots]);
+
   const alertColumns = [
     { title: 'Agent ID', dataIndex: 'agent_id', key: 'agent' },
     { title: 'Alert', dataIndex: 'alert', key: 'alert' },
     { title: 'Time', dataIndex: 'created_at', key: 'time',
       render: (t: string) => t ? new Date(t).toLocaleString() : '-' },
   ];
+
+  if (isLoading) return <Spin size="large" style={{ display: 'block', margin: '80px auto' }} />;
 
   return (
     <>
@@ -95,21 +80,41 @@ export default function DriftMonitor() {
         <Alert type="warning" message={`${needsRetraining} agent(s) flagged for retraining`} showIcon style={{ marginBottom: 16 }} />
       )}
 
-      {/* Trend Charts */}
-      <Card title="Accuracy & Override Rate Trends" style={{ marginBottom: 16 }}>
-        {chartData.length > 0 ? (
-          <Line
-            data={chartData}
-            xField="time"
-            yField="value"
-            colorField="metric"
-            height={300}
-            smooth
-            point={{ size: 3 }}
-            yAxis={{ label: { formatter: (v: string) => `${v}%` }, min: 0, max: 100 }}
-            color={['#389e0d', '#cf1322']}
-            legend={{ position: 'top' }}
-            tooltip={{ formatter: (datum: Record<string, unknown>) => ({ name: String(datum.metric || ''), value: `${datum.value ?? 0}%` }) }}
+      {/* Trend summary — simple bar indicators instead of chart library */}
+      <Card title="Accuracy & Override Rate" style={{ marginBottom: 16 }}>
+        {snapshots.length > 0 ? (
+          <Table
+            dataSource={[...snapshots].reverse().slice(0, 20)}
+            rowKey={(r, i) => `trend-${i}`}
+            size="small"
+            pagination={false}
+            columns={[
+              { title: 'Agent', dataIndex: 'agent_id', render: (v: string) => v?.replace(/^agent_/, '').slice(0, 16) },
+              { title: 'Accuracy', dataIndex: 'accuracy', render: (v: number) => {
+                const pct = Math.round((v || 0) * 100);
+                return (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ width: 100, height: 8, background: '#f0f0f0', borderRadius: 4, overflow: 'hidden' }}>
+                      <div style={{ width: `${pct}%`, height: '100%', background: pct >= 80 ? '#389e0d' : pct >= 50 ? '#d48806' : '#cf1322', borderRadius: 4 }} />
+                    </div>
+                    <span style={{ fontSize: 12, color: pct >= 80 ? '#389e0d' : '#cf1322' }}>{pct}%</span>
+                  </div>
+                );
+              }},
+              { title: 'Override', dataIndex: 'override_rate', render: (v: number) => {
+                const pct = Math.round((v || 0) * 100);
+                return (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ width: 100, height: 8, background: '#f0f0f0', borderRadius: 4, overflow: 'hidden' }}>
+                      <div style={{ width: `${Math.min(pct, 100)}%`, height: '100%', background: pct > 20 ? '#cf1322' : '#389e0d', borderRadius: 4 }} />
+                    </div>
+                    <span style={{ fontSize: 12 }}>{pct}%</span>
+                  </div>
+                );
+              }},
+              { title: 'Retrain', dataIndex: 'needs_retraining', render: (v: boolean) => v ? <Tag color="red">YES</Tag> : <Tag color="green">No</Tag> },
+              { title: 'Time', dataIndex: 'created_at', render: (t: string) => t ? new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-' },
+            ]}
           />
         ) : (
           <Empty description="No drift data yet" />

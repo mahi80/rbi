@@ -1,12 +1,13 @@
 import { useState, useEffect } from 'react';
-import { Layout, Menu, Badge, Typography, Tag, Avatar, Space } from 'antd';
+import { Layout, Menu, Badge, Typography, Tag, Avatar, Space, Button } from 'antd';
 import {
   DashboardOutlined, TeamOutlined, ApartmentOutlined,
   CheckCircleOutlined, MessageOutlined, SafetyCertificateOutlined,
   AuditOutlined, DollarOutlined, LineChartOutlined, FileProtectOutlined,
   BugOutlined, HistoryOutlined, ExperimentOutlined, DatabaseOutlined,
   SettingOutlined, BellOutlined, KeyOutlined, EyeOutlined, CodeOutlined,
-  FormOutlined, SolutionOutlined, UserOutlined,
+  FormOutlined, SolutionOutlined, UserOutlined, LogoutOutlined,
+  LockOutlined, AlertOutlined, BookOutlined, FileTextOutlined, SecurityScanOutlined,
 } from '@ant-design/icons';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
@@ -40,6 +41,15 @@ const menuItems = [
     { key: '/drift', icon: <LineChartOutlined />, label: 'Drift Monitor' },
     { key: '/compliance', icon: <FileProtectOutlined />, label: 'Compliance' },
     { key: '/redteam', icon: <BugOutlined />, label: 'Red Team' },
+  ]},
+  { type: 'group' as const, label: 'SECURITY', children: [
+    { key: '/dlp', icon: <LockOutlined />, label: 'DLP / PII Scanner' },
+    { key: '/incidents', icon: <AlertOutlined />, label: 'Incidents' },
+    { key: '/ai-registry', icon: <BookOutlined />, label: 'AI Registry' },
+  ]},
+  { type: 'group' as const, label: 'REGULATORY', children: [
+    { key: '/reports', icon: <FileTextOutlined />, label: 'Reports' },
+    { key: '/dpia', icon: <SecurityScanOutlined />, label: 'DPIA' },
   ]},
   { type: 'group' as const, label: 'ANALYTICS', children: [
     { key: '/sessions', icon: <HistoryOutlined />, label: 'Sessions' },
@@ -114,6 +124,9 @@ export default function DashboardLayout() {
             <Space size="small">
               <Avatar src={user.picture} icon={<UserOutlined />} size="small" />
               <Text style={{ fontSize: 13 }}>{user.name || user.email}</Text>
+              <Button type="text" icon={<LogoutOutlined />} size="small"
+                onClick={() => { window.location.href = '/logout'; }}
+                style={{ color: '#9096ab', marginLeft: 4 }} />
             </Space>
           </div>
         )}

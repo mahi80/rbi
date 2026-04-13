@@ -32,3 +32,12 @@ export function useCreatePolicy() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['policies'] }),
   });
 }
+
+export function useGeneratePolicy() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { description: string; severity: string }) =>
+      api.post('/api/global-policies/generate', payload).then(r => r.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['policies'] }),
+  });
+}

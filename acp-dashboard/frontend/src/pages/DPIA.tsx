@@ -1,0 +1,223 @@
+import { useState } from 'react';
+import { Typography, Card, Steps, Form, Input, Select, Radio, Rate, Button, Space, Tag, Descriptions, Alert, message } from 'antd';
+import { FileProtectOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+
+const { Title, Text, Paragraph } = Typography;
+
+const DPIA_SECTIONS = [
+  { title: 'Processing Description' },
+  { title: 'Necessity Assessment' },
+  { title: 'Risk Assessment' },
+  { title: 'Mitigation Measures' },
+  { title: 'DPO Review' },
+];
+
+const RISK_MATRIX = [
+  { likelihood: 'Low', impact: 'Low', score: 'Low', color: '#16a34a' },
+  { likelihood: 'Low', impact: 'Medium', score: 'Low-Medium', color: '#ca8a04' },
+  { likelihood: 'Low', impact: 'High', score: 'Medium', color: '#ea580c' },
+  { likelihood: 'Medium', impact: 'Low', score: 'Low-Medium', color: '#ca8a04' },
+  { likelihood: 'Medium', impact: 'Medium', score: 'Medium', color: '#ea580c' },
+  { likelihood: 'Medium', impact: 'High', score: 'High', color: '#dc2626' },
+  { likelihood: 'High', impact: 'Low', score: 'Medium', color: '#ea580c' },
+  { likelihood: 'High', impact: 'Medium', score: 'High', color: '#dc2626' },
+  { likelihood: 'High', impact: 'High', score: 'Critical', color: '#7f1d1d' },
+];
+
+export default function DPIA() {
+  const [step, setStep] = useState(0);
+  const [form] = Form.useForm();
+
+  const handleExport = () => {
+    message.success('DPIA PDF export — connect to /api/dpia/export endpoint');
+  };
+
+  return (
+    <>
+      <Title level={3}>
+        <FileProtectOutlined style={{ marginRight: 8 }} />
+        Data Protection Impact Assessment (DPIA)
+      </Title>
+      <Paragraph type="secondary">
+        GDPR Article 35 — Required before deploying AI systems that process personal data at scale.
+      </Paragraph>
+
+      <Steps current={step} items={DPIA_SECTIONS} style={{ marginBottom: 24 }} />
+
+      <Form form={form} layout="vertical" style={{ maxWidth: 900 }}>
+        {step === 0 && (
+          <Card title="1. Description of Processing Operations">
+            <Form.Item name="system_name" label="AI System Name" rules={[{ required: true }]}>
+              <Input placeholder="e.g. NiveshAI Investment Advisor" />
+            </Form.Item>
+            <Form.Item name="purpose" label="Purpose of Processing" rules={[{ required: true }]}>
+              <Input.TextArea rows={3} placeholder="Describe why this AI system processes personal data" />
+            </Form.Item>
+            <Form.Item name="data_categories" label="Categories of Personal Data">
+              <Select mode="multiple" placeholder="Select data categories"
+                options={[
+                  { value: 'name', label: 'Name' }, { value: 'email', label: 'Email' },
+                  { value: 'financial', label: 'Financial Data' }, { value: 'biometric', label: 'Biometric' },
+                  { value: 'health', label: 'Health Data' }, { value: 'location', label: 'Location' },
+                  { value: 'behavioral', label: 'Behavioral Patterns' }, { value: 'political', label: 'Political Opinions' },
+                ]} />
+            </Form.Item>
+            <Form.Item name="data_subjects" label="Data Subjects">
+              <Select mode="multiple" placeholder="Who is affected?"
+                options={[
+                  { value: 'customers', label: 'Customers' }, { value: 'employees', label: 'Employees' },
+                  { value: 'third_party', label: 'Third Parties' }, { value: 'minors', label: 'Minors' },
+                ]} />
+            </Form.Item>
+            <Form.Item name="recipients" label="Data Recipients">
+              <Input.TextArea rows={2} placeholder="Who receives or can access the processed data?" />
+            </Form.Item>
+            <Form.Item name="retention" label="Retention Period">
+              <Select options={[
+                { value: '30d', label: '30 Days' }, { value: '1y', label: '1 Year' },
+                { value: '3y', label: '3 Years' }, { value: '5y', label: '5 Years (RBI)' },
+                { value: '7y', label: '7 Years' }, { value: 'indefinite', label: 'Indefinite' },
+              ]} />
+            </Form.Item>
+          </Card>
+        )}
+
+        {step === 1 && (
+          <Card title="2. Necessity and Proportionality Assessment">
+            <Form.Item name="legal_basis" label="Legal Basis for Processing" rules={[{ required: true }]}>
+              <Select options={[
+                { value: 'consent', label: 'Consent (Art. 6(1)(a))' },
+                { value: 'contract', label: 'Contract Performance (Art. 6(1)(b))' },
+                { value: 'legal_obligation', label: 'Legal Obligation (Art. 6(1)(c))' },
+                { value: 'legitimate_interest', label: 'Legitimate Interest (Art. 6(1)(f))' },
+                { value: 'public_interest', label: 'Public Interest (Art. 6(1)(e))' },
+              ]} />
+            </Form.Item>
+            <Form.Item name="necessity" label="Is this processing necessary for the stated purpose?">
+              <Radio.Group>
+                <Radio value="yes">Yes — no less invasive alternative exists</Radio>
+                <Radio value="partial">Partially — some data could be minimized</Radio>
+                <Radio value="no">No — alternatives should be explored</Radio>
+              </Radio.Group>
+            </Form.Item>
+            <Form.Item name="proportionality" label="Proportionality Assessment">
+              <Input.TextArea rows={3} placeholder="Explain why the amount of data processed is proportionate to the objective" />
+            </Form.Item>
+          </Card>
+        )}
+
+        {step === 2 && (
+          <Card title="3. Risk Assessment">
+            <Alert type="info" message="Assess the risks to data subjects' rights and freedoms" style={{ marginBottom: 16 }} />
+            <Form.Item name="risk_likelihood" label="Likelihood of Harm">
+              <Radio.Group>
+                <Radio.Button value="low">Low</Radio.Button>
+                <Radio.Button value="medium">Medium</Radio.Button>
+                <Radio.Button value="high">High</Radio.Button>
+              </Radio.Group>
+            </Form.Item>
+            <Form.Item name="risk_impact" label="Severity of Impact">
+              <Radio.Group>
+                <Radio.Button value="low">Low</Radio.Button>
+                <Radio.Button value="medium">Medium</Radio.Button>
+                <Radio.Button value="high">High</Radio.Button>
+              </Radio.Group>
+            </Form.Item>
+            <Form.Item name="risk_description" label="Risk Description">
+              <Input.TextArea rows={3} placeholder="Describe specific risks: unauthorized access, discrimination, financial loss, etc." />
+            </Form.Item>
+            <Card size="small" title="Risk Matrix" style={{ background: '#fafafa' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead><tr><th></th><th>Low Impact</th><th>Medium Impact</th><th>High Impact</th></tr></thead>
+                <tbody>
+                  {['High', 'Medium', 'Low'].map(l => (
+                    <tr key={l}>
+                      <td style={{ fontWeight: 600 }}>{l} Likelihood</td>
+                      {['Low', 'Medium', 'High'].map(i => {
+                        const cell = RISK_MATRIX.find(r => r.likelihood === l && r.impact === i);
+                        return <td key={i} style={{ padding: 8, background: cell?.color + '20', color: cell?.color, fontWeight: 600, textAlign: 'center' }}>{cell?.score}</td>;
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Card>
+          </Card>
+        )}
+
+        {step === 3 && (
+          <Card title="4. Mitigation Measures">
+            <Form.Item name="technical_measures" label="Technical Measures">
+              <Select mode="multiple" placeholder="Select implemented measures"
+                options={[
+                  { value: 'encryption', label: 'Encryption at Rest (AES-256)' },
+                  { value: 'tls', label: 'Encryption in Transit (TLS 1.3)' },
+                  { value: 'pii_dlp', label: 'PII/DLP Scanner (Q25)' },
+                  { value: 'data_residency', label: 'Data Residency Enforcement (Q26)' },
+                  { value: 'access_control', label: 'Role-Based Access Control' },
+                  { value: 'audit_trail', label: 'Immutable Audit Trail' },
+                  { value: 'anonymization', label: 'Data Anonymization/Pseudonymization' },
+                  { value: 'backup', label: 'Automated Backups' },
+                ]} />
+            </Form.Item>
+            <Form.Item name="organizational_measures" label="Organizational Measures">
+              <Select mode="multiple" placeholder="Select organizational controls"
+                options={[
+                  { value: 'training', label: 'Staff Training on Data Protection' },
+                  { value: 'dpo', label: 'Data Protection Officer Appointed' },
+                  { value: 'incident_response', label: 'Incident Response Plan' },
+                  { value: 'vendor_assessment', label: 'Third-Party Vendor Assessment' },
+                  { value: 'retention_policy', label: 'Data Retention Policy' },
+                  { value: 'consent_mgmt', label: 'Consent Management System' },
+                ]} />
+            </Form.Item>
+            <Form.Item name="residual_risk" label="Residual Risk After Mitigation">
+              <Radio.Group>
+                <Radio.Button value="acceptable">Acceptable</Radio.Button>
+                <Radio.Button value="tolerable">Tolerable with monitoring</Radio.Button>
+                <Radio.Button value="unacceptable">Unacceptable — requires redesign</Radio.Button>
+              </Radio.Group>
+            </Form.Item>
+          </Card>
+        )}
+
+        {step === 4 && (
+          <Card title="5. DPO Review & Sign-Off">
+            <Descriptions bordered size="small" column={1}>
+              <Descriptions.Item label="System">{form.getFieldValue('system_name') || '—'}</Descriptions.Item>
+              <Descriptions.Item label="Purpose">{form.getFieldValue('purpose') || '—'}</Descriptions.Item>
+              <Descriptions.Item label="Legal Basis">{form.getFieldValue('legal_basis') || '—'}</Descriptions.Item>
+              <Descriptions.Item label="Residual Risk">{form.getFieldValue('residual_risk') || '—'}</Descriptions.Item>
+            </Descriptions>
+
+            <Form.Item name="dpo_name" label="DPO Name" style={{ marginTop: 16 }}>
+              <Input placeholder="Data Protection Officer name" />
+            </Form.Item>
+            <Form.Item name="dpo_opinion" label="DPO Opinion">
+              <Input.TextArea rows={3} placeholder="DPO's assessment and recommendations" />
+            </Form.Item>
+            <Form.Item name="dpo_approval" label="DPO Decision">
+              <Radio.Group>
+                <Radio value="approved">Approved — processing may proceed</Radio>
+                <Radio value="conditional">Conditional — proceed with additional safeguards</Radio>
+                <Radio value="rejected">Rejected — processing must not proceed</Radio>
+              </Radio.Group>
+            </Form.Item>
+
+            <Alert type="info" message="The completed DPIA will be stored in the regulatory reporting system and available for export as PDF." style={{ marginTop: 16 }} />
+          </Card>
+        )}
+
+        <Space style={{ marginTop: 24 }}>
+          {step > 0 && <Button onClick={() => setStep(s => s - 1)}>Previous</Button>}
+          {step < 4 && <Button type="primary" onClick={() => setStep(s => s + 1)}>Next</Button>}
+          {step === 4 && (
+            <Button type="primary" size="large" icon={<SafetyCertificateOutlined />} onClick={handleExport}>
+              Complete & Export PDF
+            </Button>
+          )}
+        </Space>
+      </Form>
+    </>
+  );
+}
