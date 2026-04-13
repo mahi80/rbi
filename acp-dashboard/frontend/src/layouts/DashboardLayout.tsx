@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Layout, Menu, Badge, Typography, Tag, Avatar, Space, Button } from 'antd';
 import {
-  DashboardOutlined, TeamOutlined, ApartmentOutlined,
+  DashboardOutlined, TeamOutlined, ApartmentOutlined, BankOutlined,
   CheckCircleOutlined, MessageOutlined, SafetyCertificateOutlined,
   AuditOutlined, DollarOutlined, LineChartOutlined, FileProtectOutlined,
   BugOutlined, HistoryOutlined, ExperimentOutlined, DatabaseOutlined,
@@ -20,6 +20,13 @@ const { Text } = Typography;
 const menuItems = [
   { type: 'group' as const, label: 'OVERVIEW', children: [
     { key: '/', icon: <DashboardOutlined />, label: 'Overview' },
+  ]},
+  { type: 'group' as const, label: 'ADMINISTRATION', children: [
+    { key: '/organization', icon: <BankOutlined />, label: 'Organization' },
+    { key: '/policies', icon: <SettingOutlined />, label: 'Global Policies' },
+    { key: '/notifications', icon: <BellOutlined />, label: 'Notifications' },
+    { key: '/license', icon: <KeyOutlined />, label: 'License' },
+    { key: '/client-view', icon: <EyeOutlined />, label: 'Client View' },
   ]},
   { type: 'group' as const, label: 'AGENT MANAGEMENT', children: [
     { key: '/agents', icon: <TeamOutlined />, label: 'All Agents' },
@@ -57,13 +64,6 @@ const menuItems = [
     { key: '/sessions', icon: <HistoryOutlined />, label: 'Sessions' },
     { key: '/evaluations', icon: <ExperimentOutlined />, label: 'Evaluations' },
     { key: '/memory', icon: <DatabaseOutlined />, label: 'Memory' },
-  ]},
-  { type: 'group' as const, label: 'ADMINISTRATION', children: [
-    { key: '/organization', icon: <TeamOutlined />, label: 'Organization' },
-    { key: '/policies', icon: <SettingOutlined />, label: 'Global Policies' },
-    { key: '/notifications', icon: <BellOutlined />, label: 'Notifications' },
-    { key: '/license', icon: <KeyOutlined />, label: 'License' },
-    { key: '/client-view', icon: <EyeOutlined />, label: 'Client View' },
   ]},
 ];
 
