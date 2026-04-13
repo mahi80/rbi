@@ -117,7 +117,8 @@ export default function AgentManagement() {
   const columns = [
     { title: 'Code', dataIndex: 'agent_code', key: 'code', width: 80,
       render: (v: string) => v ? <Tag color="purple" style={{ fontFamily: 'monospace' }}>{v}</Tag> : '—' },
-    { title: 'Agent', dataIndex: 'name', key: 'name', render: (v: string) => <strong>{v}</strong> },
+    { title: 'Agent', dataIndex: 'name', key: 'name', render: (v: string, r: Agent) =>
+      <a onClick={(e) => { e.stopPropagation(); setSelected(r); }} style={{ fontWeight: 600 }}>{v}</a> },
     { title: 'BU', dataIndex: 'bu', key: 'bu' },
     { title: 'Framework', dataIndex: 'framework', key: 'framework', width: 100 },
     { title: 'Tier', dataIndex: 'autonomy_tier', key: 'tier', render: (v: string) => <TierBadge tier={v} />, width: 90 },
