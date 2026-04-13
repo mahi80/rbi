@@ -3312,6 +3312,51 @@ async def submit_onboarding(request: Request):
             "next": "PENDING_BU_REVIEW"}
 
 
+@app.get("/api/git/repos")
+async def list_git_repos(request: Request, token: str = ""):
+    """List all repos accessible with the given GitHub/GitLab token."""
+    if not token:
+        return {"repos": [], "error": "Token required"}
+    try:
+        import httpx
+        headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}
+        resp = httpx.get("https://api.github.com/user/repos?per_page=100&sort=updated", headers=headers, timeout=15)
+        if resp.status_code != 200:
+            return {"repos": [], "error": f"GitHub API error: {resp.status_code}"}
+        repos = [{"name": r["full_name"], "url": r["clone_url"], "private": r["private"],
+                  "language": r.get("language", ""), "updated": r.get("updated_at", ""),
+                  "default_branch": r.get("default_branch", "main")}
+                 for r in resp.json() if not r.get("archived")]
+        return {"repos": repos, "total": len(repos)}
+    except Exception as e:
+        return {"repos": [], "error": str(e)}
+
+
+@app.get("/api/git/dirs")
+async def list_git_dirs(request: Request, token: str = "", repo: str = "", branch: str = "main", path: str = ""):
+    """List directories in a GitHub repo (for subdirectory selection)."""
+    if not token or not repo:
+        return {"dirs": [], "error": "Token and repo required"}
+    try:
+        import httpx
+        headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}
+        api_url = f"https://api.github.com/repos/{repo}/contents/{path}?ref={branch}"
+        resp = httpx.get(api_url, headers=headers, timeout=10)
+        if resp.status_code != 200:
+            return {"dirs": [], "error": f"GitHub API: {resp.status_code}"}
+        items = resp.json()
+        dirs = [{"name": i["name"], "path": i["path"], "type": i["type"]}
+                for i in items if i["type"] == "dir"]
+        files = [{"name": i["name"], "path": i["path"], "type": i["type"]}
+                 for i in items if i["type"] == "file" and i["name"] in (
+                     "requirements.txt", "pyproject.toml", "setup.py", "Dockerfile",
+                     "docker-compose.yml", "main.py", "app.py", "agent.py",
+                 )]
+        return {"dirs": dirs, "files": files, "path": path, "repo": repo}
+    except Exception as e:
+        return {"dirs": [], "error": str(e)}
+
+
 @app.get("/api/onboarding/suggest-code")
 async def suggest_agent_code(bu: str = "", process: str = ""):
     """Auto-generate agent code from BU + Process + sequence number."""

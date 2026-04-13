@@ -74,12 +74,18 @@ export default function OnboardAgent() {
   });
 
   const bus = entConfig?.business_units || [];
-  const frameworks = entConfig?.frameworks || ['LangGraph', 'CrewAI', 'AWS Bedrock', 'Azure AI', 'Databricks', 'Copilot Studio', 'OpenAI', 'MCP', 'A2A', 'Custom'];
+
+  // Repo browser state
+  const [repos, setRepos] = useState<any[] | null>(null);
+  const [reposLoading, setReposLoading] = useState(false);
+  const [selectedRepo, setSelectedRepo] = useState<string>('');
+  const [dirs, setDirs] = useState<any[] | null>(null);
+  const [dirsLoading, setDirsLoading] = useState(false);
+  const [currentPath, setCurrentPath] = useState('');
 
   const selectedBU = Form.useWatch('bu', form);
   const selectedProcess = Form.useWatch('process_name', form);
   const selectedCriticality = Form.useWatch('criticality', form);
-  const selectedFramework = Form.useWatch('framework', form);
 
   // Get processes for selected BU
   const buData = useMemo(() => bus.find((b: any) => b.name === selectedBU), [bus, selectedBU]);
@@ -250,36 +256,114 @@ export default function OnboardAgent() {
           </Card>
         )}
 
-        {/* ── Step 2: Agent Details ── */}
+        {/* ── Step 2: Agent Details + Repo Browser ── */}
         {step === 1 && (
-          <Card title="Agent Details">
+          <Card title="Agent Details & Repository">
             <Form.Item name="agent_code" label="Agent Code (auto-generated)" rules={[{ required: true }]}
-              extra={`Auto-generated from BU + Process. Format: ${(selectedBU || 'BU')?.slice(0, 3).toUpperCase()}-${(selectedProcess || 'PROC')?.slice(0, 3).toUpperCase()}-01`}>
+              extra={`Format: ${(selectedBU || 'BU')?.slice(0, 3).toUpperCase()}-${(selectedProcess || 'PROC')?.slice(0, 3).toUpperCase()}-01`}>
               <Input placeholder="e.g. LND-ADV-01" style={{ textTransform: 'uppercase' }} maxLength={20}
                 onChange={e => form.setFieldValue('agent_code', e.target.value.toUpperCase())} />
             </Form.Item>
             <Form.Item name="agent_name" label="Agent Name (auto-generated)" rules={[{ required: true }]}
-              extra="Auto-generated from BU + Process + Sub-Process. You can override.">
-              <Input placeholder="e.g. lending-investment-advisory-portfolio-analysis" />
+              extra="Auto-generated from BU + Process + Sub-Process.">
+              <Input placeholder="e.g. lending-investment-advisory" />
             </Form.Item>
-            <Alert type="info" style={{ marginBottom: 16 }}
-              message="Framework auto-detected"
-              description="ACP Scanner will automatically detect the framework (LangGraph, CrewAI, Bedrock, Azure AI, etc.) and protocols (MCP, A2A) from your repository code." />
-            <Form.Item name="repo_url" label="Repository URL" rules={[{ required: true }]}
-              extra="Use clone URL format: https://github.com/org/repo.git — GitHub tree URLs are auto-converted.">
-              <Input placeholder="https://github.com/org/repo.git" />
+
+            <Divider>Connect Repository</Divider>
+
+            <Form.Item name="git_access_token" label="Git Access Token" rules={[{ required: true }]}
+              extra="Enter your GitHub/GitLab token to browse repos. Stored encrypted.">
+              <Input.Password placeholder="ghp_... or glpat-..." onChange={() => setRepos(null)} />
             </Form.Item>
-            <Form.Item name="repo_subdir" label="Subdirectory (optional)"
-              extra="If agent code is in a subfolder, specify the path. E.g. clients/nivesh">
-              <Input placeholder="e.g. clients/nivesh or src/agent" />
+
+            {!repos && form.getFieldValue('git_access_token') && (
+              <Button type="primary" icon={<PlusOutlined />} style={{ marginBottom: 16 }}
+                loading={reposLoading}
+                onClick={async () => {
+                  setReposLoading(true);
+                  try {
+                    const t = form.getFieldValue('git_access_token');
+                    const r = await api.get(`/api/git/repos?token=${encodeURIComponent(t)}`);
+                    setRepos(r.data?.repos || []);
+                    if (r.data?.error) message.error(r.data.error);
+                  } catch { message.error('Failed to fetch repos'); }
+                  setReposLoading(false);
+                }}>
+                Browse Repositories
+              </Button>
+            )}
+
+            {repos && repos.length > 0 && (
+              <Form.Item name="repo_url" label={`Select Repository (${repos.length} found)`} rules={[{ required: true }]}>
+                <Select showSearch placeholder="Search and select repo..." optionFilterProp="label"
+                  onChange={(val: string) => {
+                    const repo = repos.find((r: any) => r.url === val);
+                    if (repo) {
+                      form.setFieldValue('git_branch', repo.default_branch || 'main');
+                      setSelectedRepo(repo.name);
+                      setDirs(null);
+                    }
+                  }}
+                  options={repos.map((r: any) => ({
+                    value: r.url,
+                    label: `${r.name} ${r.private ? '🔒' : '🌐'} ${r.language || ''}`,
+                  }))} />
+              </Form.Item>
+            )}
+
+            {selectedRepo && (
+              <Space style={{ marginBottom: 16 }}>
+                <Button size="small" loading={dirsLoading} onClick={async () => {
+                  setDirsLoading(true);
+                  try {
+                    const t = form.getFieldValue('git_access_token');
+                    const b = form.getFieldValue('git_branch') || 'main';
+                    const r = await api.get(`/api/git/dirs?token=${encodeURIComponent(t)}&repo=${encodeURIComponent(selectedRepo)}&branch=${b}&path=${currentPath}`);
+                    setDirs(r.data?.dirs || []);
+                  } catch { message.error('Failed to browse'); }
+                  setDirsLoading(false);
+                }}>
+                  {dirs ? 'Refresh' : 'Browse Folders'}
+                </Button>
+                {currentPath && (
+                  <Button size="small" onClick={() => {
+                    const parent = currentPath.split('/').slice(0, -1).join('/');
+                    setCurrentPath(parent);
+                    setDirs(null);
+                  }}>.. Up</Button>
+                )}
+                {currentPath && <Tag color="blue">{currentPath}</Tag>}
+              </Space>
+            )}
+
+            {dirs && dirs.length > 0 && (
+              <div style={{ marginBottom: 16 }}>
+                <Space wrap size={4}>
+                  {dirs.map((d: any) => (
+                    <Button key={d.path} size="small" type={form.getFieldValue('repo_subdir') === d.path ? 'primary' : 'default'}
+                      onClick={() => {
+                        form.setFieldValue('repo_subdir', d.path);
+                        setCurrentPath(d.path);
+                        setDirs(null); // reload on next click
+                        message.success(`Selected: ${d.path}`);
+                      }}>
+                      📁 {d.name}
+                    </Button>
+                  ))}
+                </Space>
+              </div>
+            )}
+
+            <Form.Item name="repo_subdir" label="Subdirectory" extra="Selected from browser or type manually">
+              <Input placeholder="e.g. clients/nivesh" />
             </Form.Item>
             <Form.Item name="git_branch" label="Git Branch" initialValue="main"><Input /></Form.Item>
-            <Form.Item name="git_access_token" label="Git Access Token" rules={[{ required: true }]}
-              extra="Required for vulnerability scanning + ACP Apply. Stored encrypted.">
-              <Input.Password placeholder="ghp_... or glpat-..." />
-            </Form.Item>
+
+            <Alert type="info" style={{ marginTop: 8 }}
+              message="ACP Scanner will auto-detect framework + run AEGIS vulnerability scan on submit" />
+
             <Form.Item name="description" label="Description">
-              <Input.TextArea rows={3} placeholder="What does this agent do?" />
+              <Input.TextArea rows={2} placeholder="What does this agent do?" />
             </Form.Item>
           </Card>
         )}
