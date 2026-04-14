@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
-import { Select, Segmented, Input, Space, Spin, Empty, Tag } from 'antd';
+import { Select, Input, Space, Spin, Empty, Tag } from 'antd';
 import { SearchOutlined, ApartmentOutlined } from '@ant-design/icons';
 import { useAgents } from '../api/hooks/useAgents';
 import { useProcesses } from '../api/hooks/useProcesses';
@@ -8,7 +8,7 @@ import GovernanceCanvas from '../components/governance-map/GovernanceCanvas';
 import GovernanceDetailPanel from '../components/governance-map/GovernanceDetailPanel';
 import SubAgentPopup from '../components/governance-map/SubAgentPopup';
 import BUFilter from '../components/BUFilter';
-import { useGovernanceGraph, type FilterState, type GroupBy, type LayoutDir } from '../hooks/useGovernanceGraph';
+import { useGovernanceGraph, type FilterState } from '../hooks/useGovernanceGraph';
 import type { Agent } from '../api/types';
 
 export default function GovernanceMap() {
@@ -24,8 +24,6 @@ export default function GovernanceMap() {
 
   // Filters
   const [filters, setFilters] = useState<FilterState>({ bu: 'all', framework: 'all', tier: 'all', status: 'all' });
-  const [groupBy, setGroupBy] = useState<GroupBy>('none');
-  const [layoutDir, setLayoutDir] = useState<LayoutDir>('TB');
   const [searchText, setSearchText] = useState('');
   const [searchHighlight, setSearchHighlight] = useState('');
 
@@ -59,10 +57,9 @@ export default function GovernanceMap() {
   }, [bu]);
 
   // Build graph
-  const { nodes, edges } = useGovernanceGraph(agents, processes, controls, filters, groupBy, layoutDir, expandedWorkflows);
+  const { nodes, edges } = useGovernanceGraph(agents, processes, controls, filters, 'none', 'LR', expandedWorkflows);
 
   // Unique values for filters
-  const frameworks = [...new Set(agents.map(a => a.framework).filter(Boolean))];
   const statuses = [...new Set(agents.map(a => a.status).filter(Boolean))];
 
   // Node click handler
@@ -122,13 +119,6 @@ export default function GovernanceMap() {
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
           <BUFilter bus={bus} value={bu} onChange={setBU} />
           <Select
-            value={filters.framework}
-            onChange={v => setFilters(f => ({ ...f, framework: v }))}
-            style={{ width: 130 }}
-            size="small"
-            options={[{ value: 'all', label: 'All Frameworks' }, ...frameworks.map(f => ({ value: f, label: f }))]}
-          />
-          <Select
             value={filters.tier}
             onChange={v => setFilters(f => ({ ...f, tier: v }))}
             style={{ width: 120 }}
@@ -146,25 +136,6 @@ export default function GovernanceMap() {
             style={{ width: 120 }}
             size="small"
             options={[{ value: 'all', label: 'All Status' }, ...statuses.map(s => ({ value: s, label: s.toUpperCase() }))]}
-          />
-          <Segmented
-            value={groupBy}
-            onChange={v => setGroupBy(v as GroupBy)}
-            options={[
-              { value: 'none', label: 'No Group' },
-              { value: 'bu', label: 'By BU' },
-              { value: 'process', label: 'By Process' },
-            ]}
-            size="small"
-          />
-          <Segmented
-            value={layoutDir}
-            onChange={v => setLayoutDir(v as LayoutDir)}
-            options={[
-              { value: 'TB', label: 'Top-Down' },
-              { value: 'LR', label: 'Left-Right' },
-            ]}
-            size="small"
           />
         </div>
       </div>
