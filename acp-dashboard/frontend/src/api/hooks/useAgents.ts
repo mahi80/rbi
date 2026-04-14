@@ -38,7 +38,7 @@ export function useUpdateAgentConfig() {
 export function useAgentAction() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ agentId, action }: { agentId: string; action: 'pause' | 'stop' | 'resume' }) =>
+    mutationFn: ({ agentId, action }: { agentId: string; action: 'pause' | 'stop' | 'resume' | 'deescalate' }) =>
       api.post(`/api/agents/${agentId}/${action}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['agents'] }),
   });

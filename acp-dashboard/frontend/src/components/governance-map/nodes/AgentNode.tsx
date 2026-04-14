@@ -6,7 +6,7 @@ import {
   ClusterOutlined, ExpandOutlined, CompressOutlined,
   WarningOutlined, PauseCircleOutlined, StopOutlined,
   ExclamationCircleOutlined, CloseCircleOutlined,
-  PlayCircleOutlined,
+  PlayCircleOutlined, SafetyOutlined,
 } from '@ant-design/icons';
 import type { AgentNodeData } from '../../../hooks/useGovernanceGraph';
 
@@ -161,6 +161,13 @@ function AgentNode({ data }: NodeProps) {
           })}
         </div>
         <div className="agent-actions" style={{ display: 'flex', gap: 3 }}>
+          {isFailed && (
+            <Tooltip title="Clear escalation">
+              <span onClick={handleAction('deescalate')} className="action-btn action-deescalate">
+                <SafetyOutlined />
+              </span>
+            </Tooltip>
+          )}
           {isPaused && (
             <Tooltip title="Resume">
               <span onClick={handleAction('resume')} className="action-btn action-resume">

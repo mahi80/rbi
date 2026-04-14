@@ -256,6 +256,7 @@ code {
   opacity: 0.6;
 }
 .action-btn:hover { opacity: 1; transform: scale(1.2); }
+.action-deescalate { color: #2563eb; }
 .action-resume { color: #16a34a; }
 .action-pause { color: #ea580c; }
 .action-stop { color: #dc2626; }

@@ -1,7 +1,7 @@
 import { Drawer, Descriptions, Tag, Table, Statistic, Row, Col, Button, Empty, Alert, Space, Tooltip } from 'antd';
 import {
   MonitorOutlined, CheckCircleOutlined, WarningOutlined, MinusCircleOutlined,
-  PlayCircleOutlined, PauseCircleOutlined, StopOutlined, CloseCircleOutlined,
+  PlayCircleOutlined, PauseCircleOutlined, StopOutlined, CloseCircleOutlined, SafetyOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import type { Agent, ControlStatus } from '../../api/types';
@@ -31,6 +31,7 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
   const isActive = agent.status === 'running' || agent.status === 'active' || agent.status === 'escalated' || agent.status === 'degraded';
   const isPaused = agent.status === 'paused';
   const isStopped = agent.status === 'stopped' || agent.status === 'killed';
+  const isEscalated = agent.status === 'escalated' || agent.status === 'degraded' || agent.status === 'failed';
 
   const costPct = agent.cost_budget ? (agent.cost_usd / agent.cost_budget) * 100 : 0;
   const hasCostWarning = costPct > 80;
@@ -79,14 +80,28 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
       {warnCount > 0 && (
         <Alert
           type="warning"
-          message={`${warnCount} governance control(s) in warning state`}
+          message={
+            <span
+              style={{ cursor: 'pointer', textDecoration: 'underline' }}
+              onClick={() => document.getElementById('controls-table')?.scrollIntoView({ behavior: 'smooth' })}
+            >
+              {warnCount} governance control(s) in warning state — click to view
+            </span>
+          }
           style={{ marginBottom: 12 }}
           showIcon
         />
       )}
 
       {/* Action buttons */}
-      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+        {isEscalated && (
+          <Tooltip title="CIO reviewed — clear escalation, set back to running">
+            <Button type="primary" icon={<SafetyOutlined />} onClick={dispatchAction('deescalate')}>
+              De-escalate
+            </Button>
+          </Tooltip>
+        )}
         {isPaused && (
           <Tooltip title="Resume agent">
             <Button icon={<PlayCircleOutlined />} style={{ color: '#16a34a', borderColor: '#16a34a' }} onClick={dispatchAction('resume')}>
@@ -162,12 +177,15 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
       </Row>
 
       {/* Controls Table */}
-      <h4 style={{ marginBottom: 8 }}>Governance Controls ({activeCount} active, {warnCount} warning)</h4>
+      <h4 id="controls-table" style={{ marginBottom: 8 }}>Governance Controls ({activeCount} active, {warnCount} warning)</h4>
       {agentControls.length === 0 ? (
         <Empty description="No control data reported yet" image={Empty.PRESENTED_IMAGE_SIMPLE} />
       ) : (
         <Table
-          dataSource={agentControls}
+          dataSource={[...agentControls].sort((a, b) => {
+            const order: Record<string, number> = { warning: 0, active: 1, inactive: 2 };
+            return (order[a.status] ?? 3) - (order[b.status] ?? 3);
+          })}
           rowKey="id"
           size="small"
           pagination={{ pageSize: 10, size: 'small' }}

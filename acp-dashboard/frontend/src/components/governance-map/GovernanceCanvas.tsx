@@ -42,7 +42,7 @@ function CanvasInner({ nodes, edges, onNodeClick, searchHighlight }: GovernanceC
   useEffect(() => {
     if (nodes.length !== prevLen.current) {
       prevLen.current = nodes.length;
-      setTimeout(() => fitView({ padding: 0.15, duration: 300 }), 50);
+      setTimeout(() => fitView({ padding: 0.3, duration: 300 }), 50);
     }
   }, [nodes.length, fitView]);
 
@@ -91,7 +91,7 @@ function CanvasInner({ nodes, edges, onNodeClick, searchHighlight }: GovernanceC
       nodesConnectable={false}
       elementsSelectable
       fitView
-      fitViewOptions={{ padding: 0.15 }}
+      fitViewOptions={{ padding: 0.3 }}
       minZoom={0.1}
       maxZoom={2}
       proOptions={{ hideAttribution: true }}

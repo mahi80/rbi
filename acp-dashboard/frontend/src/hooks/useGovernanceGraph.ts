@@ -56,7 +56,7 @@ function buildDagreLayout(
 ): Node[] {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: dir, ranksep: 80, nodesep: 50, marginx: 30, marginy: 30 });
+  g.setGraph({ rankdir: dir, ranksep: 120, nodesep: 60, marginx: 60, marginy: 60 });
 
   for (const n of nodes) {
     const w = n.type === 'subAgentNode' ? SUB_W : n.type === 'processGroupNode' ? 400 : AGENT_W;

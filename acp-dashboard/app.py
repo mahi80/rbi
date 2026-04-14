@@ -4151,6 +4151,26 @@ async def resume_agent(request: Request, agent_id: str):
     return {"status": "running", "agent_id": agent_id}
 
 
+@app.post("/api/agents/{agent_id}/deescalate")
+async def deescalate_agent(request: Request, agent_id: str):
+    """CIO acknowledges and clears escalation — sets status back to running."""
+    agent = agent_store.get(agent_id)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+    prev_status = agent.get("status", "unknown")
+    with _db_session() as s:
+        db_agent = s.get(AgentModel, agent_id)
+        if db_agent:
+            db_agent.status = "running"
+            s.commit()
+    await _broadcast_event("heartbeat", {"agent_id": agent_id})
+    _log(request, "DEESCALATE", "agent", agent_id, details={
+        "previous_status": prev_status,
+        "action": "CIO reviewed and cleared escalation",
+    })
+    return {"status": "running", "agent_id": agent_id, "message": f"Escalation cleared (was {prev_status})"}
+
+
 @app.delete("/api/agents/{agent_id}", dependencies=[Depends(require_api_key)])
 async def delete_agent(request: Request, agent_id: str):
     ok = agent_store.delete(agent_id)
