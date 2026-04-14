@@ -98,7 +98,7 @@ helm install acp ../../infra/helm/acp -f ../../infra/helm/values/values-azure.ya
 | **Embedded PRO** | 50 | 35 | Default (no key needed) |
 | **ENTERPRISE** | Unlimited | 35 | Set `ACP_LICENSE_KEY` in .env |
 
-Get ENTERPRISE: https://admin.acpgovernance.com
+Get ENTERPRISE: msb80@gmail.com for an enterprise key
 
 ## Onboarding Your First Agent
 
