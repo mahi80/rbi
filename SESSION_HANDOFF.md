@@ -191,10 +191,9 @@ Added: `IncidentModel` (migration 013) — P1-P4 severity, SLA timers, resolutio
 
 ## Credentials Reference
 
-See: `C:\Users\msb80\.claude\projects\C--Users-msb80-Documents-itc-project-rbi\memory\reference_credentials.md`
+See project credentials file (not checked into public repo).
 
-**Git token (provided by user this session):** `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`
-**API key on dashboard:** `sk-sbi-acp-2026`
+**API key on dashboard:** Set via `ACP_API_KEY` environment variable
 
 ---
 
