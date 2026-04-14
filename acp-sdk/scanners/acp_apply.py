@@ -406,6 +406,140 @@ def register_discovered_agents(
 # MAIN
 # ═══════════════════════════════════════════════════════════
 
+def patch_dockerfile(project_root: str, bu: str, tier: str, dry_run: bool = False) -> str:
+    """Add ACP environment variables to Dockerfile if it exists."""
+    dockerfile = Path(project_root) / "Dockerfile"
+    if not dockerfile.exists():
+        return "No Dockerfile found -- skipped"
+
+    content = dockerfile.read_text(encoding="utf-8", errors="ignore")
+
+    # Check if already patched
+    if "ACP_DASHBOARD_URL" in content:
+        return "Dockerfile already has ACP env vars -- skipped"
+
+    acp_block = (
+        "\n# ACP Governance Controls\n"
+        "ENV ACP_ENABLE_ALL_CONTROLS=true\n"
+        f"ENV ACP_BU={bu}\n"
+        f"ENV ACP_TIER={tier}\n"
+    )
+
+    # Insert before CMD/ENTRYPOINT
+    for marker in ("CMD ", "ENTRYPOINT "):
+        if marker in content:
+            content = content.replace(marker, acp_block + marker, 1)
+            break
+    else:
+        content += acp_block
+
+    if dry_run:
+        return f"Would patch Dockerfile with ACP env vars"
+
+    dockerfile.write_text(content, encoding="utf-8")
+    return f"Patched Dockerfile with ACP env vars (BU={bu}, TIER={tier})"
+
+
+def generate_k8s_manifests(
+    project_root: str,
+    report: Dict[str, Any],
+    bu: str,
+    budget: float,
+    tier: str,
+    dashboard_url: str,
+    api_key: str,
+    dry_run: bool = False,
+) -> str:
+    """Generate K8s deployment manifests in k8s/ directory."""
+    k8s_dir = Path(project_root) / "k8s"
+    if k8s_dir.exists() and any(k8s_dir.glob("*.yaml")):
+        return "k8s/ directory already exists with manifests -- skipped"
+
+    agent_name = report.get("recommended_config", {}).get("agent_name", "acp-agent")
+    app_name = agent_name.replace("_", "-").lower()
+    namespace = bu.lower().replace(" ", "-")
+
+    namespace_yaml = f"""apiVersion: v1
+kind: Namespace
+metadata:
+  name: {namespace}
+  labels:
+    app: {app_name}
+    managed-by: acp
+"""
+
+    configmap_yaml = f"""apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {app_name}-config
+  namespace: {namespace}
+data:
+  ACP_DASHBOARD_URL: "{dashboard_url or 'https://dashboard.acpgovernance.com'}"
+  ACP_API_KEY: "{api_key}"
+  ACP_BU: "{bu}"
+  ACP_TIER: "{tier}"
+  ACP_AGENT_NAME: "{agent_name}"
+  ACP_ENABLE_ALL_CONTROLS: "true"
+"""
+
+    deployment_yaml = f"""apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {app_name}
+  namespace: {namespace}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {app_name}
+  template:
+    metadata:
+      labels:
+        app: {app_name}
+    spec:
+      containers:
+        - name: {app_name}
+          image: REPLACE_WITH_YOUR_IMAGE
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: {app_name}-config
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "500m"
+"""
+
+    service_yaml = f"""apiVersion: v1
+kind: Service
+metadata:
+  name: {app_name}-svc
+  namespace: {namespace}
+spec:
+  selector:
+    app: {app_name}
+  ports:
+    - port: 8000
+      targetPort: 8000
+  type: LoadBalancer
+"""
+
+    if dry_run:
+        return f"Would generate k8s/ with namespace, configmap, deployment, service for {app_name}"
+
+    k8s_dir.mkdir(parents=True, exist_ok=True)
+    (k8s_dir / "namespace.yaml").write_text(namespace_yaml, encoding="utf-8")
+    (k8s_dir / "configmap.yaml").write_text(configmap_yaml, encoding="utf-8")
+    (k8s_dir / "deployment.yaml").write_text(deployment_yaml, encoding="utf-8")
+    (k8s_dir / "service.yaml").write_text(service_yaml, encoding="utf-8")
+
+    return f"Generated k8s/ with 4 manifests for {app_name} in namespace {namespace}"
+
+
 def apply_report(
     report_path: str,
     bu: str = "default",
@@ -509,6 +643,24 @@ def apply_report(
         print("─" * 64)
         print(f"   Would register {count} agent(s) with {dashboard_url}")
 
+    # Step 5: Patch Dockerfile
+    print()
+    print("-" * 64)
+    print("   Step 5: Patch Dockerfile with ACP env vars")
+    print("-" * 64)
+    docker_result = patch_dockerfile(project_root, bu, tier, dry_run)
+    print(f"   {docker_result}")
+
+    # Step 6: Generate K8s manifests
+    print()
+    print("-" * 64)
+    print("   Step 6: Generate K8s deployment manifests")
+    print("-" * 64)
+    k8s_result = generate_k8s_manifests(
+        project_root, report, bu, budget, tier, dashboard_url, api_key, dry_run
+    )
+    print(f"   {k8s_result}")
+
     # Summary
     applied = sum(1 for c in changes if c["status"] == "applied")
     would = sum(1 for c in changes if c["status"] == "would_apply")
@@ -541,11 +693,13 @@ def apply_report(
     else:
         print("   1. Install SDK:  pip install acp-sdk")
         print("   2. Load env:     source .env.acp  (or add to docker-compose)")
+        print("   3. Build image:  docker build -t your-app:latest .")
+        print("   4. Deploy K8s:   kubectl apply -f k8s/")
         if dashboard_url:
-            print(f"   3. Start app and verify agent appears at {dashboard_url}")
+            print(f"   5. Verify agent at {dashboard_url}/governance-map")
         else:
-            print("   3. Set ACP_DASHBOARD_URL and start your app")
-        print("   4. Check dashboard for heartbeats and audit events")
+            print("   5. Set ACP_DASHBOARD_URL and start your app")
+        print("   6. Check dashboard for heartbeats and audit events")
     print()
 
 
