@@ -2,7 +2,7 @@
 
 **Enterprise AI Agent Governance for Banking & Regulated Industries**
 
-35 controls | 6 regulatory frameworks | 30 React pages | PII/DLP | Incident Escalation | DPIA | Deploy anywhere
+35 controls | 6 regulatory frameworks | 32 React pages | PII/DLP | Incident Escalation | DPIA | Customer Complaints | Deploy anywhere
 
 ---
 
@@ -51,7 +51,8 @@ ACP (AEGIS Control Platform) is an enterprise governance framework that enforces
 - **Confidentiality Classifier (Q34)** — Auto-classifies PUBLIC/INTERNAL/CONFIDENTIAL/RESTRICTED, enforces data flow rules between classification levels
 - **Cross-Agent Data Flow Control (Q35)** — A2A data lineage tracking, taint propagation (PII taints follow data), BU flow enforcement
 - **AI Model Registry** — EU AI Act Article 13 model cards per agent, risk classification, compliance mapping
-- **Regulatory Reports (Word Export)** — One-click Word document generation for all 6 frameworks. Agent-wise compliance sections, controls mapping, sign-off page. RBI quarterly, EU AI Act annual, GDPR DPA, UK Framework, NIST AI RMF, OWASP audit
+- **Regulatory Reports (Word Export)** — One-click Word document generation for all 6 frameworks with BU/Process/Agent scoping for auditors. RBI report includes: AI System Inventory (Rec 23), 77 Sub-Control Checklist, Vulnerability Assessment (Rec 21), Customer Complaints (Rec 18), Data Governance (Rec 20), Model Performance (Rec 24), 35 Controls Status, Incident Detail (Rec 22), Sign-off page
+- **Customer Complaints (RBI Rec 18)** — Webhook ingest from CRM/helpdesk + manual entry. SLA tracking (72h default), resolution rate, escalation to RBI, complaint types (WRONG_DECISION, PII_MISUSE, BIAS, UNFAIR_TREATMENT, OPT_OUT). Full stats API for regulatory reporting
 - **DPIA Wizard** — GDPR Article 35 Data Protection Impact Assessment: 5-step wizard with risk matrix and DPO sign-off
 - **Natural Language Policy Generator** — CIO types English description, LLM generates regex patterns applied to all agents
 - **Comprehensive Activity Logger** — Every action (create, update, delete, kill, approve, login) logged to PostgreSQL with WHO/WHAT/WHEN/WHERE. Structured JSON for SIEM/ELK. CSV export for regulators
@@ -927,9 +928,53 @@ curl http://YOUR_DASHBOARD:3000/api/compliance/rbi/checklist/export | python -m 
 
 --> Python Versioning Check for deprecated versions (Vulnops)
 
+---
+
+## Roadmap / TODO
+
+### Completed (Session 5 — April 14, 2026)
+- [x] Q28-Q35 SDK integration (config + guard wrappers + _init_controls)
+- [x] Q28-Q35 in all 3 governance presets (strict/moderate/minimal)
+- [x] Controls.tsx: 35 controls in 5 risk categories
+- [x] OnboardAgent.tsx: Q28-Q35 form fields with defaults
+- [x] Scanner: detect integration points for all 9 frameworks
+- [x] Scanner: multi-line function call handling (Azure create_agent)
+- [x] Fernet encryption (replaced XOR) + RBAC + rate limiting
+- [x] Report generator: Q28-Q35 in all 6 framework mappings
+- [x] Report generator: 9 new RBI sections (inventory, 77 checklist, vulns, complaints, DLP, performance, controls, incidents)
+- [x] Report UI: BU/Process/Agent filter for auditors
+- [x] Customer complaints API (webhook + manual, RBI Rec 18)
+- [x] Embedded PRO license (50 agents, 35 controls, offline)
+- [x] One-click deployment package (Docker Compose + setup.sh)
+- [x] License server: controls 24 → 35, DB schema fix (org_fingerprint, bound_at)
+- [x] NiveshAI: Ollama (qwen2.5:1.5b) local LLM integration
+- [x] Documentation: "24 controls" → "35 controls" across 30+ files
+
+### In Progress
+- [ ] Complaints dashboard page (frontend) — list, create, resolve, escalate
+- [ ] Helm umbrella chart (bitnami/postgresql + redis subcharts)
+- [ ] Terraform deploy.sh (one-command Azure/AWS)
+- [ ] SDK binary: Nuitka obfuscation + SHA256 integrity manifest
+
+### Planned
+- [ ] CI/CD pipeline (GitHub Actions: build → test → push → deploy)
+- [ ] DPIA export to PDF (currently UI-only)
+- [ ] Quarterly comparison in reports (trend vs previous quarter)
+- [ ] Remediation plan section in reports (open issues + target dates)
+- [ ] Consumer complaint webhooks (Slack/Teams/email on new complaint)
+- [ ] Agent memory viewer (Q31 — browse/purge per customer)
+- [ ] Data flow graph visualization (Q35 — A2A lineage diagram)
+- [ ] Hallucination dashboard (Q28 — grounding scores per output)
+- [ ] Tool permission matrix UI (Q30 — visual agent × tool grid)
+- [ ] Rate limiter dashboard (Q33 — current rates vs limits)
+- [ ] Multi-tenant deployment (namespace isolation for K8s)
+- [ ] Backup/restore automation (PostgreSQL → S3/Azure Blob)
+- [ ] Load testing suite (k6 scripts for 1K/10K/100K agents)
+
+---
+
 ## Support
 
-For license keys, deployment assistance, or custom integrations:
-- Email: support@acpgovernance.com
+For enterprise licenses and deployment assistance:
+- Email: msb80@gmail.com
 - Dashboard: https://dashboard.acpgovernance.com
-- Admin: https://admin.acpgovernance.com
