@@ -13,7 +13,7 @@ Build AI literacy across the organization per RBI FREE-AI Rec 16.8.
 
 ### Tier 2: AI Users & Operators (Quarterly, 4 hours)
 - Using AI tools responsibly
-- Understanding ACP governance controls (Q1-Q24)
+- Understanding ACP governance controls (Q1-Q35)
 - Interpreting AI outputs and confidence levels
 - When to override AI recommendations
 - Incident reporting procedures

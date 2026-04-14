@@ -8,7 +8,7 @@ This (`mahi80/rbi`) is the **main repo** for all work. Do NOT use `mahi80/acp`.
 - `feat/evolution-ui` — evolution engine (20 tables, 21 pages, isolated for testing)
 
 ## Architecture
-- `acp-sdk/` — 24 governance controls, 9 protocol adapters (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI)
+- `acp-sdk/` — 35 governance controls, 9 protocol adapters (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI)
 - `acp-dashboard/` — FastAPI backend + React 19 frontend (20-21 pages)
 - `acp-license-server/` — License generation (RSA-4096), NOT shared with clients
 - `acp-evolve/` — Genetic algorithm evolution (on feat/evolution-ui branch)

@@ -1,6 +1,6 @@
 # ACP SDK — Agentic Control Plan
 
-Enterprise AI Agent Governance Framework with 24 controls, framework-agnostic, deploy-anywhere.
+Enterprise AI Agent Governance Framework with 35 controls, framework-agnostic, deploy-anywhere.
 
 ## Install
 

@@ -283,7 +283,7 @@ Each agent also logs to:
 | Capability | Bedrock (finops agent) | Databricks (procurement agent) |
 |-----------|----------------------|-------------------------------|
 | ACP SDK | Same `ACPGuard` + `ACPConfig` | Same `ACPGuard` + `ACPConfig` |
-| Governance | Same 24 controls | Same 24 controls |
+| Governance | Same 35 controls | Same 35 controls |
 | Dashboard | Same heartbeat API | Same heartbeat API |
 | Approvals | Same approval cards | Same approval cards |
 | Review Queue | Same RLHF feedback | Same RLHF feedback |

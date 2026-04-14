@@ -117,7 +117,7 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:#0f172a;color:#e2e8f
     <div class="avatar">N</div>
     <div class="bubble">Welcome to <b>NiveshJAI</b> &mdash; your AI-powered investment advisor.
 
-I'm governed by <b>ACP</b> with 24 controls and compliant with <b>6 regulatory frameworks</b> (RBI FREE-AI, EU AI Act, GDPR, OWASP, NIST, UK AI).
+I'm governed by <b>ACP</b> with 35 controls and compliant with <b>6 regulatory frameworks</b> (RBI FREE-AI, EU AI Act, GDPR, OWASP, NIST, UK AI).
 
 <b>How can I help you today?</b>
 Try asking about market data, portfolio analysis, investment recommendations, or KYC verification.</div>
@@ -140,7 +140,7 @@ Try asking about market data, portfolio analysis, investment recommendations, or
 </div>
 
 <div class="footer">
-  Governed by ACP &mdash; 24 Controls | 6 Frameworks | License: ACP-ENT-SBI |
+  Governed by ACP &mdash; 35 Controls | 6 Frameworks | License: ACP-ENT-SBI |
   <a href="/docs" target="_blank">API Docs</a> |
   <a href="http://20.219.134.205:3000" target="_blank">ACP Dashboard</a>
 </div>

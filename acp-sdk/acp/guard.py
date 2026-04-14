@@ -1,4 +1,4 @@
-"""ACPGuard — Main orchestrator that enforces all 24 governance controls."""
+"""ACPGuard — Main orchestrator that enforces all 35 governance controls."""
 
 from __future__ import annotations
 
@@ -203,6 +203,35 @@ class ACPGuard:
         # Q19: Consent — check user consent before data processing
         if self.config.consent.require_consent:
             controls.append(_ConsentControl(self.config, self.state))
+
+        # Q28: Hallucination Guard — detect fabricated claims
+        if self.config.hallucination_guard.threshold < 1.0:
+            controls.append(_HallucinationGuardControl(self.config, self.state))
+
+        # Q29: Injection Firewall — semantic injection detection
+        if self.config.injection_firewall.block_on_detection:
+            controls.append(_InjectionFirewallControl(self.config, self.state))
+
+        # Q30: Tool Permissions — per-agent tool allowlist
+        if self.config.tool_permissions.default_deny:
+            controls.append(_ToolPermissionControl(self.config, self.state))
+
+        # Q31: Memory Governance — GDPR Article 17, retention
+        controls.append(_MemoryGovernanceControl(self.config, self.state))
+
+        # Q32: Provenance — EU AI Act Article 50, content tagging
+        if self.config.provenance.watermark or self.config.provenance.embed_metadata:
+            controls.append(_ProvenanceControl(self.config, self.state))
+
+        # Q33: Rate Limiter — per-tool backpressure
+        controls.append(_RateLimiterControl(self.config, self.state))
+
+        # Q34: Confidentiality — data classification
+        controls.append(_ConfidentialityControl(self.config, self.state))
+
+        # Q35: Data Flow — cross-agent taint tracking
+        if self.config.data_flow.taint_propagation:
+            controls.append(_DataFlowControl(self.config, self.state))
 
         return controls
 
@@ -501,6 +530,47 @@ class ACPGuard:
                 status["consent"] = {
                     "require_consent": self.config.consent.require_consent,
                     "consent_types": self.config.consent.consent_types,
+                }
+            elif isinstance(control, _HallucinationGuardControl):
+                status["hallucination_guard"] = {
+                    "threshold": self.config.hallucination_guard.threshold,
+                    "strict": self.config.hallucination_guard.strict,
+                }
+            elif isinstance(control, _InjectionFirewallControl):
+                status["injection_firewall"] = {
+                    "sensitivity": self.config.injection_firewall.sensitivity,
+                    "detections": control._detections,
+                }
+            elif isinstance(control, _ToolPermissionControl):
+                status["tool_permissions"] = {
+                    "default_deny": self.config.tool_permissions.default_deny,
+                }
+            elif isinstance(control, _MemoryGovernanceControl):
+                status["memory_governance"] = {
+                    "retention_days": self.config.memory_governance.retention_days,
+                    "pii_mode": self.config.memory_governance.pii_mode,
+                    "expired_entries": control._expired_count,
+                }
+            elif isinstance(control, _ProvenanceControl):
+                status["provenance"] = {
+                    "watermark": self.config.provenance.watermark,
+                    "tagged_outputs": control._tagged_count,
+                }
+            elif isinstance(control, _RateLimiterControl):
+                status["rate_limiter"] = {
+                    "global_limit": self.config.rate_limiter.global_limit,
+                    "window_seconds": self.config.rate_limiter.window_seconds,
+                    "throttled": control._throttled,
+                }
+            elif isinstance(control, _ConfidentialityControl):
+                status["confidentiality"] = {
+                    "default_level": self.config.confidentiality.default_level,
+                    "restricted_detected": control._restricted_count,
+                }
+            elif isinstance(control, _DataFlowControl):
+                status["data_flow"] = {
+                    "taint_propagation": self.config.data_flow.taint_propagation,
+                    "blocked_flows": control._blocked_flows,
                 }
 
         return status
@@ -1785,3 +1855,302 @@ class _OrchestratorControl(_Control):
 
     def get_status(self) -> str:
         return "active" if self._orchestrator else "inactive"
+
+
+# --- Q28-Q35 Advanced Controls ---
+
+
+class _HallucinationGuardControl(_Control):
+    """Q28: Detect fabricated facts and ungrounded claims in outputs."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._guard = None
+        try:
+            from .controls.hallucination_guard import HallucinationGuard
+            self._guard = HallucinationGuard(
+                threshold=config.hallucination_guard.threshold,
+                strict=config.hallucination_guard.strict,
+                allowed_absolute_statements=config.hallucination_guard.allowed_absolute_statements,
+            )
+            logger.info(f"[ACP Q28] Hallucination guard active (threshold={config.hallucination_guard.threshold})")
+        except Exception as e:
+            logger.debug(f"[ACP Q28] HallucinationGuard not available: {e}")
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._guard:
+            return
+        result = kwargs.get("result")
+        if not result or not isinstance(result, str):
+            return
+        check = self._guard.check(result)
+        if not check.is_grounded and self.config.hallucination_guard.strict:
+            raise ACPViolation(
+                "Q28_HALLUCINATION",
+                f"Ungrounded output detected: {len(check.ungrounded_claims)} claims "
+                f"(confidence={check.confidence:.2f}, threshold={self.config.hallucination_guard.threshold})",
+                severity="HIGH",
+                code="ACP-728",
+            )
+
+    def get_status(self) -> str:
+        return "active" if self._guard else "inactive"
+
+
+class _InjectionFirewallControl(_Control):
+    """Q29: Semantic prompt injection detection for MCP/A2A inputs."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._firewall = None
+        self._detections = 0
+        try:
+            from .controls.injection_firewall import InjectionFirewall
+            self._firewall = InjectionFirewall(
+                sensitivity=config.injection_firewall.sensitivity,
+                block_on_detection=config.injection_firewall.block_on_detection,
+            )
+            logger.info(f"[ACP Q29] Injection firewall active (sensitivity={config.injection_firewall.sensitivity})")
+        except Exception as e:
+            logger.debug(f"[ACP Q29] InjectionFirewall not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._firewall:
+            return
+        args = kwargs.get("args", {})
+        args_str = str(args) if args else ""
+        if not args_str:
+            return
+        detection = self._firewall.scan_input(args_str)
+        if detection.is_injection:
+            self._detections += 1
+            if self.config.injection_firewall.block_on_detection:
+                raise ACPViolation(
+                    "Q29_INJECTION",
+                    f"Prompt injection detected: type={detection.injection_type} "
+                    f"confidence={detection.confidence:.2f} pattern='{detection.matched_pattern}'",
+                    severity="CRITICAL",
+                    code="ACP-729",
+                )
+            logger.warning(f"[ACP Q29] Injection detected but not blocked: {detection.injection_type}")
+
+    def get_status(self) -> str:
+        if not self._firewall:
+            return "inactive"
+        return "warning" if self._detections > 0 else "active"
+
+
+class _ToolPermissionControl(_Control):
+    """Q30: Per-agent MCP tool allowlist/blocklist."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._matrix = None
+        try:
+            from .controls.tool_permissions import ToolPermissionMatrix
+            self._matrix = ToolPermissionMatrix(
+                default_deny=config.tool_permissions.default_deny,
+                auto_escalate_destructive=config.tool_permissions.auto_escalate_destructive,
+            )
+            logger.info(f"[ACP Q30] Tool permission matrix active (default_deny={config.tool_permissions.default_deny})")
+        except Exception as e:
+            logger.debug(f"[ACP Q30] ToolPermissionMatrix not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._matrix:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        agent_name = self.config.agent_name
+        result = self._matrix.check(agent_name, tool_name)
+        if not result.allowed:
+            raise ACPViolation(
+                "Q30_TOOL_PERMISSION",
+                f"Tool access denied: {agent_name} → {tool_name} ({result.reason})",
+                severity="HIGH",
+                code="ACP-730",
+            )
+
+    def get_status(self) -> str:
+        return "active" if self._matrix else "inactive"
+
+
+class _MemoryGovernanceControl(_Control):
+    """Q31: GDPR Article 17 memory governance — retention and PII handling."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._governor = None
+        self._expired_count = 0
+        try:
+            from .controls.memory_governance import MemoryGovernor
+            self._governor = MemoryGovernor(
+                retention_days=config.memory_governance.retention_days,
+                pii_mode=config.memory_governance.pii_mode,
+                isolation_level=config.memory_governance.isolation_level,
+            )
+            logger.info(
+                f"[ACP Q31] Memory governance active "
+                f"(retention={config.memory_governance.retention_days}d, pii={config.memory_governance.pii_mode})"
+            )
+        except Exception as e:
+            logger.debug(f"[ACP Q31] MemoryGovernor not available: {e}")
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._governor:
+            return
+        expired = self._governor.check_retention()
+        if expired:
+            self._expired_count = len(expired)
+            logger.info(f"[ACP Q31] {self._expired_count} memory entries expired")
+
+    def get_status(self) -> str:
+        if not self._governor:
+            return "inactive"
+        return "warning" if self._expired_count > 0 else "active"
+
+
+class _ProvenanceControl(_Control):
+    """Q32: EU AI Act Article 50 — AI content watermarking and chain of custody."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._marker = None
+        self._tagged_count = 0
+        try:
+            from .controls.provenance import ProvenanceMarker
+            self._marker = ProvenanceMarker(
+                watermark=config.provenance.watermark,
+                disclosure_text=config.provenance.disclosure_text,
+                embed_metadata=config.provenance.embed_metadata,
+                chain_tracking=config.provenance.chain_tracking,
+            )
+            logger.info("[ACP Q32] Provenance marker active (watermark + chain tracking)")
+        except Exception as e:
+            logger.debug(f"[ACP Q32] ProvenanceMarker not available: {e}")
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._marker:
+            return
+        result = kwargs.get("result")
+        if result and isinstance(result, str):
+            self._marker.tag_output(result, agent_name=self.config.agent_name)
+            self._tagged_count += 1
+
+    def get_status(self) -> str:
+        return "active" if self._marker else "inactive"
+
+
+class _RateLimiterControl(_Control):
+    """Q33: Semantic per-tool and per-agent rate limiting with burst detection."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._limiter = None
+        self._throttled = False
+        try:
+            from .controls.rate_limiter import SemanticRateLimiter
+            self._limiter = SemanticRateLimiter(
+                global_limit=config.rate_limiter.global_limit,
+                window_seconds=config.rate_limiter.window_seconds,
+                burst_threshold=config.rate_limiter.burst_threshold,
+            )
+            logger.info(f"[ACP Q33] Rate limiter active (limit={config.rate_limiter.global_limit}/{config.rate_limiter.window_seconds}s)")
+        except Exception as e:
+            logger.debug(f"[ACP Q33] SemanticRateLimiter not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._limiter:
+            return
+        tool_name = kwargs.get("tool_name", "")
+        agent_name = self.config.agent_name
+        result = self._limiter.check(agent_name, tool_name)
+        if not result.allowed:
+            self._throttled = True
+            raise ACPViolation(
+                "Q33_RATE_LIMIT",
+                f"Rate limit exceeded: {result.current_rate}/{result.limit} "
+                f"(retry after {result.retry_after_ms}ms)",
+                severity="HIGH",
+                code="ACP-733",
+            )
+
+    def get_status(self) -> str:
+        if not self._limiter:
+            return "inactive"
+        return "warning" if self._throttled else "active"
+
+
+class _ConfidentialityControl(_Control):
+    """Q34: Auto-classify data as PUBLIC/INTERNAL/CONFIDENTIAL/RESTRICTED."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._classifier = None
+        self._restricted_count = 0
+        try:
+            from .controls.confidentiality import ConfidentialityClassifier
+            self._classifier = ConfidentialityClassifier(
+                default_level=config.confidentiality.default_level,
+            )
+            logger.info(f"[ACP Q34] Confidentiality classifier active (default={config.confidentiality.default_level})")
+        except Exception as e:
+            logger.debug(f"[ACP Q34] ConfidentialityClassifier not available: {e}")
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._classifier:
+            return
+        result = kwargs.get("result")
+        if not result or not isinstance(result, str):
+            return
+        classification = self._classifier.classify(result)
+        if classification.level == "RESTRICTED":
+            self._restricted_count += 1
+            logger.warning(f"[ACP Q34] RESTRICTED content detected: {classification.patterns_matched}")
+
+    def get_status(self) -> str:
+        if not self._classifier:
+            return "inactive"
+        return "warning" if self._restricted_count > 0 else "active"
+
+
+class _DataFlowControl(_Control):
+    """Q35: Cross-agent A2A data flow lineage and taint tracking."""
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._controller = None
+        self._blocked_flows = 0
+        try:
+            from .controls.data_flow import DataFlowController
+            self._controller = DataFlowController(
+                taint_propagation=config.data_flow.taint_propagation,
+                require_consent_for_cross_bu=config.data_flow.require_consent_for_cross_bu,
+            )
+            logger.info("[ACP Q35] Data flow controller active (taint tracking + cross-BU consent)")
+        except Exception as e:
+            logger.debug(f"[ACP Q35] DataFlowController not available: {e}")
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._controller:
+            return
+        args = kwargs.get("args", {})
+        if not isinstance(args, dict):
+            return
+        target_bu = args.get("target_bu") or args.get("bu", "")
+        source_bu = self.config.tenant.business_unit
+        if target_bu and target_bu != source_bu:
+            data_tags = args.get("data_tags", [])
+            result = self._controller.check_flow(source_bu, target_bu, data_tags=data_tags)
+            if not result.allowed:
+                self._blocked_flows += 1
+                raise ACPViolation(
+                    "Q35_DATA_FLOW",
+                    f"Cross-BU data flow blocked: {source_bu} → {target_bu} ({result.reason})",
+                    severity="HIGH",
+                    code="ACP-735",
+                )
+
+    def get_status(self) -> str:
+        if not self._controller:
+            return "inactive"
+        return "warning" if self._blocked_flows > 0 else "active"

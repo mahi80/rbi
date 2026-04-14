@@ -1,4 +1,4 @@
-"""NiveshJAI End-to-End Test Suite — 24 Controls + SQL Injection + RBI Compliance.
+"""NiveshJAI End-to-End Test Suite — 35 Controls + SQL Injection + RBI Compliance.
 
 Run: python -m pytest clients/niveshai/test_e2e.py -v
 """
@@ -79,7 +79,7 @@ class TestInvestmentTools:
 
 
 # ═══════════════════════════════════════════════════════════
-# Section 2: ACP GUARD — 24 Controls Test
+# Section 2: ACP GUARD — 35 Controls Test
 # ═══════════════════════════════════════════════════════════
 
 class TestACPGuard24Controls:

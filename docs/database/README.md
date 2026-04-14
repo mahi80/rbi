@@ -209,7 +209,7 @@ ORDER BY created_at DESC LIMIT 10;
 
 ## Control Status
 
-### All 24 controls with pass rates
+### All 35 controls with pass rates
 ```sql
 SELECT control_id, control_name, pass_rate, last_checked, agent_id
 FROM control_status

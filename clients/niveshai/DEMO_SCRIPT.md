@@ -51,7 +51,7 @@ curl -X POST http://20.219.134.205:5001/query \
 ```
 Open http://20.219.134.205:3000 → Compliance page
 Show: 6 compliance score circles (EU AI Act, GDPR, OWASP, RBI FREE-AI, NIST, UK)
-Show: Control-to-Framework mapping table — 24 controls x 6 frameworks
+Show: Control-to-Framework mapping table — 35 controls x 6 frameworks
 ```
 
 ### 8. RBI Checklist (77 Sub-Controls)
@@ -84,7 +84,7 @@ curl -X POST http://20.219.134.205:3000/api/agents/niveshai-advisor/pre-deploy-r
 ```
 
 ## Key Talking Points for RBI
-- **24 governance controls** enforced at runtime, not just documentation
+- **35 governance controls** enforced at runtime, not just documentation
 - **6 global frameworks** — India (RBI), EU, US (NIST), UK all covered
 - **1 line of code** to add governance to any AI agent
 - **77 RBI sub-controls** tracked with evidence for auditors

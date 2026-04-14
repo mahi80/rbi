@@ -10,7 +10,7 @@ Version: 0.5.0 | Date: April 4, 2026 | Author: Mahendra (kmsb80@gmail.com)
 
 1. [Executive Summary](#1-executive-summary)
 2. [Architecture Overview](#2-architecture-overview)
-3. [The 24 Governance Controls](#3-the-24-governance-controls)
+3. [The 35 Governance Controls](#3-the-24-governance-controls)
 4. [Framework Adapters](#4-framework-adapters)
 5. [ACP SDK — Core Library](#5-acp-sdk--core-library)
 6. [ACP Dashboard — Monitoring & Approvals](#6-acp-dashboard--monitoring--approvals)
@@ -35,7 +35,7 @@ ACP (Agentic Control Plan) is an open-source framework that enforces governance,
 **The Solution**: ACP provides 24 integrated governance controls, 6 framework adapters, self-evolving agents, an MCP-native gateway, enterprise licensing, and deploy-anywhere infrastructure.
 
 **Key Numbers**:
-- 24 governance controls (Q1-Q24)
+- 35 governance controls (Q1-Q35)
 - 6 framework adapters (LangGraph, CrewAI, Azure AI, Bedrock, Copilot Studio, Databricks)
 - 200+ agents monitored simultaneously
 - 2000+ sub-agents per workflow
@@ -59,7 +59,7 @@ ACP (Agentic Control Plan) is an open-source framework that enforces governance,
 |  ACP Evolution Engine (DSPy + evolveRL + RLHF)                   |
 |  Self-improving agents with safety boundaries                    |
 +------------------------------------------------------------------+
-|  ACP Core SDK (Python, 24 controls)                              |
+|  ACP Core SDK (Python, 35 controls)                              |
 |  ACPGuard + ACPConfig + ACPDashboardReporter                     |
 +------+------+------+------+------+------+------+-----------------+
 | Lang | Crew | Azure| AWS  |Copil-|Datab-|      |                 |
@@ -92,7 +92,7 @@ ACP (Agentic Control Plan) is an open-source framework that enforces governance,
 
 ---
 
-## 3. The 24 Governance Controls
+## 3. The 35 Governance Controls
 
 | # | Control | Risk | What It Does |
 |---|---------|------|-------------|
@@ -173,7 +173,7 @@ pip install -e ./acp-sdk
 
 | Class | File | Purpose |
 |-------|------|---------|
-| `ACPConfig` | `config.py` | Central config with 24 sub-configs |
+| `ACPConfig` | `config.py` | Central config with 35 sub-configs |
 | `ACPGuard` | `guard.py` | Main orchestrator — pre/post checks, metrics, events |
 | `ACPDashboardReporter` | `reporter.py` | Heartbeat to dashboard (auto-register, background thread) |
 | `ACPViolation` | `guard.py` | Exception raised when a control blocks a tool call |
@@ -184,14 +184,14 @@ pip install -e ./acp-sdk
 ```
 acp-sdk/acp/
 +-- __init__.py          # Exports: ACPConfig, ACPGuard, ACPDashboardReporter, etc.
-+-- config.py            # 24 Pydantic sub-configs
++-- config.py            # 35 Pydantic sub-configs
 +-- guard.py             # ACPGuard orchestrator with event system
 +-- reporter.py          # Dashboard heartbeat client
 +-- errors.py            # Error codes (ACP-1xx to ACP-5xx)
 +-- licensing.py         # License validation with 7-day grace
 +-- integrity.py         # SDK tamper detection
 +-- env.py               # Environment loader
-+-- controls/            # 24 control implementations
++-- controls/            # 35 control implementations
 +-- adapters/            # 6 framework adapters
 +-- observability/       # Langfuse callback
 +-- memory/              # Mem0 wrapper with BU isolation
@@ -204,7 +204,7 @@ acp-sdk/acp/
 
 ### Features
 
-- **11 tabs**: Overview, Processes, Approvals, Review Queue, Agents, 24 Controls, Audit Log, Cost Center, Drift Monitor, Compliance, Red Team
+- **11 tabs**: Overview, Processes, Approvals, Review Queue, Agents, 35 Controls, Audit Log, Cost Center, Drift Monitor, Compliance, Red Team
 - **Human-in-the-loop**: TIER_2 actions create approval cards (accept/reject with reason)
 - **RLHF Review**: Star ratings (1-5) + override with correction
 - **WebSocket**: Real-time updates, toast notifications, connection indicator
@@ -225,7 +225,7 @@ acp-sdk/acp/
 | Overview | Overview |
 | Agent Management | All Agents, + Add Agent |
 | Governance | Approvals, Review Queue, Processes |
-| Monitoring | 24 Controls, Audit Log, Cost Center, Drift Monitor, Compliance, Red Team |
+| Monitoring | 35 Controls, Audit Log, Cost Center, Drift Monitor, Compliance, Red Team |
 | Analytics | Sessions, Evaluations, Memory |
 | Administration | Global Policies, License, Client View |
 

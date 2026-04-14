@@ -31,7 +31,7 @@ from acp import govern
 agent = govern(agent, "my-agent", budget=1.0)
 ```
 
-That's it. All 24 governance controls active. Auto-detects your framework (LangGraph, CrewAI, etc.), wraps all tools, tracks cost/tokens/iterations, enforces budget limits.
+That's it. All 35 governance controls active. Auto-detects your framework (LangGraph, CrewAI, etc.), wraps all tools, tracks cost/tokens/iterations, enforces budget limits.
 
 ### Every Framework in 1 Line
 
@@ -301,7 +301,7 @@ routing = adapter.get_traffic_routing_config("v1", "v2", 10.0)  # A/B testing
 
 ## Next Steps
 
-- [All 24 Controls Reference](./acp-24-controls.md)
+- [All 35 Controls Reference](./acp-24-controls.md)
 - [Observability with Langfuse](./langfuse-setup.md)
 - [Evolution Engine (DSPy + evolveRL)](./evolution-guide.md)
 - [ACP Gateway Deployment](./deployment/gateway.md)

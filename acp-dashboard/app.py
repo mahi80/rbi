@@ -51,7 +51,13 @@ if not SECRET_KEY:
     SECRET_KEY = "dev-only-" + uuid.uuid4().hex
     logger.warning("[Security] ACP_DASHBOARD_SECRET_KEY not set — using random dev key")
 
-app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, same_site="lax", https_only=False)
+_IS_PRODUCTION = os.environ.get("ENVIRONMENT", "development").lower() == "production"
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=SECRET_KEY,
+    same_site="strict" if _IS_PRODUCTION else "lax",
+    https_only=_IS_PRODUCTION,
+)
 
 # ── Proxy Headers (trust nginx X-Forwarded-Proto for HTTPS behind reverse proxy) ──
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -174,6 +180,73 @@ async def require_api_key(request: Request):
         _log_api_access(endpoint, client_ip, key_hint, "rejected")
         from fastapi import HTTPException
         raise HTTPException(status_code=401, detail="Invalid or missing API key. Set X-API-Key header.")
+
+
+# ── RBAC middleware — role-based endpoint access ──
+_ROLE_HIERARCHY = {"admin": 4, "cio": 3, "bu_head": 2, "developer": 1}
+
+
+def require_role(*allowed_roles: str):
+    """Dependency that enforces role-based access control.
+
+    Usage: @app.post("/api/...", dependencies=[Depends(require_role("admin", "cio"))])
+    """
+    async def checker(request: Request):
+        from fastapi import HTTPException
+        # API-key authenticated agents bypass RBAC (they're machine clients)
+        api_key = request.headers.get("X-API-Key", "")
+        if api_key and AGENT_API_KEY and __import__("hmac").compare_digest(api_key, AGENT_API_KEY):
+            return
+        user = get_user(request)
+        if not user:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        email = user.get("email", "").lower()
+        # Determine user's highest role
+        user_role = "developer"
+        for role in ("admin", "cio", "bu_head"):
+            role_emails = {
+                "admin": _ADMIN_EMAILS,
+                "cio": _CIO_EMAILS,
+                "bu_head": _BU_HEAD_EMAILS,
+            }.get(role, [])
+            if email in role_emails:
+                user_role = role
+                break
+        if user_role not in allowed_roles and _ROLE_HIERARCHY.get(user_role, 0) < max(_ROLE_HIERARCHY.get(r, 0) for r in allowed_roles):
+            raise HTTPException(status_code=403, detail=f"Role '{user_role}' not authorized. Required: {', '.join(allowed_roles)}")
+    return Depends(checker)
+
+
+# ── Simple in-memory rate limiter ──
+_rate_limit_store: dict[str, list[float]] = {}
+_RATE_LIMIT_WINDOW = 60  # seconds
+_RATE_LIMIT_DEFAULT = 200  # requests per window
+
+
+def _check_rate_limit(client_ip: str, limit: int = _RATE_LIMIT_DEFAULT) -> bool:
+    """Return True if request is allowed, False if rate-limited."""
+    import time
+    now = time.time()
+    window_start = now - _RATE_LIMIT_WINDOW
+    if client_ip not in _rate_limit_store:
+        _rate_limit_store[client_ip] = []
+    # Prune old entries
+    _rate_limit_store[client_ip] = [t for t in _rate_limit_store[client_ip] if t > window_start]
+    if len(_rate_limit_store[client_ip]) >= limit:
+        return False
+    _rate_limit_store[client_ip].append(now)
+    return True
+
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    """Global rate limiter: 200 req/min per IP for API endpoints."""
+    if request.url.path.startswith("/api/"):
+        client_ip = request.client.host if request.client else "unknown"
+        if not _check_rate_limit(client_ip):
+            from starlette.responses import JSONResponse
+            return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded. Try again in 60 seconds."})
+    return await call_next(request)
 
     logger.info(f"[API-AUTH] OK | {endpoint} | ip={client_ip} | key={key_hint}")
     _log_api_access(endpoint, client_ip, key_hint, "ok")
@@ -869,7 +942,7 @@ async def list_global_policies():
         return {"policies": [], "total": 0, "error": str(e)}
 
 
-@app.post("/api/global-policies", dependencies=[Depends(require_api_key)])
+@app.post("/api/global-policies", dependencies=[Depends(require_api_key), require_role("admin")])
 async def create_global_policy(request: Request):
     """Admin creates a new global policy."""
     try:
@@ -903,7 +976,7 @@ async def create_global_policy(request: Request):
         return {"error": str(e)}
 
 
-@app.delete("/api/global-policies/{policy_id}", dependencies=[Depends(require_api_key)])
+@app.delete("/api/global-policies/{policy_id}", dependencies=[Depends(require_api_key), require_role("admin")])
 async def delete_global_policy(policy_id: str):
     """Delete a global policy."""
     try:
@@ -2594,6 +2667,14 @@ GOVERNANCE_PRESETS = {
         "tracing": {"trace_retention_days": 365, "deterministic_replay": True},
         "consent": {"require_consent": True, "consent_expiry_days": 365},
         "orchestration": {"max_concurrent_agents": 5, "enable_deadlock_detection": True},
+        "hallucination_guard": {"threshold": 0.8, "strict": True},
+        "injection_firewall": {"sensitivity": 0.6, "block_on_detection": True},
+        "tool_permissions": {"default_deny": True, "auto_escalate_destructive": True},
+        "memory_governance": {"pii_mode": "block", "retention_days": 90, "isolation_level": "agent"},
+        "provenance": {"watermark": True, "embed_metadata": True, "chain_tracking": True},
+        "rate_limiter": {"global_limit": 50, "window_seconds": 60, "burst_threshold": 2.0},
+        "confidentiality": {"default_level": "CONFIDENTIAL"},
+        "data_flow": {"taint_propagation": True, "require_consent_for_cross_bu": True},
     },
     "moderate": {
         "_label": "Moderate — General Enterprise",
@@ -2609,6 +2690,14 @@ GOVERNANCE_PRESETS = {
         "compliance": {"frameworks": ["EU_AI_ACT", "GDPR", "OWASP_LLM_TOP_10"]},
         "redteam": {"enable_pre_deploy": False, "cvss_block_threshold": 7.0},
         "tracing": {"trace_retention_days": 90},
+        "hallucination_guard": {"threshold": 0.7, "strict": False},
+        "injection_firewall": {"sensitivity": 0.7, "block_on_detection": True},
+        "tool_permissions": {"default_deny": False, "auto_escalate_destructive": True},
+        "memory_governance": {"pii_mode": "redact", "retention_days": 180, "isolation_level": "bu"},
+        "provenance": {"watermark": True, "embed_metadata": True, "chain_tracking": True},
+        "rate_limiter": {"global_limit": 100, "window_seconds": 60, "burst_threshold": 3.0},
+        "confidentiality": {"default_level": "INTERNAL"},
+        "data_flow": {"taint_propagation": True, "require_consent_for_cross_bu": True},
     },
     "minimal": {
         "_label": "Minimal — Dev / Testing",
@@ -2624,6 +2713,14 @@ GOVERNANCE_PRESETS = {
         "compliance": {"frameworks": []},
         "redteam": {"enable_pre_deploy": False},
         "tracing": {"trace_retention_days": 30},
+        "hallucination_guard": {"threshold": 0.5, "strict": False},
+        "injection_firewall": {"sensitivity": 0.8, "block_on_detection": False},
+        "tool_permissions": {"default_deny": False, "auto_escalate_destructive": False},
+        "memory_governance": {"pii_mode": "allow", "retention_days": 365, "isolation_level": "none"},
+        "provenance": {"watermark": False, "embed_metadata": False, "chain_tracking": False},
+        "rate_limiter": {"global_limit": 500, "window_seconds": 60, "burst_threshold": 5.0},
+        "confidentiality": {"default_level": "PUBLIC"},
+        "data_flow": {"taint_propagation": False, "require_consent_for_cross_bu": False},
     },
 }
 
@@ -2998,26 +3095,38 @@ def _build_auth_url(url: str, token: str, provider: str) -> str:
     return url.replace("https://", f"https://{token}@")
 
 
+def _get_fernet_key() -> bytes:
+    """Derive a Fernet-compatible key from the dashboard secret."""
+    import hashlib, base64
+    key = os.environ.get("ACP_DASHBOARD_SECRET_KEY", "dev-key")
+    derived = hashlib.sha256(key.encode()).digest()
+    return base64.urlsafe_b64encode(derived)
+
+
 def _encrypt_token(token: str) -> str:
-    """Simple encryption for git tokens using dashboard secret key."""
+    """Encrypt git tokens using Fernet (AES-128-CBC)."""
     if not token:
         return ""
-    import base64
-    key = os.environ.get("ACP_DASHBOARD_SECRET_KEY", "dev-key")[:32].ljust(32, "0")
-    # XOR-based obfuscation (not production-grade, use Fernet for real deployment)
-    encrypted = bytes(a ^ b for a, b in zip(token.encode(), (key * ((len(token) // 32) + 1)).encode()))
-    return base64.b64encode(encrypted).decode()
+    from cryptography.fernet import Fernet
+    f = Fernet(_get_fernet_key())
+    return f.encrypt(token.encode()).decode()
 
 
 def _decrypt_token(encrypted: str) -> str:
-    """Decrypt git token."""
+    """Decrypt git token. Falls back to legacy XOR for backward compatibility."""
     if not encrypted:
         return ""
     import base64
-    key = os.environ.get("ACP_DASHBOARD_SECRET_KEY", "dev-key")[:32].ljust(32, "0")
-    data = base64.b64decode(encrypted)
-    decrypted = bytes(a ^ b for a, b in zip(data, (key * ((len(data) // 32) + 1)).encode()))
-    return decrypted.decode()
+    from cryptography.fernet import Fernet, InvalidToken
+    try:
+        f = Fernet(_get_fernet_key())
+        return f.decrypt(encrypted.encode()).decode()
+    except (InvalidToken, Exception):
+        # Legacy XOR fallback for tokens encrypted before Fernet migration
+        key = os.environ.get("ACP_DASHBOARD_SECRET_KEY", "dev-key")[:32].ljust(32, "0")
+        data = base64.b64decode(encrypted)
+        decrypted = bytes(a ^ b for a, b in zip(data, (key * ((len(data) // 32) + 1)).encode()))
+        return decrypted.decode()
 
 
 def _normalize_git_url(url: str, branch: str) -> tuple[str, str, str]:
@@ -3511,7 +3620,7 @@ async def list_onboarding(request: Request):
         return {"requests": [r.to_dict() for r in reqs]}
 
 
-@app.post("/api/onboarding/{req_id}/bu-approve")
+@app.post("/api/onboarding/{req_id}/bu-approve", dependencies=[require_role("admin", "cio", "bu_head")])
 async def bu_approve_onboarding(req_id: str, request: Request):
     user, role = _get_user_role(request)
     user_roles = user.get("roles", [role])
@@ -3542,7 +3651,7 @@ async def bu_approve_onboarding(req_id: str, request: Request):
     return {"status": final_status, "request_id": req_id}
 
 
-@app.post("/api/onboarding/{req_id}/cio-approve")
+@app.post("/api/onboarding/{req_id}/cio-approve", dependencies=[require_role("admin", "cio")])
 async def cio_approve_onboarding(req_id: str, request: Request):
     user, role = _get_user_role(request)
     user_roles = user.get("roles", [role])

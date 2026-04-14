@@ -14,7 +14,7 @@
 │    DSPy optimizer + evolveRL genetic algo + RLHF feedback loop   │
 ├──────────────────────────────────────────────────────────────────┤
 │                  ACP Core SDK (Python)                            │
-│    24 governance modules + Mem0 memory + Rogue red team          │
+│    35 governance modules + Mem0 memory + Rogue red team          │
 ├────────┬────────┬────────┬────────┬────────┬─────────┬──────────┤
 │  Lang  │ Crew   │ Azure  │  AWS   │Copilot │Databricks│         │
 │  Graph │  AI    │Foundry │AgentCore│Studio │  Agent  │ +more   │
@@ -27,7 +27,7 @@
 ## Design Principles
 
 1. **Framework-agnostic**: Works with any agent framework through adapters
-2. **Defense in depth**: 24 controls covering safety, security, compliance, operations
+2. **Defense in depth**: 35 controls covering safety, security, compliance, operations
 3. **Code over prompts**: Business rules enforced in code, not LLM prompts (Q2)
 4. **Self-evolving**: Agents improve through evolution with hard safety boundaries
 5. **Deploy anywhere**: Same code on AWS, Azure, GCP, on-prem, air-gapped
@@ -36,11 +36,11 @@
 ## Components
 
 ### ACP Core SDK (`acp-sdk/`)
-The Python library that implements all 24 governance controls. This is the foundation — everything else depends on it.
+The Python library that implements all 35 governance controls. This is the foundation — everything else depends on it.
 
 - `acp/config.py` — Central configuration (ACPConfig with 24 sub-configs)
 - `acp/guard.py` — Main orchestrator (ACPGuard with event system)
-- `acp/controls/` — Individual control modules (Q1-Q24)
+- `acp/controls/` — Individual control modules (Q1-Q35)
 - `acp/adapters/` — Framework adapters (6 supported)
 - `acp/observability/` — Langfuse + OTel integration
 - `acp/memory/` — Mem0 wrapper with governance

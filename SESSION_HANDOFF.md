@@ -135,7 +135,7 @@ Added: `IncidentModel` (migration 013) — P1-P4 severity, SLA timers, resolutio
 **Problem:** The 8 new SDK controls (Q28-Q35) exist as Python files but are NOT yet:
 1. Wired into `guard.py` `_init_controls()` — they don't execute at runtime yet
 2. Added to the `governance_config_json` default template — onboarding doesn't configure them
-3. Shown in the Controls page (`Controls.tsx`) — only shows 24 controls in the risk categories
+3. Shown in the Controls page (`Controls.tsx`) — only shows 35 controls in the risk categories
 4. Included in the governance config templates (Strict/Moderate/Minimal presets)
 
 **Files to update:**
@@ -181,7 +181,7 @@ Added: `IncidentModel` (migration 013) — P1-P4 severity, SLA timers, resolutio
 - [ ] Session security — rate limiting, timeout, CSRF
 - [ ] Encryption upgrade — Replace XOR with Fernet/AES-256
 
-### Priority 6: Remaining "24 controls" References
+### Priority 6: Remaining "35 controls" References
 - ~40 references in docs/ directory (REPO_MAP.md, architecture.md, etc.)
 - ~10 in deploy/ directory
 - ~5 in clients/niveshai/

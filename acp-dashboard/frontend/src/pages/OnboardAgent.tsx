@@ -26,6 +26,15 @@ const HELP: Record<string, string> = {
   per_million_tokens: 'Cost per million tokens for budget tracking.\n\nClaude Sonnet: ~$3 | GPT-4o: ~$5 | GPT-4: ~$30',
   budget_extension: 'Maximum additional budget that can be extended without full re-approval. BU Manager can extend up to this limit.',
   criticality: 'STANDARD: Normal operations, moderate controls.\nHIGH: Sensitive data, stricter controls.\nCRITICAL: Financial/PII data, maximum controls.\nSUPER_CRITICAL: Regulatory-critical, manual approval for everything.',
+  hallucination_threshold: 'Grounding confidence threshold (0.0–1.0). Output below this score is flagged/blocked.\n\n0.8 = Banking (strict, reject ungrounded claims)\n0.7 = Enterprise (standard)\n0.5 = Dev (relaxed)',
+  injection_sensitivity: 'Prompt injection detection sensitivity (0.0–1.0). Lower = more alerts.\n\n0.6 = Banking (aggressive detection)\n0.7 = Enterprise (balanced)\n0.8 = Dev (fewer false positives)',
+  tool_default_deny: 'If enabled, agent can ONLY use explicitly allowed tools. All others are blocked.\n\nRecommended ON for banking/regulated BUs.',
+  memory_pii_mode: 'How agent handles PII in memory:\n• block — refuse to store any PII\n• redact — mask PII before storage\n• allow — store PII as-is (dev only)',
+  memory_retention_days: 'Days before agent memory entries auto-expire.\n\n90 = Banking (GDPR minimum)\n180 = Enterprise\n365 = Dev',
+  provenance_watermark: 'Embed AI provenance markers in all outputs (EU AI Act Article 50).\n\nRecommended ON for all production agents.',
+  rate_limit_global: 'Maximum tool calls per 60-second window. Prevents runaway API consumption.\n\n50 = Banking (strict)\n100 = Enterprise\n500 = Dev',
+  default_classification: 'Default data classification level for agent outputs.\n\nPUBLIC — no restrictions\nINTERNAL — internal use only\nCONFIDENTIAL — need-to-know\nRESTRICTED — board/regulatory only',
+  cross_bu_consent: 'Require explicit consent for data to flow between business units.\n\nRecommended ON for banking/regulated BUs.',
 };
 
 const CRITICALITY_RECOMMENDATIONS: Record<string, { text: string; template: string; color: string }> = {
@@ -161,6 +170,14 @@ export default function OnboardAgent() {
         cost_budget: v.cost_budget || 1.0, autonomy_tier: v.autonomy_tier || 'TIER_2',
         bias_threshold: v.bias_threshold || 0.15, latency_target_ms: v.latency_target_ms || 5000,
         cvss_block_threshold: v.cvss_block_threshold || 7.0, pre_deploy_red_team: v.pre_deploy_red_team || false,
+        hallucination_guard: { threshold: v.hallucination_threshold || 0.7, strict: false },
+        injection_firewall: { sensitivity: v.injection_sensitivity || 0.7, block_on_detection: true },
+        tool_permissions: { default_deny: v.tool_default_deny || false },
+        memory_governance: { pii_mode: v.memory_pii_mode || 'redact', retention_days: v.memory_retention_days || 90 },
+        provenance: { watermark: v.provenance_watermark !== false },
+        rate_limiter: { global_limit: v.rate_limit_global || 100 },
+        confidentiality: { default_level: v.default_classification || 'INTERNAL' },
+        data_flow: { require_consent_for_cross_bu: v.cross_bu_consent !== false },
       },
       workflow_budget_usd: v.workflow_budget || 0, per_million_tokens_usd: v.per_million_token_cost || 0,
       budget_extension_limit_usd: v.budget_extension_limit || 0, budget_extendable: v.budget_extendable || false,
@@ -470,6 +487,46 @@ export default function OnboardAgent() {
             <Form.Item name="compliance_frameworks">
               <Checkbox.Group options={COMPLIANCE_FRAMEWORKS} />
             </Form.Item>
+
+            <Divider>Advanced Security Controls (Q28-Q35)</Divider>
+            <Space style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
+              <Form.Item name="hallucination_threshold" label={<HelpLabel label="Hallucination Threshold" field="hallucination_threshold" />}>
+                <InputNumber min={0} max={1} step={0.05} style={{ width: 140 }} />
+              </Form.Item>
+              <Form.Item name="injection_sensitivity" label={<HelpLabel label="Injection Sensitivity" field="injection_sensitivity" />}>
+                <InputNumber min={0} max={1} step={0.05} style={{ width: 140 }} />
+              </Form.Item>
+              <Form.Item name="tool_default_deny" label={<HelpLabel label="Default Deny Tools" field="tool_default_deny" />} valuePropName="checked">
+                <Switch />
+              </Form.Item>
+              <Form.Item name="memory_pii_mode" label={<HelpLabel label="PII Mode" field="memory_pii_mode" />}>
+                <Select style={{ width: 140 }} options={[
+                  { value: 'redact', label: 'Redact' },
+                  { value: 'block', label: 'Block' },
+                  { value: 'allow', label: 'Allow' },
+                ]} />
+              </Form.Item>
+              <Form.Item name="memory_retention_days" label={<HelpLabel label="Retention Days" field="memory_retention_days" />}>
+                <InputNumber min={1} max={365} style={{ width: 120 }} />
+              </Form.Item>
+              <Form.Item name="provenance_watermark" label={<HelpLabel label="AI Watermark" field="provenance_watermark" />} valuePropName="checked">
+                <Switch />
+              </Form.Item>
+              <Form.Item name="rate_limit_global" label={<HelpLabel label="Global Rate Limit" field="rate_limit_global" />}>
+                <InputNumber min={10} max={10000} style={{ width: 140 }} />
+              </Form.Item>
+              <Form.Item name="default_classification" label={<HelpLabel label="Classification Level" field="default_classification" />}>
+                <Select style={{ width: 160 }} options={[
+                  { value: 'PUBLIC', label: 'PUBLIC' },
+                  { value: 'INTERNAL', label: 'INTERNAL' },
+                  { value: 'CONFIDENTIAL', label: 'CONFIDENTIAL' },
+                  { value: 'RESTRICTED', label: 'RESTRICTED' },
+                ]} />
+              </Form.Item>
+              <Form.Item name="cross_bu_consent" label={<HelpLabel label="Cross-BU Consent" field="cross_bu_consent" />} valuePropName="checked">
+                <Switch />
+              </Form.Item>
+            </Space>
           </Card>
         )}
 
@@ -497,6 +554,15 @@ export default function OnboardAgent() {
               <Descriptions.Item label="Cost Budget">${reviewData.cost_budget}</Descriptions.Item>
               <Descriptions.Item label="Autonomy Tier">{reviewData.autonomy_tier}</Descriptions.Item>
               <Descriptions.Item label="Token Budget">{reviewData.token_budget?.toLocaleString()}</Descriptions.Item>
+              <Descriptions.Item label="Hallucination Threshold">{reviewData.hallucination_threshold || 0.7}</Descriptions.Item>
+              <Descriptions.Item label="Injection Sensitivity">{reviewData.injection_sensitivity || 0.7}</Descriptions.Item>
+              <Descriptions.Item label="Default Deny Tools">{reviewData.tool_default_deny ? 'Yes' : 'No'}</Descriptions.Item>
+              <Descriptions.Item label="PII Mode"><Tag>{reviewData.memory_pii_mode || 'redact'}</Tag></Descriptions.Item>
+              <Descriptions.Item label="Retention Days">{reviewData.memory_retention_days || 90}</Descriptions.Item>
+              <Descriptions.Item label="AI Watermark">{reviewData.provenance_watermark !== false ? 'Yes' : 'No'}</Descriptions.Item>
+              <Descriptions.Item label="Rate Limit">{reviewData.rate_limit_global || 100}/min</Descriptions.Item>
+              <Descriptions.Item label="Classification"><Tag>{reviewData.default_classification || 'INTERNAL'}</Tag></Descriptions.Item>
+              <Descriptions.Item label="Cross-BU Consent">{reviewData.cross_bu_consent !== false ? 'Required' : 'No'}</Descriptions.Item>
             </Descriptions>
 
             <Alert type="info" style={{ marginTop: 16 }}

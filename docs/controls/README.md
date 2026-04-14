@@ -1,4 +1,4 @@
-# ACP 24 Governance Controls — Configuration Guide
+# ACP 35 Governance Controls — Configuration Guide
 
 ## How to Set Parameters
 
@@ -38,7 +38,7 @@ config = ACPConfig(
 
 ---
 
-## Quick Reference — All 24 Controls
+## Quick Reference — All 35 Controls
 
 | # | Control | Purpose | Key Parameter | Default |
 |---|---------|---------|---------------|---------|
@@ -614,7 +614,7 @@ result = orch.execute(context)  # Run in dependency order
 
 ## Vulnerability Scanner (AEGIS)
 
-In addition to the 24 governance controls above, the **AEGIS vulnerability scanner** (from `mahi80/antivirus`) runs during the self-service agent onboarding flow to detect security issues in agent source code before deployment.
+In addition to the 35 governance controls above, the **AEGIS vulnerability scanner** (from `mahi80/antivirus`) runs during the self-service agent onboarding flow to detect security issues in agent source code before deployment.
 
 **Detected threats:**
 - Hardcoded API keys and secrets

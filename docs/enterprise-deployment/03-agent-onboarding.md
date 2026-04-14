@@ -34,7 +34,7 @@ from acp import govern
 agent = govern(agent, "procurement-agent", bu="hindalco", budget=1.0)
 ```
 
-All 24 controls active. Auto-detects framework, wraps all tools, starts dashboard reporter.
+All 35 controls active. Auto-detects framework, wraps all tools, starts dashboard reporter.
 
 ### Decorator Pattern
 

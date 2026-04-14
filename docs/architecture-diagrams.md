@@ -74,9 +74,9 @@ graph TB
     subgraph CONTROL["Control Plane"]
         subgraph SDK["ACP Core SDK"]
             GUARD["ACPGuard<br/>Control Plane Orchestrator"]
-            CONFIG["ACPConfig<br/>24 Sub-Configs"]
+            CONFIG["ACPConfig<br/>35 Sub-Configs"]
 
-            subgraph CONTROLS["24 Governance Controls"]
+            subgraph CONTROLS["35 Governance Controls"]
                 subgraph SAFETY["Safety Controls"]
                     Q1[Q1: Loop Prevention<br/>Max iterations + token budget<br/>+ timeout + circuit breaker]
                     Q2[Q2: Policy Engine<br/>Business rules in code<br/>+ 30 NL default policies]
@@ -423,9 +423,9 @@ graph TB
     subgraph CONTROL["Control Plane"]
         subgraph SDK["ACP Core SDK"]
             GUARD["ACPGuard<br/>Control Plane Orchestrator"]
-            CONFIG["ACPConfig<br/>24 Sub-Configs"]
+            CONFIG["ACPConfig<br/>35 Sub-Configs"]
 
-            subgraph CONTROLS["24 Governance Controls"]
+            subgraph CONTROLS["35 Governance Controls"]
                 subgraph SAFETY["Safety Controls"]
                     Q1[Q1: Loop Prevention]
                     Q2[Q2: Policy Engine]
@@ -1049,7 +1049,7 @@ graph TB
     CS --> GW
     AG --> GW
 
-    GW --> LIVE["Agent Live<br/>24 Controls Active<br/>Self-Evolution Enabled"]
+    GW --> LIVE["Agent Live<br/>35 Controls Active<br/>Self-Evolution Enabled"]
 ```
 
 <details>
@@ -1076,7 +1076,7 @@ graph TB
     CS --> GW
     AG --> GW
 
-    GW --> LIVE["Agent Live<br/>24 Controls Active<br/>Self-Evolution Enabled"]
+    GW --> LIVE["Agent Live<br/>35 Controls Active<br/>Self-Evolution Enabled"]
 ```
 
 </details>

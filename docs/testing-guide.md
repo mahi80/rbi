@@ -24,7 +24,7 @@ cd acp-platform
 python examples/demo_procurement_agent.py
 ```
 
-Shows all 24 controls + memory + evolution in action. No API keys needed.
+Shows all 35 controls + memory + evolution in action. No API keys needed.
 
 ---
 

@@ -55,7 +55,7 @@ class AgentModel(Base):
     webhook_url = Column(String(512), default="")
     approval_timeout_hrs = Column(Integer, default=24)
     policies_json = Column(Text, default="[]")  # JSON array
-    governance_config_json = Column(Text, default="{}")  # Full 24-control config
+    governance_config_json = Column(Text, default="{}")  # Full 35-control config
     linked_template_id = Column(String(32), nullable=True, index=True)  # Links to governance_templates.id
 
     # Workflow

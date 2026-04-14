@@ -167,7 +167,7 @@ compiled = govern(
 ### License Features by Tier
 | Feature | FREE | PRO | ENTERPRISE |
 |---------|------|-----|------------|
-| Controls | 10 | 20 | All 24 |
+| Controls | 10 | 20 | All 35 |
 | Max Agents | 5 | 50 | Unlimited |
 | Red Team | No | Yes | Yes |
 | Evolution | No | No | Yes |
@@ -327,7 +327,7 @@ curl https://<dashboard-url>/health
 
 Once the client's app starts with `govern()`:
 
-1. **SDK initializes** guard with 24 controls
+1. **SDK initializes** guard with 35 controls
 2. **Reporter starts** background heartbeat thread
 3. **First heartbeat** registers agent with dashboard: `POST /api/agents/register`
 4. **Ongoing heartbeats** every 10s with metrics (cost, tokens, iterations, status)
@@ -360,10 +360,10 @@ curl https://<dashboard-url>/api/license
 # tier: ENTERPRISE, max_agents: 1000, valid: true
 ```
 
-### 7.2 Check 24 Controls Active
+### 7.2 Check 35 Controls Active
 ```bash
 curl -H "X-API-Key: <key>" https://<dashboard-url>/api/controls
-# 24 controls with status: active/warning
+# 35 controls with status: active/warning
 ```
 
 ### 7.3 Test Normal Query
@@ -402,7 +402,7 @@ curl -H "X-API-Key: <key>" https://<dashboard-url>/api/compliance
 | Agent Management | `/agents` | All agents with detail drawer, cleanup button |
 | Add Agent | `/agents/add` | Registration form (name, BU, tier, policies) |
 | Audit Log | `/audit` | ALLOWED/BLOCKED decisions with timestamps |
-| 24 Controls | `/controls` | CIO-friendly risk categories with drill-down |
+| 35 Controls | `/controls` | CIO-friendly risk categories with drill-down |
 | Approvals | `/approvals` | TIER_2 approval queue (approve/reject) |
 | Sessions | `/sessions` | Agent execution sessions with duration, cost |
 | Global Policies | `/policies` | Company-wide rules (40 defaults + custom) |
@@ -427,7 +427,7 @@ Client's AI App (LangGraph/CrewAI/Azure AI/Bedrock/etc.)
     |
     v
 ACP SDK (govern() wraps compiled graph)
-    |-- 24 governance controls (Q1-Q24)
+    |-- 35 governance controls (Q1-Q35)
     |-- Content scanner (SQL, PII, credentials)
     |-- Cost tracker (per-token LLM pricing)
     |-- Reporter (heartbeat + audit events)

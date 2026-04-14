@@ -28,7 +28,7 @@ Brief description of the AI system, its purpose, and expected impact on customer
 _______________
 
 ### 4. Governance Framework
-- **ACP Governance Controls Active:** Q1-Q24 (specify which are enabled)
+- **ACP Governance Controls Active:** Q1-Q35 (specify which are enabled)
 - **Autonomy Tier:** [ ] TIER_1 (Copilot) [ ] TIER_2 (Supervised) [ ] TIER_3 (Autonomous)
 - **Human Oversight Level:** _______________
 - **Board Approval Date:** _______________

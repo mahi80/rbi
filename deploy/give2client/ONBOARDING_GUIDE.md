@@ -48,7 +48,7 @@ Restart your app. The agent will auto-register in the governance dashboard.
 
 ## What Happens After Integration
 
-1. **24 governance controls** activate automatically (loop guard, cost caps, PII detection, compliance, etc.)
+1. **35 governance controls** activate automatically (loop guard, cost caps, PII detection, compliance, etc.)
 2. **Every tool call** is audited with ALLOWED/BLOCKED decisions
 3. **Cost tracking** captures real LLM token costs per agent
 4. **Sessions** are tracked with duration, cost, token count
@@ -66,7 +66,7 @@ Your governance dashboard is at: `https://<your-dashboard-url>`
 - **Overview**: Live agent status, KPIs
 - **Agent Management**: All registered agents with detail view
 - **Audit Log**: Every decision with timestamps
-- **24 Controls**: CIO-friendly risk categories
+- **35 Controls**: CIO-friendly risk categories
 - **Cost Center**: LLM spending by agent and business unit
 - **Compliance**: EU AI Act / GDPR / OWASP scores
 - **Approvals**: TIER_2 action queue (approve/reject)

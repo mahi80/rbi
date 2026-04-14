@@ -2,7 +2,7 @@
 
 The Reserve Bank of India's **Framework for Responsible and Ethical Enablement of AI (FREE-AI)** contains 26 recommendations and 77 sub-controls governing AI use in regulated financial institutions.
 
-ACP maps 9 key RBI recommendations to its Q1-Q24 governance controls.
+ACP maps 9 key RBI recommendations to its Q1-Q35 governance controls.
 
 ## Mapping Table
 

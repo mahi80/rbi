@@ -1,6 +1,6 @@
 # EU AI Act — ACP Control Mapping
 
-How ACP's 24 controls map to EU AI Act requirements for high-risk AI systems.
+How ACP's 35 controls map to EU AI Act requirements for high-risk AI systems.
 
 | EU AI Act Article | Requirement | ACP Control | How ACP Satisfies It |
 |:---|:---|:---|:---|

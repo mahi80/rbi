@@ -291,6 +291,29 @@ controls = [
     ("agent_compliance_003", "Q13_Compliance", "active", {"frameworks": ["RBI", "GDPR", "EU_AI_ACT"]}),
     ("agent_compliance_003", "Q4_Tracing", "active", {"spans": 2}),
     ("agent_compliance_003", "Q15_Explainability", "active", {"cot_logs": 5}),
+    # Q28-Q35: Loan originator — all healthy
+    ("agent_loan_orig_001", "Q28_Hallucination", "active", {"threshold": 0.7, "claims_checked": 14, "ungrounded": 0}),
+    ("agent_loan_orig_001", "Q29_InjectionFW", "active", {"scans": 112, "injections_blocked": 0}),
+    ("agent_loan_orig_001", "Q30_ToolPerms", "active", {"policy_source": "agent_policy", "denials": 0}),
+    ("agent_loan_orig_001", "Q31_MemoryGov", "active", {"entries": 8, "pii_entries": 2, "expired": 0}),
+    ("agent_loan_orig_001", "Q32_Provenance", "active", {"tagged_outputs": 18, "chain_length": 4}),
+    ("agent_loan_orig_001", "Q33_RateLimiter", "active", {"current_rate": 45, "limit": 100}),
+    ("agent_loan_orig_001", "Q34_Confidentiality", "active", {"classifications": 18, "restricted_blocked": 1}),
+    ("agent_loan_orig_001", "Q35_DataFlow", "active", {"total_flows": 12, "blocked": 0, "tainted": 2}),
+    # Q28-Q35: Fraud detector — some warnings
+    ("agent_fraud_det_002", "Q28_Hallucination", "warning", {"threshold": 0.7, "claims_checked": 47, "ungrounded": 5}),
+    ("agent_fraud_det_002", "Q29_InjectionFW", "warning", {"scans": 92, "injections_blocked": 2}),
+    ("agent_fraud_det_002", "Q30_ToolPerms", "active", {"policy_source": "bu_policy", "denials": 1}),
+    ("agent_fraud_det_002", "Q31_MemoryGov", "active", {"entries": 22, "pii_entries": 8, "expired": 0}),
+    ("agent_fraud_det_002", "Q32_Provenance", "active", {"tagged_outputs": 35, "chain_length": 6}),
+    ("agent_fraud_det_002", "Q33_RateLimiter", "warning", {"current_rate": 88, "limit": 100, "burst_detected": True}),
+    ("agent_fraud_det_002", "Q34_Confidentiality", "active", {"classifications": 35, "restricted_blocked": 3}),
+    ("agent_fraud_det_002", "Q35_DataFlow", "warning", {"total_flows": 8, "blocked": 2, "tainted": 4}),
+    # Q28-Q35: Compliance — all green
+    ("agent_compliance_003", "Q28_Hallucination", "active", {"threshold": 0.8, "claims_checked": 6, "ungrounded": 0}),
+    ("agent_compliance_003", "Q29_InjectionFW", "active", {"scans": 15, "injections_blocked": 0}),
+    ("agent_compliance_003", "Q34_Confidentiality", "active", {"classifications": 6, "restricted_blocked": 0}),
+    ("agent_compliance_003", "Q35_DataFlow", "active", {"total_flows": 3, "blocked": 0, "tainted": 0}),
 ]
 
 for agent_id, name, status, details in controls:
@@ -320,7 +343,7 @@ print("  DLP violations: 12")
 print("  Incidents: 6 (P1:2, P2:2, P3:1, P4:1)")
 print("  Audit entries: 20")
 print("  Trace spans: 15")
-print("  Control statuses: 18")
+print("  Control statuses: 38 (Q1-Q35)")
 print("\nRefresh the dashboard to see populated pages:")
 print("  /dlp         — 12 PII violations")
 print("  /incidents   — 6 incidents with SLA timers")

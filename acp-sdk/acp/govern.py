@@ -70,7 +70,7 @@ def govern(
         framework: Force framework detection (default: auto-detect)
         license_key: License key (default: ACP_LICENSE_KEY env)
         dashboard_url: Dashboard URL (default: ACP_DASHBOARD_URL env)
-        governance_config: Full 24-control config dict from dashboard preset (overrides individual params)
+        governance_config: Full 35-control config dict from dashboard preset (overrides individual params)
 
     Returns:
         The same agent, now governed by ACP.

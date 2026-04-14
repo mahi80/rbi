@@ -1,4 +1,4 @@
-"""Tests for all 24 governance controls."""
+"""Tests for all 35 governance controls."""
 
 import pytest
 

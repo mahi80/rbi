@@ -23,6 +23,10 @@ const RISK_CATEGORIES = [
       { id: 'Q18', name: 'Data Isolation', risk: 'Cross-plant/BU data access', dbKeys: ['_TenantControl', 'tenant', 'Q18_Tenant'] },
       { id: 'Q20', name: 'Agent Identity', risk: 'Unauthorized agent actions', dbKeys: ['agent_auth', '_AgentAuthControl', 'Q20_AgentAuth'] },
       { id: 'Q23', name: 'Adversarial Defense', risk: 'Prompt injection, jailbreak attacks', dbKeys: ['_OutputScanControl', '_RedTeamControl', 'redteam', 'Q23_RedTeam'] },
+      { id: 'Q29', name: 'Injection Firewall', risk: 'Semantic prompt injection in MCP/A2A inputs', dbKeys: ['Q29_InjectionFW', '_InjectionFirewallControl', 'injection_firewall'] },
+      { id: 'Q34', name: 'Confidentiality', risk: 'Restricted data leaking to wrong audience', dbKeys: ['Q34_Confidentiality', '_ConfidentialityControl', 'confidentiality'] },
+      { id: 'Q25', name: 'PII Scanner', risk: 'Personal data exposure in outputs', dbKeys: ['Q25_PII', 'pii_scanner', '_PIIControl'] },
+      { id: 'Q26', name: 'Data Residency', risk: 'Data processed outside permitted region', dbKeys: ['Q26_Residency', 'data_residency', '_ResidencyControl'] },
     ],
   },
   {
@@ -36,6 +40,7 @@ const RISK_CATEGORIES = [
       { id: 'Q16', name: 'Service Resilience', risk: 'Downstream service failures cascade', dbKeys: ['_DependencyControl', 'dependency', 'Q16_Dependency'] },
       { id: 'Q10', name: 'Quality Drift', risk: 'AI accuracy degrades silently', dbKeys: ['_DriftControl', 'drift', 'Q10_Drift'] },
       { id: 'Q7', name: 'Decision Quality', risk: 'Poor decisions on high-value queries', dbKeys: ['quality', '_QualityControl', 'Q7_Quality'] },
+      { id: 'Q33', name: 'Rate Limiter', risk: 'Agent overwhelms APIs with burst traffic', dbKeys: ['Q33_RateLimiter', '_RateLimiterControl', 'rate_limiter'] },
     ],
   },
   {
@@ -49,6 +54,8 @@ const RISK_CATEGORIES = [
       { id: 'Q15', name: 'Explainability', risk: '"Why did AI say this?" — no answer', dbKeys: ['_ExplainabilityControl', 'explainability', 'Q15_Explainability'] },
       { id: 'Q19', name: 'Consent Management', risk: 'Processing data without user consent', dbKeys: ['consent', '_ConsentControl', 'Q19_Consent'] },
       { id: 'Q14', name: 'Fairness & Bias', risk: 'Biased outputs across demographics', dbKeys: ['fairness', '_FairnessControl', 'Q14_Fairness'] },
+      { id: 'Q32', name: 'AI Provenance', risk: 'Cannot prove AI-generated content origin', dbKeys: ['Q32_Provenance', '_ProvenanceControl', 'provenance'] },
+      { id: 'Q35', name: 'Data Flow Control', risk: 'Untracked cross-agent PII transfer', dbKeys: ['Q35_DataFlow', '_DataFlowControl', 'data_flow'] },
     ],
   },
   {
@@ -62,6 +69,8 @@ const RISK_CATEGORIES = [
       { id: 'Q3', name: 'Version Control', risk: 'Untested prompt changes in production', dbKeys: ['versioning', '_VersioningControl', '_PromptRegistryControl', 'Q3_Versioning'] },
       { id: 'Q12', name: 'Continuous Learning', risk: 'No feedback loop to improve AI', dbKeys: ['feedback', '_FeedbackControl', 'Q12_Feedback'] },
       { id: 'Q21', name: 'Disaster Recovery', risk: 'AI state lost on failure', dbKeys: ['disaster_recovery', '_DisasterRecoveryControl', 'Q21_DR'] },
+      { id: 'Q31', name: 'Memory Governance', risk: 'GDPR violation from retained PII', dbKeys: ['Q31_MemoryGov', '_MemoryGovernanceControl', 'memory_governance'] },
+      { id: 'Q30', name: 'Tool Permissions', risk: 'Agent calls unauthorized MCP tools', dbKeys: ['Q30_ToolPerms', '_ToolPermissionControl', 'tool_permissions'] },
     ],
   },
   {
@@ -74,6 +83,8 @@ const RISK_CATEGORIES = [
       { id: 'Q5', name: 'Transaction Safety', risk: 'Partial execution with no rollback', dbKeys: ['saga', '_SagaControl', 'Q5_Saga'] },
       { id: 'Q9', name: 'Predictability', risk: 'Same input gives different outputs', dbKeys: ['determinism', '_DeterminismControl', 'Q9_Determinism'] },
       { id: 'Q17', name: 'A/B Testing', risk: 'No data-driven optimization', dbKeys: ['experiment', '_ExperimentControl', 'Q17_Experiment'] },
+      { id: 'Q28', name: 'Hallucination Guard', risk: 'Fabricated facts in AI outputs', dbKeys: ['Q28_Hallucination', '_HallucinationGuardControl', 'hallucination_guard'] },
+      { id: 'Q27', name: 'Incident Escalation', risk: 'Critical incidents without proper response', dbKeys: ['Q27_Incident', 'incident', '_IncidentControl'] },
     ],
   },
 ];
@@ -96,26 +107,27 @@ export default function Controls() {
   // Summary stats
   const totalActive = RISK_CATEGORIES.flatMap(cat => cat.controls).filter(c => getStatus(c.dbKeys) === 'active').length;
   const totalWarning = RISK_CATEGORIES.flatMap(cat => cat.controls).filter(c => getStatus(c.dbKeys) === 'warning').length;
-  const totalInactive = 24 - totalActive - totalWarning;
+  const totalControls = RISK_CATEGORIES.flatMap(cat => cat.controls).length;
+  const totalInactive = totalControls - totalActive - totalWarning;
 
   return (
     <>
       <Title level={3}>AI Governance Controls</Title>
       <Paragraph type="secondary">
-        24 enterprise controls protecting your AI agents. Green = active and healthy. Yellow = needs attention. Grey = not yet configured.
+        35 enterprise controls protecting your AI agents. Green = active and healthy. Yellow = needs attention. Grey = not yet configured.
       </Paragraph>
 
       {/* Executive Summary */}
       <Row gutter={16} style={{ marginBottom: 24 }}>
         <Col span={6}>
           <Card>
-            <Statistic title="Overall Health" value={Math.round((totalActive / 24) * 100)} suffix="%" valueStyle={{ color: totalActive > 18 ? '#52c41a' : '#faad14' }} />
-            <Progress percent={Math.round((totalActive / 24) * 100)} showInfo={false} strokeColor="#52c41a" />
+            <Statistic title="Overall Health" value={Math.round((totalActive / totalControls) * 100)} suffix="%" valueStyle={{ color: totalActive > 25 ? '#52c41a' : '#faad14' }} />
+            <Progress percent={Math.round((totalActive / totalControls) * 100)} showInfo={false} strokeColor="#52c41a" />
           </Card>
         </Col>
         <Col span={6}>
           <Card>
-            <Statistic title="Active Controls" value={totalActive} suffix="/ 24" prefix={<CheckCircleOutlined />} valueStyle={{ color: '#52c41a' }} />
+            <Statistic title="Active Controls" value={totalActive} suffix={`/ ${totalControls}`} prefix={<CheckCircleOutlined />} valueStyle={{ color: '#52c41a' }} />
           </Card>
         </Col>
         <Col span={6}>

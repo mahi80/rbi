@@ -13,20 +13,20 @@ acp-platform/
 ├── CONTRIBUTING.md                 # How to contribute (PRs, issues, style)
 ├── LICENSE                         # MIT License
 ├── Makefile                        # Build shortcuts (install, test, build-wheel, docker)
-├── README.md                       # Main documentation — quick start, 24 controls, architecture
+├── README.md                       # Main documentation — quick start, 35 controls, architecture
 ├── SECURITY.md                     # Security policy and vulnerability reporting
 │
 │
-├── acp-sdk/                        # Core Python SDK — 24 governance controls + 6 adapters
+├── acp-sdk/                        # Core Python SDK — 35 governance controls + 6 adapters
 │   ├── pyproject.toml              # Package config (hatchling, deps, extras: langgraph/crewai/all)
 │   ├── setup_cython.py             # Cython compiler for binary-hardened builds (guard, licensing)
 │   ├── README.md                   # SDK-specific documentation
 │   │
 │   ├── acp/                        # Main package — `from acp import govern`
-│   │   ├── __init__.py             # Public API exports (govern, ACPGuard, ACPConfig, all 24 configs)
+│   │   ├── __init__.py             # Public API exports (govern, ACPGuard, ACPConfig, all 35 configs)
 │   │   ├── govern.py               # 1-line integration: govern(agent, "name", budget=1.0)
-│   │   ├── guard.py                # ACPGuard — main orchestrator enforcing all 24 controls
-│   │   ├── config.py               # ACPConfig — dataclasses for all 24 control configurations
+│   │   ├── guard.py                # ACPGuard — main orchestrator enforcing all 35 controls
+│   │   ├── config.py               # ACPConfig — dataclasses for all 35 control configurations
 │   │   ├── auto_wrap.py            # Auto-detect framework + wrap all tools with governance
 │   │   ├── reporter.py             # Dashboard heartbeat reporter (register, heartbeat, session)
 │   │   ├── licensing.py            # License validation client (server + cache + 7-day grace)
@@ -34,7 +34,7 @@ acp-platform/
 │   │   ├── env.py                  # Environment variable helpers
 │   │   ├── errors.py               # ACPViolation and error hierarchy
 │   │   │
-│   │   ├── controls/               # 24 governance control implementations
+│   │   ├── controls/               # 35 governance control implementations
 │   │   │   ├── loop_guard.py       # Q1:  Loop prevention — iteration caps, circuit breakers, dead-man switch
 │   │   │   ├── policy_engine.py    # Q2:  Policy engine — business rules in code, not prompts
 │   │   │   ├── policy_llm.py       #      NLP policy generator — English to regex patterns
@@ -93,7 +93,7 @@ acp-platform/
 │       ├── test_adapters.py        # All 6 adapter tests
 │       ├── test_langgraph_adapter.py # LangGraph-specific adapter tests
 │       ├── test_databricks_adapter.py # Databricks-specific adapter tests
-│       ├── test_all_controls.py    # Integration test for all 24 controls
+│       ├── test_all_controls.py    # Integration test for all 35 controls
 │       ├── test_swarm.py           # Swarm coordination tests
 │       ├── test_memory.py          # Memory persistence and BU isolation tests
 │       └── test_langfuse_callback.py # Observability callback tests
@@ -120,7 +120,7 @@ acp-platform/
 │   │       ├── agents_table.html   # Active agents table with status indicators
 │   │       ├── agent_detail.html   # Single agent detail view (metrics, config, history)
 │   │       ├── agent_register_form.html # Agent registration form (with workflow/sub-agents)
-│   │       ├── controls_grid.html  # 24-control status grid (Q1-Q24)
+│   │       ├── controls_grid.html  # 35-control status grid (Q1-Q35)
 │   │       ├── control_detail.html # Single control drill-down
 │   │       ├── approvals_queue.html # Pending TIER_2/TIER_3 approval cards
 │   │       ├── review_queue.html   # LLM evaluation reviews for RLHF
@@ -185,7 +185,7 @@ acp-platform/
 ├── acp-demo/                       # Reference procurement agent
 │   ├── README.md                   # Demo documentation
 │   ├── agent/
-│   │   └── procurement_agent.py    # Complete procurement workflow with all 24 controls
+│   │   └── procurement_agent.py    # Complete procurement workflow with all 35 controls
 │   ├── config/
 │   │   └── acp_config.yaml         # YAML-based ACP configuration
 │   ├── evolution/
@@ -196,8 +196,8 @@ acp-platform/
 │
 ├── examples/                       # Production examples for all frameworks
 │   ├── README.md                   # Examples overview and usage guide
-│   ├── demo_procurement_agent.py   # Interactive demo showing all 24 controls
-│   ├── real_governed_agent.py      # Production agent — license + 24 controls + heartbeat
+│   ├── demo_procurement_agent.py   # Interactive demo showing all 35 controls
+│   ├── real_governed_agent.py      # Production agent — license + 35 controls + heartbeat
 │   ├── _generate_e2e.py            # Generator script for framework E2E demos
 │   │
 │   ├── langgraph/                  # LangGraph framework examples
@@ -396,7 +396,7 @@ acp-platform/
 │   ├── ACP_Complete_Guide.md       # Full reference: architecture, controls, deployment, licensing
 │   │
 │   ├── getting-started.md          # 5-line quick start to production example
-│   ├── acp-24-controls.md          # All 24 controls with code examples
+│   ├── acp-24-controls.md          # All 35 controls with code examples
 │   ├── architecture.md             # System design and data flow
 │   ├── architecture-diagrams.md    # 9 Mermaid diagrams with copyable code
 │   ├── dashboard-guide.md          # HTMX dashboard with approvals, review queue, processes

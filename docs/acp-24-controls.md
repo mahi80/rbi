@@ -1,6 +1,6 @@
-# ACP 24 Controls Reference
+# ACP 35 Controls Reference
 
-Complete reference for all 24 governance controls in the ACP framework. Each control includes its purpose, configuration, usage, and which framework adapters support it.
+Complete reference for all 35 governance controls in the ACP framework. Each control includes its purpose, configuration, usage, and which framework adapters support it.
 
 ---
 

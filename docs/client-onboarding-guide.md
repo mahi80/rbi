@@ -346,7 +346,7 @@ crew = govern(crew, "procurement-crew", bu="hindalco", budget=2.0)
 agent = govern(agent, "my-agent")
 ```
 
-All 24 governance controls active automatically. Config from args or env vars.
+All 35 governance controls active automatically. Config from args or env vars.
 
 **Decorator pattern (zero change to existing code):**
 

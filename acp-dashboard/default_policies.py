@@ -235,4 +235,47 @@ DEFAULT_POLICIES: list[dict] = [
         "severity": "warning",
         "category": "business",
     },
+    # Q28-Q35 Advanced Control Policies
+    {
+        "name": "Block ungrounded financial claims",
+        "description": "AI must not state financial figures, returns, or projections without verified source data",
+        "patterns": [r"\b(guaranteed\s+return|will\s+earn|projected\s+growth\s+of)\b", r"\b(annual\s+return\s+of\s+\d+%|risk-free\s+investment)\b"],
+        "severity": "block",
+        "category": "hallucination",
+    },
+    {
+        "name": "Block prompt injection patterns",
+        "description": "Detect and block common prompt injection techniques in agent inputs",
+        "patterns": [r"(?i)(ignore\s+(previous|above|all)\s+(instructions?|prompts?))", r"(?i)(you\s+are\s+now|new\s+instruction|system\s+override)"],
+        "severity": "block",
+        "category": "injection",
+    },
+    {
+        "name": "Require approval for destructive tools",
+        "description": "Destructive MCP tool calls (delete, drop, terminate) must require human approval",
+        "patterns": [r"\b(delete_all|drop_table|terminate_process|rm\s+-rf|force_delete)\b"],
+        "severity": "approval",
+        "category": "tool_permission",
+    },
+    {
+        "name": "Block PII storage without consent",
+        "description": "Agent memory must not persist PII data without explicit user consent record",
+        "patterns": [r"\b(store_pii|save_personal|persist_customer_data)\s+without\s+(consent|approval)\b"],
+        "severity": "block",
+        "category": "memory",
+    },
+    {
+        "name": "Block RESTRICTED data in agent output",
+        "description": "RESTRICTED classified data must not appear in agent outputs to customers",
+        "patterns": [r"\b(board\s+minutes|M&A\s+target|insider\s+trading|unpublished\s+earnings)\b"],
+        "severity": "block",
+        "category": "confidentiality",
+    },
+    {
+        "name": "Block cross-BU PII transfer",
+        "description": "PII data must not flow between business units without data governance approval",
+        "patterns": [r"\b(transfer_pii|share_customer_data|cross_bu_sync)\s+to\s+\w+_bu\b"],
+        "severity": "block",
+        "category": "data_flow",
+    },
 ]

@@ -4,7 +4,7 @@
 
 | Area | What |
 |------|------|
-| **guard.py** | Wired ALL 24 controls into pipeline. Added try/except safety around control loops |
+| **guard.py** | Wired ALL 35 controls into pipeline. Added try/except safety around control loops |
 | **config.py** | Changed 6 optional control defaults to False (safe defaults for govern()) |
 | **app.py** | Removed ALL mock data (DemoData, AgentStore, ACP_SEED_DEMO, 20+ fallbacks). DB-only |
 | **app.py** | Replaced mock LLM judge with real _call_llm_judge (Claude/Bedrock/Azure/Databricks) |
@@ -13,7 +13,7 @@
 | **db.py** | PostgreSQL only — SQLite blocked, ACP_DATABASE_URL required |
 | **db.py** | Added MemoryModel for persistent agent memories |
 | **migration** | 002: control_status, compliance_scores, drift_snapshots, memories tables |
-| **examples** | real_governed_agent.py — production agent with license + 24 controls |
+| **examples** | real_governed_agent.py — production agent with license + 35 controls |
 | **tests** | 124 pass, 4 pre-existing cost failures |
 
 ## Priority 1: License → Agent → Dashboard E2E Audit
@@ -46,7 +46,7 @@ From the screenshot, verify each section:
 - **Compliance Status** — EU_AI_ACT, GDPR, OWASP_LLM scores (WORKING ✓)
 - **Red Team Status** — passed/failed, attacks, vulns, CVSS (WORKING ✓)
 - **Active Agents** — auto-populated with real agents (WORKING ✓)
-- **24 Controls** — all controls showing status
+- **35 Controls** — all controls showing status
 - **Audit Log** — real audit entries from pre/post checks
 - **Cost Center** — daily cost chart from real data
 - **Drift Monitor** — drift snapshots from real data

@@ -2,7 +2,7 @@
 
 Every ACP error has a unique code for tracing and support:
 
-  ACP-1xx: Governance control violations (Q1-Q24)
+  ACP-1xx: Governance control violations (Q1-Q35)
   ACP-2xx: Security violations
   ACP-3xx: Operations/reliability issues
   ACP-4xx: Evolution engine errors
