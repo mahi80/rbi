@@ -31,7 +31,7 @@ WORKDIR /app
 
 # ── Install Python dependencies (cached layer) ──
 # Merge all requirements into one install for layer caching
-COPY acp-sdk/pyproject.toml /app/acp-sdk/pyproject.toml
+COPY acp-sdk/ /app/acp-sdk/
 COPY acp-dashboard/requirements.txt /app/requirements-dashboard.txt
 COPY acp-license-server/requirements.txt /app/requirements-license.txt
 
@@ -43,9 +43,7 @@ RUN pip install --no-cache-dir \
 
 # ── Copy application code ──
 
-# SDK (installed as package, then Cython-compile critical files)
-COPY acp-sdk/ /app/acp-sdk/
-
+# SDK already copied above for pip install
 # Compile guard, licensing, integrity, swarm to binary (.so)
 # Removes .py source for these files — clients cannot reverse-engineer license logic
 RUN cd /app/acp-sdk && \
