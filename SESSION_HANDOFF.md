@@ -1,6 +1,6 @@
 # ACP Governance Platform — Session Handoff
 
-**Last updated**: 2026-04-14 | **Repo**: https://github.com/mahi80/rbi
+**Last updated**: 2026-04-15 | **Repo**: https://github.com/mahi80/rbi
 
 ## Resume Command
 ```
@@ -14,52 +14,45 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 | Branch | Status |
 |--------|--------|
 | **`main`** | Stable, deployed |
+| **`feat/governance-map`** | main + governance map + EvoAgentX + scanner fixes (22 commits) |
 | **`feat/evolution-ui`** | main + evolution engine |
 
 ---
 
-## What Was Built (Session 5 — April 14, 2026)
+## What Was Built (Session 6 — April 14-15, 2026)
 
-### Q28-Q35 Full Integration
-- 8 config dataclasses + 8 _Control wrappers in guard.py
-- 20 controls active with defaults, `get_controls_status()` reports all
-- All 3 governance presets updated, 6 new default policies, 20 seed data entries
+### Governance Map (React Flow)
+- `/governance-map` page with interactive agent topology graph
+- Agent nodes: framework, tier, budget bar, control icons, action buttons
+- Pause/Stop/Kill/Resume/De-escalate on every agent
+- Detail drawer: cost/approval/control alerts, full governance config
+- Sub-agent popup: audit logs, triggered controls, traces
+- Grid layout (standalone) + dagre (connected workflows)
+- BU/Tier/Status dropdown filters + search
 
-### Frontend (32 Pages, 0 TypeScript Errors)
-- Controls.tsx: 35 controls in 5 categories
-- OnboardAgent.tsx: 9 Q28-Q35 form fields with defaults
-- RegulatoryReports.tsx: BU/Process/Agent filter for auditors
-- Build verified, all pages compile clean
+### Sticky Escalation + De-escalate
+- Sticky statuses (escalated/killed/stopped/paused) not overridable by heartbeats
+- CIO de-escalate endpoint: POST /api/agents/{id}/deescalate
 
-### Security
-- Fernet encryption (replaced XOR), RBAC, rate limiting, session hardening
+### Scanner (10 Frameworks)
+- EvoAgentX support: 24 nodes, 29 edges detected
+- False positive fix: asyncio.run() no longer triggers bedrock
+- Scan quality validation warnings
 
-### Scanner (9 Frameworks)
-- All frameworks detect integration points (was only LangGraph + Databricks)
-- Multi-line function call handling fixed
-- Variable name extraction from source lines
+### ACP Apply (Deployment Generator)
+- Auto-generates Dockerfile patches + K8s manifests
+- Full deployment-ready package from acp_apply.py
 
-### Reports
-- Q28-Q35 mapped to all 6 frameworks
-- 9 new RBI sections (inventory, 77 checklist, vulns, complaints, DLP, performance, controls, incidents)
+### EvoAgentX Adapter
+- acp-sdk/acp/adapters/evoagentx.py
+- Auto-detection in govern() + acp_protect()
 
-### Customer Complaints (RBI Rec 18)
-- ComplaintModel + `POST/GET/PATCH /api/complaints` + stats
-
-### Licensing
-- Embedded PRO: 50 agents, 35 controls, offline
-- Tier controls 24 → 35, DB schema fixed, E2E tested
-
-### Infrastructure
-- Azure PostgreSQL (`acp-postgres-db.postgres.database.azure.com`, auto-backup)
-- Monitoring VM: Prometheus, Grafana, Langfuse, Alertmanager (SSL)
-- One-click deployment package, Docker build verified
-- NiveshAI: Ollama local LLM
-
-### Testing (244 Total)
-- 164 pytest (ALL PASS)
-- 53 E2E health checks (ALL PASS)
-- 27 API connectivity (ALL PASS)
+### Loan Origination Deployment (AKS)
+- 22-agent EvoAgentX workflow deployed to Azure AKS
+- Frontend: http://20.10.235.153:8000
+- GPT-5.2 (Azure OpenAI) working — $0.004/application
+- Form submit triggers workflow end-to-end
+- 19 troubleshooting issues resolved and documented
 
 ---
 
@@ -67,37 +60,45 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 | Service | URL |
 |---------|-----|
-| Dashboard | https://dashboard.acpgovernance.com |
+| ACP Dashboard | https://dashboard.acpgovernance.com |
 | Grafana | https://monitor.acpgovernance.com |
 | Langfuse | https://langfuse.acpgovernance.com |
 | License Server | https://license.acpgovernance.com |
+| Loan App | http://20.10.235.153:8000 |
+| Loan API Docs | http://20.10.235.153:8000/docs |
 
 ---
 
 ## NEXT SESSION — MUST DO
 
-### Priority 1: Visual Workflow Editor
-React Flow drag-and-drop canvas for multi-agent workflow design. Install `@xyflow/react`. New pages: WorkflowEditor.tsx, AgentNode.tsx, DecisionNode.tsx. Update OnboardAgent.tsx with workflow type selector. Update Processes.tsx with interactive graph.
+### Priority 1: Full 22-Agent Pipeline
+LeadQualification runs but stops on validation errors (optional fields are None). Fix:
+- Make all agent prompt fields optional or provide defaults
+- Test full 5-phase execution across all 22 agents
+- Verify ACP heartbeats during execution
 
-### Priority 2: Complaints Dashboard Page
-Backend API done. Need frontend: list, create, resolve, escalate, stats.
+### Priority 2: Merge feat/governance-map to main
+22 commits. Run test suite, merge to main, deploy.
 
-### Priority 3: Helm Umbrella Chart
-bitnami/postgresql + redis subcharts, unified values.yaml.
+### Priority 3: Claude Opus on Azure AI Foundry
+Deployment exists but API format differs from Azure OpenAI. Need Foundry SDK or correct REST path.
 
-### Priority 4: SDK Binary Obfuscation
-Nuitka build, SHA256 integrity manifest.
+### Priority 4: ACP Apply E2E Test
+Test acp_apply.py on a fresh repo — should produce govern() + Dockerfile + K8s manifests.
 
-### Priority 5: CI/CD Pipeline
-GitHub Actions: build, test, push Docker, deploy.
+### Priority 5: Frontend Live Updates
+WebSocket for real-time agent pipeline progress during loan processing.
 
 ---
 
 ## Test Commands
 ```bash
-cd acp-sdk && python -m pytest tests/ -v       # 164 tests
-python scripts/e2e_healthcheck.py               # 53 tests
-python scripts/api_connectivity_check.py        # 27 endpoints
+cd acp-sdk && python -m pytest tests/ -v
+python scripts/e2e_healthcheck.py
+python scripts/api_connectivity_check.py
+python scripts/banking_demo_agent.py
+kubectl get pods -n loan-underwriting
+curl http://20.10.235.153:8000/api/v1/health
 ```
 
 ---
@@ -107,4 +108,4 @@ See: `~/.claude/projects/.../memory/reference_credentials.md`
 
 ---
 
-*Owner: Mahendra (kmsb80@gmail.com) | ACP v0.4.0 | April 14, 2026*
+*Owner: Mahendra (kmsb80@gmail.com) | ACP v0.4.0 | April 15, 2026*
