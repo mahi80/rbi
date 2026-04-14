@@ -74,16 +74,16 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
       {/* Metrics */}
       <Row gutter={16} style={{ marginBottom: 20 }}>
         <Col span={6}>
-          <Statistic title="Cost" value={agent.cost_usd || 0} prefix="$" precision={2} valueStyle={{ fontSize: 16 }} />
+          <Statistic title="Cost" value={agent.cost_usd || 0} prefix="$" precision={2} styles={{ content: { fontSize: 16 } }} />
         </Col>
         <Col span={6}>
-          <Statistic title="Budget" value={agent.cost_budget || 0} prefix="$" precision={2} valueStyle={{ fontSize: 16 }} />
+          <Statistic title="Budget" value={agent.cost_budget || 0} prefix="$" precision={2} styles={{ content: { fontSize: 16 } }} />
         </Col>
         <Col span={6}>
-          <Statistic title="Iterations" value={agent.iterations || 0} valueStyle={{ fontSize: 16 }} />
+          <Statistic title="Iterations" value={agent.iterations || 0} styles={{ content: { fontSize: 16 } }} />
         </Col>
         <Col span={6}>
-          <Statistic title="Tool Calls" value={agent.tool_calls || 0} valueStyle={{ fontSize: 16 }} />
+          <Statistic title="Tool Calls" value={agent.tool_calls || 0} styles={{ content: { fontSize: 16 } }} />
         </Col>
       </Row>
 

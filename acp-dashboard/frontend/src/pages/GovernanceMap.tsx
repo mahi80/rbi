@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
-import { Select, Segmented, Input, Typography, Space, Spin, Empty, Tag } from 'antd';
+import { Select, Segmented, Input, Space, Spin, Empty, Tag } from 'antd';
 import { SearchOutlined, ApartmentOutlined } from '@ant-design/icons';
 import { useAgents } from '../api/hooks/useAgents';
 import { useProcesses } from '../api/hooks/useProcesses';
@@ -10,8 +10,6 @@ import SubAgentPopup from '../components/governance-map/SubAgentPopup';
 import BUFilter from '../components/BUFilter';
 import { useGovernanceGraph, type FilterState, type GroupBy, type LayoutDir } from '../hooks/useGovernanceGraph';
 import type { Agent } from '../api/types';
-
-const { Title } = Typography;
 
 export default function GovernanceMap() {
   const [bu, setBU] = useState('all');
@@ -105,9 +103,9 @@ export default function GovernanceMap() {
       {/* Header */}
       <div style={{ padding: '16px 24px 0', flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <Space>
-            <ApartmentOutlined style={{ fontSize: 20, color: '#6366f1' }} />
-            <Title level={4} style={{ margin: 0 }}>Governance Map</Title>
+          <Space align="center">
+            <ApartmentOutlined style={{ fontSize: 18, color: '#6366f1' }} />
+            <span style={{ fontSize: 16, fontWeight: 600, whiteSpace: 'nowrap' }}>Governance Map</span>
             <Tag color="blue">{agents.length} agent{agents.length !== 1 ? 's' : ''}</Tag>
           </Space>
           <Input

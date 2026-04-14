@@ -54,7 +54,7 @@ export default function SubAgentPopup({ open, onClose, parentAgentId, subAgentNa
       onCancel={onClose}
       footer={null}
       width={700}
-      destroyOnClose
+      destroyOnHidden
     >
       {isLoading ? (
         <div style={{ textAlign: 'center', padding: 40 }}><Spin size="large" /></div>
@@ -65,21 +65,21 @@ export default function SubAgentPopup({ open, onClose, parentAgentId, subAgentNa
           {/* Summary metrics */}
           <Row gutter={16} style={{ marginBottom: 20 }}>
             <Col span={6}>
-              <Statistic title="Tool Calls" value={m?.total_tool_calls || 0} valueStyle={{ fontSize: 18 }} />
+              <Statistic title="Tool Calls" value={m?.total_tool_calls || 0} styles={{ content: { fontSize: 18 } }} />
             </Col>
             <Col span={6}>
               <Statistic
                 title="Block Rate"
                 value={m?.block_rate || 0}
                 suffix="%"
-                valueStyle={{ fontSize: 18, color: (m?.block_rate || 0) > 20 ? '#dc2626' : '#16a34a' }}
+                styles={{ content: { fontSize: 18, color: (m?.block_rate || 0) > 20 ? '#dc2626' : '#16a34a' } }}
               />
             </Col>
             <Col span={6}>
-              <Statistic title="Cost" value={m?.total_cost || 0} prefix="$" precision={3} valueStyle={{ fontSize: 18 }} />
+              <Statistic title="Cost" value={m?.total_cost || 0} prefix="$" precision={3} styles={{ content: { fontSize: 18 } }} />
             </Col>
             <Col span={6}>
-              <Statistic title="Avg Duration" value={Math.round(m?.avg_duration_ms || 0)} suffix="ms" valueStyle={{ fontSize: 18 }} />
+              <Statistic title="Avg Duration" value={Math.round(m?.avg_duration_ms || 0)} suffix="ms" styles={{ content: { fontSize: 18 } }} />
             </Col>
           </Row>
 
