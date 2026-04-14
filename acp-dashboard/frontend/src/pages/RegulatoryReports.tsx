@@ -32,6 +32,9 @@ const STATUS_COLORS: Record<string, string> = {
 export default function RegulatoryReports() {
   const [genOpen, setGenOpen] = useState(false);
   const [selectedType, setSelectedType] = useState('rbi_quarterly');
+  const [selectedBU, setSelectedBU] = useState<string>('all');
+  const [selectedProcess, setSelectedProcess] = useState<string>('all');
+  const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
 
   const { data, isLoading } = useQuery<Report[]>({
     queryKey: ['reports'],
@@ -39,12 +42,32 @@ export default function RegulatoryReports() {
     retry: false,
   });
 
+  // Fetch agents for filter
+  const { data: agentsData } = useQuery<{ agents: any[] }>({
+    queryKey: ['agents-for-report'],
+    queryFn: () => api.get('/api/agents').then(r => r.data).catch(() => ({ agents: [] })),
+  });
+
+  const agents = agentsData?.agents || [];
+  const bus = [...new Set(agents.map((a: any) => a.bu || a.business_unit || 'default'))].sort();
+  const processes = [...new Set(agents.filter((a: any) => selectedBU === 'all' || (a.bu || a.business_unit) === selectedBU).map((a: any) => a.process_name || '').filter(Boolean))].sort();
+  const filteredAgents = agents.filter((a: any) => {
+    if (selectedBU !== 'all' && (a.bu || a.business_unit) !== selectedBU) return false;
+    if (selectedProcess !== 'all' && a.process_name !== selectedProcess) return false;
+    return true;
+  });
+
   const [generating, setGenerating] = useState(false);
 
   const handleGenerate = async (reportType: string) => {
     setGenerating(true);
     try {
-      const response = await api.post('/api/reports/generate', { report_type: reportType }, { responseType: 'blob' });
+      const response = await api.post('/api/reports/generate', {
+        report_type: reportType,
+        bu: selectedBU !== 'all' ? selectedBU : undefined,
+        process_name: selectedProcess !== 'all' ? selectedProcess : undefined,
+        agent_ids: selectedAgents.length > 0 ? selectedAgents : undefined,
+      }, { responseType: 'blob' });
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement('a');
       link.href = url;
@@ -132,16 +155,47 @@ export default function RegulatoryReports() {
           pagination={{ pageSize: 20 }} locale={{ emptyText: 'No reports generated yet. Click "Generate Report" to create your first one.' }} />
       </Card>
 
-      <Modal title="Generate Regulatory Report" open={genOpen}
+      <Modal title="Generate Regulatory Report" open={genOpen} width={600}
         onCancel={() => setGenOpen(false)}
         footer={[
           <Button key="cancel" onClick={() => setGenOpen(false)}>Cancel</Button>,
           <Button key="gen" type="primary" icon={<FileTextOutlined />} loading={generating}
             onClick={() => handleGenerate(selectedType)}>Generate Word Report</Button>,
         ]}>
-        <Typography.Paragraph>Select the regulatory report to generate. Data is auto-populated from your dashboard.</Typography.Paragraph>
-        <Select value={selectedType} onChange={setSelectedType} style={{ width: '100%' }}
-          options={REPORT_TYPES.map(rt => ({ value: rt.value, label: rt.label }))} />
+        <Typography.Paragraph>Select the report type and scope. Report is auto-populated from your dashboard data.</Typography.Paragraph>
+
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>Report Type</div>
+          <Select value={selectedType} onChange={setSelectedType} style={{ width: '100%' }}
+            options={REPORT_TYPES.map(rt => ({ value: rt.value, label: rt.label }))} />
+        </div>
+
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>Business Unit</div>
+          <Select value={selectedBU} onChange={(v) => { setSelectedBU(v); setSelectedProcess('all'); setSelectedAgents([]); }} style={{ width: '100%' }}
+            options={[{ value: 'all', label: 'All Business Units' }, ...bus.map(b => ({ value: b, label: b }))]} />
+        </div>
+
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>Process</div>
+          <Select value={selectedProcess} onChange={(v) => { setSelectedProcess(v); setSelectedAgents([]); }} style={{ width: '100%' }}
+            options={[{ value: 'all', label: 'All Processes' }, ...processes.map(p => ({ value: p, label: p }))]} />
+        </div>
+
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>Agents ({filteredAgents.length} available)</div>
+          <Select mode="multiple" value={selectedAgents} onChange={setSelectedAgents} style={{ width: '100%' }}
+            placeholder="All agents (leave empty for all)" allowClear maxTagCount={3}
+            options={filteredAgents.map((a: any) => ({
+              value: a.id, label: `${a.name || a.agent_code} (${a.bu || a.business_unit || 'default'})`
+            }))} />
+        </div>
+
+        <div style={{ background: '#f5f5ff', padding: '8px 12px', borderRadius: 6, fontSize: 12, color: '#666' }}>
+          Scope: {selectedBU === 'all' ? 'All BUs' : selectedBU}
+          {selectedProcess !== 'all' ? ` → ${selectedProcess}` : ''}
+          {selectedAgents.length > 0 ? ` → ${selectedAgents.length} agent(s)` : ' → All agents'}
+        </div>
       </Modal>
     </>
   );

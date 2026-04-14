@@ -4841,12 +4841,28 @@ async def generate_regulatory_report(request: Request):
         return JSONResponse(status_code=400, content={"error": "Invalid JSON"})
 
     report_type = body.get("report_type", "rbi_quarterly")
+    filter_bu = body.get("bu")  # Optional: filter by business unit
+    filter_process = body.get("process_name")  # Optional: filter by process
+    filter_agent_ids = body.get("agent_ids")  # Optional: list of specific agent IDs
 
     try:
         from report_generator import generate_report
 
-        # Gather data from dashboard
+        # Gather data from dashboard with filters
         agents_list = agent_store.get_all()
+
+        # Apply BU filter
+        if filter_bu:
+            agents_list = [a for a in agents_list if (a.get("bu") or a.get("business_unit", "")) == filter_bu]
+        # Apply process filter
+        if filter_process:
+            agents_list = [a for a in agents_list if a.get("process_name", "") == filter_process]
+        # Apply specific agent IDs filter
+        if filter_agent_ids:
+            agents_list = [a for a in agents_list if a.get("id", "") in filter_agent_ids]
+
+        agent_ids_set = {a.get("id", "") for a in agents_list}
+
         compliance = {}
         try:
             if hasattr(agent_store, "get_compliance_scores"):
@@ -4858,16 +4874,60 @@ async def generate_regulatory_report(request: Request):
         audit = []
         try:
             with _db_session() as s:
-                logs = s.query(AuditModel).order_by(AuditModel.created_at.desc()).limit(500).all()
+                query = s.query(AuditModel).order_by(AuditModel.created_at.desc())
+                if agent_ids_set:
+                    query = query.filter(AuditModel.agent_id.in_(agent_ids_set))
+                logs = query.limit(500).all()
                 audit = [l.to_dict() for l in logs]
         except Exception:
             pass
+
+        # DLP stats (filtered)
+        dlp_stats = None
+        try:
+            with _db_session() as s:
+                dlp_query = s.query(ContentViolationModel)
+                if agent_ids_set:
+                    dlp_query = dlp_query.filter(ContentViolationModel.agent_id.in_(agent_ids_set))
+                violations = dlp_query.all()
+                if violations:
+                    dlp_stats = {
+                        "total_scanned": len(violations),
+                        "total_blocked": sum(1 for v in violations if v.severity in ("critical", "block")),
+                        "total_redacted": sum(1 for v in violations if v.severity == "warning"),
+                    }
+        except Exception:
+            pass
+
+        # Incident stats (filtered)
+        incident_stats = None
+        try:
+            with _db_session() as s:
+                inc_query = s.query(IncidentModel)
+                if filter_bu:
+                    inc_query = inc_query.filter(IncidentModel.bu == filter_bu)
+                incidents = inc_query.all()
+                if incidents:
+                    incident_stats = {
+                        "total": len(incidents),
+                        "p1": sum(1 for i in incidents if i.severity == "P1"),
+                        "p2": sum(1 for i in incidents if i.severity == "P2"),
+                        "avg_mttr_hours": 0,
+                    }
+        except Exception:
+            pass
+
+        scope_label = filter_bu or "All BUs"
+        if filter_process:
+            scope_label += f" / {filter_process}"
 
         docx_bytes = generate_report(
             report_type=report_type,
             agents=agents_list,
             compliance_data=compliance,
             audit_entries=audit,
+            dlp_stats=dlp_stats,
+            incident_stats=incident_stats,
         )
 
         from starlette.responses import Response
