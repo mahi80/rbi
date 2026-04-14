@@ -1206,6 +1206,7 @@ async def update_complaint(complaint_id: str, request: Request):
 @app.get("/api/complaints/stats")
 async def complaint_stats():
     """Aggregate complaint stats for RBI Rec 18 reporting."""
+    from sqlalchemy import func
     with _db_session() as s:
         total = s.query(ComplaintModel).count()
         by_type = {}
