@@ -655,7 +655,7 @@ try:
         MemoryModel, AuditModel, ReviewModel, RedTeamRunModel,
         RBIComplianceItemModel, TraceSpanModel, GovernanceTemplateModel, AgentModel,
         OnboardingRequestModel, OnboardingAuditTrailModel, ActivityLogModel,
-        IncidentModel,
+        IncidentModel, ComplaintModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -1114,6 +1114,128 @@ async def create_incident(request: Request):
         s.add(inc)
         s.commit()
         return {"status": "created", "id": inc.id}
+
+
+# ── Customer Complaints (RBI Rec 18) ─────────────────────
+
+@app.get("/api/complaints")
+async def list_complaints(request: Request, bu: str = "", status: str = "", agent_id: str = ""):
+    """List customer complaints with optional filters."""
+    with _db_session() as s:
+        q = s.query(ComplaintModel).order_by(ComplaintModel.created_at.desc())
+        if bu:
+            q = q.filter(ComplaintModel.bu == bu)
+        if status:
+            q = q.filter(ComplaintModel.status == status)
+        if agent_id:
+            q = q.filter(ComplaintModel.agent_id == agent_id)
+        complaints = q.limit(500).all()
+        total = q.count()
+        open_count = s.query(ComplaintModel).filter(ComplaintModel.status.in_(["OPEN", "INVESTIGATING"])).count()
+        resolved = s.query(ComplaintModel).filter(ComplaintModel.status.in_(["RESOLVED", "CLOSED"])).count()
+        escalated = s.query(ComplaintModel).filter(ComplaintModel.escalated_to_rbi == True).count()
+        return {
+            "complaints": [c.to_dict() for c in complaints],
+            "stats": {
+                "total": total, "open": open_count, "resolved": resolved,
+                "escalated_to_rbi": escalated,
+                "resolution_rate": round(resolved / max(total, 1) * 100, 1),
+            },
+        }
+
+
+@app.post("/api/complaints")
+async def create_complaint(request: Request):
+    """Create a complaint — from webhook (CRM/helpdesk) or manual entry."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON"})
+
+    with _db_session() as s:
+        cmp = ComplaintModel(
+            complaint_type=body.get("complaint_type", "OTHER"),
+            severity=body.get("severity", "MEDIUM"),
+            agent_id=body.get("agent_id"),
+            agent_name=body.get("agent_name", ""),
+            bu=body.get("bu", ""),
+            process_name=body.get("process_name", ""),
+            customer_id=body.get("customer_id", ""),
+            customer_name=body.get("customer_name", ""),
+            channel=body.get("channel", "manual"),
+            title=body.get("title", ""),
+            description=body.get("description", ""),
+            assigned_to=body.get("assigned_to", ""),
+            sla_hours=body.get("sla_hours", 72),
+            source_system=body.get("source_system", ""),
+        )
+        s.add(cmp)
+        s.commit()
+
+        _log_activity(request, "complaint_created", f"complaints/{cmp.id}",
+                      severity="warning", bu=cmp.bu,
+                      details=f"Complaint {cmp.id}: {cmp.title} ({cmp.complaint_type})")
+
+        return {"status": "created", "id": cmp.id}
+
+
+@app.patch("/api/complaints/{complaint_id}")
+async def update_complaint(complaint_id: str, request: Request):
+    """Update complaint status, resolution, escalation."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON"})
+
+    with _db_session() as s:
+        cmp = s.query(ComplaintModel).filter_by(id=complaint_id).first()
+        if not cmp:
+            return JSONResponse(status_code=404, content={"error": "Complaint not found"})
+
+        for field in ("status", "resolution", "assigned_to", "severity", "escalated_to_rbi"):
+            if field in body:
+                setattr(cmp, field, body[field])
+
+        if body.get("status") in ("RESOLVED", "CLOSED") and not cmp.resolved_at:
+            cmp.resolved_at = datetime.utcnow()
+
+        s.commit()
+        return {"status": "updated", "complaint": cmp.to_dict()}
+
+
+@app.get("/api/complaints/stats")
+async def complaint_stats():
+    """Aggregate complaint stats for RBI Rec 18 reporting."""
+    with _db_session() as s:
+        total = s.query(ComplaintModel).count()
+        by_type = {}
+        for row in s.query(ComplaintModel.complaint_type, func.count(ComplaintModel.id)).group_by(ComplaintModel.complaint_type).all():
+            by_type[row[0] or "OTHER"] = row[1]
+        by_status = {}
+        for row in s.query(ComplaintModel.status, func.count(ComplaintModel.id)).group_by(ComplaintModel.status).all():
+            by_status[row[0] or "OPEN"] = row[1]
+        escalated = s.query(ComplaintModel).filter(ComplaintModel.escalated_to_rbi == True).count()
+        resolved = s.query(ComplaintModel).filter(ComplaintModel.status.in_(["RESOLVED", "CLOSED"])).count()
+
+        # Avg resolution time
+        avg_hours = 0
+        resolved_list = s.query(ComplaintModel).filter(ComplaintModel.resolved_at.isnot(None)).all()
+        if resolved_list:
+            total_hours = sum((c.resolved_at - c.created_at).total_seconds() / 3600 for c in resolved_list)
+            avg_hours = total_hours / len(resolved_list)
+
+        return {
+            "total": total,
+            "by_type": by_type,
+            "by_status": by_status,
+            "escalated_to_rbi": escalated,
+            "resolved": resolved,
+            "resolution_rate": round(resolved / max(total, 1) * 100, 1),
+            "avg_resolution_hours": round(avg_hours, 1),
+            "sla_compliance_rate": 100.0 if total == 0 else round(
+                sum(1 for c in resolved_list if (c.resolved_at - c.created_at).total_seconds() / 3600 <= c.sla_hours) / max(len(resolved_list), 1) * 100, 1
+            ),
+        }
 
 
 # ── Memory Management Routes ──────────────────────────────
@@ -4921,6 +5043,86 @@ async def generate_regulatory_report(request: Request):
         if filter_process:
             scope_label += f" / {filter_process}"
 
+        # RBI 77 sub-control checklist
+        rbi_checklist = None
+        if report_type == "rbi_quarterly":
+            try:
+                with _db_session() as s:
+                    items = s.query(RBIComplianceItemModel).all()
+                    rbi_checklist = [i.to_dict() for i in items]
+            except Exception:
+                pass
+
+        # Vulnerability stats (from onboarding scans)
+        vuln_stats = None
+        try:
+            with _db_session() as s:
+                from sqlalchemy import func as sqlfunc
+                onb_with_vuln = s.query(OnboardingRequestModel).filter(
+                    OnboardingRequestModel.vuln_report_json.isnot(None)
+                ).all()
+                if onb_with_vuln:
+                    total_v = crit = high = med = low = 0
+                    for onb in onb_with_vuln:
+                        try:
+                            vr = json.loads(onb.vuln_report_json) if onb.vuln_report_json else {}
+                            total_v += vr.get("total", 0)
+                            crit += vr.get("critical", 0)
+                            high += vr.get("high", 0)
+                            med += vr.get("medium", 0)
+                            low += vr.get("low", 0)
+                        except Exception:
+                            pass
+                    # Red team pass rate
+                    rt_total = s.query(RedTeamRunModel).count()
+                    rt_passed = s.query(RedTeamRunModel).filter(RedTeamRunModel.passed == True).count()
+                    vuln_stats = {
+                        "total": total_v, "critical": crit, "high": high, "medium": med, "low": low,
+                        "redteam_pass_rate": round(rt_passed / max(rt_total, 1) * 100),
+                    }
+        except Exception:
+            pass
+
+        # Customer complaints (RBI Rec 18)
+        complaint_stats_data = None
+        try:
+            with _db_session() as s:
+                total_c = s.query(ComplaintModel).count()
+                if total_c > 0:
+                    resolved_c = s.query(ComplaintModel).filter(ComplaintModel.status.in_(["RESOLVED", "CLOSED"])).count()
+                    escalated_c = s.query(ComplaintModel).filter(ComplaintModel.escalated_to_rbi == True).count()
+                    by_type_c = {}
+                    for row in s.query(ComplaintModel.complaint_type, func.count(ComplaintModel.id)).group_by(ComplaintModel.complaint_type).all():
+                        by_type_c[row[0] or "OTHER"] = row[1]
+                    resolved_list = s.query(ComplaintModel).filter(ComplaintModel.resolved_at.isnot(None)).all()
+                    avg_hrs = 0
+                    sla_ok = 0
+                    if resolved_list:
+                        avg_hrs = sum((c.resolved_at - c.created_at).total_seconds() / 3600 for c in resolved_list) / len(resolved_list)
+                        sla_ok = sum(1 for c in resolved_list if (c.resolved_at - c.created_at).total_seconds() / 3600 <= c.sla_hours)
+                    complaint_stats_data = {
+                        "total": total_c, "resolved": resolved_c, "escalated_to_rbi": escalated_c,
+                        "resolution_rate": round(resolved_c / max(total_c, 1) * 100, 1),
+                        "avg_resolution_hours": round(avg_hrs, 1),
+                        "sla_compliance_rate": round(sla_ok / max(len(resolved_list), 1) * 100, 1) if resolved_list else 100.0,
+                        "by_type": by_type_c,
+                    }
+        except Exception:
+            pass
+
+        # Control statuses
+        control_statuses = None
+        try:
+            with _db_session() as s:
+                cs_query = s.query(ControlStatusModel).order_by(ControlStatusModel.control_name)
+                if agent_ids_set:
+                    cs_query = cs_query.filter(ControlStatusModel.agent_id.in_(agent_ids_set))
+                controls_list = cs_query.all()
+                if controls_list:
+                    control_statuses = [{"control_name": c.control_name, "status": c.status, "agent_id": c.agent_id} for c in controls_list]
+        except Exception:
+            pass
+
         docx_bytes = generate_report(
             report_type=report_type,
             agents=agents_list,
@@ -4928,6 +5130,10 @@ async def generate_regulatory_report(request: Request):
             audit_entries=audit,
             dlp_stats=dlp_stats,
             incident_stats=incident_stats,
+            rbi_checklist=rbi_checklist,
+            vuln_stats=vuln_stats,
+            complaint_stats=complaint_stats_data,
+            control_statuses=control_statuses,
         )
 
         from starlette.responses import Response

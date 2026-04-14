@@ -607,6 +607,50 @@ class IncidentModel(Base):
         }
 
 
+class ComplaintModel(Base):
+    """RBI Rec 18 — Customer complaints related to AI-driven decisions."""
+
+    __tablename__ = "complaints"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"CMP-{uuid.uuid4().hex[:8]}")
+    complaint_type = Column(String(64), index=True)  # WRONG_DECISION, PII_MISUSE, BIAS, UNFAIR_TREATMENT, OPT_OUT, OTHER
+    severity = Column(String(16), default="MEDIUM")  # LOW, MEDIUM, HIGH, CRITICAL
+    agent_id = Column(String(128), nullable=True, index=True)
+    agent_name = Column(String(255), default="")
+    bu = Column(String(64), default="", index=True)
+    process_name = Column(String(128), default="")
+    customer_id = Column(String(128), default="")  # Anonymized customer ref
+    customer_name = Column(String(255), default="")  # Optional
+    channel = Column(String(64), default="manual")  # manual, webhook, crm, email, phone
+    title = Column(String(512), default="")
+    description = Column(Text, default="")
+    status = Column(String(32), default="OPEN", index=True)  # OPEN, INVESTIGATING, RESOLVED, CLOSED, ESCALATED
+    resolution = Column(Text, default="")
+    assigned_to = Column(String(255), default="")
+    sla_hours = Column(Integer, default=72)  # Default 72h SLA per RBI
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    resolved_at = Column(DateTime, nullable=True)
+    escalated_to_rbi = Column(Boolean, default=False)  # Escalated to regulator
+    source_system = Column(String(128), default="")  # CRM ticket ID, helpdesk ref
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "complaint_type": self.complaint_type,
+            "severity": self.severity, "agent_id": self.agent_id,
+            "agent_name": self.agent_name, "bu": self.bu,
+            "process_name": self.process_name,
+            "customer_id": self.customer_id, "customer_name": self.customer_name,
+            "channel": self.channel, "title": self.title,
+            "description": self.description, "status": self.status,
+            "resolution": self.resolution, "assigned_to": self.assigned_to,
+            "sla_hours": self.sla_hours,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "resolved_at": self.resolved_at.isoformat() if self.resolved_at else None,
+            "escalated_to_rbi": self.escalated_to_rbi,
+            "source_system": self.source_system,
+        }
+
+
 class NotificationConfigModel(Base):
     """Admin notification settings — single row, upserted."""
 

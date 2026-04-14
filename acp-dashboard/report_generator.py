@@ -252,6 +252,10 @@ def generate_report(
     audit_entries: list[dict],
     dlp_stats: dict | None = None,
     incident_stats: dict | None = None,
+    rbi_checklist: list[dict] | None = None,
+    vuln_stats: dict | None = None,
+    complaint_stats: dict | None = None,
+    control_statuses: list[dict] | None = None,
 ) -> bytes:
     """Generate a Word document report for the given framework.
 
@@ -337,6 +341,155 @@ def generate_report(
             ["Total Incidents", str(incident_stats.get("total", 0))],
             ["P1 Critical", str(incident_stats.get("p1", 0))],
             ["P2 High", str(incident_stats.get("p2", 0))],
+            ["Avg MTTR (hours)", f"{incident_stats.get('avg_mttr_hours', 0):.1f}"],
+        ])
+
+    # ── AI System Inventory (Rec 23) ──
+    if report_type == "rbi_quarterly":
+        doc.add_page_break()
+        doc.add_heading("AI System Inventory (Rec 23)", level=1)
+        doc.add_paragraph(
+            "Complete inventory of all AI systems registered under AEGIS governance."
+        )
+        inv_rows = []
+        for a in agents:
+            inv_rows.append([
+                a.get("name") or a.get("agent_code", ""),
+                a.get("bu") or a.get("business_unit", "default"),
+                a.get("process_name", ""),
+                a.get("framework", ""),
+                a.get("autonomy_tier", ""),
+                a.get("risk", "MEDIUM"),
+                a.get("status", "active"),
+            ])
+        _add_table(doc, ["Agent Name", "Business Unit", "Process", "Framework", "Tier", "Risk", "Status"], inv_rows)
+
+    # ── 77 Sub-Control Checklist (All Recs) ──
+    if report_type == "rbi_quarterly" and rbi_checklist:
+        doc.add_page_break()
+        doc.add_heading("RBI FREE-AI 77 Sub-Control Checklist", level=1)
+        doc.add_paragraph(
+            "Status of each sub-control as per RBI FREE-AI framework. "
+            "Evidence and owner details available in the dashboard."
+        )
+        checklist_rows = []
+        compliant = 0
+        for item in rbi_checklist:
+            status = item.get("status", "not_started")
+            if status in ("compliant", "implemented"):
+                compliant += 1
+            checklist_rows.append([
+                item.get("sub_control", ""),
+                item.get("title", "")[:50],
+                status.upper().replace("_", " "),
+                item.get("reviewed_by", "") or "-",
+            ])
+        doc.add_paragraph(
+            f"Coverage: {compliant}/{len(rbi_checklist)} sub-controls compliant "
+            f"({round(compliant / max(len(rbi_checklist), 1) * 100)}%)"
+        )
+        _add_table(doc, ["Sub-Control", "Title", "Status", "Reviewed By"], checklist_rows)
+
+    # ── Vulnerability Assessment (Rec 21) ──
+    if vuln_stats:
+        doc.add_page_break()
+        doc.add_heading("Vulnerability Assessment (Rec 21)", level=1)
+        doc.add_paragraph(
+            "AEGIS Vulnerability Scanner results from onboarding scans and continuous re-scanning."
+        )
+        _add_table(doc, ["Metric", "Value"], [
+            ["Total Vulnerabilities", str(vuln_stats.get("total", 0))],
+            ["Critical (CVSS 9+)", str(vuln_stats.get("critical", 0))],
+            ["High (CVSS 7-8.9)", str(vuln_stats.get("high", 0))],
+            ["Medium (CVSS 4-6.9)", str(vuln_stats.get("medium", 0))],
+            ["Low (CVSS <4)", str(vuln_stats.get("low", 0))],
+            ["Red Team Pass Rate", f"{vuln_stats.get('redteam_pass_rate', 0)}%"],
+        ])
+
+    # ── Customer Complaints (Rec 18) ──
+    if complaint_stats:
+        doc.add_page_break()
+        doc.add_heading("Customer Complaints — AI Decisions (Rec 18)", level=1)
+        doc.add_paragraph(
+            "Summary of customer complaints related to AI-driven decisions, "
+            "as required by RBI Recommendation 18 (Consumer Protection)."
+        )
+        _add_table(doc, ["Metric", "Value"], [
+            ["Total Complaints", str(complaint_stats.get("total", 0))],
+            ["Resolved", str(complaint_stats.get("resolved", 0))],
+            ["Resolution Rate", f"{complaint_stats.get('resolution_rate', 0)}%"],
+            ["Avg Resolution Time", f"{complaint_stats.get('avg_resolution_hours', 0):.0f} hours"],
+            ["SLA Compliance", f"{complaint_stats.get('sla_compliance_rate', 0)}%"],
+            ["Escalated to RBI", str(complaint_stats.get("escalated_to_rbi", 0))],
+        ])
+        by_type = complaint_stats.get("by_type", {})
+        if by_type:
+            doc.add_heading("Complaints by Type", level=3)
+            _add_table(doc, ["Type", "Count"],
+                       [[t.replace("_", " ").title(), str(c)] for t, c in by_type.items()])
+
+    # ── Data Governance (Rec 20) ──
+    if dlp_stats:
+        doc.add_page_break()
+        doc.add_heading("Data Governance & PII Protection (Rec 20)", level=1)
+        doc.add_paragraph(
+            "PII detection, data classification, and cross-border data flow controls."
+        )
+        _add_table(doc, ["Metric", "Value"], [
+            ["Total Data Scanned", str(dlp_stats.get("total_scanned", 0))],
+            ["PII Instances Blocked", str(dlp_stats.get("total_blocked", 0))],
+            ["PII Instances Redacted", str(dlp_stats.get("total_redacted", 0))],
+        ])
+        by_type = dlp_stats.get("by_type", {})
+        if by_type:
+            doc.add_heading("PII by Type", level=3)
+            _add_table(doc, ["PII Type", "Count"],
+                       [[t, str(c)] for t, c in by_type.items()])
+
+    # ── Model Performance (Rec 24) ──
+    if report_type == "rbi_quarterly" and agents:
+        doc.add_page_break()
+        doc.add_heading("Model Performance & Drift Monitoring (Rec 24)", level=1)
+        perf_rows = []
+        for a in agents:
+            perf_rows.append([
+                a.get("name") or a.get("agent_code", ""),
+                f"{a.get('accuracy', 0) * 100:.1f}%",
+                f"{a.get('override_rate', 0) * 100:.1f}%",
+                str(a.get("tool_calls", 0)),
+                f"${a.get('cost_usd', 0):.2f}",
+                a.get("status", "active"),
+            ])
+        _add_table(doc, ["Agent", "Accuracy", "Override Rate", "Tool Calls", "Cost", "Status"], perf_rows)
+
+    # ── 35 Controls Status ──
+    if control_statuses:
+        doc.add_page_break()
+        doc.add_heading("35 Governance Controls Status", level=1)
+        ctrl_rows = []
+        active = sum(1 for c in control_statuses if c.get("status") == "active")
+        warning = sum(1 for c in control_statuses if c.get("status") == "warning")
+        doc.add_paragraph(
+            f"Active: {active} | Warning: {warning} | Total: {len(control_statuses)}"
+        )
+        for c in control_statuses[:35]:
+            ctrl_rows.append([
+                c.get("control_name", ""),
+                c.get("status", "inactive").upper(),
+                c.get("agent_id", "")[:20],
+            ])
+        _add_table(doc, ["Control", "Status", "Agent"], ctrl_rows)
+
+    # ── Incident Detail (Rec 22) ──
+    if incident_stats:
+        if not any("Incident" in p.text for p in doc.paragraphs[-10:]):
+            doc.add_heading("Incident Summary (Rec 22)", level=1)
+        _add_table(doc, ["Metric", "Value"], [
+            ["Total Incidents", str(incident_stats.get("total", 0))],
+            ["P1 Critical", str(incident_stats.get("p1", 0))],
+            ["P2 High", str(incident_stats.get("p2", 0))],
+            ["P3 Medium", str(incident_stats.get("p3", 0))],
+            ["P4 Low", str(incident_stats.get("p4", 0))],
             ["Avg MTTR (hours)", f"{incident_stats.get('avg_mttr_hours', 0):.1f}"],
         ])
 
