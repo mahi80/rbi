@@ -464,6 +464,17 @@ The universal scanner (`acp-scan`) detects **all protocols** in one scan — no 
 | Q22 | SLA Monitoring | Latency tracking, availability metrics | Operations |
 | Q23 | Red Teaming | OWASP LLM Top 10 adversarial testing | Security |
 | Q24 | Orchestration | Multi-agent deadlock detection | Coordination |
+| Q25 | PII/DLP Scanner | PII detection, masking, data loss prevention | Privacy |
+| Q26 | Data Residency | Cross-border data flow blocking, regional endpoints | Compliance |
+| Q27 | Incident Escalation | P1-P4 severity, SLA timers, auto-escalation | Operations |
+| Q28 | Hallucination Guard | Fabricated facts detection, grounding scores | Safety |
+| Q29 | Injection Firewall | Semantic prompt injection detection (MCP/A2A) | Security |
+| Q30 | Tool Permissions | Per-agent MCP tool allowlist/blocklist | Access Control |
+| Q31 | Memory Governance | GDPR Article 17, retention, PII mode, BU isolation | Privacy |
+| Q32 | AI Provenance | EU AI Act Article 50 watermark, chain of custody | Transparency |
+| Q33 | Rate Limiter | Per-tool/per-agent rate limits, burst detection | Operations |
+| Q34 | Confidentiality | AUTO classify PUBLIC/INTERNAL/CONFIDENTIAL/RESTRICTED | Security |
+| Q35 | Data Flow Control | Cross-agent A2A lineage, taint tracking, consent | Compliance |
 
 ---
 
