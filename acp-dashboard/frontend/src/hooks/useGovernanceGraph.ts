@@ -190,7 +190,7 @@ export function useGovernanceGraph(
         }
       }
 
-      // 4. Sub-agent nodes (if expanded)
+      // 4. Sub-agent nodes (if expanded) — fan out from parent (parallel)
       if (isWf && expanded) {
         const subs = a.sub_agents;
         for (let i = 0; i < subs.length; i++) {
@@ -207,29 +207,15 @@ export function useGovernanceGraph(
             } satisfies SubAgentNodeData,
           });
 
-          // Edge from parent to first sub-agent
-          if (i === 0) {
-            edges.push({
-              id: `e-${a.id}-${nodeId}`,
-              source: a.id,
-              target: nodeId,
-              type: 'smoothstep',
-              animated: sa.status === 'active',
-              style: { stroke: '#6366f1', strokeWidth: 2 },
-            });
-          }
-          // Chain sub-agents sequentially
-          if (i > 0) {
-            const prevId = `${a.id}__sub__${subs[i - 1].name}`;
-            edges.push({
-              id: `e-${prevId}-${nodeId}`,
-              source: prevId,
-              target: nodeId,
-              type: 'smoothstep',
-              animated: sa.status === 'active',
-              style: { stroke: '#6366f1', strokeWidth: 1.5 },
-            });
-          }
+          // Each sub-agent connects directly from parent (parallel fan-out)
+          edges.push({
+            id: `e-${a.id}-${nodeId}`,
+            source: a.id,
+            target: nodeId,
+            type: 'smoothstep',
+            animated: sa.status === 'active',
+            style: { stroke: '#6366f1', strokeWidth: 1.5 },
+          });
         }
       }
     }

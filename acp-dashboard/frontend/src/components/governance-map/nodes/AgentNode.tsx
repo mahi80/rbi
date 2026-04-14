@@ -4,17 +4,26 @@ import { Tag, Progress, Tooltip } from 'antd';
 import {
   CheckCircleOutlined, LockOutlined, LinkOutlined, DollarOutlined,
   ClusterOutlined, ExpandOutlined, CompressOutlined,
+  WarningOutlined, PauseCircleOutlined, StopOutlined,
+  ExclamationCircleOutlined, CloseCircleOutlined,
 } from '@ant-design/icons';
 import type { AgentNodeData } from '../../../hooks/useGovernanceGraph';
 
 const tierColor: Record<string, string> = { TIER_1: 'green', TIER_2: 'blue', TIER_3: 'purple' };
 const statusBorder: Record<string, string> = {
   running: '#16a34a', active: '#16a34a', idle: '#3b82f6',
-  stopped: '#9ca3af', degraded: '#ea580c', failed: '#dc2626', pending: '#eab308',
+  stopped: '#9ca3af', paused: '#ca8a04', degraded: '#ea580c',
+  failed: '#dc2626', pending: '#eab308', killed: '#7f1d1d',
+};
+const statusTagColor: Record<string, string> = {
+  running: 'green', active: 'green', idle: 'blue',
+  stopped: 'default', paused: 'gold', degraded: 'orange',
+  failed: 'red', pending: 'gold', killed: 'red', escalated: 'orange',
 };
 const fwColor: Record<string, string> = {
   LangGraph: '#2563eb', CrewAI: '#7c3aed', MCP: '#059669', A2A: '#d97706',
   Azure: '#0078d4', Bedrock: '#ff9900', Databricks: '#ff3621', Copilot: '#6366f1', OpenAI: '#10a37f',
+  langgraph: '#2563eb', crewai: '#7c3aed', databricks: '#ff3621', bedrock: '#ff9900', azure: '#0078d4',
 };
 const ctrlIcon: Record<string, typeof CheckCircleOutlined> = {
   q6: CheckCircleOutlined, q11: DollarOutlined, q18: LockOutlined, q24: LinkOutlined,
@@ -33,9 +42,14 @@ function AgentNode({ data }: NodeProps) {
   const pct = Math.min(Math.round((spent / budget) * 100), 100);
   const barColor = pct > 80 ? '#dc2626' : pct > 50 ? '#ea580c' : '#16a34a';
 
+  const needsApproval = a.require_approval;
+  const hasPending = (a.pending_approvals || 0) > 0;
+  const isStopped = a.status === 'stopped' || a.status === 'killed';
+  const isPaused = a.status === 'paused';
+  const isFailed = a.status === 'failed' || a.status === 'degraded' || a.status === 'escalated';
+
   const handleExpandClick = (e: MouseEvent) => {
     e.stopPropagation();
-    // Dispatch custom event for the canvas to handle
     window.dispatchEvent(new CustomEvent('toggle-workflow', { detail: { agentId: a.id } }));
   };
 
@@ -64,7 +78,7 @@ function AgentNode({ data }: NodeProps) {
       </div>
 
       {/* Tags row */}
-      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 6 }}>
+      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 4 }}>
         {a.framework && (
           <Tag color={fwColor[a.framework] || 'default'} style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', margin: 0 }}>
             {a.framework}
@@ -78,8 +92,44 @@ function AgentNode({ data }: NodeProps) {
         )}
       </div>
 
+      {/* Status & warning badges */}
+      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 4 }}>
+        <Tag
+          color={statusTagColor[a.status] || 'default'}
+          style={{ fontSize: 9, lineHeight: '14px', padding: '0 4px', margin: 0 }}
+        >
+          {a.status?.toUpperCase()}
+        </Tag>
+        {needsApproval && (
+          <Tooltip title={hasPending ? `${a.pending_approvals} pending approval(s)` : 'Human approval required'}>
+            <Tag
+              icon={<ExclamationCircleOutlined />}
+              color={hasPending ? 'red' : 'orange'}
+              style={{ fontSize: 9, lineHeight: '14px', padding: '0 4px', margin: 0 }}
+            >
+              {hasPending ? `${a.pending_approvals} PENDING` : 'APPROVAL'}
+            </Tag>
+          </Tooltip>
+        )}
+        {isPaused && (
+          <Tag icon={<PauseCircleOutlined />} color="gold" style={{ fontSize: 9, lineHeight: '14px', padding: '0 4px', margin: 0 }}>
+            PAUSED
+          </Tag>
+        )}
+        {isStopped && (
+          <Tag icon={<StopOutlined />} color="default" style={{ fontSize: 9, lineHeight: '14px', padding: '0 4px', margin: 0 }}>
+            {a.status === 'killed' ? 'KILLED' : 'STOPPED'}
+          </Tag>
+        )}
+        {isFailed && (
+          <Tag icon={a.status === 'failed' ? <CloseCircleOutlined /> : <WarningOutlined />} color="red" style={{ fontSize: 9, lineHeight: '14px', padding: '0 4px', margin: 0 }}>
+            {a.status?.toUpperCase()}
+          </Tag>
+        )}
+      </div>
+
       {/* Budget bar */}
-      <div style={{ marginBottom: 6 }}>
+      <div style={{ marginBottom: 4 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#6b7280', marginBottom: 2 }}>
           <span>Budget</span>
           <span>${spent.toFixed(2)} / ${budget.toFixed(2)}</span>
