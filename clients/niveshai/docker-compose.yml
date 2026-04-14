@@ -1,80 +1,75 @@
-version: "3.8"
+# NiveshJAI — Sample AI Investment Advisor
+#
+# Prerequisite: Start ACP first:
+#   cd ../../deploy/one-click && ./setup.sh
+#
+# Then run:
+#   cd ../../clients/niveshai
+#   cp .env.example .env
+#   docker compose up -d
+#
+# Open: http://localhost:5001 (chat UI)
+# Dashboard: http://localhost:3000 (agent auto-registers)
 
 services:
+  # ── Ollama (Local LLM — no API key needed) ──
+  ollama:
+    image: ollama/ollama:latest
+    container_name: niveshai-ollama
+    volumes:
+      - ollama-models:/root/.ollama
+    ports:
+      - "11434:11434"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  # ── Model Pull (runs once, then exits) ──
+  ollama-pull:
+    image: curlimages/curl:latest
+    container_name: niveshai-model-pull
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint: >
+      sh -c "curl -s http://ollama:11434/api/pull -d '{\"name\": \"qwen2.5:1.5b\"}' && echo 'Model ready'"
+    restart: "no"
+
   # ── NiveshJAI Agent ──
   niveshai-api:
     build:
       context: ../../
       dockerfile: clients/niveshai/Dockerfile
+    container_name: niveshai
     ports:
       - "5001:5001"
-    environment:
-      - PORT=5001
-      - ACP_DASHBOARD_URL=http://acp-dashboard:3000
-      - ACP_API_KEY=${ACP_API_KEY:-sk-sbi-acp-2026}
-      - ACP_LICENSE_KEY=${ACP_LICENSE_KEY:-}
-      - ACP_BU=sbi-wealth
-      - ACP_BUDGET=2.0
-      - ACP_TIER=TIER_2
-      - ACP_AGENT_NAME=niveshai-advisor
     depends_on:
-      acp-dashboard:
+      ollama:
         condition: service_healthy
-    restart: unless-stopped
-
-  # ── ACP Dashboard ──
-  acp-dashboard:
-    build:
-      context: ../../
-      dockerfile: Dockerfile
-    ports:
-      - "3000:3000"
     environment:
-      - ACP_DATABASE_URL=postgresql://acp:acp_secure_2026@postgres:5432/acp
-      - ACP_API_KEY=${ACP_API_KEY:-sk-sbi-acp-2026}
-      - ACP_LICENSE_KEY=${ACP_LICENSE_KEY:-}
-      - ACP_LICENSE_SERVER=${ACP_LICENSE_SERVER:-https://license.acpgovernance.com}
-      - ACP_DASHBOARD_SECRET_KEY=${ACP_DASHBOARD_SECRET_KEY:-dev-niveshai-secret-key-2026}
-      - ACP_REDIS_URL=redis://redis:6379/0
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/health')"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+      PORT: "5001"
+      # Ollama LLM
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:1.5b}
+      # ACP Governance (connects to one-click stack)
+      ACP_DASHBOARD_URL: ${ACP_DASHBOARD_URL:-http://acp-platform:3000}
+      ACP_API_KEY: ${ACP_API_KEY:-}
+      ACP_BU: ${ACP_BU:-wealth-management}
+      ACP_BUDGET: ${ACP_BUDGET:-5.0}
+      ACP_TIER: ${ACP_TIER:-TIER_2}
+      ACP_AGENT_NAME: ${ACP_AGENT_NAME:-niveshai-advisor}
     restart: unless-stopped
+    networks:
+      - default
+      - acp-network
 
-  # ── PostgreSQL ──
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: acp
-      POSTGRES_PASSWORD: acp_secure_2026
-      POSTGRES_DB: acp
-    ports:
-      - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U acp"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-  # ── Redis ──
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
+networks:
+  acp-network:
+    name: one-click_default
+    external: true
 
 volumes:
-  pgdata:
+  ollama-models:

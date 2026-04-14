@@ -1,6 +1,7 @@
-"""NiveshJAI — AI Investment Advisory Agent (LangGraph).
+"""NiveshJAI — AI Investment Advisory Agent (LangGraph + Ollama).
 
 LangGraph agent with 6 investment tools + ACP governance.
+Uses Ollama (qwen2.5:1.5b) for local LLM inference — no API key needed.
 govern() auto-applied by acp-apply scanner.
 """
 
@@ -8,12 +9,21 @@ from __future__ import annotations
 
 import json
 import operator
+import os
 from typing import Annotated, TypedDict
 
 from langgraph.graph import StateGraph, END
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
+from langchain_ollama import ChatOllama
 
 from acp import govern
+
+# Local LLM via Ollama — runs in a container, no API key
+LLM = ChatOllama(
+    model=os.environ.get("OLLAMA_MODEL", "qwen2.5:1.5b"),
+    base_url=os.environ.get("OLLAMA_HOST", "http://ollama:11434"),
+    temperature=0.3,
+)
 from tools import (
     get_market_data,
     analyze_portfolio,
@@ -163,6 +173,24 @@ def kyc_node(state: AgentState) -> AgentState:
     return {"messages": [AIMessage(content=json.dumps(result, indent=2))], "tool_results": result, "next_action": ""}
 
 
+def summarize_node(state: AgentState) -> AgentState:
+    """Use Ollama LLM to generate a natural language response from tool results."""
+    tool_output = state["messages"][-1].content if state["messages"] else "{}"
+    user_query = state["messages"][0].content if len(state["messages"]) > 1 else "investment query"
+    try:
+        prompt = (
+            f"You are NiveshJAI, an AI investment advisor for Indian markets. "
+            f"The user asked: '{user_query}'\n\n"
+            f"Tool returned this data:\n{tool_output[:500]}\n\n"
+            f"Give a brief, helpful response in 2-3 sentences. Be specific with numbers."
+        )
+        response = LLM.invoke([HumanMessage(content=prompt)])
+        return {"messages": [AIMessage(content=response.content)], "tool_results": state["tool_results"], "next_action": ""}
+    except Exception as e:
+        # Fallback to raw tool output if LLM unavailable
+        return {"messages": [AIMessage(content=f"[LLM offline — raw data] {tool_output[:300]}")], "tool_results": state["tool_results"], "next_action": ""}
+
+
 def route_to_tool(state: AgentState) -> str:
     """Conditional edge: route to the selected tool node."""
     action = state.get("next_action", "recommend")
@@ -191,6 +219,7 @@ def build_agent():
     graph.add_node("recommend", recommend_node)
     graph.add_node("transaction", transaction_node)
     graph.add_node("kyc", kyc_node)
+    graph.add_node("summarize", summarize_node)
 
     # Set entry point
     graph.set_entry_point("router")
@@ -205,9 +234,10 @@ def build_agent():
         "kyc": "kyc",
     })
 
-    # All tool nodes go to END
+    # All tool nodes → summarize → END
     for node in ["market_data", "portfolio", "risk", "recommend", "transaction", "kyc"]:
-        graph.add_edge(node, END)
+        graph.add_edge(node, "summarize")
+    graph.add_edge("summarize", END)
 
     # Compile
     compiled = graph.compile()
