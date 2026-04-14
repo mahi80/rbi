@@ -87,18 +87,27 @@ class LicenseClient:
         # SDK skips direct license server calls — dashboard does daily check.
         self._dashboard_url = os.environ.get("ACP_DASHBOARD_URL", "")
 
-        if self._dashboard_url and self.license_key:
-            # Dashboard mode: trust dashboard for license enforcement
-            self._info = LicenseInfo(valid=True, tier="DASHBOARD_MANAGED", max_agents=999999,
-                                     controls_enabled=24, features=["all_controls"])
-            logger.info("[License] Dashboard mode — license validated centrally by %s", self._dashboard_url)
-        elif self.license_key:
-            # Standalone mode: validate directly with license server
-            self._validate()
-            if self._info and self._info.valid:
-                self._start_daily_check()
+        if self.license_key:
+            if self._dashboard_url:
+                # Dashboard mode: trust dashboard for license enforcement
+                self._info = LicenseInfo(valid=True, tier="DASHBOARD_MANAGED", max_agents=999999,
+                                         controls_enabled=35, features=["all_controls", "red_team",
+                                         "evolution", "mcp_gateway", "dashboard_full"])
+                logger.info("[License] Dashboard mode — license validated centrally by %s", self._dashboard_url)
+            else:
+                # Standalone mode: validate directly with license server
+                self._validate()
+                if self._info and self._info.valid:
+                    self._start_daily_check()
+        elif self._dashboard_url:
+            # Embedded PRO: no license key but dashboard is running → PRO tier (50 agents, 35 controls)
+            self._info = LicenseInfo(valid=True, tier="PRO", max_agents=50, controls_enabled=35,
+                                     features=["all_controls", "red_team", "evolution",
+                                               "mcp_gateway", "dashboard_full"],
+                                     days_remaining=9999)
+            logger.info("[License] Embedded PRO — 50 agents, 35 controls, no license server required")
         else:
-            # No license = FREE tier
+            # No license, no dashboard = FREE tier
             self._info = LicenseInfo(valid=True, tier="FREE", max_agents=5, controls_enabled=10,
                                      features=["basic_controls"])
             logger.info("[License] No license key — running as FREE tier (5 agents, 10 controls)")

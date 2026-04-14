@@ -305,10 +305,13 @@ def _validate_license_with_server() -> dict:
     """Call license server and return license info dict."""
     license_key = os.environ.get("ACP_LICENSE_KEY", "")
     if not license_key:
-        max_agents = int(os.environ.get("ACP_MAX_AGENTS", "5"))
-        return {"valid": True, "tier": "FREE", "max_agents": max_agents, "features": ["basic_controls"],
-                "controls_enabled": 10, "allowed_bus": ["default"], "customer": "Dev Mode",
-                "days_remaining": 999, "license_id": ""}
+        # Embedded PRO: 50 agents, 35 controls, no license server needed
+        max_agents = int(os.environ.get("ACP_MAX_AGENTS", "50"))
+        return {"valid": True, "tier": "PRO (Embedded)", "max_agents": max_agents,
+                "features": ["all_controls", "red_team", "evolution", "mcp_gateway", "dashboard_full"],
+                "controls_enabled": 35, "allowed_bus": [],
+                "customer": "Community Edition — upgrade at acpgovernance.com",
+                "days_remaining": 9999, "license_id": "EMBEDDED-PRO"}
 
     try:
         import httpx
