@@ -132,6 +132,10 @@ FRAMEWORK_IMPORTS = {
     "a2a": [
         "a2a", "google.adk.a2a", "a2a_sdk",
     ],
+    "evoagentx": [
+        "evoagentx", "evoagentx.workflow", "evoagentx.agents",
+        "evoagentx.models", "evoagentx.workflow.workflow_graph",
+    ],
 }
 
 FRAMEWORK_CLASSES = {
@@ -143,6 +147,7 @@ FRAMEWORK_CLASSES = {
     "openai_agents": {"Agent", "Runner"},
     "mcp": {"Server", "FastMCP", "MCPServer", "ClientSession", "MCPClient"},
     "a2a": {"A2AClient", "A2AServer", "AgentCard"},
+    "evoagentx": {"WorkFlowGraph", "WorkFlowNode", "WorkFlowEdge", "WorkFlow", "CustomizeAgent", "AgentManager"},
 }
 
 FRAMEWORK_CALLS = {
@@ -194,6 +199,10 @@ FRAMEWORK_CALLS = {
         "send_message": ("invocation", "A2A message send"),
         "serve_a2a": ("config", "A2A server deployment"),
         "get_task": ("invocation", "A2A task retrieval"),
+    },
+    "evoagentx": {
+        "execute": ("compilation", "Workflow execution — add govern() here"),
+        "add_agent": ("definition", "Agent registration"),
     },
 }
 
@@ -247,6 +256,12 @@ class UniversalVisitor(ast.NodeVisitor):
         for fw, patterns in FRAMEWORK_CALLS.items():
             if func_name in patterns:
                 category, detail = patterns[func_name]
+
+                # Filter false positives: .run() — skip asyncio.run(), subprocess.run(), etc.
+                if func_name == "run" and isinstance(node.func, ast.Attribute):
+                    receiver = self._get_call_name(node.func.value) if hasattr(node.func, 'value') else ""
+                    if receiver in ("asyncio", "subprocess", "os", "unittest", "pytest", "loop"):
+                        continue
 
                 # Filter false positives: .compile() must be on a graph-like object, not re.compile()
                 if func_name == "compile" and isinstance(node.func, ast.Attribute):
@@ -382,6 +397,53 @@ class UniversalVisitor(ast.NodeVisitor):
                             step_names.append(sn)
                     for i in range(len(step_names) - 1):
                         self.edge_list.append({"source": step_names[i], "target": step_names[i+1], "type": "sequential"})
+
+        # EvoAgentX: WorkFlowNode(name="X", ...) → extract node
+        if func_name == "WorkFlowNode":
+            for kw in node.keywords:
+                if kw.arg == "name":
+                    name = self._extract_const(kw.value)
+                    if name and name not in self.node_names:
+                        self.node_names.append(name)
+            # Also check positional first arg
+            if node.args:
+                name = self._extract_const(node.args[0])
+                if name and name not in self.node_names:
+                    self.node_names.append(name)
+            self.detected_frameworks.add("evoagentx")
+
+        # EvoAgentX: WorkFlowEdge(source="X", target="Y") → extract edge
+        if func_name == "WorkFlowEdge":
+            src, tgt = None, None
+            for kw in node.keywords:
+                if kw.arg == "source":
+                    src = self._extract_const(kw.value)
+                elif kw.arg == "target":
+                    tgt = self._extract_const(kw.value)
+            if src and tgt:
+                self.edge_list.append({"source": src, "target": tgt, "type": "edge"})
+
+        # EvoAgentX: CustomizeAgent(name="X", ...) → extract agent node
+        if func_name == "CustomizeAgent":
+            for kw in node.keywords:
+                if kw.arg == "name":
+                    name = self._extract_const(kw.value)
+                    if name and name not in self.node_names:
+                        self.node_names.append(name)
+            self.detected_frameworks.add("evoagentx")
+
+        # EvoAgentX: WorkFlowGraph(nodes=[...], edges=[...]) → compilation point
+        if func_name == "WorkFlowGraph":
+            self.detected_frameworks.add("evoagentx")
+            self.findings.append(Finding(
+                self.rel_path, node.lineno, "WorkFlowGraph(...)",
+                "compilation", "evoagentx", "Workflow graph — add govern() here", "integration_point",
+            ))
+            self.integration_points.append(IntegrationPoint(
+                file=self.rel_path, line=node.lineno,
+                current_code="", framework="evoagentx",
+                method="WorkFlowGraph", code_to_add="",
+            ))
 
         # Track tool definitions
         if func_name in ("ToolNode", "FunctionTool", "CodeInterpreterTool", "FileSearchTool"):
@@ -633,6 +695,10 @@ class UniversalScanner:
         elif framework == "a2a":
             return f'from acp import govern\n# ACP: Govern A2A task dispatch\ntask = govern(task, "{name}", bu="{bu}", budget={budget})'
 
+        elif framework == "evoagentx":
+            v = var or "workflow"
+            return f'from acp import govern\n# ACP: Govern EvoAgentX workflow with 35 controls\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
+
         # Generic fallback
         v = var or "agent"
         return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
@@ -743,6 +809,7 @@ FRAMEWORK_LABELS = {
     "openai_agents": "OpenAI Agents SDK",
     "mcp": "MCP (Model Context Protocol)",
     "a2a": "A2A (Agent-to-Agent)",
+    "evoagentx": "EvoAgentX",
 }
 
 
