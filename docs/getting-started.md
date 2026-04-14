@@ -301,7 +301,7 @@ routing = adapter.get_traffic_routing_config("v1", "v2", 10.0)  # A/B testing
 
 ## Next Steps
 
-- [All 35 Controls Reference](./acp-24-controls.md)
+- [All 35 Controls Reference](./acp-35-controls.md)
 - [Observability with Langfuse](./langfuse-setup.md)
 - [Evolution Engine (DSPy + evolveRL)](./evolution-guide.md)
 - [ACP Gateway Deployment](./deployment/gateway.md)

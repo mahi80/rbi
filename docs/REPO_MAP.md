@@ -396,7 +396,7 @@ acp-platform/
 │   ├── ACP_Complete_Guide.md       # Full reference: architecture, controls, deployment, licensing
 │   │
 │   ├── getting-started.md          # 5-line quick start to production example
-│   ├── acp-24-controls.md          # All 35 controls with code examples
+│   ├── acp-35-controls.md          # All 35 controls with code examples
 │   ├── architecture.md             # System design and data flow
 │   ├── architecture-diagrams.md    # 9 Mermaid diagrams with copyable code
 │   ├── dashboard-guide.md          # HTMX dashboard with approvals, review queue, processes
