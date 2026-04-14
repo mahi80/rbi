@@ -33,14 +33,12 @@ WORKDIR /app
 # Merge all requirements into one install for layer caching
 COPY acp-sdk/pyproject.toml /app/acp-sdk/pyproject.toml
 COPY acp-dashboard/requirements.txt /app/requirements-dashboard.txt
-COPY acp-gateway/requirements.txt /app/requirements-gateway.txt
 COPY acp-license-server/requirements.txt /app/requirements-license.txt
 
 RUN pip install --no-cache-dir \
     -r /app/requirements-dashboard.txt \
-    -r /app/requirements-gateway.txt \
     -r /app/requirements-license.txt \
-    supervisor redis python3-saml authlib httpx cython \
+    supervisor redis python3-saml authlib httpx cython cryptography \
     && pip install --no-cache-dir /app/acp-sdk/
 
 # ── Copy application code ──
@@ -63,6 +61,9 @@ COPY acp-evolve/ /app/acp-evolve/
 COPY acp-dashboard/app.py /app/acp-dashboard/app.py
 COPY acp-dashboard/db.py /app/acp-dashboard/db.py
 COPY acp-dashboard/default_policies.py /app/acp-dashboard/default_policies.py
+COPY acp-dashboard/report_generator.py /app/acp-dashboard/report_generator.py
+COPY acp-dashboard/seed_sample_data.py /app/acp-dashboard/seed_sample_data.py
+COPY acp-dashboard/activity_logger.py /app/acp-dashboard/activity_logger.py
 COPY acp-dashboard/metrics.py /app/acp-dashboard/metrics.py
 # Templates and static removed — React SPA serves from frontend/dist/
 COPY acp-dashboard/alembic.ini /app/acp-dashboard/alembic.ini
@@ -70,9 +71,6 @@ COPY acp-dashboard/alembic/ /app/acp-dashboard/alembic/
 
 # React SPA (built in stage 1)
 COPY --from=frontend-builder /app/acp-dashboard/frontend/dist /app/acp-dashboard/frontend/dist
-
-# Gateway
-COPY acp-gateway/ /app/acp-gateway/
 
 # License Server
 COPY acp-license-server/app.py /app/acp-license-server/app.py
