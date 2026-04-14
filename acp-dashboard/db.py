@@ -1038,13 +1038,24 @@ class PersistentAgentStore:
             s.commit()
         return True
 
+    # Statuses that require explicit CIO action to clear — heartbeats cannot override
+    STICKY_STATUSES = {"escalated", "killed", "stopped", "paused"}
+
     def heartbeat(self, agent_id: str, metrics: dict) -> bool:
         with self._session() as s:
             agent = s.get(AgentModel, agent_id)
             if not agent:
                 return False
             agent.last_heartbeat = datetime.utcnow()
-            agent.status = metrics.get("status", "active")
+            new_status = metrics.get("status", "active")
+            # Sticky statuses: only CIO de-escalate/resume can clear these
+            if agent.status in self.STICKY_STATUSES:
+                # Allow escalation to stay; only accept further escalation, not "running"
+                if new_status == "escalated" or new_status in self.STICKY_STATUSES:
+                    agent.status = new_status
+                # else: keep current sticky status, ignore heartbeat's "running"
+            else:
+                agent.status = new_status
             for k in ["iterations", "cost_usd", "tool_calls", "override_rate", "accuracy", "pending_approvals"]:
                 if k in metrics:
                     setattr(agent, k, metrics[k])

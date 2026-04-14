@@ -4096,7 +4096,10 @@ async def stop_agent(agent_id: str, request: Request):
             db_agent.status = "stopping"
             s.commit()
     await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "stopping", "name": agent.get("name", "")})
-    _log(request, "STOP", "agent", agent_id, severity="WARNING")
+    _log(request, "STOP", "agent", agent_id, severity="WARNING", details={
+        "agent_name": agent.get("name"), "previous_status": agent.get("status"),
+        "action": "Agent stopped from Governance Map",
+    })
     return {"status": "stopping", "agent_id": agent_id, "message": "Agent will stop on next heartbeat (~10s)"}
 
 
@@ -4112,7 +4115,10 @@ async def pause_agent(request: Request, agent_id: str):
             db_agent.status = "paused"
             s.commit()
     await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "paused", "name": agent.get("name", "")})
-    _log(request, "PAUSE", "agent", agent_id)
+    _log(request, "PAUSE", "agent", agent_id, severity="WARNING", details={
+        "agent_name": agent.get("name"), "previous_status": agent.get("status"),
+        "action": "Agent paused from Governance Map",
+    })
     return {"status": "paused", "agent_id": agent_id}
 
 
@@ -4131,7 +4137,10 @@ async def kill_agent(request: Request, agent_id: str):
     agent_store.log_audit(agent_id, "AGENT_KILLED", agent.get("bu", ""), "admin", False,
                           reason=f"Rogue agent killed from dashboard")
     await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "killed", "name": agent.get("name", "")})
-    _log(request, "KILL", "agent", agent_id, severity="CRITICAL")
+    _log(request, "KILL", "agent", agent_id, severity="CRITICAL", details={
+        "agent_name": agent.get("name"), "previous_status": agent.get("status"),
+        "action": "Agent killed from Governance Map — SIGKILL on next heartbeat",
+    })
     return {"status": "killed", "agent_id": agent_id, "message": "Agent force-killed. Will terminate on next heartbeat."}
 
 
@@ -4147,7 +4156,10 @@ async def resume_agent(request: Request, agent_id: str):
             db_agent.status = "running"
             s.commit()
     await _broadcast_event("heartbeat", {"agent_id": agent_id})
-    _log(request, "RESUME", "agent", agent_id)
+    _log(request, "RESUME", "agent", agent_id, details={
+        "agent_name": agent.get("name"), "previous_status": agent.get("status"),
+        "action": "Agent resumed from Governance Map",
+    })
     return {"status": "running", "agent_id": agent_id}
 
 
