@@ -60,6 +60,10 @@ def acp_protect(agent: Any, guard: Any, framework: str | None = None) -> Any:
         from .adapters.a2a import A2AAdapter
         adapter = A2AAdapter(guard)
         return adapter.wrap_client(agent)
+    elif fw == "evoagentx":
+        from .adapters.evoagentx import EvoAgentXAdapter
+        adapter = EvoAgentXAdapter(guard)
+        return adapter.wrap_workflow(agent)
     else:
         return _wrap_generic(agent, guard)
 
@@ -88,6 +92,10 @@ def _detect_framework(agent: Any) -> str:
     # A2A: Agent-to-Agent protocol
     if "a2a" in module or cls_name in ("A2AClient", "A2AServer"):
         return "a2a"
+
+    # EvoAgentX: WorkFlow, WorkFlowGraph, CustomizeAgent
+    if "evoagentx" in module or cls_name in ("WorkFlow", "WorkFlowGraph", "CustomizeAgent", "AgentManager"):
+        return "evoagentx"
 
     # Check for common tool patterns
     if hasattr(agent, "tools") and isinstance(getattr(agent, "tools"), (list, dict)):
