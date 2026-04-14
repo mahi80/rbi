@@ -2692,6 +2692,16 @@ async def register_agent(request: Request):
         config["is_workflow"] = True
         config["sub_agents"] = sub_agents
 
+    # Workflow edges (from scan or manual)
+    workflow_edges = body.get("workflow_edges", [])
+    if isinstance(workflow_edges, str):
+        try:
+            workflow_edges = json.loads(workflow_edges)
+        except Exception:
+            workflow_edges = []
+    if workflow_edges:
+        config["workflow_edges"] = workflow_edges
+
     # Handle extra_config fields passed as JSON (from reporter)
     for key in ["is_workflow", "sub_agents"]:
         val = body.get(key)
@@ -3600,6 +3610,10 @@ async def submit_onboarding(request: Request):
                 detected_fw = scan_report.get("primary_framework", "")
                 if detected_fw and detected_fw != "unknown":
                     onb.framework = detected_fw
+                # Auto-extract workflow edges from scan
+                detected_edges = scan_report.get("workflow_edges", [])
+                if detected_edges:
+                    onb.workflow_edges_json = json.dumps(detected_edges)
             # Store vuln results immediately (available for BU/CIO review)
             if vuln_findings:
                 onb.vuln_scan_status = "completed"
@@ -3837,6 +3851,11 @@ async def cio_approve_onboarding(req_id: str, request: Request):
                     "role": sa.get("role", "Worker"),
                     "status": "pending", "calls": 0, "cost": 0,
                 })
+
+        # Add workflow edges from scan
+        edges = json.loads(onb.workflow_edges_json) if onb.workflow_edges_json else []
+        if edges:
+            config["workflow_edges"] = edges
 
         agent_id = agent_store.register(
             onb.agent_name, onb.bu_name, onb.framework, onb.endpoint, config

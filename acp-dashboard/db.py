@@ -61,6 +61,7 @@ class AgentModel(Base):
     # Workflow
     is_workflow = Column(Boolean, default=False)
     sub_agents_json = Column(Text, default="[]")  # JSON array
+    workflow_edges_json = Column(Text, default="[]")  # [{source, target, type}]
 
     # Live metrics
     status = Column(String(16), default="idle", index=True)
@@ -99,6 +100,17 @@ class AgentModel(Base):
         self.sub_agents_json = json.dumps(val)
 
     @property
+    def workflow_edges(self) -> list:
+        try:
+            return json.loads(self.workflow_edges_json) if self.workflow_edges_json else []
+        except Exception:
+            return []
+
+    @workflow_edges.setter
+    def workflow_edges(self, val: list):
+        self.workflow_edges_json = json.dumps(val)
+
+    @property
     def governance_config(self) -> dict:
         try:
             return json.loads(self.governance_config_json) if self.governance_config_json else {}
@@ -134,7 +146,7 @@ class AgentModel(Base):
             "approval_timeout_hrs": self.approval_timeout_hrs,
             "policies": self.policies, "governance_config": self.governance_config,
             "linked_template_id": self.linked_template_id,
-            "is_workflow": self.is_workflow, "sub_agents": self.sub_agents,
+            "is_workflow": self.is_workflow, "sub_agents": self.sub_agents, "workflow_edges": self.workflow_edges,
             "status": self.status, "iterations": self.iterations,
             "cost_usd": self.cost_usd, "tool_calls": self.tool_calls,
             "override_rate": self.override_rate, "accuracy": self.accuracy,
@@ -210,6 +222,7 @@ class OnboardingRequestModel(Base):
     template_id = Column(String(32), nullable=True)
     governance_config_json = Column(Text, default="{}")
     sub_agents_json = Column(Text, default="[]")
+    workflow_edges_json = Column(Text, default="[]")
 
     # Git provider
     git_provider = Column(String(32), default="")  # github/gitlab/azure_devops/codecommit
@@ -975,6 +988,7 @@ class PersistentAgentStore:
                 governance_config_json=json.dumps(config.get("governance_config", {})),
                 is_workflow=config.get("is_workflow", False),
                 sub_agents_json=json.dumps(config.get("sub_agents", [])),
+                workflow_edges_json=json.dumps(config.get("workflow_edges", [])),
             )
             s.add(agent)
             s.commit()
@@ -1017,6 +1031,8 @@ class PersistentAgentStore:
                     agent.governance_config_json = json.dumps(v)
                 elif k == "sub_agents":
                     agent.sub_agents_json = json.dumps(v)
+                elif k == "workflow_edges":
+                    agent.workflow_edges_json = json.dumps(v)
                 elif hasattr(agent, k):
                     setattr(agent, k, v)
             s.commit()

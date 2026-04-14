@@ -190,11 +190,13 @@ export function useGovernanceGraph(
         }
       }
 
-      // 4. Sub-agent nodes (if expanded) — fan out from parent (parallel)
+      // 4. Sub-agent nodes (if expanded) — use real edges from scan if available
       if (isWf && expanded) {
         const subs = a.sub_agents;
-        for (let i = 0; i < subs.length; i++) {
-          const sa = subs[i];
+        const realEdges = a.workflow_edges || [];
+
+        // Create sub-agent nodes
+        for (const sa of subs) {
           const nodeId = `${a.id}__sub__${sa.name}`;
           nodes.push({
             id: nodeId,
@@ -206,16 +208,62 @@ export function useGovernanceGraph(
               parentAgentName: a.name,
             } satisfies SubAgentNodeData,
           });
+        }
 
-          // Each sub-agent connects directly from parent (parallel fan-out)
-          edges.push({
-            id: `e-${a.id}-${nodeId}`,
-            source: a.id,
-            target: nodeId,
-            type: 'smoothstep',
-            animated: sa.status === 'active',
-            style: { stroke: '#6366f1', strokeWidth: 1.5 },
-          });
+        // Build edges from detected topology or fallback to parallel fan-out
+        if (realEdges.length > 0) {
+          // Use real edges from code scan (LangGraph add_edge, CrewAI process)
+          const subNameSet = new Set(subs.map(s => s.name));
+          for (const re of realEdges) {
+            const srcId = subNameSet.has(re.source)
+              ? `${a.id}__sub__${re.source}` : a.id;
+            const tgtId = subNameSet.has(re.target)
+              ? `${a.id}__sub__${re.target}` : a.id;
+            if (srcId !== tgtId) {
+              edges.push({
+                id: `e-${srcId}-${tgtId}`,
+                source: srcId,
+                target: tgtId,
+                type: 'smoothstep',
+                animated: true,
+                style: {
+                  stroke: re.type === 'conditional' ? '#ea580c' : '#6366f1',
+                  strokeWidth: 1.5,
+                  strokeDasharray: re.type === 'conditional' ? '5,5' : undefined,
+                },
+              });
+            }
+          }
+          // Connect parent to any sub-agent that has no incoming edge from another sub-agent
+          const targetsFromSubs = new Set(
+            realEdges.filter(e => subNameSet.has(e.source)).map(e => e.target),
+          );
+          for (const sa of subs) {
+            if (!targetsFromSubs.has(sa.name)) {
+              const nodeId = `${a.id}__sub__${sa.name}`;
+              edges.push({
+                id: `e-${a.id}-${nodeId}`,
+                source: a.id,
+                target: nodeId,
+                type: 'smoothstep',
+                animated: sa.status === 'active',
+                style: { stroke: '#6366f1', strokeWidth: 1.5 },
+              });
+            }
+          }
+        } else {
+          // Fallback: parallel fan-out from parent
+          for (const sa of subs) {
+            const nodeId = `${a.id}__sub__${sa.name}`;
+            edges.push({
+              id: `e-${a.id}-${nodeId}`,
+              source: a.id,
+              target: nodeId,
+              type: 'smoothstep',
+              animated: sa.status === 'active',
+              style: { stroke: '#6366f1', strokeWidth: 1.5 },
+            });
+          }
         }
       }
     }

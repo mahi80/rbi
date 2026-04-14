@@ -90,6 +90,8 @@ class ScanReport:
     findings: List[Dict[str, Any]] = field(default_factory=list)
     sdk_requirements: Dict[str, Any] = field(default_factory=dict)
     recommended_config: Dict[str, Any] = field(default_factory=dict)
+    workflow_edges: List[Dict[str, Any]] = field(default_factory=list)
+    workflow_nodes: List[str] = field(default_factory=list)
     # Diff fields (populated when --diff is used)
     diff: Optional[Dict[str, Any]] = None
 
@@ -210,6 +212,8 @@ class UniversalVisitor(ast.NodeVisitor):
         self.integration_points: List[IntegrationPoint] = []
         self.detected_frameworks: Set[str] = set()
         self.node_names: List[str] = []
+        self.edge_list: List[Dict[str, Any]] = []   # {source, target, type, condition?}
+        self.crew_process: str = ""                   # "sequential" | "hierarchical"
         self.tool_count = 0
         self.has_partial = False
         self.has_async = False
@@ -284,6 +288,43 @@ class UniversalVisitor(ast.NodeVisitor):
                 arg = node.args[1]
                 if isinstance(arg, ast.Call) and self._get_call_name(arg.func) == "partial":
                     self.has_partial = True
+
+        # Track LangGraph edges: add_edge(source, target)
+        if func_name == "add_edge" and isinstance(node.func, ast.Attribute):
+            if len(node.args) >= 2:
+                src = self._extract_const(node.args[0])
+                tgt = self._extract_const(node.args[1])
+                if src and tgt:
+                    self.edge_list.append({"source": src, "target": tgt, "type": "edge"})
+
+        # Track LangGraph conditional edges: add_conditional_edges(source, path_func, path_map)
+        if func_name == "add_conditional_edges" and isinstance(node.func, ast.Attribute):
+            src = self._extract_const(node.args[0]) if node.args else None
+            if src:
+                # path_map can be the 2nd or 3rd arg (depending on whether path_func is given)
+                for arg in node.args[1:]:
+                    if isinstance(arg, ast.Dict):
+                        for val in arg.values:
+                            tgt = self._extract_const(val)
+                            if tgt:
+                                self.edge_list.append({"source": src, "target": tgt, "type": "conditional"})
+                # Also check keyword: path_map={...}
+                for kw in node.keywords:
+                    if kw.arg == "path_map" and isinstance(kw.value, ast.Dict):
+                        for val in kw.value.values:
+                            tgt = self._extract_const(val)
+                            if tgt:
+                                self.edge_list.append({"source": src, "target": tgt, "type": "conditional"})
+
+        # Track CrewAI process type: Crew(process=Process.sequential)
+        if func_name == "Crew":
+            for kw in node.keywords:
+                if kw.arg == "process":
+                    val = self._extract_const(kw.value)
+                    if val:
+                        self.crew_process = val.lower().replace("process.", "")
+                    elif isinstance(kw.value, ast.Attribute):
+                        self.crew_process = kw.value.attr.lower()
 
         # Track tool definitions
         if func_name in ("ToolNode", "FunctionTool", "CodeInterpreterTool", "FileSearchTool"):
@@ -368,6 +409,17 @@ class UniversalVisitor(ast.NodeVisitor):
             return node.attr
         return ""
 
+    @staticmethod
+    def _extract_const(node: Any) -> Optional[str]:
+        """Extract string constant from AST node (handles str, Attribute, Name, END)."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        return None
+
 
 # ═══════════════════════════════════════════════════════════
 # SCANNER
@@ -390,6 +442,8 @@ class UniversalScanner:
         self.py_files = 0
         self.json_files = 0
         self.all_nodes: List[str] = []
+        self.all_edges: List[Dict[str, Any]] = []
+        self.crew_process: str = ""
         self.total_tools = 0
         self.has_partial = False
         self.has_async = False
@@ -430,6 +484,9 @@ class UniversalScanner:
         self.agents.extend(visitor.agents)
         self.detected_frameworks.update(visitor.detected_frameworks)
         self.all_nodes.extend(visitor.node_names)
+        self.all_edges.extend(visitor.edge_list)
+        if visitor.crew_process:
+            self.crew_process = visitor.crew_process
         self.total_tools += visitor.tool_count
         if visitor.has_partial:
             self.has_partial = True
@@ -563,6 +620,24 @@ class UniversalScanner:
 
         node_count = len(self.all_nodes)
 
+        # Deduplicate edges and build workflow topology
+        seen_edges: set = set()
+        unique_edges: List[Dict[str, Any]] = []
+        for e in self.all_edges:
+            key = (e["source"], e["target"], e["type"])
+            if key not in seen_edges:
+                seen_edges.add(key)
+                unique_edges.append(e)
+
+        # For CrewAI sequential: infer chain edges from node order
+        if self.crew_process == "sequential" and self.all_nodes and not unique_edges:
+            for i in range(len(self.all_nodes) - 1):
+                unique_edges.append({
+                    "source": self.all_nodes[i],
+                    "target": self.all_nodes[i + 1],
+                    "type": "sequential",
+                })
+
         return ScanReport(
             scan_time=datetime.now(timezone.utc).isoformat(),
             project_root=str(self.root),
@@ -592,6 +667,8 @@ class UniversalScanner:
                 "max_iterations": max(node_count + 6, 15),
                 "tier": "TIER_2",
             },
+            workflow_edges=unique_edges,
+            workflow_nodes=list(dict.fromkeys(self.all_nodes)),  # dedupe preserving order
         )
 
 
