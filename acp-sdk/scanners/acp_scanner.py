@@ -146,6 +146,8 @@ FRAMEWORK_CLASSES = {
 FRAMEWORK_CALLS = {
     "langgraph": {
         "compile": ("compilation", "Graph compilation — add govern() here"),
+        "create_react_agent": ("compilation", "Prebuilt ReAct agent — add govern() here"),
+        "create_supervisor": ("compilation", "LangGraph Supervisor — add govern() here"),
         "add_node": ("definition", "Node registration"),
         "add_edge": ("definition", "Edge definition"),
         "add_conditional_edges": ("definition", "Conditional routing"),
@@ -154,17 +156,17 @@ FRAMEWORK_CALLS = {
         "stream": ("invocation", "Sync streaming"),
         "astream": ("invocation", "Async streaming"),
         "astream_events": ("invocation", "Event streaming"),
-        "create_react_agent": ("definition", "Prebuilt ReAct agent"),
-        "create_supervisor": ("definition", "LangGraph Supervisor"),
     },
     "azure": {
         "create_agent": ("compilation", "Agent creation — add govern() here"),
+        "create_and_process_run": ("compilation", "Agent run — add govern() here"),
         "create_thread": ("invocation", "Thread creation"),
         "create_run": ("invocation", "Run execution"),
-        "create_and_process_run": ("invocation", "Run with auto-processing"),
+        "submit_tool_outputs": ("invocation", "Tool output submission"),
+        "get_messages": ("invocation", "Message retrieval"),
     },
     "bedrock": {
-        "run": ("invocation", "Agent execution"),
+        "run": ("compilation", "Agent execution — add govern() here"),
         "serve_a2a": ("config", "Agent-to-Agent deployment"),
     },
     "databricks": {
@@ -177,16 +179,16 @@ FRAMEWORK_CALLS = {
         "set_model": ("compilation", "MLflow model registration"),
     },
     "crewai": {
-        "kickoff": ("invocation", "Crew execution"),
+        "kickoff": ("compilation", "Crew execution — add govern() here"),
         "execute_task": ("invocation", "Task execution"),
     },
     "mcp": {
-        "call_tool": ("invocation", "MCP tool call — wrap with MCPAdapter"),
+        "call_tool": ("compilation", "MCP tool call — wrap with govern() here"),
         "list_tools": ("invocation", "MCP tool discovery"),
         "mount": ("config", "FastAPI MCP server mount"),
     },
     "a2a": {
-        "send_task": ("invocation", "A2A task dispatch — wrap with A2AAdapter"),
+        "send_task": ("compilation", "A2A task dispatch — add govern() here"),
         "send_message": ("invocation", "A2A message send"),
         "serve_a2a": ("config", "A2A server deployment"),
         "get_task": ("invocation", "A2A task retrieval"),
@@ -467,27 +469,59 @@ class UniversalScanner:
         that acp_apply.py replaces with actual values at apply time."""
         name = self.root.name
         bu, budget = "{{ACP_BU}}", "{{ACP_BUDGET}}"
+
+        # Helper: extract LHS variable from "VAR = something(...)"
+        var = ""
+        if current_code and "=" in current_code:
+            var = current_code.split("=")[0].strip()
+
         if framework == "langgraph":
-            return f'from acp import govern\ncompiled = govern(compiled, "{name}", bu="{bu}", budget={budget})'
+            if method == "create_react_agent":
+                v = var or "agent"
+                return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
+            elif method == "create_supervisor":
+                v = var or "supervisor"
+                return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
+            else:
+                v = var or "compiled"
+                return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
+
         elif framework == "azure":
+            if method == "create_agent":
+                v = var or "agent"
+                return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
+            elif method == "create_and_process_run":
+                v = var or "run"
+                return f'from acp import govern\n# ACP: Govern the agent run\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
             return f'from acp import govern\nagent = govern(agent, "{name}", bu="{bu}", budget={budget})'
+
         elif framework == "bedrock":
-            return f'from acp import govern\nagent = govern(agent, "{name}", bu="{bu}", budget={budget})'
+            v = var or "agent"
+            return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
+
         elif framework == "databricks":
-            # Detect the variable name from the source line (e.g., MODEL = mlflow.sklearn.load_model(...))
-            var = "model"
-            if current_code:
-                # Extract LHS variable from assignment: VAR = mlflow.xxx.load_model(...)
-                if "=" in current_code and ("load_model" in current_code or "save_model" in current_code or "log_model" in current_code):
-                    var = current_code.split("=")[0].strip()
+            v = var or "model"
             if method == "load_model":
-                return f'from acp import govern\n{var} = govern({var}, "{name}", bu="{bu}", budget={budget})'
+                return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
             elif method == "save_model":
                 return f'from acp import govern\n# ACP: Wrap model with 35 governance controls before saving\nmodel = govern(model, "{name}", bu="{bu}", budget={budget})'
-            return f'from acp import govern\nmodel = govern(model, "{name}", bu="{bu}", budget={budget})'
+            return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
+
         elif framework == "crewai":
+            if method == "kickoff":
+                # govern() wraps the crew before kickoff
+                return f'from acp import govern\n# ACP: Govern crew before kickoff\ncrew = govern(crew, "{name}", bu="{bu}", budget={budget})'
             return f'from acp import govern\ncrew = govern(crew, "{name}", bu="{bu}", budget={budget})'
-        return f'from acp import govern\nagent = govern(agent, "{name}", bu="{bu}", budget={budget})'
+
+        elif framework == "mcp":
+            return f'from acp import govern\n# ACP: Govern MCP tool calls\nresult = govern(result, "{name}", bu="{bu}", budget={budget})'
+
+        elif framework == "a2a":
+            return f'from acp import govern\n# ACP: Govern A2A task dispatch\ntask = govern(task, "{name}", bu="{bu}", budget={budget})'
+
+        # Generic fallback
+        v = var or "agent"
+        return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
 
     def _build_report(self) -> ScanReport:
         frameworks = sorted(self.detected_frameworks)
