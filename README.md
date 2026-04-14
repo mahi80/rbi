@@ -527,10 +527,24 @@ The dashboard includes an interactive checklist covering all 9 RBI recommendatio
 | Service | URL | Auth |
 |---------|-----|------|
 | **ACP Dashboard** | https://dashboard.acpgovernance.com | Google OAuth (admin: kmsb80@gmail.com) |
-| **Jindal Steel Frontend** | http://20-219-134-205.nip.io:5173 | admin / admin123 |
+| **Grafana** | https://monitor.acpgovernance.com | admin / admin |
+| **Langfuse** | https://langfuse.acpgovernance.com | kmsb80@gmail.com |
+| **Prometheus** | https://monitor.acpgovernance.com/prometheus/ | — |
+| **Alertmanager** | https://monitor.acpgovernance.com/alertmanager/ | — |
 | **NiveshAI Frontend** | https://niveshai.itcdirect.net | rajesh.sharma@email.com / test1234 |
 | **ACP Public Site** | https://acpgovernance.com | Public |
 | **License Server** | https://license.acpgovernance.com | API key |
+
+### Infrastructure
+
+| Component | Type | Location |
+|-----------|------|----------|
+| **PostgreSQL** | Azure Database Flexible Server (Standard_B1ms) | `acp-postgres-db.postgres.database.azure.com` |
+| **Redis** | Docker container | VM `20.219.134.205` |
+| **ACP Dashboard VM** | Azure Standard_B4ms (4 vCPU, 16GB) | CentralIndia `20.219.134.205` |
+| **Monitoring VM** | Azure Standard_B2s (2 vCPU, 4GB) | East US `168.62.160.14` |
+| **License Server** | AWS EC2 t2.micro | US East `34.233.166.175` |
+| **SSL** | Let's Encrypt (certbot, auto-renew) | All domains |
 
 ## API Endpoints
 
@@ -950,10 +964,20 @@ curl http://YOUR_DASHBOARD:3000/api/compliance/rbi/checklist/export | python -m 
 - [x] NiveshAI: Ollama (qwen2.5:1.5b) local LLM integration
 - [x] Documentation: "24 controls" → "35 controls" across 30+ files
 
+### Also Completed (Session 5 — continued)
+- [x] Azure managed PostgreSQL (Flexible Server, auto-backup, SSL)
+- [x] Data migration from Docker volume to Azure PostgreSQL (24 tables, 77MB)
+- [x] Monitoring VM deployed (Azure East US, `168.62.160.14`)
+- [x] Prometheus: scraping ACP dashboard `/metrics`, alert rules (dashboard down, high block rate, P1 incident)
+- [x] Grafana: pre-provisioned Prometheus datasource, SSL via certbot
+- [x] Langfuse: self-hosted v2, own PostgreSQL, API keys created, connected to ACP
+- [x] SSL: Let's Encrypt for `monitor.acpgovernance.com` + `langfuse.acpgovernance.com`
+- [x] Enterprise installation guide (Terraform, Docker, Helm, SSL, SAML/SSO, sizing)
+- [x] Docker build: Dockerfile fixed (missing files, removed gateway, SDK README)
+
 ### In Progress
 - [ ] Complaints dashboard page (frontend) — list, create, resolve, escalate
 - [ ] Helm umbrella chart (bitnami/postgresql + redis subcharts)
-- [ ] Terraform deploy.sh (one-command Azure/AWS)
 - [ ] SDK binary: Nuitka obfuscation + SHA256 integrity manifest
 
 ### Planned
