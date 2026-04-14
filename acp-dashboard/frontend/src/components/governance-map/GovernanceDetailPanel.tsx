@@ -72,7 +72,14 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
       {hasPending && (
         <Alert
           type="error"
-          message={`${agent.pending_approvals} approval(s) pending — agent waiting for human decision`}
+          message={
+            <span>
+              {agent.pending_approvals} approval(s) pending —{' '}
+              <a onClick={() => navigate('/approvals')} style={{ textDecoration: 'underline' }}>Go to Approvals</a>
+              {' | '}
+              <a onClick={() => navigate('/review')} style={{ textDecoration: 'underline' }}>Review Queue</a>
+            </span>
+          }
           style={{ marginBottom: 12 }}
           showIcon
         />

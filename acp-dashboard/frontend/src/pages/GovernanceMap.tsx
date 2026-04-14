@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect } from 'react';
 import { Select, Input, Space, Spin, Empty, Tag, message } from 'antd';
 import { SearchOutlined, ApartmentOutlined } from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
 import { useAgents, useAgentAction, useKillAgent } from '../api/hooks/useAgents';
 import { useProcesses } from '../api/hooks/useProcesses';
 import { useControls } from '../api/hooks/useControls';
@@ -12,6 +13,7 @@ import { useGovernanceGraph, type FilterState } from '../hooks/useGovernanceGrap
 import type { Agent } from '../api/types';
 
 export default function GovernanceMap() {
+  const navigate = useNavigate();
   const [bu, setBU] = useState('all');
   const { data: agentData, isLoading: agentsLoading } = useAgents(bu);
   const { data: processData } = useProcesses(bu);
@@ -57,6 +59,16 @@ export default function GovernanceMap() {
     window.addEventListener('toggle-workflow', handler);
     return () => window.removeEventListener('toggle-workflow', handler);
   }, []);
+
+  // Listen for navigation events from AgentNode (e.g. PENDING badge → Approvals)
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { path } = (e as CustomEvent).detail;
+      if (path) navigate(path);
+    };
+    window.addEventListener('navigate-to', handler);
+    return () => window.removeEventListener('navigate-to', handler);
+  }, [navigate]);
 
   // Listen for agent-action events from AgentNode buttons
   useEffect(() => {

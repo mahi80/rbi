@@ -109,11 +109,12 @@ function AgentNode({ data }: NodeProps) {
           {a.status?.toUpperCase()}
         </Tag>
         {needsApproval && (
-          <Tooltip title={hasPending ? `${a.pending_approvals} pending approval(s)` : 'Human approval required'}>
+          <Tooltip title={hasPending ? `${a.pending_approvals} pending — click to go to Approvals` : 'Human approval required'}>
             <Tag
               icon={<ExclamationCircleOutlined />}
               color={hasPending ? 'red' : 'orange'}
-              style={{ fontSize: 9, lineHeight: '14px', padding: '0 4px', margin: 0 }}
+              style={{ fontSize: 9, lineHeight: '14px', padding: '0 4px', margin: 0, cursor: hasPending ? 'pointer' : 'default' }}
+              onClick={hasPending ? (e: React.MouseEvent) => { e.stopPropagation(); window.dispatchEvent(new CustomEvent('navigate-to', { detail: { path: '/approvals' } })); } : undefined}
             >
               {hasPending ? `${a.pending_approvals} PENDING` : 'APPROVAL'}
             </Tag>
