@@ -3614,6 +3614,28 @@ async def submit_onboarding(request: Request):
                 detected_edges = scan_report.get("workflow_edges", [])
                 if detected_edges:
                     onb.workflow_edges_json = json.dumps(detected_edges)
+
+                # Validate scan quality — flag warnings for bad results
+                scan_warnings = []
+                if not scan_report.get("frameworks_detected"):
+                    scan_warnings.append("FRAMEWORK_NOT_DETECTED: No AI framework found in codebase")
+                if scan_report.get("primary_framework") == "unknown":
+                    scan_warnings.append("UNKNOWN_FRAMEWORK: Could not identify primary framework")
+                if not scan_report.get("integration_points"):
+                    scan_warnings.append("NO_INTEGRATION_POINTS: No govern() insertion points found")
+                if scan_report.get("sdk_requirements", {}).get("node_count", 0) == 0 and not scan_report.get("workflow_nodes"):
+                    scan_warnings.append("NO_AGENTS_DETECTED: Zero agent nodes found in code")
+                if not scan_report.get("workflow_edges"):
+                    scan_warnings.append("NO_EDGES: Zero workflow edges detected — graph topology unknown")
+                # Check for false positive: only integration points in non-agent files
+                ips = scan_report.get("integration_points", [])
+                if ips and all("alembic" in ip.get("file", "") or "migration" in ip.get("file", "") for ip in ips):
+                    scan_warnings.append("FALSE_POSITIVE: Integration points only in migration files, not agent code")
+                if scan_warnings:
+                    onb.scan_status = "warning"
+                    scan_report["scan_warnings"] = scan_warnings
+                    onb.scan_report_json = json.dumps(scan_report)
+                    logger.warning(f"[Scan] Warnings for {req_id}: {scan_warnings}")
             # Store vuln results immediately (available for BU/CIO review)
             if vuln_findings:
                 onb.vuln_scan_status = "completed"
