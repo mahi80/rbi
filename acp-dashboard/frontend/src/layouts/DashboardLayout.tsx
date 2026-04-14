@@ -37,6 +37,7 @@ const menuItems = [
   { type: 'group' as const, label: 'GOVERNANCE', children: [
     { key: '/approvals', icon: <CheckCircleOutlined />, label: 'Approvals' },
     { key: '/review', icon: <MessageOutlined />, label: 'Review Queue' },
+    { key: '/governance-map', icon: <ApartmentOutlined />, label: 'Governance Map' },
   ]},
   { type: 'group' as const, label: 'ONBOARDING', children: [
     { key: '/onboard', icon: <FormOutlined />, label: 'Onboard Agent' },

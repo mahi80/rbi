@@ -1,0 +1,242 @@
+import { useMemo } from 'react';
+import dagre from '@dagrejs/dagre';
+import type { Node, Edge } from '@xyflow/react';
+import type { Agent, SubAgent, Process, ControlStatus } from '../api/types';
+
+export interface FilterState {
+  bu: string;
+  framework: string;
+  tier: string;
+  status: string;
+}
+
+export type GroupBy = 'none' | 'bu' | 'process';
+export type LayoutDir = 'TB' | 'LR';
+
+type ControlState = 'active' | 'warning' | 'inactive';
+
+export interface AgentNodeData {
+  agent: Agent;
+  controlStates: { q6: ControlState; q11: ControlState; q18: ControlState; q24: ControlState };
+  isWorkflowParent: boolean;
+  expanded: boolean;
+  [key: string]: unknown;
+}
+
+export interface SubAgentNodeData {
+  subAgent: SubAgent;
+  parentAgentId: string;
+  parentAgentName: string;
+  [key: string]: unknown;
+}
+
+export interface ProcessGroupNodeData {
+  label: string;
+  agentCount: number;
+  totalCost: number;
+  status: string;
+  [key: string]: unknown;
+}
+
+const AGENT_W = 240;
+const AGENT_H = 140;
+const SUB_W = 170;
+const SUB_H = 90;
+const GROUP_PADDING = 40;
+
+function controlState(controls: ControlStatus[], agentId: string, qName: string): ControlState {
+  const match = controls.find(c => c.agent_id === agentId && c.control_name === qName);
+  return match?.status ?? 'inactive';
+}
+
+function buildDagreLayout(
+  nodes: Node[],
+  edges: Edge[],
+  dir: LayoutDir,
+): Node[] {
+  const g = new dagre.graphlib.Graph();
+  g.setDefaultEdgeLabel(() => ({}));
+  g.setGraph({ rankdir: dir, ranksep: 80, nodesep: 50, marginx: 30, marginy: 30 });
+
+  for (const n of nodes) {
+    const w = n.type === 'subAgentNode' ? SUB_W : n.type === 'processGroupNode' ? 400 : AGENT_W;
+    const h = n.type === 'subAgentNode' ? SUB_H : n.type === 'processGroupNode' ? 200 : AGENT_H;
+    g.setNode(n.id, { width: w, height: h });
+  }
+  for (const e of edges) {
+    g.setEdge(e.source, e.target);
+  }
+
+  dagre.layout(g);
+
+  return nodes.map(n => {
+    const pos = g.node(n.id);
+    return { ...n, position: { x: pos.x - (pos.width / 2), y: pos.y - (pos.height / 2) } };
+  });
+}
+
+export function useGovernanceGraph(
+  agents: Agent[],
+  processes: Process[],
+  controls: ControlStatus[],
+  filters: FilterState,
+  groupBy: GroupBy,
+  layoutDir: LayoutDir,
+  expandedWorkflows: Set<string>,
+) {
+  return useMemo(() => {
+    // 1. Filter
+    const filtered = agents.filter(a =>
+      (filters.bu === 'all' || a.bu === filters.bu) &&
+      (filters.framework === 'all' || a.framework === filters.framework) &&
+      (filters.tier === 'all' || a.autonomy_tier === filters.tier) &&
+      (filters.status === 'all' || a.status === filters.status),
+    );
+
+    const nodes: Node[] = [];
+    const edges: Edge[] = [];
+
+    // 2. Group nodes
+    if (groupBy === 'bu') {
+      const buGroups = new Map<string, Agent[]>();
+      for (const a of filtered) {
+        const key = a.bu || 'Ungrouped';
+        if (!buGroups.has(key)) buGroups.set(key, []);
+        buGroups.get(key)!.push(a);
+      }
+      for (const [bu, groupAgents] of buGroups) {
+        nodes.push({
+          id: `group-${bu}`,
+          type: 'processGroupNode',
+          position: { x: 0, y: 0 },
+          data: {
+            label: bu,
+            agentCount: groupAgents.length,
+            totalCost: groupAgents.reduce((s, a) => s + (a.cost_usd || 0), 0),
+            status: groupAgents.some(a => a.status === 'failed') ? 'degraded' : 'active',
+          } satisfies ProcessGroupNodeData,
+        });
+      }
+    } else if (groupBy === 'process') {
+      const procMap = new Map<string, { proc: Process; agents: Agent[] }>();
+      for (const p of processes) {
+        if (!procMap.has(p.id)) procMap.set(p.id, { proc: p, agents: [] });
+      }
+      for (const a of filtered) {
+        const matchProc = processes.find(p => p.agent_id === a.id);
+        if (matchProc && procMap.has(matchProc.id)) {
+          procMap.get(matchProc.id)!.agents.push(a);
+        }
+      }
+      for (const [pid, { proc, agents: pAgents }] of procMap) {
+        if (pAgents.length === 0) continue;
+        nodes.push({
+          id: `group-${pid}`,
+          type: 'processGroupNode',
+          position: { x: 0, y: 0 },
+          data: {
+            label: proc.name,
+            agentCount: pAgents.length,
+            totalCost: pAgents.reduce((s, a) => s + (a.cost_usd || 0), 0),
+            status: proc.status || 'active',
+          } satisfies ProcessGroupNodeData,
+        });
+      }
+    }
+
+    // 3. Agent nodes
+    for (const a of filtered) {
+      const isWf = a.is_workflow && a.sub_agents && a.sub_agents.length > 0;
+      const expanded = expandedWorkflows.has(a.id);
+
+      nodes.push({
+        id: a.id,
+        type: 'agentNode',
+        position: { x: 0, y: 0 },
+        data: {
+          agent: a,
+          controlStates: {
+            q6: controlState(controls, a.id, 'Q6'),
+            q11: controlState(controls, a.id, 'Q11'),
+            q18: controlState(controls, a.id, 'Q18'),
+            q24: controlState(controls, a.id, 'Q24'),
+          },
+          isWorkflowParent: !!isWf,
+          expanded,
+        } satisfies AgentNodeData,
+      });
+
+      // Link to group
+      if (groupBy === 'bu' && a.bu) {
+        edges.push({
+          id: `e-group-${a.bu}-${a.id}`,
+          source: `group-${a.bu}`,
+          target: a.id,
+          type: 'smoothstep',
+          style: { stroke: '#c7d2fe', strokeWidth: 1 },
+          animated: false,
+        });
+      } else if (groupBy === 'process') {
+        const matchProc = processes.find(p => p.agent_id === a.id);
+        if (matchProc) {
+          edges.push({
+            id: `e-group-${matchProc.id}-${a.id}`,
+            source: `group-${matchProc.id}`,
+            target: a.id,
+            type: 'smoothstep',
+            style: { stroke: '#c7d2fe', strokeWidth: 1 },
+            animated: false,
+          });
+        }
+      }
+
+      // 4. Sub-agent nodes (if expanded)
+      if (isWf && expanded) {
+        const subs = a.sub_agents;
+        for (let i = 0; i < subs.length; i++) {
+          const sa = subs[i];
+          const nodeId = `${a.id}__sub__${sa.name}`;
+          nodes.push({
+            id: nodeId,
+            type: 'subAgentNode',
+            position: { x: 0, y: 0 },
+            data: {
+              subAgent: sa,
+              parentAgentId: a.id,
+              parentAgentName: a.name,
+            } satisfies SubAgentNodeData,
+          });
+
+          // Edge from parent to first sub-agent
+          if (i === 0) {
+            edges.push({
+              id: `e-${a.id}-${nodeId}`,
+              source: a.id,
+              target: nodeId,
+              type: 'smoothstep',
+              animated: sa.status === 'active',
+              style: { stroke: '#6366f1', strokeWidth: 2 },
+            });
+          }
+          // Chain sub-agents sequentially
+          if (i > 0) {
+            const prevId = `${a.id}__sub__${subs[i - 1].name}`;
+            edges.push({
+              id: `e-${prevId}-${nodeId}`,
+              source: prevId,
+              target: nodeId,
+              type: 'smoothstep',
+              animated: sa.status === 'active',
+              style: { stroke: '#6366f1', strokeWidth: 1.5 },
+            });
+          }
+        }
+      }
+    }
+
+    // 5. Layout with dagre
+    const laidOut = buildDagreLayout(nodes, edges, layoutDir);
+
+    return { nodes: laidOut, edges };
+  }, [agents, processes, controls, filters, groupBy, layoutDir, expandedWorkflows]);
+}

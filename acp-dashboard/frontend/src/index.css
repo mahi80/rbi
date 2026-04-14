@@ -205,3 +205,45 @@ code {
 /* Agent action buttons — prevent flicker on status change */
 .ant-table-cell .ant-space { min-height: 32px; align-items: center; }
 .ant-table-cell .ant-btn { transition: opacity 0.2s ease; }
+
+/* ── Governance Map / React Flow ── */
+.governance-map-container { width: 100%; height: calc(100vh - 48px - 120px); }
+.agent-node {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  min-width: 200px;
+  max-width: 240px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+  cursor: pointer;
+}
+.agent-node:hover { box-shadow: 0 0 0 2px var(--accent); border-color: var(--accent); }
+.sub-agent-node {
+  background: #fafbfe;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-width: 140px;
+  max-width: 170px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: box-shadow 0.15s ease;
+}
+.sub-agent-node:hover { box-shadow: 0 0 0 2px #a5b4fc; }
+.process-group-node {
+  background: rgba(99,102,241,0.03);
+  border: 1.5px dashed rgba(99,102,241,0.25);
+  border-radius: 14px;
+  padding: 12px;
+  min-width: 300px;
+  min-height: 60px;
+}
+.control-indicators { display: flex; gap: 6px; margin-top: 6px; }
+.control-indicator {
+  width: 20px; height: 20px;
+  border-radius: 4px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px;
+}
