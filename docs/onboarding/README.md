@@ -348,6 +348,63 @@ Choose a preset to auto-fill all controls, or select "Custom" to configure indiv
 | **Webhook URL** | Slack/Teams webhook for notifications | Your team's channel |
 | **Approval Timeout** | Auto-approve after N hours if no response | 24h typical, 1h for urgent |
 
+#### Advanced Security Controls (Q28-Q35)
+
+These fields appear under the "Advanced Security Controls (Q28-Q35)" divider in Step 3:
+
+| Field | Control | What it means | When to change |
+|-------|---------|---------------|----------------|
+| **Hallucination Threshold (Q28)** | Hallucination Guard | Grounding confidence (0.0-1.0). Output below this is flagged/blocked | 0.8 for banking, 0.7 for enterprise, 0.5 for dev |
+| **Injection Sensitivity (Q29)** | Injection Firewall | Prompt injection detection sensitivity. Lower = more aggressive | 0.6 for banking, 0.7 for enterprise, 0.8 for dev |
+| **Default Deny Tools (Q30)** | Tool Permission Matrix | If ON, agent can ONLY use explicitly allowed MCP tools | ON for regulated BUs, OFF for dev |
+| **PII Mode (Q31)** | Memory Governance | How agent handles PII in memory: block/redact/allow | block for banking, redact for enterprise, allow for dev |
+| **Retention Days (Q31)** | Memory Governance | Days before agent memory auto-expires (GDPR) | 90 for banking, 180 for enterprise, 365 for dev |
+| **AI Watermark (Q32)** | AI Provenance | Embed EU AI Act Article 50 provenance markers in outputs | ON for all production agents |
+| **Global Rate Limit (Q33)** | Semantic Rate Limiter | Max tool calls per 60-second window | 50 for banking, 100 for enterprise, 500 for dev |
+| **Classification Level (Q34)** | Confidentiality Classifier | Default data classification for agent outputs | CONFIDENTIAL for banking, INTERNAL for enterprise, PUBLIC for dev |
+| **Cross-BU Consent (Q35)** | Data Flow Control | Require consent for data to flow between business units | ON for regulated BUs, OFF for dev |
+
+### Recommended Test Values (All 35 Controls Active)
+
+Use these values to test the full governance stack with all controls activated:
+
+#### Control Parameters
+| Field | Value | Why |
+|-------|-------|-----|
+| Criticality | `CRITICAL` | Triggers strictest recommendations |
+| Max Iterations | `15` | Q1 Loop Guard — tight limit |
+| Token Budget | `50000` | Q1 token enforcement |
+| Cost Budget ($) | `1.0` | Q11 Cost Gate — strict |
+| Autonomy Tier | `TIER_2 (Supervised)` | Q6 — requires human approvals |
+| Bias Threshold | `0.05` | Q14 Fairness — banking grade |
+| Latency Target (ms) | `5000` | Q22 SLA monitoring |
+| CVSS Block Threshold | `5.0` | Q23 Red Team — blocks MEDIUM+ |
+| Pre-deploy Red Team | `ON` | Q23 — runs OWASP Top 10 tests |
+
+#### Budget
+| Field | Value |
+|-------|-------|
+| Total Budget ($) | `10` |
+| Per Million Tokens ($) | `3` |
+| Extension Limit ($) | `5` |
+| Extendable? | `ON` |
+
+#### Compliance Frameworks
+Check **ALL 6**: EU AI Act, GDPR, OWASP LLM Top 10, RBI FREE-AI, NIST AI RMF, UK AI Framework
+
+#### Advanced Security Controls (Q28-Q35)
+| Field | Value | Control |
+|-------|-------|---------|
+| Hallucination Threshold | `0.8` | Q28 — strict grounding |
+| Injection Sensitivity | `0.6` | Q29 — aggressive detection |
+| Default Deny Tools | `ON` | Q30 — only allowed tools |
+| PII Mode | `Block` | Q31 — no PII storage |
+| Retention Days | `90` | Q31 — GDPR minimum |
+| AI Watermark | `ON` | Q32 — EU AI Act Art. 50 |
+| Global Rate Limit | `50` | Q33 — tight rate limit |
+| Classification Level | `CONFIDENTIAL` | Q34 — need-to-know default |
+| Cross-BU Consent | `ON` | Q35 — require consent |
+
 ---
 
 ## Step 4: How Governance Applies at Runtime
@@ -363,6 +420,10 @@ Q1 Loop Guard — checks iteration count against limit
 Q6 Autonomy — checks if user's role allows this action
 Q8 Security — scans input for PII/credentials
 Q2 Policy — checks business rules
+Q29 Injection Firewall — scans for prompt injection
+Q30 Tool Permissions — checks agent has access to tool
+Q33 Rate Limiter — checks rate within window
+Q35 Data Flow — checks cross-BU consent if needed
     ↓ (if all pass)
 Your agent executes (LangGraph node runs)
     ↓
@@ -370,6 +431,10 @@ Q4 Tracing — logs prompt, response, tokens, cost
 Q8 Security — scans output for data leaks
 Q11 Cost — tracks spend against budget
 Q7 Quality — records accuracy metrics
+Q28 Hallucination Guard — checks output grounding
+Q32 Provenance — tags output with AI origin metadata
+Q34 Confidentiality — classifies output sensitivity
+Q31 Memory Governance — checks retention/PII rules
     ↓
 Q10 Drift — compares metrics to baseline (periodic)
 Q13 Compliance — maps to regulatory frameworks
