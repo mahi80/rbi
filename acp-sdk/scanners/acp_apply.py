@@ -192,6 +192,17 @@ def apply_integration_point(
     # Determine insert position
     if insert_after:
         insert_at = target_line  # After the current line (0-indexed: target_line)
+        # Handle multi-line calls: if the target line has an unclosed paren,
+        # scan forward to find the closing ")" before inserting govern()
+        target_src = lines[target_line - 1]
+        open_count = target_src.count("(") - target_src.count(")")
+        if open_count > 0:
+            scan_line = target_line  # 0-indexed: next line after target
+            while scan_line < len(lines) and open_count > 0:
+                open_count += lines[scan_line].count("(") - lines[scan_line].count(")")
+                scan_line += 1
+            insert_at = scan_line  # Insert after the closing paren line
+            indent = get_indentation(lines[target_line - 1])  # Keep original indent
     else:
         insert_at = target_line - 1  # Before the current line
 
