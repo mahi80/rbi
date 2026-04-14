@@ -228,9 +228,9 @@ store = LicenseStore()
 TIERS = {
     "FREE": {"max_agents": 5, "max_bus": 1, "controls": 10,
              "features": ["basic_controls"]},
-    "PRO": {"max_agents": 50, "max_bus": 3, "controls": 24,
+    "PRO": {"max_agents": 50, "max_bus": 3, "controls": 35,
             "features": ["all_controls", "evolution", "mcp_gateway", "red_team", "dashboard_full"]},
-    "ENTERPRISE": {"max_agents": 999999, "max_bus": 999, "controls": 24,
+    "ENTERPRISE": {"max_agents": 999999, "max_bus": 999, "controls": 35,
                    "features": ["all_controls", "evolution", "mcp_gateway", "red_team",
                                 "dashboard_full", "swarm", "on_prem", "white_label", "custom_adapters"]},
 }
