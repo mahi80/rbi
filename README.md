@@ -37,28 +37,31 @@ ACP wraps any AI agent with runtime governance. The SDK intercepts every tool ca
 ![ACP Architecture](docs/images/acp-complete-architecture.png)
 
 ```
-Developer → acp-scan → acp-apply → govern() wraps agent → 35 controls enforced at runtime
-                                          │
-                    ┌─────────────────────┼──────────────────────┐
-                    │                     │                      │
-              Pre-Check              Agent Runs            Post-Check
-           Q29 Injection FW        (LangGraph/           Q28 Hallucination
-           Q30 Tool Perms          CrewAI/Azure/         Q32 Provenance
-           Q33 Rate Limiter        Bedrock/MCP/          Q34 Confidentiality
-           Q6 Autonomy             A2A/Databricks)       Q31 Memory Gov
-           Q35 Data Flow                                 Q7 Quality
-                    │                     │                      │
-                    └─────────────────────┼──────────────────────┘
-                                          │
-                    ┌─────────────────────┼──────────────────────┐
-                    │                     │                      │
-               Dashboard            Langfuse              Prometheus
-            (React 32 pages)     (LLM tracing)          (Metrics)
-             PostgreSQL             Grafana             Alertmanager
-               Redis
+  Your Code                          ACP SDK                              Dashboard
+  ─────────                          ───────                              ─────────
+                                                                     
+  from acp import govern      ┌─ pre_check (before tool call) ──┐   
+  agent = govern(agent, ...)  │  Q1  Loop Guard                 │   ┌─────────────────┐
+       │                      │  Q6  Autonomy Gate               │   │ React 32 pages  │
+       │                      │  Q8  Security Scanner            │   │ PostgreSQL      │
+       ▼                      │  Q29 Injection Firewall          │   │ Redis           │
+  agent.invoke(query)         │  Q30 Tool Permissions            │   └────────┬────────┘
+       │                      │  Q33 Rate Limiter                │            │
+       │                      │  Q35 Data Flow Control           │            │
+       ▼                      └──────────────────────────────────┘            │
+  Tool executes                                                              │
+       │                      ┌─ post_check (after tool call) ──┐            │
+       │                      │  Q11 Cost Budget                 │   ┌───────┴────────┐
+       ▼                      │  Q4  Tracing → Langfuse          │   │ Langfuse       │
+  Result returned             │  Q7  Quality Metrics             │   │ Prometheus     │
+       │                      │  Q28 Hallucination Guard         │   │ Grafana        │
+       │                      │  Q32 AI Provenance               │   │ Alertmanager   │
+       ▼                      │  Q34 Confidentiality             │   └────────────────┘
+  Response to user            │  Q31 Memory Governance           │
+                              └──────────────────────────────────┘
 ```
 
-See [architecture.md](docs/architecture.md) and [architecture-diagrams.md](docs/architecture-diagrams.md) for detailed component diagrams.
+See [architecture.md](docs/architecture.md) and [architecture-diagrams.md](docs/architecture-diagrams.md) for detailed diagrams.
 
 ---
 
