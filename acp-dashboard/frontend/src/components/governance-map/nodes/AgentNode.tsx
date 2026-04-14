@@ -6,6 +6,7 @@ import {
   ClusterOutlined, ExpandOutlined, CompressOutlined,
   WarningOutlined, PauseCircleOutlined, StopOutlined,
   ExclamationCircleOutlined, CloseCircleOutlined,
+  PlayCircleOutlined,
 } from '@ant-design/icons';
 import type { AgentNodeData } from '../../../hooks/useGovernanceGraph';
 
@@ -52,6 +53,13 @@ function AgentNode({ data }: NodeProps) {
     e.stopPropagation();
     window.dispatchEvent(new CustomEvent('toggle-workflow', { detail: { agentId: a.id } }));
   };
+
+  const handleAction = (action: string) => (e: MouseEvent) => {
+    e.stopPropagation();
+    window.dispatchEvent(new CustomEvent('agent-action', { detail: { agentId: a.id, action } }));
+  };
+
+  const isActive = a.status === 'running' || a.status === 'active' || a.status === 'escalated' || a.status === 'degraded';
 
   return (
     <div
@@ -137,19 +145,51 @@ function AgentNode({ data }: NodeProps) {
         <Progress percent={pct} size="small" strokeColor={barColor} showInfo={false} />
       </div>
 
-      {/* Control indicators */}
-      <div className="control-indicators">
-        {(['q6', 'q11', 'q18', 'q24'] as const).map(q => {
-          const state = controlStates[q];
-          const Icon = ctrlIcon[q];
-          return (
-            <Tooltip key={q} title={`${ctrlLabel[q]}: ${state}`}>
-              <div className="control-indicator" style={{ background: stateColor[state], color: stateText[state] }}>
-                <Icon style={{ fontSize: 11 }} />
-              </div>
+      {/* Control indicators + action buttons row */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="control-indicators">
+          {(['q6', 'q11', 'q18', 'q24'] as const).map(q => {
+            const state = controlStates[q];
+            const Icon = ctrlIcon[q];
+            return (
+              <Tooltip key={q} title={`${ctrlLabel[q]}: ${state}`}>
+                <div className="control-indicator" style={{ background: stateColor[state], color: stateText[state] }}>
+                  <Icon style={{ fontSize: 11 }} />
+                </div>
+              </Tooltip>
+            );
+          })}
+        </div>
+        <div className="agent-actions" style={{ display: 'flex', gap: 3 }}>
+          {isPaused && (
+            <Tooltip title="Resume">
+              <span onClick={handleAction('resume')} className="action-btn action-resume">
+                <PlayCircleOutlined />
+              </span>
             </Tooltip>
-          );
-        })}
+          )}
+          {isActive && (
+            <Tooltip title="Pause">
+              <span onClick={handleAction('pause')} className="action-btn action-pause">
+                <PauseCircleOutlined />
+              </span>
+            </Tooltip>
+          )}
+          {!isStopped && (
+            <Tooltip title="Stop">
+              <span onClick={handleAction('stop')} className="action-btn action-stop">
+                <StopOutlined />
+              </span>
+            </Tooltip>
+          )}
+          {!isStopped && (
+            <Tooltip title="Kill">
+              <span onClick={handleAction('kill')} className="action-btn action-kill">
+                <CloseCircleOutlined />
+              </span>
+            </Tooltip>
+          )}
+        </div>
       </div>
     </div>
   );

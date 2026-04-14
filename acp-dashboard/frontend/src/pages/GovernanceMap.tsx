@@ -1,13 +1,13 @@
 import { useState, useCallback, useEffect } from 'react';
-import { Select, Input, Space, Spin, Empty, Tag } from 'antd';
+import { Select, Input, Space, Spin, Empty, Tag, message } from 'antd';
 import { SearchOutlined, ApartmentOutlined } from '@ant-design/icons';
-import { useAgents } from '../api/hooks/useAgents';
+import { useAgents, useAgentAction, useKillAgent } from '../api/hooks/useAgents';
 import { useProcesses } from '../api/hooks/useProcesses';
 import { useControls } from '../api/hooks/useControls';
 import GovernanceCanvas from '../components/governance-map/GovernanceCanvas';
 import GovernanceDetailPanel from '../components/governance-map/GovernanceDetailPanel';
 import SubAgentPopup from '../components/governance-map/SubAgentPopup';
-import BUFilter from '../components/BUFilter';
+import KillConfirmModal from '../components/KillConfirmModal';
 import { useGovernanceGraph, type FilterState } from '../hooks/useGovernanceGraph';
 import type { Agent } from '../api/types';
 
@@ -36,6 +36,13 @@ export default function GovernanceMap() {
   const [popupOpen, setPopupOpen] = useState(false);
   const [popupData, setPopupData] = useState({ parentAgentId: '', subAgentName: '', parentAgentName: '' });
 
+  // Kill confirm
+  const [killTarget, setKillTarget] = useState<Agent | null>(null);
+
+  // Action mutations
+  const agentAction = useAgentAction();
+  const killAgent = useKillAgent();
+
   // Listen for workflow toggle events from AgentNode
   useEffect(() => {
     const handler = (e: Event) => {
@@ -50,6 +57,32 @@ export default function GovernanceMap() {
     window.addEventListener('toggle-workflow', handler);
     return () => window.removeEventListener('toggle-workflow', handler);
   }, []);
+
+  // Listen for agent-action events from AgentNode buttons
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { agentId, action } = (e as CustomEvent).detail;
+      if (action === 'kill') {
+        const agent = agents.find(a => a.id === agentId);
+        if (agent) setKillTarget(agent);
+      } else {
+        agentAction.mutate({ agentId, action }, {
+          onSuccess: () => message.success(`Agent ${action}ed`),
+          onError: () => message.error(`Failed to ${action} agent`),
+        });
+      }
+    };
+    window.addEventListener('agent-action', handler);
+    return () => window.removeEventListener('agent-action', handler);
+  }, [agents, agentAction]);
+
+  const handleKill = () => {
+    if (!killTarget) return;
+    killAgent.mutate(killTarget.id, {
+      onSuccess: () => { message.success(`Agent ${killTarget.name} killed`); setKillTarget(null); },
+      onError: () => message.error('Failed to kill agent'),
+    });
+  };
 
   // Sync BU filter
   useEffect(() => {
@@ -71,7 +104,6 @@ export default function GovernanceMap() {
         setDrawerOpen(true);
       }
     } else if (nodeType === 'subAgentNode') {
-      // nodeId format: parentId__sub__subName
       const parts = nodeId.split('__sub__');
       if (parts.length === 2) {
         const parentAgent = agents.find(a => a.id === parts[0]);
@@ -98,44 +130,54 @@ export default function GovernanceMap() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       {/* Header */}
-      <div style={{ padding: '16px 24px 0', flexShrink: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <Space align="center">
+      <div style={{ padding: '12px 24px', flexShrink: 0, borderBottom: '1px solid #e2e5ed' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Space align="center" size={12}>
             <ApartmentOutlined style={{ fontSize: 18, color: '#6366f1' }} />
             <span style={{ fontSize: 16, fontWeight: 600, whiteSpace: 'nowrap' }}>Governance Map</span>
             <Tag color="blue">{agents.length} agent{agents.length !== 1 ? 's' : ''}</Tag>
+            <div style={{ width: 1, height: 20, background: '#e2e5ed' }} />
+            <Select
+              value={bu}
+              onChange={setBU}
+              style={{ width: 160 }}
+              size="small"
+              options={[
+                { value: 'all', label: 'All Business Units' },
+                ...bus.map((b: string) => ({ value: b, label: b.charAt(0).toUpperCase() + b.slice(1) })),
+              ]}
+            />
+            <Select
+              value={filters.tier}
+              onChange={v => setFilters(f => ({ ...f, tier: v }))}
+              style={{ width: 120 }}
+              size="small"
+              options={[
+                { value: 'all', label: 'All Tiers' },
+                { value: 'TIER_1', label: 'Tier 1 (Read)' },
+                { value: 'TIER_2', label: 'Tier 2 (Supervised)' },
+                { value: 'TIER_3', label: 'Tier 3 (Auto)' },
+              ]}
+            />
+            <Select
+              value={filters.status}
+              onChange={v => setFilters(f => ({ ...f, status: v }))}
+              style={{ width: 130 }}
+              size="small"
+              options={[
+                { value: 'all', label: 'All Statuses' },
+                ...statuses.map(s => ({ value: s, label: s.charAt(0).toUpperCase() + s.slice(1) })),
+              ]}
+            />
           </Space>
           <Input
             placeholder="Search agents..."
             prefix={<SearchOutlined />}
             value={searchText}
             onChange={e => setSearchText(e.target.value)}
-            style={{ width: 220 }}
+            style={{ width: 200 }}
+            size="small"
             allowClear
-          />
-        </div>
-
-        {/* Filters bar */}
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
-          <BUFilter bus={bus} value={bu} onChange={setBU} />
-          <Select
-            value={filters.tier}
-            onChange={v => setFilters(f => ({ ...f, tier: v }))}
-            style={{ width: 120 }}
-            size="small"
-            options={[
-              { value: 'all', label: 'All Tiers' },
-              { value: 'TIER_1', label: 'TIER_1' },
-              { value: 'TIER_2', label: 'TIER_2' },
-              { value: 'TIER_3', label: 'TIER_3' },
-            ]}
-          />
-          <Select
-            value={filters.status}
-            onChange={v => setFilters(f => ({ ...f, status: v }))}
-            style={{ width: 120 }}
-            size="small"
-            options={[{ value: 'all', label: 'All Status' }, ...statuses.map(s => ({ value: s, label: s.toUpperCase() }))]}
           />
         </div>
       </div>
@@ -171,6 +213,15 @@ export default function GovernanceMap() {
         parentAgentId={popupData.parentAgentId}
         subAgentName={popupData.subAgentName}
         parentAgentName={popupData.parentAgentName}
+      />
+
+      {/* Kill confirmation modal */}
+      <KillConfirmModal
+        agentName={killTarget?.name || ''}
+        open={!!killTarget}
+        onCancel={() => setKillTarget(null)}
+        onConfirm={handleKill}
+        loading={killAgent.isPending}
       />
     </div>
   );

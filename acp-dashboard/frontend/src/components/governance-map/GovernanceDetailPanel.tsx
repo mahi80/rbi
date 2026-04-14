@@ -1,6 +1,7 @@
-import { Drawer, Descriptions, Tag, Table, Statistic, Row, Col, Button, Empty } from 'antd';
+import { Drawer, Descriptions, Tag, Table, Statistic, Row, Col, Button, Empty, Alert, Space, Tooltip } from 'antd';
 import {
   MonitorOutlined, CheckCircleOutlined, WarningOutlined, MinusCircleOutlined,
+  PlayCircleOutlined, PauseCircleOutlined, StopOutlined, CloseCircleOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import type { Agent, ControlStatus } from '../../api/types';
@@ -27,6 +28,18 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
   const activeCount = agentControls.filter(c => c.status === 'active').length;
   const warnCount = agentControls.filter(c => c.status === 'warning').length;
 
+  const isActive = agent.status === 'running' || agent.status === 'active' || agent.status === 'escalated' || agent.status === 'degraded';
+  const isPaused = agent.status === 'paused';
+  const isStopped = agent.status === 'stopped' || agent.status === 'killed';
+
+  const costPct = agent.cost_budget ? (agent.cost_usd / agent.cost_budget) * 100 : 0;
+  const hasCostWarning = costPct > 80;
+  const hasPending = (agent.pending_approvals || 0) > 0;
+
+  const dispatchAction = (action: string) => () => {
+    window.dispatchEvent(new CustomEvent('agent-action', { detail: { agentId: agent.id, action } }));
+  };
+
   return (
     <Drawer
       title={agent.name}
@@ -34,18 +47,79 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
       onClose={onClose}
       width={520}
       extra={
-        <Button
-          type="primary"
-          icon={<MonitorOutlined />}
-          size="small"
-          onClick={() => navigate(`/agents/${agent.id}/monitor`)}
-        >
-          Runtime Monitor
-        </Button>
+        <Space>
+          <Button
+            type="primary"
+            icon={<MonitorOutlined />}
+            size="small"
+            onClick={() => navigate(`/agents/${agent.id}/monitor`)}
+          >
+            Monitor
+          </Button>
+        </Space>
       }
     >
+      {/* Alerts */}
+      {hasCostWarning && (
+        <Alert
+          type={costPct > 100 ? 'error' : 'warning'}
+          message={`Cost ${costPct > 100 ? 'exceeded' : 'warning'}: $${agent.cost_usd.toFixed(2)} / $${agent.cost_budget.toFixed(2)} (${Math.round(costPct)}%)`}
+          style={{ marginBottom: 12 }}
+          showIcon
+        />
+      )}
+      {hasPending && (
+        <Alert
+          type="error"
+          message={`${agent.pending_approvals} approval(s) pending — agent waiting for human decision`}
+          style={{ marginBottom: 12 }}
+          showIcon
+        />
+      )}
+      {warnCount > 0 && (
+        <Alert
+          type="warning"
+          message={`${warnCount} governance control(s) in warning state`}
+          style={{ marginBottom: 12 }}
+          showIcon
+        />
+      )}
+
+      {/* Action buttons */}
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+        {isPaused && (
+          <Tooltip title="Resume agent">
+            <Button icon={<PlayCircleOutlined />} style={{ color: '#16a34a', borderColor: '#16a34a' }} onClick={dispatchAction('resume')}>
+              Resume
+            </Button>
+          </Tooltip>
+        )}
+        {isActive && (
+          <Tooltip title="Pause — governance controls suspended">
+            <Button icon={<PauseCircleOutlined />} style={{ color: '#ea580c', borderColor: '#ea580c' }} onClick={dispatchAction('pause')}>
+              Pause
+            </Button>
+          </Tooltip>
+        )}
+        {!isStopped && (
+          <Tooltip title="Stop — agent stops on next heartbeat">
+            <Button danger icon={<StopOutlined />} onClick={dispatchAction('stop')}>
+              Stop
+            </Button>
+          </Tooltip>
+        )}
+        {!isStopped && (
+          <Tooltip title="Kill — sends SIGKILL immediately">
+            <Button danger type="primary" icon={<CloseCircleOutlined />} style={{ background: '#7f1d1d', borderColor: '#7f1d1d' }} onClick={dispatchAction('kill')}>
+              Kill
+            </Button>
+          </Tooltip>
+        )}
+        {isStopped && <Tag color="default" style={{ lineHeight: '30px' }}>{agent.status === 'killed' ? 'KILLED' : 'STOPPED'}</Tag>}
+      </div>
+
       {/* Identity */}
-      <Descriptions column={2} size="small" bordered style={{ marginBottom: 20 }}>
+      <Descriptions column={2} size="small" bordered style={{ marginBottom: 16 }}>
         <Descriptions.Item label="Agent Code">{agent.agent_code || '-'}</Descriptions.Item>
         <Descriptions.Item label="Business Unit">{agent.bu}</Descriptions.Item>
         <Descriptions.Item label="Framework">
@@ -72,7 +146,7 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
       </Descriptions>
 
       {/* Metrics */}
-      <Row gutter={16} style={{ marginBottom: 20 }}>
+      <Row gutter={16} style={{ marginBottom: 16 }}>
         <Col span={6}>
           <Statistic title="Cost" value={agent.cost_usd || 0} prefix="$" precision={2} styles={{ content: { fontSize: 16 } }} />
         </Col>
