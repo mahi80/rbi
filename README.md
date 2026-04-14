@@ -32,6 +32,34 @@ ACP wraps any AI agent with runtime governance. The SDK intercepts every tool ca
 
 **Compliance:** EU AI Act, GDPR, RBI FREE-AI (77 sub-controls), OWASP LLM Top 10, NIST AI RMF, UK AI Framework
 
+## Architecture
+
+![ACP Architecture](docs/images/acp-complete-architecture.png)
+
+```
+Developer → acp-scan → acp-apply → govern() wraps agent → 35 controls enforced at runtime
+                                          │
+                    ┌─────────────────────┼──────────────────────┐
+                    │                     │                      │
+              Pre-Check              Agent Runs            Post-Check
+           Q29 Injection FW        (LangGraph/           Q28 Hallucination
+           Q30 Tool Perms          CrewAI/Azure/         Q32 Provenance
+           Q33 Rate Limiter        Bedrock/MCP/          Q34 Confidentiality
+           Q6 Autonomy             A2A/Databricks)       Q31 Memory Gov
+           Q35 Data Flow                                 Q7 Quality
+                    │                     │                      │
+                    └─────────────────────┼──────────────────────┘
+                                          │
+                    ┌─────────────────────┼──────────────────────┐
+                    │                     │                      │
+               Dashboard            Langfuse              Prometheus
+            (React 32 pages)     (LLM tracing)          (Metrics)
+             PostgreSQL             Grafana             Alertmanager
+               Redis
+```
+
+See [architecture.md](docs/architecture.md) and [architecture-diagrams.md](docs/architecture-diagrams.md) for detailed component diagrams.
+
 ---
 
 ## The 35 Controls
