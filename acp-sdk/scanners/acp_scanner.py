@@ -316,7 +316,7 @@ class UniversalVisitor(ast.NodeVisitor):
                             if tgt:
                                 self.edge_list.append({"source": src, "target": tgt, "type": "conditional"})
 
-        # Track CrewAI process type: Crew(process=Process.sequential)
+        # Track CrewAI process type and agent list: Crew(agents=[...], process=...)
         if func_name == "Crew":
             for kw in node.keywords:
                 if kw.arg == "process":
@@ -325,6 +325,63 @@ class UniversalVisitor(ast.NodeVisitor):
                         self.crew_process = val.lower().replace("process.", "")
                     elif isinstance(kw.value, ast.Attribute):
                         self.crew_process = kw.value.attr.lower()
+                if kw.arg == "tasks" and isinstance(kw.value, ast.List):
+                    for elt in kw.value.elts:
+                        name = self._extract_const(elt)
+                        if name and name not in self.node_names:
+                            self.node_names.append(name)
+
+        # Azure AI Agent SDK: create_agent(tools=[...]) — each tool is a sub-capability
+        if func_name == "create_agent" and isinstance(node.func, ast.Attribute):
+            for kw in node.keywords:
+                if kw.arg == "name":
+                    name = self._extract_const(kw.value)
+                    if name and name not in self.node_names:
+                        self.node_names.append(name)
+
+        # Databricks: ChatAgent / ResponsesAgent with sub-agents
+        if func_name in ("ChatAgent", "ResponsesAgent"):
+            for kw in node.keywords:
+                if kw.arg in ("agents", "sub_agents") and isinstance(kw.value, ast.List):
+                    for elt in kw.value.elts:
+                        name = self._extract_const(elt)
+                        if name and name not in self.node_names:
+                            self.node_names.append(name)
+
+        # OpenAI Agents SDK: Agent(handoffs=[agent1, agent2])
+        if func_name == "Agent":
+            for kw in node.keywords:
+                if kw.arg == "handoffs" and isinstance(kw.value, ast.List):
+                    # Handoffs define edges from this agent to targets
+                    agent_name = None
+                    for kw2 in node.keywords:
+                        if kw2.arg == "name":
+                            agent_name = self._extract_const(kw2.value)
+                    for elt in kw.value.elts:
+                        target = self._extract_const(elt)
+                        if agent_name and target:
+                            self.edge_list.append({"source": agent_name, "target": target, "type": "handoff"})
+                if kw.arg == "name":
+                    name = self._extract_const(kw.value)
+                    if name and name not in self.node_names:
+                        self.node_names.append(name)
+
+        # Copilot Studio / Bot Framework: waterfall dialog steps
+        if func_name == "WaterfallDialog" or func_name == "ComponentDialog":
+            if node.args:
+                name = self._extract_const(node.args[0])
+                if name and name not in self.node_names:
+                    self.node_names.append(name)
+            # Steps define sequential edges
+            for kw in node.keywords:
+                if kw.arg == "steps" and isinstance(kw.value, ast.List):
+                    step_names = []
+                    for elt in kw.value.elts:
+                        sn = self._extract_const(elt)
+                        if sn:
+                            step_names.append(sn)
+                    for i in range(len(step_names) - 1):
+                        self.edge_list.append({"source": step_names[i], "target": step_names[i+1], "type": "sequential"})
 
         # Track tool definitions
         if func_name in ("ToolNode", "FunctionTool", "CodeInterpreterTool", "FileSearchTool"):
