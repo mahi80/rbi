@@ -169,8 +169,12 @@ FRAMEWORK_CALLS = {
     },
     "databricks": {
         "log_model": ("compilation", "Model registration — add govern() here"),
-        "predict": ("invocation", "Agent prediction"),
+        "save_model": ("compilation", "Model save — add govern() before this"),
+        "load_model": ("compilation", "Model load — wrap with govern() after this"),
+        "predict": ("invocation", "Model prediction"),
+        "predict_proba": ("invocation", "Model probability prediction"),
         "deploy": ("config", "Endpoint deployment"),
+        "set_model": ("compilation", "MLflow model registration"),
     },
     "crewai": {
         "kickoff": ("invocation", "Crew execution"),
@@ -267,7 +271,7 @@ class UniversalVisitor(ast.NodeVisitor):
                     self.integration_points.append(IntegrationPoint(
                         file=self.rel_path, line=node.lineno,
                         current_code="", framework=fw,
-                        method="govern", code_to_add="",
+                        method=func_name, code_to_add="",
                     ))
 
         # Track LangGraph nodes
@@ -437,7 +441,7 @@ class UniversalScanner:
         for ip in visitor.integration_points:
             if 0 < ip.line <= len(lines):
                 ip.current_code = lines[ip.line - 1].strip()
-            ip.code_to_add = self._generate_govern_call(ip.framework)
+            ip.code_to_add = self._generate_govern_call(ip.framework, ip.method, ip.current_code)
             self.integration_points.append(ip)
 
     def _scan_json(self, path: Path) -> None:
@@ -458,7 +462,7 @@ class UniversalScanner:
                     "definition", "copilot", "Copilot Studio component", "info",
                 ))
 
-    def _generate_govern_call(self, framework: str) -> str:
+    def _generate_govern_call(self, framework: str, method: str = "", current_code: str = "") -> str:
         """Generate govern() call. Uses {{ACP_BU}}/{{ACP_BUDGET}} placeholders
         that acp_apply.py replaces with actual values at apply time."""
         name = self.root.name
@@ -470,7 +474,17 @@ class UniversalScanner:
         elif framework == "bedrock":
             return f'from acp import govern\nagent = govern(agent, "{name}", bu="{bu}", budget={budget})'
         elif framework == "databricks":
-            return f'from acp import govern\n# Wrap model before logging\nmodel = govern(model, "{name}", bu="{bu}", budget={budget})'
+            # Detect the variable name from the source line (e.g., MODEL = mlflow.sklearn.load_model(...))
+            var = "model"
+            if current_code:
+                # Extract LHS variable from assignment: VAR = mlflow.xxx.load_model(...)
+                if "=" in current_code and ("load_model" in current_code or "save_model" in current_code or "log_model" in current_code):
+                    var = current_code.split("=")[0].strip()
+            if method == "load_model":
+                return f'from acp import govern\n{var} = govern({var}, "{name}", bu="{bu}", budget={budget})'
+            elif method == "save_model":
+                return f'from acp import govern\n# ACP: Wrap model with 35 governance controls before saving\nmodel = govern(model, "{name}", bu="{bu}", budget={budget})'
+            return f'from acp import govern\nmodel = govern(model, "{name}", bu="{bu}", budget={budget})'
         elif framework == "crewai":
             return f'from acp import govern\ncrew = govern(crew, "{name}", bu="{bu}", budget={budget})'
         return f'from acp import govern\nagent = govern(agent, "{name}", bu="{bu}", budget={budget})'
