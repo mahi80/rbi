@@ -4047,7 +4047,9 @@ async def agent_heartbeat(agent_id: str, request: Request):
     ok = agent_store.heartbeat(agent_id, body)
 
     # ── Auto-Registration: If agent not found, register it from heartbeat data ──
-    if not ok and body.get("agent_name"):
+    # Disabled by default — agents must register via /api/agents/register or onboarding
+    auto_register = os.environ.get("ACP_AUTO_REGISTER_AGENTS", "false").lower() == "true"
+    if not ok and body.get("agent_name") and auto_register:
         # Check if agent already exists by name+bu (prevent duplicates from heartbeat)
         agent_name = body.get("agent_name", agent_id)
         agent_bu = body.get("bu", body.get("business_unit", "default"))
