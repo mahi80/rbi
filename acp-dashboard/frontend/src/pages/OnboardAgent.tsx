@@ -211,6 +211,11 @@ export default function OnboardAgent() {
         bu: '', risk_level: 'MEDIUM', framework: 'LangGraph', autonomy_tier: 'TIER_2',
         max_iterations: 15, cost_budget: 1.0, token_budget: 50000, criticality: 'STANDARD',
         bias_threshold: 0.15, latency_target_ms: 5000, cvss_block_threshold: 7.0,
+        // Q28-Q35 defaults
+        hallucination_threshold: 0.7, injection_sensitivity: 0.7,
+        tool_default_deny: false, memory_pii_mode: 'redact', memory_retention_days: 90,
+        provenance_watermark: true, rate_limit_global: 100,
+        default_classification: 'INTERNAL', cross_bu_consent: true,
       }}>
         {/* ── Step 1: Organization ── */}
         {step === 0 && (
