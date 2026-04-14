@@ -49,30 +49,70 @@ function controlState(controls: ControlStatus[], agentId: string, qName: string)
   return match?.status ?? 'inactive';
 }
 
-function buildDagreLayout(
+function buildLayout(
   nodes: Node[],
   edges: Edge[],
   dir: LayoutDir,
 ): Node[] {
-  const g = new dagre.graphlib.Graph();
-  g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: dir, ranksep: 120, nodesep: 60, marginx: 60, marginy: 60 });
+  if (nodes.length === 0) return nodes;
 
-  for (const n of nodes) {
-    const w = n.type === 'subAgentNode' ? SUB_W : n.type === 'processGroupNode' ? 400 : AGENT_W;
-    const h = n.type === 'subAgentNode' ? SUB_H : n.type === 'processGroupNode' ? 200 : AGENT_H;
-    g.setNode(n.id, { width: w, height: h });
-  }
+  // Find which nodes are connected (have edges)
+  const connectedIds = new Set<string>();
   for (const e of edges) {
-    g.setEdge(e.source, e.target);
+    connectedIds.add(e.source);
+    connectedIds.add(e.target);
   }
 
-  dagre.layout(g);
+  const connectedNodes = nodes.filter(n => connectedIds.has(n.id));
+  const standaloneNodes = nodes.filter(n => !connectedIds.has(n.id));
 
-  return nodes.map(n => {
-    const pos = g.node(n.id);
-    return { ...n, position: { x: pos.x - (pos.width / 2), y: pos.y - (pos.height / 2) } };
-  });
+  const positioned = new Map<string, { x: number; y: number }>();
+
+  // Layout connected nodes with dagre
+  if (connectedNodes.length > 0 && edges.length > 0) {
+    const g = new dagre.graphlib.Graph();
+    g.setDefaultEdgeLabel(() => ({}));
+    g.setGraph({ rankdir: dir, ranksep: 100, nodesep: 50, marginx: 40, marginy: 40 });
+    for (const n of connectedNodes) {
+      const w = n.type === 'subAgentNode' ? SUB_W : n.type === 'processGroupNode' ? 400 : AGENT_W;
+      const h = n.type === 'subAgentNode' ? SUB_H : n.type === 'processGroupNode' ? 200 : AGENT_H;
+      g.setNode(n.id, { width: w, height: h });
+    }
+    for (const e of edges) {
+      if (connectedIds.has(e.source) && connectedIds.has(e.target)) {
+        g.setEdge(e.source, e.target);
+      }
+    }
+    dagre.layout(g);
+    for (const n of connectedNodes) {
+      const pos = g.node(n.id);
+      positioned.set(n.id, { x: pos.x - (pos.width / 2), y: pos.y - (pos.height / 2) });
+    }
+  }
+
+  // Layout standalone nodes in a grid
+  if (standaloneNodes.length > 0) {
+    const cols = Math.max(2, Math.ceil(Math.sqrt(standaloneNodes.length)));
+    const gapX = AGENT_W + 40;
+    const gapY = AGENT_H + 30;
+
+    // Offset grid below dagre output
+    let startY = 0;
+    if (positioned.size > 0) {
+      startY = Math.max(...Array.from(positioned.values()).map(p => p.y)) + AGENT_H + 60;
+    }
+
+    for (let i = 0; i < standaloneNodes.length; i++) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      positioned.set(standaloneNodes[i].id, { x: col * gapX, y: startY + row * gapY });
+    }
+  }
+
+  return nodes.map(n => ({
+    ...n,
+    position: positioned.get(n.id) || { x: 0, y: 0 },
+  }));
 }
 
 export function useGovernanceGraph(
@@ -269,7 +309,7 @@ export function useGovernanceGraph(
     }
 
     // 5. Layout with dagre
-    const laidOut = buildDagreLayout(nodes, edges, layoutDir);
+    const laidOut = buildLayout(nodes, edges, layoutDir);
 
     return { nodes: laidOut, edges };
   }, [agents, processes, controls, filters, groupBy, layoutDir, expandedWorkflows]);
