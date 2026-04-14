@@ -1,0 +1,35 @@
+groups:
+  - name: acp-governance
+    rules:
+      - alert: ACPDashboardDown
+        expr: up{job="acp-dashboard"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ACP Dashboard is down"
+          description: "ACP Dashboard at {{ $labels.instance }} has been unreachable for 2 minutes."
+
+      - alert: HighBlockRate
+        expr: acp_blocked_total / (acp_allowed_total + acp_blocked_total) > 0.3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High governance block rate (>30%)"
+          description: "Block rate is {{ $value | humanizePercentage }} — agents may be misconfigured."
+
+      - alert: BudgetExceeded
+        expr: acp_cost_total > acp_budget_total * 0.9
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent budget >90% consumed"
+
+      - alert: P1Incident
+        expr: increase(acp_incidents_total{severity="P1"}[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "P1 Critical incident detected"

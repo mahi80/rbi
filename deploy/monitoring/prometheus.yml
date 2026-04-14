@@ -1,0 +1,32 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']
+
+scrape_configs:
+  # ACP Dashboard (remote — set ACP_DASHBOARD_HOST in .env)
+  - job_name: 'acp-dashboard'
+    metrics_path: /health
+    scheme: http
+    static_configs:
+      - targets: ['20.219.134.205:3000']
+        labels:
+          instance: 'acp-dashboard'
+
+  # Prometheus self-monitoring
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Langfuse
+  - job_name: 'langfuse'
+    metrics_path: /api/public/health
+    static_configs:
+      - targets: ['langfuse:3000']
