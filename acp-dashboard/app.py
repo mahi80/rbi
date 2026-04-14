@@ -55,7 +55,7 @@ _IS_PRODUCTION = os.environ.get("ENVIRONMENT", "development").lower() == "produc
 app.add_middleware(
     SessionMiddleware,
     secret_key=SECRET_KEY,
-    same_site="strict" if _IS_PRODUCTION else "lax",
+    same_site="lax",  # Must be "lax" (not "strict") for OAuth redirect flows
     https_only=_IS_PRODUCTION,
 )
 
