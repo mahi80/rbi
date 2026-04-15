@@ -252,3 +252,56 @@ class TestAzureAIFoundry:
         guard = ACPGuard(config)
         adapter = AzureAIAdapter(guard)
         assert isinstance(adapter, AzureAIFoundryAdapter)
+
+    def test_agent_config_routes_to_foundry_claude_when_env_set(self, monkeypatch):
+        """AZURE_AI_FOUNDRY_ENDPOINT + a Claude deployment name should
+        flip the provider/model/endpoint, so consumers route through the
+        azure-ai-inference SDK instead of Azure OpenAI."""
+        monkeypatch.setenv("AZURE_AI_FOUNDRY_ENDPOINT", "https://my-foundry.services.ai.azure.com")
+        monkeypatch.setenv("AZURE_AI_FOUNDRY_DEPLOYMENT", "claude-opus-4-6")
+        monkeypatch.delenv("AZURE_OPENAI_DEPLOYMENT", raising=False)
+
+        adapter = self._make()
+        cfg = adapter.get_agent_config()
+
+        assert cfg["provider"] == "azure-ai-foundry"
+        assert cfg["model"] == "claude-opus-4-6"
+        assert cfg["endpoint"] == "https://my-foundry.services.ai.azure.com"
+        # Existing keys still present — additive change, no regression
+        assert cfg["name"] == "analytics-agent"
+        assert cfg["metadata"]["acp_bu"] == "hindalco"
+
+    def test_agent_config_falls_back_to_azure_openai_without_foundry_env(self, monkeypatch):
+        """No Foundry env -> existing Azure OpenAI default (gpt-4o)."""
+        monkeypatch.delenv("AZURE_AI_FOUNDRY_ENDPOINT", raising=False)
+        monkeypatch.delenv("AZURE_AI_FOUNDRY_DEPLOYMENT", raising=False)
+        monkeypatch.delenv("AZURE_OPENAI_DEPLOYMENT", raising=False)
+
+        adapter = self._make()
+        cfg = adapter.get_agent_config()
+
+        assert cfg["provider"] == "azure-openai"
+        assert cfg["model"] == "gpt-4o"
+
+    def test_agent_config_foundry_env_but_openai_deployment_falls_back(self, monkeypatch):
+        """Foundry endpoint set but deployment name is not Claude -> fall back to OpenAI path.
+
+        This prevents accidentally routing gpt-4o traffic through the Claude path.
+        """
+        monkeypatch.setenv("AZURE_AI_FOUNDRY_ENDPOINT", "https://my-foundry.services.ai.azure.com")
+        monkeypatch.setenv("AZURE_AI_FOUNDRY_DEPLOYMENT", "gpt-4o-mini")
+        monkeypatch.delenv("AZURE_OPENAI_DEPLOYMENT", raising=False)
+
+        adapter = self._make()
+        cfg = adapter.get_agent_config()
+
+        assert cfg["provider"] == "azure-openai"
+        assert cfg["model"] == "gpt-4o"
+
+    def test_is_claude_deployment_helper(self):
+        """Claude detection is case-insensitive and substring-based."""
+        assert AzureAIFoundryAdapter._is_claude_deployment("claude-opus-4-6") is True
+        assert AzureAIFoundryAdapter._is_claude_deployment("Claude-Sonnet-4-6") is True
+        assert AzureAIFoundryAdapter._is_claude_deployment("my-claude-haiku-test") is True
+        assert AzureAIFoundryAdapter._is_claude_deployment("gpt-4o") is False
+        assert AzureAIFoundryAdapter._is_claude_deployment("") is False

@@ -8,9 +8,11 @@ Supports multiple LLM providers with 3-step fallback:
 Providers:
   - built-in: keyword extraction only (default, no config)
   - bitnet: Local BitNet b1.58 2B4T via llama-cpp-python
-  - claude: Anthropic Claude API
+  - claude: Anthropic Claude API (direct)
   - databricks: Databricks Foundation Models
   - bedrock: AWS Bedrock
+  - azure: Azure OpenAI (httpx REST)
+  - azure-foundry: Claude Opus via Azure AI Foundry inference endpoint (azure-ai-inference SDK)
 
 Usage:
     llm = PolicyLLM(provider="built-in")
@@ -188,6 +190,8 @@ class PolicyLLM:
             self._init_bedrock(**kwargs)
         elif self.provider == "azure":
             self._init_azure(**kwargs)
+        elif self.provider == "azure-foundry":
+            self._init_azure_foundry_claude(**kwargs)
 
     def _init_bitnet(self, **kwargs: Any) -> None:
         try:
@@ -246,6 +250,56 @@ class PolicyLLM:
         self._kwargs["deployment"] = kwargs.get("deployment") or os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-4")
         if not self._kwargs["endpoint"]:
             logger.warning("[PolicyLLM] No AZURE_OPENAI_ENDPOINT — falling back to keywords")
+            self.provider = "built-in"
+
+    def _init_azure_foundry_claude(self, **kwargs: Any) -> None:
+        """Initialize the Azure AI Foundry inference client for Claude Opus.
+
+        Reads ``AZURE_AI_FOUNDRY_ENDPOINT``, ``AZURE_AI_FOUNDRY_KEY``, and
+        ``AZURE_AI_FOUNDRY_DEPLOYMENT`` from the environment (overridable
+        via kwargs). Falls back to keyword extraction if the
+        ``azure-ai-inference`` SDK is not installed or the endpoint is
+        missing — matches the lazy-fallback pattern used by the other
+        providers in this module.
+        """
+        import os
+        endpoint = kwargs.get("endpoint") or os.environ.get("AZURE_AI_FOUNDRY_ENDPOINT", "")
+        api_key = kwargs.get("api_key") or os.environ.get("AZURE_AI_FOUNDRY_KEY", "")
+        deployment = kwargs.get("deployment") or os.environ.get("AZURE_AI_FOUNDRY_DEPLOYMENT", "")
+
+        if not endpoint or not deployment:
+            logger.warning(
+                "[PolicyLLM] azure-foundry needs AZURE_AI_FOUNDRY_ENDPOINT and "
+                "AZURE_AI_FOUNDRY_DEPLOYMENT — falling back to keywords"
+            )
+            self.provider = "built-in"
+            return
+
+        try:
+            from azure.ai.inference import ChatCompletionsClient
+            from azure.core.credentials import AzureKeyCredential
+        except ImportError:
+            logger.warning(
+                "[PolicyLLM] azure-ai-inference not installed "
+                "(pip install 'acp-sdk[azure-foundry]') — falling back to keywords"
+            )
+            self.provider = "built-in"
+            return
+
+        try:
+            self._client = ChatCompletionsClient(
+                endpoint=endpoint,
+                credential=AzureKeyCredential(api_key),
+            )
+            self._kwargs["endpoint"] = endpoint
+            self._kwargs["deployment"] = deployment
+            logger.info(
+                f"[PolicyLLM] Azure AI Foundry (Claude) initialized — deployment={deployment}"
+            )
+        except Exception as e:
+            logger.warning(
+                f"[PolicyLLM] Azure AI Foundry init failed: {e} — falling back to keywords"
+            )
             self.provider = "built-in"
 
     # ── Main Entry Point ──
@@ -356,6 +410,8 @@ class PolicyLLM:
             return self._call_bedrock(prompt, max_tokens)
         elif self.provider == "azure":
             return self._call_azure(prompt, max_tokens)
+        elif self.provider == "azure-foundry":
+            return self._call_azure_foundry_claude(prompt, max_tokens)
         return ""
 
     def _call_bitnet(self, prompt: str, max_tokens: int) -> str:
@@ -414,6 +470,28 @@ class PolicyLLM:
             timeout=30,
         )
         return resp.json()["choices"][0]["message"]["content"]
+
+    def _call_azure_foundry_claude(self, prompt: str, max_tokens: int) -> str:
+        """Call Claude Opus through the Azure AI Foundry inference endpoint.
+
+        Uses the ``azure-ai-inference`` ``ChatCompletionsClient`` initialized
+        in ``_init_azure_foundry_claude``. The deployment name (e.g.
+        ``claude-opus-4-6``) is passed as the ``model`` parameter.
+        """
+        if not self._client:
+            return ""
+        deployment = self._kwargs.get("deployment", "")
+        try:
+            response = self._client.complete(
+                messages=[{"role": "user", "content": prompt}],
+                model=deployment,
+                max_tokens=max_tokens,
+                temperature=0.1,
+            )
+            return response.choices[0].message.content or ""
+        except Exception as e:
+            logger.warning(f"[PolicyLLM] azure-foundry call failed: {e}")
+            return ""
 
     # ── Helpers ──
 
