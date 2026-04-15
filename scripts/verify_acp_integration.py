@@ -161,19 +161,12 @@ def inspect_report(report: dict[str, Any]) -> tuple[int, int, list[str]]:
                     f"in code_to_add. Apply would insert broken Python."
                 )
 
-    # Multiple integration points in the same file (file_already_governed
-    # over-skip).
-    per_file: dict[str, int] = {}
-    for ip in ips:
-        per_file[ip.get("file", "")] = per_file.get(ip.get("file", ""), 0) + 1
-    for fname, count in per_file.items():
-        if count >= SAME_FILE_INTEGRATION_POINT_THRESHOLD:
-            warnings.append(
-                f"{fname} has {count} integration points — acp_apply will "
-                f"only wrap the first one and skip the other {count - 1} "
-                f"due to the file_already_governed() check. Pre-split the "
-                f"file or wrap manually."
-            )
+    # Note: the previous "N integration points in the same file will be
+    # skipped" warning was removed once acp_apply learned to process
+    # integration points per-file atomically (bottom-up + single import
+    # insertion). See apply_file_integration_points in
+    # acp-sdk/scanners/acp_apply.py. If you bring that bug back, add the
+    # warning again here.
 
     return len(ips), len(warnings), warnings
 
