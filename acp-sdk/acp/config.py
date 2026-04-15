@@ -365,7 +365,7 @@ class DataFlowConfig(BaseModel):
 
 
 class ACPConfig(BaseModel):
-    """Central configuration for all 35 ACP governance controls.
+    """Central configuration for all 32 active ACP governance controls.
 
     Usage:
         config = ACPConfig(

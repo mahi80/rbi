@@ -305,7 +305,7 @@ def _validate_license_with_server() -> dict:
     """Call license server and return license info dict."""
     license_key = os.environ.get("ACP_LICENSE_KEY", "")
     if not license_key:
-        # Embedded PRO: 50 agents, 35 controls, no license server needed
+        # Embedded PRO: 50 agents, 32 active controls, no license server needed
         max_agents = int(os.environ.get("ACP_MAX_AGENTS", "50"))
         return {"valid": True, "tier": "PRO (Embedded)", "max_agents": max_agents,
                 "features": ["all_controls", "red_team", "evolution", "mcp_gateway", "dashboard_full"],
@@ -3419,7 +3419,7 @@ def _apply_and_push(repo_url: str, branch: str, token: str, provider: str,
             ["git", "-C", tmpdir, "checkout", "-b", new_branch],
             ["git", "-C", tmpdir, "add", "-A"],
             ["git", "-C", tmpdir, "commit", "-m",
-             f"feat: add ACP governance (35 controls)\n\nAgent: {agent_code}\nBU: {bu}\nApplied by: AEGIS Scanner"],
+             f"feat: add ACP governance (32 active controls)\n\nAgent: {agent_code}\nBU: {bu}\nApplied by: AEGIS Scanner"],
             ["git", "-C", tmpdir, "push", "origin", new_branch],
         ]
         for cmd in cmds:

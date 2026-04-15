@@ -76,7 +76,7 @@ curl -H "X-API-Key: YOUR_API_KEY" https://acp.yourcompany.com/api/agents
 
 | Service | Port | Description |
 |---------|------|-------------|
-| ACP Dashboard | 3000 | Governance UI + API (35 controls, 32 pages) |
+| ACP Dashboard | 3000 | Governance UI + API (32 active controls, 32 pages) |
 | PostgreSQL 16 | 5432 | Database (ACP + Langfuse) |
 | Redis 7 | 6379 | Cache, sessions, rate limiting |
 | Langfuse | 3100 | Observability, LLM tracing (Q4) |

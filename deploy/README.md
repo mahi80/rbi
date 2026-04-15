@@ -327,7 +327,7 @@ curl https://<dashboard-url>/health
 
 Once the client's app starts with `govern()`:
 
-1. **SDK initializes** guard with 35 controls
+1. **SDK initializes** guard with 32 active controls
 2. **Reporter starts** background heartbeat thread
 3. **First heartbeat** registers agent with dashboard: `POST /api/agents/register`
 4. **Ongoing heartbeats** every 10s with metrics (cost, tokens, iterations, status)
@@ -363,7 +363,7 @@ curl https://<dashboard-url>/api/license
 ### 7.2 Check 35 Controls Active
 ```bash
 curl -H "X-API-Key: <key>" https://<dashboard-url>/api/controls
-# 35 controls with status: active/warning
+# 32 active controls with status: active/warning
 ```
 
 ### 7.3 Test Normal Query
@@ -427,7 +427,7 @@ Client's AI App (LangGraph/CrewAI/Azure AI/Bedrock/etc.)
     |
     v
 ACP SDK (govern() wraps compiled graph)
-    |-- 35 governance controls (Q1-Q35)
+    |-- 32 active governance controls (Q1-Q35)
     |-- Content scanner (SQL, PII, credentials)
     |-- Cost tracker (per-token LLM pricing)
     |-- Reporter (heartbeat + audit events)

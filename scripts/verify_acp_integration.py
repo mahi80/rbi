@@ -612,6 +612,143 @@ if __name__ == "__main__":
 '''
 
 
+_MCP_PY = '''\
+"""Built-in MCP (Model Context Protocol) server fixture (verify_acp_integration.py).
+
+Mirrors a real FastMCP server: FastMCP("name") at module scope with
+@mcp.tool decorators registering tools. The FastMCP instantiation is
+the correct integration point — govern() wraps the server before
+it starts accepting tool calls.
+"""
+from __future__ import annotations
+
+from mcp.server.fastmcp import FastMCP
+
+
+mcp = FastMCP("portfolio-server")
+
+
+@mcp.tool()
+def fetch_price(symbol: str) -> dict:
+    """Tool: fetch current market price for a symbol."""
+    return {"symbol": symbol, "price": 100.0}
+
+
+@mcp.tool()
+def compute_risk(portfolio: dict) -> dict:
+    """Tool: compute VaR and Sharpe for a portfolio."""
+    return {"var_95": 0.05, "sharpe": 1.2}
+
+
+def run_server():
+    mcp.run()
+
+
+if __name__ == "__main__":
+    run_server()
+'''
+
+
+_CREWAI_PY = '''\
+"""Built-in CrewAI fixture (verify_acp_integration.py).
+
+Mirrors a real CrewAI multi-agent: several Agents, several Tasks, a
+Crew that ties them together. The Crew(...) class instantiation is
+the correct integration point — govern() wraps the crew before
+kickoff() executes the workflow.
+"""
+from __future__ import annotations
+
+from crewai import Agent, Crew, Task
+
+
+researcher = Agent(
+    role="Market Researcher",
+    goal="Find recent trends in equity markets",
+    backstory="You are a senior analyst with 10 years of experience.",
+    verbose=False,
+)
+
+risk_analyst = Agent(
+    role="Risk Analyst",
+    goal="Compute portfolio VaR and Sharpe ratios",
+    backstory="You specialize in quantitative risk models.",
+    verbose=False,
+)
+
+research_task = Task(
+    description="Analyze market trends for the given portfolio.",
+    expected_output="A one-paragraph summary with key trends.",
+    agent=researcher,
+)
+
+risk_task = Task(
+    description="Compute VaR(95%) and Sharpe for the portfolio.",
+    expected_output="A JSON dict with var_95 and sharpe keys.",
+    agent=risk_analyst,
+)
+
+portfolio_crew = Crew(
+    agents=[researcher, risk_analyst],
+    tasks=[research_task, risk_task],
+    verbose=False,
+)
+
+
+def run(query: str) -> dict:
+    return portfolio_crew.kickoff(inputs={"portfolio": query})
+
+
+if __name__ == "__main__":
+    import sys
+    print(run(sys.argv[1] if len(sys.argv) > 1 else "Test"))
+'''
+
+
+_OPENAI_AGENTS_PY = '''\
+"""Built-in OpenAI Agents SDK fixture (verify_acp_integration.py).
+
+Mirrors a real OpenAI Agents SDK client: Agent(...) at module level
+with tools and instructions, then Runner.run(agent, input) for
+execution. The Agent() instantiation is the integration point.
+"""
+from __future__ import annotations
+
+from agents import Agent, Runner, function_tool
+
+
+@function_tool
+def fetch_price(symbol: str) -> dict:
+    """Tool: fetch stock price."""
+    return {"symbol": symbol, "price": 100.0}
+
+
+@function_tool
+def compute_sharpe(returns: list) -> float:
+    """Tool: compute Sharpe ratio from a return series."""
+    return 1.2
+
+
+portfolio_agent = Agent(
+    name="PortfolioAgent",
+    instructions="You analyze equity portfolios.",
+    tools=[fetch_price, compute_sharpe],
+)
+
+
+async def run(query: str):
+    result = await Runner.run(portfolio_agent, input=query)
+    return result
+
+
+if __name__ == "__main__":
+    import asyncio
+    import sys
+    q = sys.argv[1] if len(sys.argv) > 1 else "Test"
+    print(asyncio.run(run(q)))
+'''
+
+
 _DEFAULT_DOCKERFILE = (
     "FROM python:3.11-slim\n"
     "WORKDIR /app\n"
@@ -648,6 +785,21 @@ BUILTIN_FIXTURES: dict[str, dict[str, str]] = {
         "filename": "copilot_bot.py",
         "py": _COPILOT_PY,
         "req": "botbuilder-core>=4.14.0\nbotbuilder-schema>=4.14.0\naiohttp>=3.9.0\n",
+    },
+    "mcp": {
+        "filename": "mcp_server.py",
+        "py": _MCP_PY,
+        "req": "mcp>=1.0.0\n",
+    },
+    "crewai": {
+        "filename": "crewai_crew.py",
+        "py": _CREWAI_PY,
+        "req": "crewai>=0.80.0\n",
+    },
+    "openai_agents": {
+        "filename": "openai_agent.py",
+        "py": _OPENAI_AGENTS_PY,
+        "req": "openai-agents>=0.1.0\n",
     },
 }
 

@@ -4,7 +4,7 @@
 
 | Area | What |
 |------|------|
-| **guard.py** | Wired ALL 35 controls into pipeline. Added try/except safety around control loops |
+| **guard.py** | Wired ALL 32 active controls into pipeline. Added try/except safety around control loops |
 | **config.py** | Changed 6 optional control defaults to False (safe defaults for govern()) |
 | **app.py** | Removed ALL mock data (DemoData, AgentStore, ACP_SEED_DEMO, 20+ fallbacks). DB-only |
 | **app.py** | Replaced mock LLM judge with real _call_llm_judge (Claude/Bedrock/Azure/Databricks) |
@@ -13,7 +13,7 @@
 | **db.py** | PostgreSQL only — SQLite blocked, ACP_DATABASE_URL required |
 | **db.py** | Added MemoryModel for persistent agent memories |
 | **migration** | 002: control_status, compliance_scores, drift_snapshots, memories tables |
-| **examples** | real_governed_agent.py — production agent with license + 35 controls |
+| **examples** | real_governed_agent.py — production agent with license + 32 active controls |
 | **tests** | 124 pass, 4 pre-existing cost failures |
 
 ## Priority 1: License → Agent → Dashboard E2E Audit

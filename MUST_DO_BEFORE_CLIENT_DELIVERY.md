@@ -21,7 +21,7 @@ bash deploy/sdk/build-binary.sh
 
 **After build:** Remove `.py` source files from the wheel. Client gets only `.so` binaries.
 
-**Test:** Install the binary wheel in a fresh venv, run `govern()`, confirm all 35 controls work.
+**Test:** Install the binary wheel in a fresh venv, run `govern()`, confirm all 32 active controls work.
 
 ---
 
@@ -39,7 +39,7 @@ Before sharing `mahi80/rbi` with client, create a client-specific repo WITHOUT:
 ## 3. TEST BINARY WHEEL END-TO-END
 
 - [ ] Install binary wheel: `pip install dist/acp_sdk-*.whl`
-- [ ] Run `govern()` — all 35 controls active
+- [ ] Run `govern()` — all 32 active controls active
 - [ ] Run scanner: `acp-scan` detects framework
 - [ ] Run apply: `acp-apply` inserts governance
 - [ ] License validation works with binary licensing module

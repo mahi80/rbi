@@ -704,6 +704,186 @@ def _dockerfile_has_install_layer(content: str) -> bool:
     return any(p in content for p in patterns)
 
 
+def patch_terraform(
+    project_root: str,
+    bu: str,
+    tier: str,
+    dashboard_url: str = "",
+    api_key: str = "",
+    dry_run: bool = False,
+) -> str:
+    """Inject ACP environment variables into Terraform resources.
+
+    Discovers ``.tf`` files via ``scan_terraform.scan_terraform_tree`` and,
+    for every ``aws_lambda_function`` resource, adds ACP_* entries to
+    the ``environment { variables = { … } }`` block (creating the block
+    if absent). Other resource types (Cloud Run, Container Apps, ECS)
+    are *detected* by the scanner and reported but not yet patched by
+    this function — the variables in those services are typically
+    managed via separate configmaps / secrets modules and inlining
+    them here produces diffs that are hard to review. Those are marked
+    as "manual review required" in the returned status string.
+
+    Idempotent: if ``ACP_ENABLE_ALL_CONTROLS`` already appears in the
+    file, the resource is skipped.
+    """
+    try:
+        from .scan_terraform import scan_terraform_tree
+    except Exception:
+        try:
+            from scan_terraform import scan_terraform_tree  # type: ignore
+        except Exception:
+            return "scan_terraform module unavailable — skipped"
+
+    findings = scan_terraform_tree(project_root)
+    if not findings:
+        return "No Terraform resources found -- skipped"
+
+    lambda_findings = [f for f in findings if f.resource_type == "aws_lambda_function"]
+    other_findings = [f for f in findings if f.resource_type != "aws_lambda_function"]
+
+    patched = 0
+    already = 0
+    skipped = 0
+
+    # Group Lambda findings by file so we can read+write each file once.
+    by_file: dict = {}
+    for f in lambda_findings:
+        by_file.setdefault(f.file, []).append(f)
+
+    for rel_file, fs in by_file.items():
+        tf_path = Path(project_root) / rel_file
+        if not tf_path.is_file():
+            continue
+        content = tf_path.read_text(encoding="utf-8", errors="ignore")
+        if "ACP_ENABLE_ALL_CONTROLS" in content:
+            already += len(fs)
+            continue
+
+        new_content = _patch_aws_lambda_blocks(content, bu, tier, dashboard_url, api_key)
+        if new_content == content:
+            skipped += len(fs)
+            continue
+
+        if dry_run:
+            patched += len(fs)
+            continue
+
+        tf_path.write_text(new_content, encoding="utf-8")
+        patched += len(fs)
+
+    parts = []
+    if dry_run:
+        parts.append(f"Would patch {patched} aws_lambda_function resource(s)")
+    else:
+        parts.append(f"Patched {patched} aws_lambda_function resource(s)")
+    if already:
+        parts.append(f"{already} already had ACP env vars")
+    if skipped:
+        parts.append(f"{skipped} skipped (regex could not locate environment block)")
+    if other_findings:
+        types = ", ".join(sorted({f.resource_type for f in other_findings}))
+        parts.append(
+            f"{len(other_findings)} non-Lambda resource(s) detected ({types}) "
+            f"— add ACP env vars manually via ConfigMap/Secret"
+        )
+    return "; ".join(parts) if parts else "No Terraform changes"
+
+
+def _patch_aws_lambda_blocks(
+    content: str,
+    bu: str,
+    tier: str,
+    dashboard_url: str,
+    api_key: str,
+) -> str:
+    """Inject ACP env vars into every aws_lambda_function resource in
+    ``content``. Handles two shapes:
+
+      1. Existing ``environment { variables = { … } }`` — append ACP
+         keys inside the existing ``variables`` map, preserving indent.
+      2. No ``environment`` block — insert a full one just before the
+         closing brace of the resource.
+
+    Returns the new content. Idempotent per-block via an
+    ``ACP_ENABLE_ALL_CONTROLS`` presence check inside each block.
+    """
+    # Pattern for a single resource block. (?s) = DOTALL so `.` matches newlines.
+    resource_re = re.compile(
+        r'(resource\s+"aws_lambda_function"\s+"[^"]+"\s*\{)'  # 1: header
+        r'(.*?)'                                                # 2: body
+        r'(\n\})',                                              # 3: closing brace on its own line
+        re.DOTALL,
+    )
+
+    acp_vars = _format_lambda_acp_vars(bu, tier, dashboard_url, api_key)
+
+    def _replace(match: re.Match) -> str:
+        header, body, close = match.group(1), match.group(2), match.group(3)
+        if "ACP_ENABLE_ALL_CONTROLS" in body:
+            return match.group(0)
+
+        # Case 1: an `environment { variables = { … } }` block exists.
+        env_block_re = re.compile(
+            r'(environment\s*\{\s*variables\s*=\s*\{)'   # 1: start of variables map
+            r'([^}]*?)'                                  # 2: existing variables
+            r'(\s*\})'                                   # 3: closing `}` of variables
+            r'(\s*\})',                                  # 4: closing `}` of environment
+            re.DOTALL,
+        )
+        m = env_block_re.search(body)
+        if m:
+            existing_vars = m.group(2)
+            # Detect indent of the last non-empty line of existing variables.
+            indent = _detect_last_var_indent(existing_vars) or "      "
+            new_vars_lines = "\n".join(
+                f'{indent}{k} = "{v}"' for k, v in acp_vars.items()
+            )
+            new_vars = existing_vars.rstrip() + "\n" + new_vars_lines + "\n" + indent.rstrip(" ") + "  "
+            new_body = body[: m.start(2)] + new_vars + body[m.end(2) :]
+            return f"{header}{new_body}{close}"
+
+        # Case 2: no environment block at all. Inject a fresh one
+        # before the closing brace.
+        inject_indent = "  "
+        var_indent = "      "
+        env_lines = (
+            f"\n{inject_indent}environment {{\n"
+            f"{inject_indent}  variables = {{\n"
+        )
+        for k, v in acp_vars.items():
+            env_lines += f'{var_indent}{k} = "{v}"\n'
+        env_lines += f"{inject_indent}  }}\n{inject_indent}}}\n"
+        return f"{header}{body}{env_lines}{close}"
+
+    return resource_re.sub(_replace, content)
+
+
+def _format_lambda_acp_vars(
+    bu: str, tier: str, dashboard_url: str, api_key: str
+) -> dict:
+    vars_dict = {
+        "ACP_ENABLE_ALL_CONTROLS": "true",
+        "ACP_BU": bu,
+        "ACP_TIER": tier,
+    }
+    if dashboard_url:
+        vars_dict["ACP_DASHBOARD_URL"] = dashboard_url
+    if api_key:
+        vars_dict["ACP_API_KEY"] = api_key
+    return vars_dict
+
+
+def _detect_last_var_indent(existing_vars: str) -> Optional[str]:
+    """Return the leading whitespace of the last non-empty line of
+    ``existing_vars``, or None if it's empty."""
+    for line in reversed(existing_vars.splitlines()):
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            return line[: len(line) - len(line.lstrip())]
+    return None
+
+
 def patch_dockerfile(project_root: str, bu: str, tier: str, dry_run: bool = False) -> str:
     """Add ACP env vars + an install layer for acp-sdk if needed.
 
@@ -1010,6 +1190,17 @@ def apply_report(
         project_root, report, bu, budget, tier, dashboard_url, api_key, dry_run
     )
     print(f"   {k8s_result}")
+
+    # Step 7: Patch Terraform (.tf) resources with ACP env vars
+    print()
+    print("-" * 64)
+    print("   Step 7: Patch Terraform resources (.tf)")
+    print("-" * 64)
+    try:
+        tf_result = patch_terraform(project_root, bu, tier, dashboard_url, api_key, dry_run)
+    except Exception as e:
+        tf_result = f"Terraform patch skipped: {e}"
+    print(f"   {tf_result}")
 
     # Summary
     applied = sum(1 for c in changes if c["status"] == "applied")

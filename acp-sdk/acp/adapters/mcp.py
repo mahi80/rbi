@@ -25,7 +25,7 @@ logger = logging.getLogger("acp.adapter.mcp")
 class MCPAdapter:
     """Wraps MCP client tool calls with ACP governance controls.
 
-    Intercepts call_tool() calls, runs pre/post checks (35 controls),
+    Intercepts call_tool() calls, runs pre/post checks (32 active controls),
     and captures trace spans with full I/O for audit.
     """
 
@@ -57,7 +57,7 @@ class MCPAdapter:
         self._call_count += 1
         start = time.time()
 
-        # Pre-check: all 35 controls (Q1 loop, Q6 autonomy, Q8 security, Q18 tenant, etc.)
+        # Pre-check: all 32 active controls (Q1 loop, Q6 autonomy, Q8 security, Q18 tenant, etc.)
         self.guard.pre_tool_call(f"mcp:{tool_name}", args)
 
         # Execute the actual MCP call

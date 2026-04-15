@@ -614,7 +614,7 @@ result = orch.execute(context)  # Run in dependency order
 
 ## Vulnerability Scanner (AEGIS)
 
-In addition to the 35 governance controls above, the **AEGIS vulnerability scanner** (from `mahi80/antivirus`) runs during the self-service agent onboarding flow to detect security issues in agent source code before deployment.
+In addition to the 32 active governance controls above, the **AEGIS vulnerability scanner** (from `mahi80/antivirus`) runs during the self-service agent onboarding flow to detect security issues in agent source code before deployment.
 
 **Detected threats:**
 - Hardcoded API keys and secrets

@@ -31,7 +31,7 @@ from acp import govern
 agent = govern(agent, "my-agent", budget=1.0)
 ```
 
-That's it. All 35 governance controls active. Auto-detects your framework (LangGraph, CrewAI, etc.), wraps all tools, tracks cost/tokens/iterations, enforces budget limits.
+That's it. All 32 active governance controls active. Auto-detects your framework (LangGraph, CrewAI, etc.), wraps all tools, tracks cost/tokens/iterations, enforces budget limits.
 
 ### Every Framework in 1 Line
 

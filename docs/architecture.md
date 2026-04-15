@@ -14,7 +14,7 @@
 │    DSPy optimizer + evolveRL genetic algo + RLHF feedback loop   │
 ├──────────────────────────────────────────────────────────────────┤
 │                  ACP Core SDK (Python)                            │
-│    35 governance modules + Mem0 memory + Rogue red team          │
+│    32 active governance modules + Mem0 memory + Rogue red team          │
 ├────────┬────────┬────────┬────────┬────────┬─────────┬──────────┤
 │  Lang  │ Crew   │ Azure  │  AWS   │Copilot │Databricks│         │
 │  Graph │  AI    │Foundry │AgentCore│Studio │  Agent  │ +more   │
@@ -27,7 +27,7 @@
 ## Design Principles
 
 1. **Framework-agnostic**: Works with any agent framework through adapters
-2. **Defense in depth**: 35 controls covering safety, security, compliance, operations
+2. **Defense in depth**: 32 active controls covering safety, security, compliance, operations
 3. **Code over prompts**: Business rules enforced in code, not LLM prompts (Q2)
 4. **Self-evolving**: Agents improve through evolution with hard safety boundaries
 5. **Deploy anywhere**: Same code on AWS, Azure, GCP, on-prem, air-gapped
@@ -36,7 +36,7 @@
 ## Components
 
 ### ACP Core SDK (`acp-sdk/`)
-The Python library that implements all 35 governance controls. This is the foundation — everything else depends on it.
+The Python library that implements all 32 active governance controls. This is the foundation — everything else depends on it.
 
 - `acp/config.py` — Central configuration (ACPConfig with 24 sub-configs)
 - `acp/guard.py` — Main orchestrator (ACPGuard with event system)

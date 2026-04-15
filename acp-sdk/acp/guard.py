@@ -1,4 +1,4 @@
-"""ACPGuard — Main orchestrator that enforces all 35 governance controls."""
+"""ACPGuard — Main orchestrator that enforces all 32 active governance controls."""
 
 from __future__ import annotations
 

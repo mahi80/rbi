@@ -216,13 +216,31 @@ FRAMEWORK_CALLS = {
         "deploy": ("config", "Endpoint deployment"),
     },
     "crewai": {
-        "kickoff": ("compilation", "Crew execution — add govern() here"),
+        # Session 10: Crew(agents=[...], tasks=[...]) class instantiation
+        # is the correct integration point — it's a module-level stateful
+        # object that govern() wraps before kickoff. `kickoff()` itself is
+        # a method invocation (same dead-code-inside-function risk as
+        # bedrock `.run()` and copilot `bot = MyBot()` inside helpers).
+        "Crew": ("compilation", "CrewAI Crew creation — add govern() here"),
+        "kickoff": ("invocation", "Crew execution"),
         "execute_task": ("invocation", "Task execution"),
     },
     "mcp": {
-        "call_tool": ("compilation", "MCP tool call — wrap with govern() here"),
+        # Session 10: FastMCP("name") / Server("name") / MCPServer("name")
+        # class instantiation is the correct integration point for MCP
+        # servers. `call_tool` and `list_tools` are runtime invocations.
+        "FastMCP": ("compilation", "FastMCP server creation — add govern() here"),
+        "Server": ("compilation", "MCP Server creation — add govern() here"),
+        "MCPServer": ("compilation", "MCP Server creation — add govern() here"),
+        "call_tool": ("invocation", "MCP tool call"),
         "list_tools": ("invocation", "MCP tool discovery"),
         "mount": ("config", "FastAPI MCP server mount"),
+    },
+    "openai_agents": {
+        # Session 10: OpenAI Agents SDK — Agent(name=..., instructions=...,
+        # tools=[...]) is the class instantiation, Runner.run(agent) is
+        # the execution invocation.
+        "Agent": ("compilation", "OpenAI Agent creation — add govern() here"),
     },
     "a2a": {
         "send_task": ("compilation", "A2A task dispatch — add govern() here"),
@@ -267,10 +285,15 @@ class UniversalVisitor(ast.NodeVisitor):
         module = node.module or ""
         self._check_import(module, node.lineno)
         names = [a.name for a in (node.names or [])]
-        # Check specific class imports
-        for fw, classes in FRAMEWORK_CLASSES.items():
-            if set(names) & classes:
-                self.detected_frameworks.add(fw)
+        # Session 10: do NOT add frameworks based on imported class names.
+        # The same class name (Agent, Crew, Task, Server) appears across
+        # multiple frameworks (bedrock, crewai, openai_agents, mcp) so
+        # matching on class name produces cross-framework false positives.
+        # Framework detection now flows exclusively from the IMPORTED
+        # MODULE path via _check_import above. FRAMEWORK_CLASSES is still
+        # used by visit_ClassDef for base-class detection (ChatAgent,
+        # ActivityHandler, etc.) which is unambiguous because it checks
+        # explicit inheritance, not a bare name.
         # Check functools.partial
         if module == "functools" and "partial" in names:
             self.has_partial = True
@@ -813,24 +836,43 @@ class UniversalScanner:
             if method == "load_model":
                 return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
             elif method == "save_model":
-                return f'from acp import govern\n# ACP: Wrap model with 35 governance controls before saving\nmodel = govern(model, "{name}", bu="{bu}", budget={budget})'
+                return f'from acp import govern\n# ACP: Wrap model with 32 active governance controls before saving\nmodel = govern(model, "{name}", bu="{bu}", budget={budget})'
             return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
 
         elif framework == "crewai":
-            if method == "kickoff":
-                # govern() wraps the crew before kickoff
-                return f'from acp import govern\n# ACP: Govern crew before kickoff\ncrew = govern(crew, "{name}", bu="{bu}", budget={budget})'
-            return f'from acp import govern\ncrew = govern(crew, "{name}", bu="{bu}", budget={budget})'
+            # Session 10: extract LHS from `crew = Crew(...)` so the
+            # wrap uses the client's actual variable name (was hardcoded
+            # "crew" previously, which generated broken code for any
+            # client whose Crew instance is named differently).
+            v = var or "crew"
+            return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
+
+        elif framework == "copilot":
+            v = var or "bot"
+            return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
 
         elif framework == "mcp":
-            return f'from acp import govern\n# ACP: Govern MCP tool calls\nresult = govern(result, "{name}", bu="{bu}", budget={budget})'
+            # Session 10: extract LHS from `server = FastMCP(...)` /
+            # `mcp = FastMCP(...)`. Was hardcoded "result" previously,
+            # which was wrong: nothing in a real MCP client is named
+            # `result`, and "result = govern(result, ...)" produced
+            # NameError on import.
+            v = var or "mcp"
+            return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
+
+        elif framework == "openai_agents":
+            # Session 10 new entry — OpenAI Agents SDK Agent class
+            # instantiation uses whatever LHS the client chose.
+            v = var or "agent"
+            return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
 
         elif framework == "a2a":
-            return f'from acp import govern\n# ACP: Govern A2A task dispatch\ntask = govern(task, "{name}", bu="{bu}", budget={budget})'
+            v = var or "task"
+            return f'from acp import govern\n# ACP: Govern A2A task dispatch\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
 
         elif framework == "evoagentx":
             v = var or "workflow"
-            return f'from acp import govern\n# ACP: Govern EvoAgentX workflow with 35 controls\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
+            return f'from acp import govern\n# ACP: Govern EvoAgentX workflow with 32 active controls\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
 
         # Generic fallback
         v = var or "agent"
