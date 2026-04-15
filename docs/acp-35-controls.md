@@ -1,6 +1,17 @@
-# ACP 35 Controls Reference
+# ACP Governance Controls Reference (Q1-Q35)
 
-Complete reference for all 35 governance controls in the ACP framework. Each control includes its purpose, configuration, usage, and which framework adapters support it.
+Complete reference for all governance controls in the ACP framework. Each control includes its purpose, configuration, usage, and which framework adapters support it.
+
+> **Note on count (Session 8 hardening, 2026-04-15)**: the ACP framework
+> reserves 35 Q-slots (Q1-Q35) but currently implements **32 active
+> `_Control` classes**. Q6, Q20, Q25, Q26, and Q27 are reserved empty slots
+> with no `_Control` subclass yet. When `ACP_ENABLE_ALL_CONTROLS=true` is
+> set and an agent is wrapped via `govern()`, 32 control classes are
+> instantiated (including `_ToolPermissionControl` which was dormant prior
+> to Session 8). See `acp-sdk/acp/guard.py::_init_controls` for the exact
+> mapping. The "35" in the filename refers to the Q-slot numbering, not
+> the active class count. Older docs may still say "35 controls"; those
+> will be cleaned up in Session 10 of the Scope D hardening work.
 
 ---
 
