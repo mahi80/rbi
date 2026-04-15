@@ -28,6 +28,20 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
+# Force UTF-8 on stdout/stderr so box-drawing and arrow characters used in
+# the CLI output do not crash on Windows cp1252 terminals. Runs at import
+# time so every entry point is covered — CLI (main), programmatic
+# (apply_report) from the dashboard onboarding flow, and tests. No-op when
+# streams are already UTF-8 or do not support reconfigure (pipes, StringIO).
+try:
+    for _stream in (sys.stdout, sys.stderr):
+        _enc = (getattr(_stream, "encoding", None) or "").lower()
+        if _enc and _enc != "utf-8" and hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+
 # ═══════════════════════════════════════════════════════════
 # CORE APPLY LOGIC
 # ═══════════════════════════════════════════════════════════
@@ -54,10 +68,80 @@ def validate_report(report: Dict[str, Any]) -> List[str]:
 
 
 def file_already_governed(lines: List[str]) -> bool:
-    """Check if a file already has govern() calls."""
+    """Return True if any line in the file contains a ``govern(`` call.
+
+    Kept for backward compatibility. Prefer
+    :func:`integration_point_already_wrapped` for per-point idempotency —
+    the old file-level check over-skipped multi-agent files (LangGraph
+    Supervisor, CrewAI multi-agent, etc.) where legitimate *additional*
+    integration points in the same file got dropped after the first one
+    landed.
+    """
     for line in lines:
         stripped = line.strip()
         if "govern(" in stripped and not stripped.startswith("#"):
+            return True
+    return False
+
+
+def _extract_assignment_lhs(code: str) -> Optional[str]:
+    """Return the bare identifier on the LHS of an assignment, or None.
+
+    Handles ``agent = build_agent()``, ``supervisor = create_supervisor(``
+    (trailing open paren is fine), and ``finance_researcher = create_react_agent(``.
+    Returns ``None`` for tuple-unpack, attribute assignment (``obj.x = ...``),
+    type-annotated assignments (``x: T = ...``), or non-assignments.
+    """
+    stripped = code.strip()
+    if "=" not in stripped:
+        return None
+    # Reject augmented assignments like ``x += ...``
+    if any(op + "=" in stripped.split("=", 1)[0] for op in ("+", "-", "*", "/", "%", "&", "|", "^")):
+        return None
+    lhs = stripped.split("=", 1)[0].strip()
+    # Reject tuple unpack, attribute assign, type annotation
+    if "," in lhs or "." in lhs or ":" in lhs or "[" in lhs:
+        return None
+    # Must be a bare identifier
+    if not lhs or not (lhs[0].isalpha() or lhs[0] == "_"):
+        return None
+    if not all(c.isalnum() or c == "_" for c in lhs):
+        return None
+    return lhs
+
+
+def integration_point_already_wrapped(
+    lines: List[str], target_line: int, current_code: str
+) -> bool:
+    """Check whether the specific integration point at ``target_line`` is
+    already wrapped with ``govern()``.
+
+    This is the per-point replacement for :func:`file_already_governed`.
+    It looks at a small window of lines *after* ``target_line`` for a line
+    of the form ``<lhs> = govern(<lhs>, …)`` where ``<lhs>`` is the bare
+    identifier assigned on ``target_line``.
+
+    - If ``current_code`` is not an assignment (bare call sites like
+      ``app.invoke(...)``), there is no identifier to match on, so this
+      returns ``False`` and the caller is free to insert govern; the
+      code-to-add validation in ``apply_integration_point`` handles the
+      broken-injection case separately.
+    - The window is small (5 lines) so an unrelated later ``govern()``
+      call in the same file does not cause a false-positive skip.
+    """
+    lhs = _extract_assignment_lhs(current_code)
+    if not lhs:
+        return False
+    # Lines are 0-indexed here; target_line is 1-indexed from the scanner.
+    start = target_line  # first line AFTER the integration point
+    end = min(target_line + 5, len(lines))
+    needle_spaced = f"{lhs} = govern({lhs}"
+    needle_tight = f"{lhs}=govern({lhs}"
+    for idx in range(start, end):
+        line = lines[idx].strip()
+        if line.startswith("#"):
+            continue
+        if needle_spaced in line or needle_tight in line:
             return True
     return False
 
@@ -159,10 +243,17 @@ def apply_integration_point(
     with open(file_path, "r", encoding="utf-8") as f:
         lines = f.readlines()
 
-    # Check if already governed
-    if file_already_governed(lines):
+    # Per-point idempotency check — only skip THIS integration point if a
+    # `<lhs> = govern(<lhs>, …)` line is already present immediately after
+    # its target line. Previous behaviour was a file-level check that
+    # silently dropped all but the first integration point in multi-agent
+    # files (LangGraph Supervisor, CrewAI multi-agent, etc.).
+    if integration_point_already_wrapped(lines, target_line, current_code):
         change["status"] = "skipped"
-        change["details"] = "File already has govern() — skipping to avoid double-wrap"
+        change["details"] = (
+            f"Integration point at line {target_line} already wrapped — "
+            f"skipping to avoid double-wrap"
+        )
         return change
 
     # Validate the target line matches expected code
@@ -240,6 +331,168 @@ def apply_integration_point(
         change["details"] += f", backup at {rel_file}.bak"
 
     return change
+
+
+def apply_file_integration_points(
+    project_root: str,
+    rel_file: str,
+    ips: List[Dict[str, Any]],
+    bu: str,
+    budget: float,
+    tier: str,
+    dry_run: bool,
+    backup: bool,
+) -> List[Dict[str, Any]]:
+    """Apply all integration points in a single file atomically.
+
+    Reads the file once, applies every ``govern()`` insertion bottom-up
+    (so earlier-line insertions do not shift later-line targets), then
+    adds the ``from acp import govern`` import at the top exactly once,
+    then writes the file. Returns a change record per input IP, in the
+    original order of ``ips``.
+
+    This replaces the previous per-IP ``apply_integration_point`` loop
+    for multi-agent files (LangGraph Supervisor, CrewAI, Autogen, etc.)
+    where the old implementation would:
+      1. apply IP #1, also inserting ``from acp import govern`` near
+         the top of the file;
+      2. re-read the file for IP #2 and hit code drift because every
+         target_line in the report was now off by 1 due to the import
+         line that got inserted above it.
+
+    ``apply_integration_point`` is kept for single-IP callers (including
+    the P4 test) but the main ``apply_report`` loop now goes through
+    this batched function.
+    """
+    file_path = os.path.join(project_root, rel_file)
+
+    changes: List[Dict[str, Any]] = [
+        {
+            "file": rel_file,
+            "line": ip.get("line", 0),
+            "framework": ip.get("framework", "unknown"),
+            "status": "pending",
+            "details": "",
+        }
+        for ip in ips
+    ]
+
+    if not os.path.isfile(file_path):
+        for c in changes:
+            c["status"] = "skipped"
+            c["details"] = f"File not found: {file_path}"
+        return changes
+
+    with open(file_path, "r", encoding="utf-8") as f:
+        lines = f.readlines()
+
+    # Sort IPs by line DESC so we mutate the bottom of the file first.
+    indexed_ips = list(enumerate(ips))
+    indexed_ips.sort(key=lambda pair: pair[1].get("line", 0), reverse=True)
+
+    any_applied = False
+    backup_done = False
+    first_applied_idx: Optional[int] = None
+
+    for orig_idx, ip in indexed_ips:
+        change = changes[orig_idx]
+        target_line = ip.get("line", 0)
+        current_code = ip.get("current_code", "")
+        insert_after = ip.get("insert_after", True)
+
+        # Per-point idempotency — skip only if THIS IP is already wrapped
+        if integration_point_already_wrapped(lines, target_line, current_code):
+            change["status"] = "skipped"
+            change["details"] = (
+                f"Integration point at line {target_line} already wrapped — "
+                f"skipping to avoid double-wrap"
+            )
+            continue
+
+        # Drift check against CURRENT in-memory state. Because we process
+        # bottom-up and defer the import insertion until the end, earlier
+        # govern insertions never shift these target lines.
+        if target_line > 0 and target_line <= len(lines):
+            actual_line = lines[target_line - 1].strip()
+            if current_code and current_code.strip() not in actual_line:
+                change["status"] = "warning"
+                change["details"] = (
+                    f"Code drift detected — expected '{current_code.strip()}' "
+                    f"at line {target_line}, found '{actual_line}'. "
+                    f"Re-run scanner to get updated line numbers."
+                )
+                continue
+
+        # Build the govern_block with proper indentation
+        indent = get_indentation(lines[target_line - 1]) if target_line <= len(lines) else ""
+        govern_code = build_govern_code(ip, bu, budget, tier)
+        indented_lines: List[str] = []
+        for gl in govern_code.split("\n"):
+            if gl.strip():
+                indented_lines.append(indent + gl.strip())
+            else:
+                indented_lines.append("")
+        govern_block = "\n".join(indented_lines) + "\n"
+
+        # Determine insert position, accounting for multi-line calls
+        if insert_after:
+            insert_at = target_line
+            target_src = lines[target_line - 1]
+            open_count = target_src.count("(") - target_src.count(")")
+            if open_count > 0:
+                scan_line = target_line
+                while scan_line < len(lines) and open_count > 0:
+                    open_count += lines[scan_line].count("(") - lines[scan_line].count(")")
+                    scan_line += 1
+                insert_at = scan_line
+                indent = get_indentation(lines[target_line - 1])
+        else:
+            insert_at = target_line - 1
+
+        if dry_run:
+            change["status"] = "would_apply"
+            change["details"] = (
+                f"Would insert after line {target_line}:\n"
+                f"  {govern_block.strip()}"
+            )
+            continue
+
+        # Backup once per file
+        if backup and not backup_done:
+            shutil.copy2(file_path, file_path + ".bak")
+            backup_done = True
+
+        lines.insert(insert_at, govern_block)
+        any_applied = True
+        if first_applied_idx is None:
+            first_applied_idx = orig_idx
+
+        change["status"] = "applied"
+        change["details"] = f"govern() inserted at line {target_line + 1}"
+
+    if dry_run:
+        return changes
+
+    # Insert the `from acp import govern` import exactly once per file,
+    # AFTER all govern insertions are in place. Doing it last means the
+    # govern insertions above never had to worry about import-induced
+    # line shifts.
+    import_added = False
+    if any_applied and not has_acp_import(lines):
+        import_pos = find_import_insert_position(lines)
+        lines.insert(import_pos, IMPORT_LINE + "\n")
+        import_added = True
+
+    if any_applied:
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+
+        if import_added and first_applied_idx is not None:
+            changes[first_applied_idx]["details"] += ", import added"
+        if backup and first_applied_idx is not None:
+            changes[first_applied_idx]["details"] += f", backup at {rel_file}.bak"
+
+    return changes
 
 
 # ═══════════════════════════════════════════════════════════
@@ -406,37 +659,99 @@ def register_discovered_agents(
 # MAIN
 # ═══════════════════════════════════════════════════════════
 
+def _dockerfile_has_install_layer(content: str) -> bool:
+    """Return True if the Dockerfile already has a layer that will pull
+    acp-sdk into the image when requirements/pyproject are present.
+
+    Matches the common install patterns:
+      - ``RUN pip install -r requirements.txt``  (pip, classic)
+      - ``RUN pip install .`` / ``RUN pip install /app``  (editable/source)
+      - ``RUN poetry install``  (Poetry)
+      - ``RUN uv pip install …`` / ``RUN uv sync``  (uv)
+      - ``RUN pipenv install``  (Pipenv)
+      - ``RUN conda install`` / ``RUN micromamba install``  (conda family)
+    """
+    patterns = (
+        "pip install",
+        "poetry install",
+        "uv pip",
+        "uv sync",
+        "pipenv install",
+        "conda install",
+        "micromamba install",
+    )
+    return any(p in content for p in patterns)
+
+
 def patch_dockerfile(project_root: str, bu: str, tier: str, dry_run: bool = False) -> str:
-    """Add ACP environment variables to Dockerfile if it exists."""
+    """Add ACP env vars + an install layer for acp-sdk if needed.
+
+    Three cases:
+      1. Dockerfile has a pip/poetry/uv install layer AND a requirements
+         or pyproject file — acp-sdk was already appended to the manifest
+         by :func:`add_sdk_dependency`, so the existing install layer will
+         pick it up on the next build. We only inject the ACP env vars.
+      2. Dockerfile has NO install layer at all (e.g. distroless, pre-built
+         venv copied in) — the acp-sdk entry in requirements.txt is dead
+         weight. Inject an explicit ``RUN pip install acp-sdk`` step so the
+         SDK actually lands in the image.
+      3. Dockerfile is already ACP-patched (has ACP_ENABLE_ALL_CONTROLS) —
+         skip, idempotent.
+    """
     dockerfile = Path(project_root) / "Dockerfile"
     if not dockerfile.exists():
         return "No Dockerfile found -- skipped"
 
     content = dockerfile.read_text(encoding="utf-8", errors="ignore")
 
-    # Check if already patched
-    if "ACP_DASHBOARD_URL" in content:
+    # Case 3: already patched
+    if "ACP_ENABLE_ALL_CONTROLS" in content:
         return "Dockerfile already has ACP env vars -- skipped"
 
-    acp_block = (
+    has_install_layer = _dockerfile_has_install_layer(content)
+
+    env_block = (
         "\n# ACP Governance Controls\n"
         "ENV ACP_ENABLE_ALL_CONTROLS=true\n"
         f"ENV ACP_BU={bu}\n"
         f"ENV ACP_TIER={tier}\n"
     )
 
+    # Case 2: no install layer — inject one so acp-sdk lands in the image
+    install_block = ""
+    if not has_install_layer:
+        install_block = (
+            "\n# ACP SDK — injected because this Dockerfile has no existing "
+            "pip/poetry/uv install layer\n"
+            "RUN pip install --no-cache-dir acp-sdk\n"
+        )
+
+    acp_block = install_block + env_block
+
     # Insert before CMD/ENTRYPOINT
+    inserted = False
     for marker in ("CMD ", "ENTRYPOINT "):
         if marker in content:
             content = content.replace(marker, acp_block + marker, 1)
+            inserted = True
             break
-    else:
+    if not inserted:
         content += acp_block
 
     if dry_run:
-        return f"Would patch Dockerfile with ACP env vars"
+        if install_block:
+            return (
+                "Would patch Dockerfile with ACP env vars AND inject "
+                "`RUN pip install acp-sdk` (no install layer detected)"
+            )
+        return "Would patch Dockerfile with ACP env vars"
 
     dockerfile.write_text(content, encoding="utf-8")
+    if install_block:
+        return (
+            f"Patched Dockerfile with ACP env vars (BU={bu}, TIER={tier}) "
+            f"+ injected pip install acp-sdk (no existing install layer)"
+        )
     return f"Patched Dockerfile with ACP env vars (BU={bu}, TIER={tier})"
 
 
@@ -587,16 +902,30 @@ def apply_report(
         print("   Re-run the scanner or check if govern() is already integrated.")
         return
 
-    # Step 1: Apply integration points
+    # Step 1: Apply integration points, one file at a time, atomically.
+    # `apply_file_integration_points` reads each file once, applies all
+    # govern() insertions bottom-up, adds the import once, and writes
+    # once — avoiding the drift + double-import bugs of the old per-IP
+    # implementation on multi-agent files.
     print("─" * 64)
     print("   Step 1: Insert govern() calls")
     print("─" * 64)
-    changes = []
-    for ip in integration_points:
-        change = apply_integration_point(
-            project_root, ip, bu, budget, tier, dry_run, backup
+    from collections import defaultdict as _defaultdict
+    file_groups: dict = _defaultdict(list)
+    for orig_idx, ip in enumerate(integration_points):
+        file_groups[ip.get("file", "")].append((orig_idx, ip))
+
+    changes: List[Dict[str, Any]] = [None] * len(integration_points)  # type: ignore[list-item]
+    for rel_file, group in file_groups.items():
+        orig_indices = [pair[0] for pair in group]
+        ips_for_file = [pair[1] for pair in group]
+        file_changes = apply_file_integration_points(
+            project_root, rel_file, ips_for_file, bu, budget, tier, dry_run, backup
         )
-        changes.append(change)
+        for orig_idx, change in zip(orig_indices, file_changes):
+            changes[orig_idx] = change
+
+    for change in changes:
         status_icon = {
             "applied": "+",
             "would_apply": "~",
