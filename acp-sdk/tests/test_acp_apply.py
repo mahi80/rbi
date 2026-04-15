@@ -698,3 +698,301 @@ def test_apply_copilot_bot_framework(tmp_path):
         "govern() inside create_bot() is dead code after a return"
     )
     _ast.parse(content)
+
+
+# ═══════════════════════════════════════════════════════════
+# Session 10 regression tests (Scope D completion — 3 new frameworks + Terraform)
+# ═══════════════════════════════════════════════════════════
+
+
+_MCP_FIXTURE = '''\
+"""Inline MCP server fixture."""
+from __future__ import annotations
+
+from mcp.server.fastmcp import FastMCP
+
+
+mcp = FastMCP("portfolio-server")
+
+
+@mcp.tool()
+def fetch_price(symbol: str) -> dict:
+    return {"symbol": symbol, "price": 100.0}
+
+
+if __name__ == "__main__":
+    mcp.run()
+'''
+
+
+_CREWAI_FIXTURE = '''\
+"""Inline CrewAI fixture."""
+from __future__ import annotations
+
+from crewai import Agent, Crew, Task
+
+
+researcher = Agent(
+    role="Researcher",
+    goal="Find trends",
+    backstory="Senior analyst",
+)
+
+research_task = Task(
+    description="Analyze trends.",
+    expected_output="Summary",
+    agent=researcher,
+)
+
+portfolio_crew = Crew(
+    agents=[researcher],
+    tasks=[research_task],
+)
+
+
+def run(q):
+    return portfolio_crew.kickoff(inputs={"q": q})
+'''
+
+
+_OPENAI_AGENTS_FIXTURE = '''\
+"""Inline OpenAI Agents SDK fixture."""
+from __future__ import annotations
+
+from agents import Agent, Runner
+
+
+portfolio_agent = Agent(
+    name="PortfolioAgent",
+    instructions="You analyze portfolios.",
+)
+
+
+async def run(q):
+    return await Runner.run(portfolio_agent, input=q)
+'''
+
+
+def test_apply_mcp_server(tmp_path):
+    """MCP: FastMCP(name) class instantiation wraps at module scope."""
+    import ast as _ast
+
+    repo = tmp_path / "mcp_repo"
+    _write_fixture(repo, "mcp_server.py", _MCP_FIXTURE)
+
+    report = _scan_and_apply(repo, tmp_path)
+    assert "mcp" in report["frameworks_detected"], (
+        f"scanner did not detect mcp: {report['frameworks_detected']}"
+    )
+
+    content = (repo / "mcp_server.py").read_text()
+    assert "from acp import govern" in content
+    assert "mcp = govern(mcp," in content
+    # Exactly one wrap — no spurious matches from other frameworks
+    assert content.count("= govern(") == 1
+    _ast.parse(content)
+
+
+def test_apply_crewai_crew(tmp_path):
+    """CrewAI: Crew(...) class instantiation wraps at module scope;
+    kickoff() inside run() is NOT wrapped (dead-code guard)."""
+    import ast as _ast
+
+    repo = tmp_path / "crewai_repo"
+    _write_fixture(repo, "crewai_crew.py", _CREWAI_FIXTURE)
+
+    report = _scan_and_apply(repo, tmp_path)
+    assert "crewai" in report["frameworks_detected"]
+    # Import gate + class-name removal should mean NO bedrock false positive
+    assert "bedrock" not in report["frameworks_detected"]
+    assert "openai_agents" not in report["frameworks_detected"]
+
+    content = (repo / "crewai_crew.py").read_text()
+    assert "from acp import govern" in content
+    assert "portfolio_crew = govern(portfolio_crew," in content
+    # Agent() and Task() are not in crewai FRAMEWORK_CALLS; only Crew()
+    # is the integration point. Exactly 1 wrap.
+    assert content.count("= govern(") == 1
+    _ast.parse(content)
+
+
+def test_apply_openai_agents_sdk(tmp_path):
+    """OpenAI Agents SDK: Agent(name=…) class instantiation wraps."""
+    import ast as _ast
+
+    repo = tmp_path / "openai_agents_repo"
+    _write_fixture(repo, "openai_agent.py", _OPENAI_AGENTS_FIXTURE)
+
+    report = _scan_and_apply(repo, tmp_path)
+    assert "openai_agents" in report["frameworks_detected"]
+    # Import gate should have killed bedrock / crewai false positives
+    assert "bedrock" not in report["frameworks_detected"]
+    assert "crewai" not in report["frameworks_detected"]
+
+    content = (repo / "openai_agent.py").read_text()
+    assert "from acp import govern" in content
+    assert "portfolio_agent = govern(portfolio_agent," in content
+    assert content.count("= govern(") == 1
+    _ast.parse(content)
+
+
+# ─── Terraform tests ────────────────────────────────────────
+
+
+_TERRAFORM_LAMBDA_FIXTURE = '''\
+resource "aws_lambda_function" "portfolio_agent" {
+  function_name = "portfolio-agent"
+  handler       = "agent.handler"
+  runtime       = "python3.11"
+  role          = "arn:aws:iam::123:role/lambda"
+
+  environment {
+    variables = {
+      LOG_LEVEL = "INFO"
+    }
+  }
+}
+'''
+
+
+_TERRAFORM_NO_ENV_FIXTURE = '''\
+resource "aws_lambda_function" "minimal" {
+  function_name = "minimal"
+  handler       = "agent.handler"
+  runtime       = "python3.11"
+  role          = "arn:aws:iam::123:role/lambda"
+}
+'''
+
+
+_TERRAFORM_MIXED_FIXTURE = '''\
+resource "aws_lambda_function" "my_agent" {
+  function_name = "my-agent"
+  handler       = "agent.handler"
+  runtime       = "python3.11"
+  role          = "arn:aws:iam::123:role/lambda"
+
+  environment {
+    variables = {
+      FOO = "bar"
+    }
+  }
+}
+
+resource "google_cloud_run_v2_service" "my_service" {
+  name     = "my-service"
+  location = "us-central1"
+
+  template {
+    containers {
+      image = "gcr.io/project/agent:latest"
+      env {
+        name  = "FOO"
+        value = "bar"
+      }
+    }
+  }
+}
+
+resource "aws_ecs_task_definition" "my_ecs" {
+  family                = "my-agent"
+  container_definitions = jsonencode([{ name = "agent" }])
+}
+'''
+
+
+def test_patch_terraform_lambda_with_existing_environment(tmp_path):
+    """aws_lambda_function with existing environment.variables block —
+    ACP env vars are appended inside the same block, no duplication."""
+    from scanners.acp_apply import patch_terraform
+
+    (tmp_path / "main.tf").write_text(_TERRAFORM_LAMBDA_FIXTURE, encoding="utf-8")
+    result = patch_terraform(
+        str(tmp_path),
+        bu="acme",
+        tier="TIER_2",
+        dashboard_url="https://dashboard.example",
+        dry_run=False,
+    )
+    assert "Patched 1 aws_lambda_function" in result
+    content = (tmp_path / "main.tf").read_text()
+    assert "LOG_LEVEL" in content  # existing var preserved
+    assert 'ACP_ENABLE_ALL_CONTROLS = "true"' in content
+    assert 'ACP_BU = "acme"' in content
+    assert 'ACP_TIER = "TIER_2"' in content
+    assert 'ACP_DASHBOARD_URL = "https://dashboard.example"' in content
+
+
+def test_patch_terraform_lambda_without_environment_block(tmp_path):
+    """aws_lambda_function with NO environment block — patch_terraform
+    creates one before the closing brace."""
+    from scanners.acp_apply import patch_terraform
+
+    (tmp_path / "main.tf").write_text(_TERRAFORM_NO_ENV_FIXTURE, encoding="utf-8")
+    result = patch_terraform(str(tmp_path), bu="acme", tier="TIER_2", dry_run=False)
+    assert "Patched 1 aws_lambda_function" in result
+    content = (tmp_path / "main.tf").read_text()
+    assert "environment {" in content
+    assert 'ACP_ENABLE_ALL_CONTROLS = "true"' in content
+    assert 'ACP_BU = "acme"' in content
+
+
+def test_patch_terraform_idempotent(tmp_path):
+    """Running patch_terraform twice should not duplicate ACP vars."""
+    from scanners.acp_apply import patch_terraform
+
+    (tmp_path / "main.tf").write_text(_TERRAFORM_LAMBDA_FIXTURE, encoding="utf-8")
+    patch_terraform(str(tmp_path), bu="acme", tier="TIER_2", dry_run=False)
+    first_content = (tmp_path / "main.tf").read_text()
+    first_count = first_content.count("ACP_ENABLE_ALL_CONTROLS")
+
+    patch_terraform(str(tmp_path), bu="acme", tier="TIER_2", dry_run=False)
+    second_content = (tmp_path / "main.tf").read_text()
+    second_count = second_content.count("ACP_ENABLE_ALL_CONTROLS")
+
+    assert first_count == 1
+    assert second_count == 1, "second patch must be a no-op"
+
+
+def test_patch_terraform_mixed_resources_only_patches_lambda(tmp_path):
+    """Mixed Terraform file: Lambda gets patched, Cloud Run and ECS
+    are detected but not patched (scope D note)."""
+    from scanners.acp_apply import patch_terraform
+
+    (tmp_path / "main.tf").write_text(_TERRAFORM_MIXED_FIXTURE, encoding="utf-8")
+    result = patch_terraform(str(tmp_path), bu="acme", tier="TIER_2", dry_run=False)
+    assert "Patched 1 aws_lambda_function" in result
+    assert "non-Lambda resource" in result
+    assert "google_cloud_run_v2_service" in result or "aws_ecs_task_definition" in result
+
+    content = (tmp_path / "main.tf").read_text()
+    # Lambda was patched
+    assert 'ACP_BU = "acme"' in content
+    # Cloud Run was NOT patched (no ACP env inside its env block)
+    cloud_run_section = content[content.find("google_cloud_run_v2_service"):content.find("aws_ecs_task_definition")]
+    assert "ACP_BU" not in cloud_run_section, (
+        "Cloud Run should not have been modified in this Scope D release"
+    )
+    # ECS was NOT patched
+    ecs_section = content[content.find("aws_ecs_task_definition"):]
+    assert "ACP_BU" not in ecs_section
+
+
+def test_scan_terraform_finds_all_resource_types(tmp_path):
+    """scan_terraform_tree returns findings for lambda, cloud_run, ecs."""
+    from scanners.scan_terraform import scan_terraform_tree
+
+    (tmp_path / "main.tf").write_text(_TERRAFORM_MIXED_FIXTURE, encoding="utf-8")
+    findings = scan_terraform_tree(str(tmp_path))
+    types = sorted({f.resource_type for f in findings})
+    assert types == [
+        "aws_ecs_task_definition",
+        "aws_lambda_function",
+        "google_cloud_run_v2_service",
+    ]
+
+    # Lambda is safe_to_patch, ECS is not
+    lambda_finding = next(f for f in findings if f.resource_type == "aws_lambda_function")
+    assert lambda_finding.safe_to_patch is True
+    ecs_finding = next(f for f in findings if f.resource_type == "aws_ecs_task_definition")
+    assert ecs_finding.safe_to_patch is False
