@@ -1,10 +1,11 @@
 import { useState, useCallback, useEffect } from 'react';
 import { Select, Input, Space, Spin, Empty, Tag, message } from 'antd';
-import { SearchOutlined, ApartmentOutlined } from '@ant-design/icons';
+import { SearchOutlined, ApartmentOutlined, WifiOutlined, DisconnectOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useAgents, useAgentAction, useKillAgent } from '../api/hooks/useAgents';
 import { useProcesses } from '../api/hooks/useProcesses';
 import { useControls } from '../api/hooks/useControls';
+import { useAgentWebSocket } from '../api/hooks/useAgentWebSocket';
 import GovernanceCanvas from '../components/governance-map/GovernanceCanvas';
 import GovernanceDetailPanel from '../components/governance-map/GovernanceDetailPanel';
 import SubAgentPopup from '../components/governance-map/SubAgentPopup';
@@ -23,6 +24,13 @@ export default function GovernanceMap() {
   const processes = processData?.processes || [];
   const controls = controlsData || [];
   const bus = agentData?.global?.bus || [];
+
+  // Live updates: subscribe to /ws. Heartbeat/alert/registered events
+  // invalidate the ['agents'] query so the map refreshes within ~1s instead
+  // of waiting for the 30s poll interval. pipelineProgress is available for
+  // future wiring into AgentNode progress bars.
+  const { connected: wsConnected, pipelineProgress: _pipelineProgress } = useAgentWebSocket();
+  void _pipelineProgress;
 
   // Filters
   const [filters, setFilters] = useState<FilterState>({ bu: 'all', framework: 'all', tier: 'all', status: 'all' });
@@ -148,6 +156,13 @@ export default function GovernanceMap() {
             <ApartmentOutlined style={{ fontSize: 18, color: '#6366f1' }} />
             <span style={{ fontSize: 16, fontWeight: 600, whiteSpace: 'nowrap' }}>Governance Map</span>
             <Tag color="blue">{agents.length} agent{agents.length !== 1 ? 's' : ''}</Tag>
+            <Tag
+              color={wsConnected ? 'green' : 'default'}
+              icon={wsConnected ? <WifiOutlined /> : <DisconnectOutlined />}
+              title={wsConnected ? 'Live updates via WebSocket' : 'Polling — reconnecting to WebSocket'}
+            >
+              {wsConnected ? 'Live' : 'Polling'}
+            </Tag>
             <div style={{ width: 1, height: 20, background: '#e2e5ed' }} />
             <Select
               value={bu}

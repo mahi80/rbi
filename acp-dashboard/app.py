@@ -2158,6 +2158,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
     Events pushed to clients:
       heartbeat — agent metrics updated
+      pipeline_progress — agent reported current_stage + completion_pct in a heartbeat
       approval_created — new approval card
       approval_resolved — approval approved/rejected
       agent_registered — new agent added
@@ -4094,6 +4095,16 @@ async def agent_heartbeat(agent_id: str, request: Request):
     # Broadcast to all WebSocket clients
     if ok:
         await _broadcast_event("heartbeat", {"agent_id": agent_id, **body})
+        # Pipeline progress: when a heartbeat carries current_stage + completion_pct,
+        # push a dedicated event so the frontend can render live stage/progress on the
+        # Governance Map without having to interpret arbitrary heartbeat payloads.
+        if body.get("current_stage"):
+            await _broadcast_event("pipeline_progress", {
+                "agent_id": agent_id,
+                "stage": body.get("current_stage"),
+                "progress": body.get("completion_pct", 0),
+                "agent_name": body.get("agent_name", ""),
+            })
         # Alert if agent is over budget or has issues
         agent = agent_store.get(agent_id)
         if agent and agent.get("cost_usd", 0) > agent.get("cost_budget", 999):
