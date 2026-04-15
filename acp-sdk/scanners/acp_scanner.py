@@ -187,17 +187,33 @@ FRAMEWORK_CALLS = {
         "get_messages": ("invocation", "Message retrieval"),
     },
     "bedrock": {
-        "run": ("compilation", "Agent execution — add govern() here"),
+        # Strands Agent class instantiation — this is the correct
+        # wrapping point (the Agent object is the stateful thing).
+        "Agent": ("compilation", "Strands Agent creation — add govern() here"),
+        # Agent.run(prompt) is an invocation, not a compilation. Wrapping
+        # inside a call-site function body leaves dead code after a
+        # return statement; the Agent assignment above is where govern()
+        # actually belongs.
+        "run": ("invocation", "Agent execution"),
         "serve_a2a": ("config", "Agent-to-Agent deployment"),
     },
     "databricks": {
-        "log_model": ("compilation", "Model registration — add govern() here"),
-        "save_model": ("compilation", "Model save — add govern() before this"),
-        "load_model": ("compilation", "Model load — wrap with govern() after this"),
+        # MLflow model methods live on module functions, not on variables.
+        # Wrapping them produces malformed code like
+        #   `mlflow.pyfunc.log_model(artifact_path = govern(...))`
+        # because the scanner can't extract a sensible LHS identifier.
+        # These are demoted to invocation so they appear in the findings
+        # list for observability but do not become integration_points.
+        # The real integration point for Databricks Mosaic is the ChatAgent
+        # / ResponsesAgent SUBCLASS instantiation, detected via
+        # visit_ClassDef + visit_Call (same pattern as Copilot bots).
+        "log_model": ("invocation", "MLflow model registration"),
+        "save_model": ("invocation", "MLflow model save"),
+        "load_model": ("invocation", "MLflow model load"),
+        "set_model": ("invocation", "MLflow model entrypoint"),
         "predict": ("invocation", "Model prediction"),
         "predict_proba": ("invocation", "Model probability prediction"),
         "deploy": ("config", "Endpoint deployment"),
-        "set_model": ("compilation", "MLflow model registration"),
     },
     "crewai": {
         "kickoff": ("compilation", "Crew execution — add govern() here"),
@@ -271,26 +287,39 @@ class UniversalVisitor(ast.NodeVisitor):
             if func_name in patterns:
                 category, detail = patterns[func_name]
 
-                # Filter false positives on `run` matching bedrock. Three layers:
+                # ──────────────────────────────────────────────────────────
+                # Session 9 generic false-positive guard — import-based gate
+                # ──────────────────────────────────────────────────────────
+                # Most framework call patterns use generic verbs like run,
+                # execute, compile, predict, log_model, kickoff. These names
+                # collide across frameworks and with ordinary Python. Before
+                # flagging a call as a framework integration point, require
+                # the framework to have ALREADY been detected from an import
+                # statement on an earlier line of the same file. AST traversal
+                # visits Import / ImportFrom before module-level calls, so by
+                # the time we reach a Call at module scope, self.detected_
+                # frameworks is populated from imports.
                 #
-                # 1. Bare `run(x)` (ast.Name, not Attribute) — never a bedrock
-                #    Agent.run() call. Always a local function like the `run`
-                #    defined in a LangGraph or generic Python client that
-                #    happens to be named `run`. Skip unconditionally.
-                # 2. `agent.run(x)` with a receiver we know is not bedrock
-                #    (asyncio.run, subprocess.run, os.run, …). Skip.
-                # 3. `agent.run(x)` in a file that does NOT import strands or
-                #    boto3 bedrock — there is no way that call is a bedrock
-                #    invocation. Skip. This catches the biggest class of
-                #    false positives where clients just happen to have a
-                #    method named run.
+                # This replaces the Session 8 bedrock-specific `.run()`
+                # filter with a universal rule: no call match for a framework
+                # that was not actually imported. Bedrock's extra receiver
+                # checks (asyncio.run, subprocess.run, etc.) still run below
+                # because those are independently useful for bare `.run()`
+                # shadowing even when bedrock IS imported.
+                if fw not in self.detected_frameworks:
+                    continue
+
+                # Bedrock-specific `.run()` false positives (Session 8, kept).
+                # Now that the import gate above already requires bedrock to
+                # be imported, these extra checks catch the remaining edge
+                # cases: bare `run(x)` (not an attribute), and well-known
+                # stdlib receivers named `.run()` that live alongside a real
+                # bedrock import in the same file.
                 if func_name == "run" and fw == "bedrock":
                     if not isinstance(node.func, ast.Attribute):
                         continue
                     receiver = self._get_call_name(node.func.value) if hasattr(node.func, 'value') else ""
                     if receiver in ("asyncio", "subprocess", "os", "unittest", "pytest", "loop"):
-                        continue
-                    if "bedrock" not in self.detected_frameworks:
                         continue
 
                 # Filter false positives: .compile() must be on a graph-like object, not re.compile()
@@ -303,7 +332,9 @@ class UniversalVisitor(ast.NodeVisitor):
                     if not any(kw in receiver.lower() for kw in ("graph", "builder", "workflow", "chain", "supervisor", "app")):
                         continue
 
-                self.detected_frameworks.add(fw)
+                # No self.detected_frameworks.add(fw) here — the gate above
+                # already required it to be present. Detection happens in
+                # visit_Import / visit_ImportFrom, not in visit_Call.
 
                 is_async = func_name.startswith("a") and func_name not in ("add_node", "add_edge", "add_conditional_edges")
                 if is_async:
@@ -324,6 +355,48 @@ class UniversalVisitor(ast.NodeVisitor):
                         current_code="", framework=fw,
                         method=func_name, code_to_add="",
                     ))
+
+        # Copilot Studio Python Bot: if the callable is a class that
+        # subclasses ActivityHandler (tracked in visit_ClassDef), the
+        # instantiation `bot = MyBot()` is a legitimate integration
+        # point — wrap the bot instance with govern().
+        if (
+            "copilot" in self.detected_frameworks
+            and func_name in getattr(self, "_copilot_bot_classes", set())
+        ):
+            self.findings.append(Finding(
+                self.rel_path, node.lineno, f"{func_name}()",
+                "compilation", "copilot",
+                "ActivityHandler subclass instantiation — add govern() here",
+                "integration_point",
+            ))
+            self.integration_points.append(IntegrationPoint(
+                file=self.rel_path, line=node.lineno,
+                current_code="", framework="copilot",
+                method=func_name, code_to_add="",
+            ))
+
+        # Databricks Mosaic: same subclass pattern as Copilot. A class
+        # subclassing ChatAgent/ResponsesAgent (tracked in visit_ClassDef)
+        # becomes an integration point at its instantiation call
+        # `agent = MyAgent()`. This replaces the previous attempt to wrap
+        # mlflow.pyfunc.log_model() which produced broken code because
+        # mlflow's model methods don't have a sensible LHS to wrap.
+        if (
+            "databricks" in self.detected_frameworks
+            and func_name in getattr(self, "_databricks_agent_classes", set())
+        ):
+            self.findings.append(Finding(
+                self.rel_path, node.lineno, f"{func_name}()",
+                "compilation", "databricks",
+                "ChatAgent/ResponsesAgent subclass instantiation — add govern() here",
+                "integration_point",
+            ))
+            self.integration_points.append(IntegrationPoint(
+                file=self.rel_path, line=node.lineno,
+                current_code="", framework="databricks",
+                method=func_name, code_to_add="",
+            ))
 
         # Track LangGraph nodes
         if func_name == "add_node" and isinstance(node.func, ast.Attribute):
@@ -526,11 +599,17 @@ class UniversalVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        # Detect Databricks agent classes
+        # Detect Databricks agent classes. Track the subclass name so
+        # visit_Call can flag `agent = MyAgent()` as the real integration
+        # point (wrapping the class itself would create `MyAgent =
+        # govern(MyAgent, …)` which breaks later instantiation).
+        if not hasattr(self, "_databricks_agent_classes"):
+            self._databricks_agent_classes: Set[str] = set()
         for base in node.bases:
             base_name = self._get_call_name(base)
             if base_name in ("ChatAgent", "ResponsesAgent"):
                 self.detected_frameworks.add("databricks")
+                self._databricks_agent_classes.add(node.name)
                 self.agents.append(AgentInfo(
                     name=node.name, framework="databricks",
                     file=self.rel_path, line=node.lineno,
@@ -540,6 +619,30 @@ class UniversalVisitor(ast.NodeVisitor):
                     self.rel_path, node.lineno, f"class {node.name}({base_name})",
                     "definition", "databricks", f"Databricks agent class", "info",
                 ))
+
+        # Detect Copilot Studio / Bot Framework bot classes.
+        # These are typically subclasses of ActivityHandler from
+        # botbuilder.core. We track the subclass name so that visit_Call
+        # can flag the instantiation `bot = MyBot()` as the real
+        # integration point (wrapping a class object doesn't help — the
+        # bot INSTANCE is the stateful thing that govern() must wrap).
+        if not hasattr(self, "_copilot_bot_classes"):
+            self._copilot_bot_classes: Set[str] = set()
+        for base in node.bases:
+            base_name = self._get_call_name(base)
+            if base_name in (
+                "ActivityHandler",
+                "TeamsActivityHandler",
+                "DialogBot",
+                "DialogAndWelcomeBot",
+            ):
+                self.detected_frameworks.add("copilot")
+                self._copilot_bot_classes.add(node.name)
+                self.findings.append(Finding(
+                    self.rel_path, node.lineno, f"class {node.name}({base_name})",
+                    "definition", "copilot", "Bot Framework bot subclass", "info",
+                ))
+
         self.generic_visit(node)
 
     def _check_import(self, module: str, lineno: int) -> None:

@@ -423,6 +423,27 @@ def apply_file_integration_points(
                 )
                 continue
 
+        # Dead-code guard (Session 9): refuse to insert a govern() call
+        # immediately after a control-flow statement that terminates the
+        # enclosing function body. Wrapping `return agent.run(query)` or
+        # `return MyBot()` would leave the govern assignment unreachable
+        # inside the function, and the outer (correct) assignment is
+        # typically handled by a different integration point. Common
+        # terminators: return, raise, yield, break, continue.
+        if target_line > 0 and target_line <= len(lines):
+            actual_line = lines[target_line - 1].strip()
+            _terminators = ("return", "return ", "raise", "raise ", "yield", "yield ", "break", "continue")
+            if actual_line == "return" or actual_line.startswith(_terminators):
+                change["status"] = "warning"
+                change["details"] = (
+                    f"Integration point at line {target_line} is inside a "
+                    f"function body after a return/raise/yield — wrapping "
+                    f"here would produce dead code. The same object is "
+                    f"likely wrapped at its module-level assignment; if "
+                    f"not, wrap manually at the module scope."
+                )
+                continue
+
         # Build the govern_block with proper indentation
         indent = get_indentation(lines[target_line - 1]) if target_line <= len(lines) else ""
         govern_code = build_govern_code(ip, bu, budget, tier)
