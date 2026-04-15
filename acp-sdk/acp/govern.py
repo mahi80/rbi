@@ -141,12 +141,14 @@ def govern(
         if _gc_aut.get("default_tier"):
             _tier = tier_map.get(_gc_aut["default_tier"].upper(), _tier)
 
-    # Create config — enable all 35 controls by default for enterprise governance
+    # Create config — enable all 32 active controls by default for enterprise
+    # governance. Q6, Q20, Q25, Q26, Q27 are reserved Q slots with no
+    # _Control class yet (tracked in SESSION_HANDOFF as future work).
     from .config import (
         PolicyEngineConfig, VersioningConfig, TracingConfig, SagaConfig,
         DeterminismConfig, FeedbackConfig, FairnessConfig, ExplainabilityConfig,
         ExperimentConfig, ConsentConfig, AgentAuthConfig, DisasterRecoveryConfig,
-        RedTeamConfig, OrchestrationConfig,
+        RedTeamConfig, OrchestrationConfig, ToolPermissionConfig,
     )
 
     _enable_all = os.environ.get("ACP_ENABLE_ALL_CONTROLS", "true").lower() == "true"
@@ -167,7 +169,7 @@ def govern(
         ),
         autonomy=AutonomyConfig(default_tier=_tier),
         tenant=TenantConfig(business_unit=_bu),
-        # Enable all 35 controls for full enterprise governance
+        # Enable all 32 active controls for full enterprise governance
         policy_engine=PolicyEngineConfig(enforce_strict=_enable_all),
         versioning=VersioningConfig(enable_shadow_deploy=False, prompt_registry_path="acp_prompts" if _enable_all else ""),
         tracing=TracingConfig(enable_langfuse=_enable_all, enable_otel=_enable_all),
@@ -182,6 +184,12 @@ def govern(
         disaster_recovery=DisasterRecoveryConfig(enable_checkpoints=_enable_all),
         redteam=RedTeamConfig(enable_pre_deploy=_enable_all),
         orchestration=OrchestrationConfig(enable_deadlock_detection=_enable_all),
+        # Q30: per-agent tool allowlist. The _ToolPermissionControl class
+        # exists in guard.py but was previously never instantiated because
+        # the default config had default_deny=False. Flipping it under
+        # ACP_ENABLE_ALL_CONTROLS=true closes the last gap between class
+        # definitions (32) and runtime-active controls (was 31).
+        tool_permissions=ToolPermissionConfig(default_deny=_enable_all),
     )
 
     guard = ACPGuard(config)

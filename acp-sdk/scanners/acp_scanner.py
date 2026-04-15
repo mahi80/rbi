@@ -33,6 +33,20 @@ import os
 import re
 import sys
 from dataclasses import asdict, dataclass, field
+
+
+# Force UTF-8 on stdout/stderr so box-drawing and arrow characters used in
+# the CLI output do not crash on Windows cp1252 terminals. Runs at import
+# time so every entry point is covered — CLI (main), programmatic
+# (UniversalScanner) from the dashboard onboarding flow, and tests. No-op
+# when streams are already UTF-8 or do not support reconfigure.
+try:
+    for _stream in (sys.stdout, sys.stderr):
+        _enc = (getattr(_stream, "encoding", None) or "").lower()
+        if _enc and _enc != "utf-8" and hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -257,10 +271,26 @@ class UniversalVisitor(ast.NodeVisitor):
             if func_name in patterns:
                 category, detail = patterns[func_name]
 
-                # Filter false positives: .run() — skip asyncio.run(), subprocess.run(), etc.
-                if func_name == "run" and isinstance(node.func, ast.Attribute):
+                # Filter false positives on `run` matching bedrock. Three layers:
+                #
+                # 1. Bare `run(x)` (ast.Name, not Attribute) — never a bedrock
+                #    Agent.run() call. Always a local function like the `run`
+                #    defined in a LangGraph or generic Python client that
+                #    happens to be named `run`. Skip unconditionally.
+                # 2. `agent.run(x)` with a receiver we know is not bedrock
+                #    (asyncio.run, subprocess.run, os.run, …). Skip.
+                # 3. `agent.run(x)` in a file that does NOT import strands or
+                #    boto3 bedrock — there is no way that call is a bedrock
+                #    invocation. Skip. This catches the biggest class of
+                #    false positives where clients just happen to have a
+                #    method named run.
+                if func_name == "run" and fw == "bedrock":
+                    if not isinstance(node.func, ast.Attribute):
+                        continue
                     receiver = self._get_call_name(node.func.value) if hasattr(node.func, 'value') else ""
                     if receiver in ("asyncio", "subprocess", "os", "unittest", "pytest", "loop"):
+                        continue
+                    if "bedrock" not in self.detected_frameworks:
                         continue
 
                 # Filter false positives: .compile() must be on a graph-like object, not re.compile()
