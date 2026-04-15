@@ -145,28 +145,18 @@ def inspect_report(report: dict[str, Any]) -> tuple[int, int, list[str]]:
     ips = report.get("integration_points", [])
     warnings: list[str] = []
 
-    # Bedrock false-positive detector: `.run()` matches when there's no
-    # actual Bedrock in the imports.
-    frameworks = set(report.get("frameworks_detected", []))
-    for ip in ips:
-        fw = ip.get("framework", "")
-        if fw == "bedrock" and "bedrock" not in " ".join(frameworks).lower():
-            pass  # still flagged
-        if fw == "bedrock":
-            cta = ip.get("code_to_add", "")
-            if "agent = govern(agent" in cta:
-                warnings.append(
-                    f"{ip.get('file')}:{ip.get('line')} "
-                    f"— bedrock/.run() false positive with undefined 'agent' "
-                    f"in code_to_add. Apply would insert broken Python."
-                )
-
-    # Note: the previous "N integration points in the same file will be
-    # skipped" warning was removed once acp_apply learned to process
-    # integration points per-file atomically (bottom-up + single import
-    # insertion). See apply_file_integration_points in
-    # acp-sdk/scanners/acp_apply.py. If you bring that bug back, add the
-    # warning again here.
+    # Note (Session 9 update): the Session 8 bedrock `.run()` / "agent = govern(agent"
+    # warning was removed now that acp_scanner requires framework detection from
+    # imports before flagging any call, and `.run()` was demoted from compilation
+    # to invocation category for bedrock. The remaining false-positive class
+    # (govern inserted inside function bodies after a return statement) is
+    # caught by apply_file_integration_points' dead-code guard, which emits a
+    # "warning" change status that shows up as `[!]` in the apply output. If
+    # a new family of false positives appears, add a detector here.
+    #
+    # Session 8 also removed the "N integration points will be skipped" warning
+    # once apply_file_integration_points was introduced. See that function in
+    # acp-sdk/scanners/acp_apply.py.
 
     return len(ips), len(warnings), warnings
 
@@ -371,10 +361,21 @@ def verify_runtime_controls() -> tuple[int, int]:
     return passes, fails
 
 
-# ----- Step 7: Built-in fixture for smoke-testing the verifier itself -----
+# ----- Step 7: Built-in fixtures for smoke-testing the verifier itself -----
+#
+# Each supported framework has its own minimal fixture that imports the
+# real modules the scanner expects and exercises call shapes the scanner
+# tags as integration_points. Fixtures deliberately include multiple
+# integration points per file so the Session 8 multi-IP fix stays
+# exercised across frameworks.
+#
+# Fixtures are inline here (not separate files under tests/fixtures/)
+# so the verifier stays a single-file drop-in tool that works outside
+# the repo checkout.
 
-_SUPERVISOR_FIXTURE_PY = '''\
-"""Built-in LangGraph Supervisor fixture (for verify_acp_integration.py)."""
+
+_LANGGRAPH_PY = '''\
+"""Built-in LangGraph Supervisor fixture (verify_acp_integration.py)."""
 from __future__ import annotations
 
 from langgraph.graph import StateGraph, END
@@ -422,23 +423,254 @@ if __name__ == "__main__":
     print(run(sys.argv[1] if len(sys.argv) > 1 else "Test"))
 '''
 
-_SUPERVISOR_FIXTURE_REQ = "langgraph==0.2.0\nlangchain>=0.3.0\npydantic>=2.0\n"
 
-_SUPERVISOR_FIXTURE_DOCKERFILE = (
+_AZURE_AGENT_PY = '''\
+"""Built-in Azure AI Agent Service fixture (verify_acp_integration.py).
+
+Mirrors a real Azure AI Foundry Agent Service client: AIProjectClient +
+create_agent(...) with tool attachments, then create_thread(...) and
+create_and_process_run(...). Both create_agent and
+create_and_process_run are tagged as integration_points by
+acp_scanner.FRAMEWORK_CALLS['azure'].
+"""
+from __future__ import annotations
+
+from azure.ai.projects import AIProjectClient
+from azure.ai.agents.models import CodeInterpreterTool, FunctionTool
+from azure.identity import DefaultAzureCredential
+
+
+def fetch_stock_price(symbol: str) -> dict:
+    """Tool: fetch a stock quote."""
+    return {"symbol": symbol, "price": 100.0}
+
+
+project_client = AIProjectClient(
+    endpoint="https://example.services.ai.azure.com",
+    credential=DefaultAzureCredential(),
+)
+
+agent = project_client.agents.create_agent(
+    model="gpt-4o-mini",
+    name="portfolio-agent",
+    instructions="You help analyze portfolios.",
+    tools=[
+        CodeInterpreterTool(),
+        FunctionTool(functions=[fetch_stock_price]),
+    ],
+)
+
+thread = project_client.agents.create_thread()
+
+run = project_client.agents.create_and_process_run(
+    thread_id=thread.id,
+    agent_id=agent.id,
+)
+
+
+def run_agent(query: str) -> dict:
+    return {"result": "stub", "query": query}
+
+
+if __name__ == "__main__":
+    import sys
+    print(run_agent(sys.argv[1] if len(sys.argv) > 1 else "Test"))
+'''
+
+
+_BEDROCK_PY = '''\
+"""Built-in AWS Bedrock / Strands fixture (verify_acp_integration.py).
+
+Mirrors a real Strands Agent client: Agent(model=..., tools=[...]) with
+@tool-decorated functions, then agent.run(prompt). The Agent class
+instantiation is the integration point; agent.run is a second one.
+Includes strands import so the Session 8 bedrock false-positive filter
+does NOT short-circuit the match.
+"""
+from __future__ import annotations
+
+import boto3
+from strands import Agent
+from strands.tools import tool
+
+
+@tool
+def fetch_price(symbol: str) -> dict:
+    """Tool: fetch current market price."""
+    return {"symbol": symbol, "price": 100.0}
+
+
+@tool
+def calculate_risk(portfolio: dict) -> dict:
+    """Tool: compute portfolio VaR."""
+    return {"var_95": 0.05, "sharpe": 1.2}
+
+
+agent = Agent(
+    model="anthropic.claude-3-haiku-20240307-v1:0",
+    tools=[fetch_price, calculate_risk],
+    system_prompt="You analyze investment portfolios.",
+)
+
+
+def execute(query: str) -> str:
+    return agent.run(query)
+
+
+if __name__ == "__main__":
+    import sys
+    print(execute(sys.argv[1] if len(sys.argv) > 1 else "Test"))
+'''
+
+
+_DATABRICKS_PY = '''\
+"""Built-in Databricks Mosaic / MLflow Agents fixture (verify_acp_integration.py).
+
+Mirrors a real Databricks Mosaic agent: ChatAgent subclass with a
+predict method, registered via mlflow.pyfunc.log_model. Exercises both
+log_model (wrap before) and load_model (wrap after) in the same file
+so the Session 8 multi-integration-point fix is covered.
+"""
+from __future__ import annotations
+
+import mlflow
+import mlflow.pyfunc
+from databricks.agents import ChatAgent
+
+
+class PortfolioAgent(ChatAgent):
+    """Chat agent that analyzes investment portfolios."""
+
+    def predict(self, context, messages):
+        return {"response": "Portfolio analysis complete", "messages": messages}
+
+
+agent = PortfolioAgent()
+
+with mlflow.start_run():
+    mlflow.pyfunc.log_model(
+        artifact_path="portfolio_agent",
+        python_model=agent,
+    )
+
+
+def load():
+    return mlflow.pyfunc.load_model("models:/portfolio_agent/1")
+
+
+if __name__ == "__main__":
+    model = load()
+    print(model.predict(None, [{"role": "user", "content": "Test"}]))
+'''
+
+
+_COPILOT_PY = '''\
+"""Built-in Copilot Studio Python Bot fixture (verify_acp_integration.py).
+
+Mirrors a Microsoft Bot Framework / Copilot Studio Python bot:
+ActivityHandler subclass with on_message_activity override. This is
+the Python-code path for Copilot — acp_apply can wrap the bot instance
+with govern().
+
+NOTE: Copilot Studio YAML topic files are NOT covered by this fixture.
+scan_copilot_studio.py scans .json/.yaml topic files but acp_apply
+cannot insert govern() into YAML; the wrapping strategy for topics
+is 'copilot_topic_import' which is a manual operator action.
+"""
+from __future__ import annotations
+
+from botbuilder.core import ActivityHandler, TurnContext
+from botbuilder.schema import Activity, ActivityTypes
+
+
+class PortfolioBot(ActivityHandler):
+    """Bot that answers portfolio analysis questions."""
+
+    async def on_message_activity(self, turn_context: TurnContext) -> None:
+        user_text = turn_context.activity.text or ""
+        response = f"Analyzing portfolio question: {user_text}"
+        await turn_context.send_activity(
+            Activity(type=ActivityTypes.message, text=response)
+        )
+
+    async def on_members_added_activity(self, members_added, turn_context: TurnContext):
+        for member in members_added:
+            if member.id != turn_context.activity.recipient.id:
+                await turn_context.send_activity("Welcome to the portfolio bot!")
+
+
+bot = PortfolioBot()
+
+
+def create_bot() -> PortfolioBot:
+    return PortfolioBot()
+
+
+if __name__ == "__main__":
+    b = create_bot()
+    print(b)
+'''
+
+
+_DEFAULT_DOCKERFILE = (
     "FROM python:3.11-slim\n"
     "WORKDIR /app\n"
     "COPY requirements.txt /app/\n"
     "RUN pip install --no-cache-dir -r requirements.txt\n"
     "COPY . /app\n"
-    'CMD ["python", "supervisor.py"]\n'
+    'CMD ["python", "{entrypoint}"]\n'
 )
 
 
-def write_builtin_fixture(dest: Path) -> None:
+# fixture framework key -> (source filename, source body, requirements.txt)
+BUILTIN_FIXTURES: dict[str, dict[str, str]] = {
+    "langgraph": {
+        "filename": "supervisor.py",
+        "py": _LANGGRAPH_PY,
+        "req": "langgraph==0.2.0\nlangchain>=0.3.0\nlanggraph-supervisor>=0.0.1\npydantic>=2.0\n",
+    },
+    "azure_agent": {
+        "filename": "azure_agent.py",
+        "py": _AZURE_AGENT_PY,
+        "req": "azure-ai-projects>=1.0.0b1\nazure-ai-agents>=1.0.0b1\nazure-identity>=1.15.0\n",
+    },
+    "bedrock": {
+        "filename": "bedrock_agent.py",
+        "py": _BEDROCK_PY,
+        "req": "strands-ai>=0.1.0\nboto3>=1.34.0\n",
+    },
+    "databricks": {
+        "filename": "databricks_agent.py",
+        "py": _DATABRICKS_PY,
+        "req": "mlflow>=2.18.0\ndatabricks-sdk>=0.36.0\ndatabricks-agents>=0.1.0\n",
+    },
+    "copilot": {
+        "filename": "copilot_bot.py",
+        "py": _COPILOT_PY,
+        "req": "botbuilder-core>=4.14.0\nbotbuilder-schema>=4.14.0\naiohttp>=3.9.0\n",
+    },
+}
+
+
+def write_builtin_fixture(dest: Path, framework: str = "langgraph") -> None:
+    """Write the built-in fixture for ``framework`` into ``dest``.
+
+    ``framework`` must be one of :data:`BUILTIN_FIXTURES` keys. Raises
+    ValueError otherwise. Writes three files: the source .py, a
+    ``requirements.txt``, and a matching ``Dockerfile``.
+    """
+    if framework not in BUILTIN_FIXTURES:
+        raise ValueError(
+            f"unknown framework {framework!r}; choose from {sorted(BUILTIN_FIXTURES)}"
+        )
+    fx = BUILTIN_FIXTURES[framework]
     dest.mkdir(parents=True, exist_ok=True)
-    (dest / "supervisor.py").write_text(_SUPERVISOR_FIXTURE_PY, encoding="utf-8")
-    (dest / "requirements.txt").write_text(_SUPERVISOR_FIXTURE_REQ, encoding="utf-8")
-    (dest / "Dockerfile").write_text(_SUPERVISOR_FIXTURE_DOCKERFILE, encoding="utf-8")
+    (dest / fx["filename"]).write_text(fx["py"], encoding="utf-8")
+    (dest / "requirements.txt").write_text(fx["req"], encoding="utf-8")
+    (dest / "Dockerfile").write_text(
+        _DEFAULT_DOCKERFILE.format(entrypoint=fx["filename"]),
+        encoding="utf-8",
+    )
 
 
 # ----- main -----
@@ -447,7 +679,21 @@ def write_builtin_fixture(dest: Path) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target", nargs="?", help="path to client repo")
-    ap.add_argument("--fixture-only", action="store_true", help="use built-in LangGraph supervisor fixture")
+    ap.add_argument(
+        "--fixture-only",
+        action="store_true",
+        help="use a built-in fixture (select with --framework)",
+    )
+    ap.add_argument(
+        "--framework",
+        choices=sorted(BUILTIN_FIXTURES.keys()),
+        default="langgraph",
+        help=(
+            "framework fixture to use with --fixture-only. "
+            "Default: langgraph. "
+            "Ignored when a target repo is provided."
+        ),
+    )
     ap.add_argument("--bu", default="test-bu")
     ap.add_argument("--budget", type=float, default=3.0)
     ap.add_argument("--tier", default="TIER_2")
@@ -462,9 +708,9 @@ def main() -> int:
 
     try:
         if args.fixture_only:
-            target_dir = tmp_root / "fixture_supervisor"
-            write_builtin_fixture(target_dir)
-            _info(f"built-in supervisor fixture at {target_dir}")
+            target_dir = tmp_root / f"fixture_{args.framework}"
+            write_builtin_fixture(target_dir, framework=args.framework)
+            _info(f"built-in {args.framework} fixture at {target_dir}")
         else:
             target_dir = Path(args.target).resolve()
             if not target_dir.is_dir():

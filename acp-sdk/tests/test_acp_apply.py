@@ -430,3 +430,271 @@ def test_govern_activates_32_control_classes_with_enable_all(monkeypatch):
         f"expected >=32 active control classes, got {len(control_classes)}: "
         f"{sorted(control_classes)}"
     )
+
+
+# ═══════════════════════════════════════════════════════════
+# Session 9 regression tests (Scope D multi-framework verification)
+# ═══════════════════════════════════════════════════════════
+#
+# These tests run the real UniversalScanner against inline fixtures
+# for each of the 4 frameworks that Session 9 enabled end-to-end
+# (Azure AI Agent Service, AWS Bedrock/Strands, Databricks Mosaic,
+# Copilot Studio Python Bot Framework). Each test asserts that
+# acp_apply produces syntactically-valid Python with the expected
+# govern() wraps and that no dead code is left behind in function
+# bodies (the regression the Session 9 dead-code guard fixed).
+#
+# The 5th framework, LangGraph, already has dedicated tests earlier
+# in this file from Session 8. It is covered implicitly by every
+# Session 9 change running through the same pipeline.
+
+
+_AZURE_AGENT_FIXTURE = '''\
+"""Inline Azure AI Agent Service fixture for test_apply_azure_agent."""
+from __future__ import annotations
+
+from azure.ai.projects import AIProjectClient
+from azure.ai.agents.models import CodeInterpreterTool, FunctionTool
+from azure.identity import DefaultAzureCredential
+
+
+def fetch_stock_price(symbol: str) -> dict:
+    return {"symbol": symbol, "price": 100.0}
+
+
+project_client = AIProjectClient(
+    endpoint="https://example.services.ai.azure.com",
+    credential=DefaultAzureCredential(),
+)
+
+agent = project_client.agents.create_agent(
+    model="gpt-4o-mini",
+    name="portfolio-agent",
+    instructions="You help analyze portfolios.",
+    tools=[CodeInterpreterTool(), FunctionTool(functions=[fetch_stock_price])],
+)
+
+thread = project_client.agents.create_thread()
+
+run = project_client.agents.create_and_process_run(
+    thread_id=thread.id,
+    agent_id=agent.id,
+)
+'''
+
+
+_BEDROCK_FIXTURE = '''\
+"""Inline Bedrock / Strands fixture for test_apply_bedrock."""
+from __future__ import annotations
+
+import boto3
+from strands import Agent
+from strands.tools import tool
+
+
+@tool
+def fetch_price(symbol: str) -> dict:
+    return {"symbol": symbol, "price": 100.0}
+
+
+agent = Agent(
+    model="anthropic.claude-3-haiku-20240307-v1:0",
+    tools=[fetch_price],
+    system_prompt="You analyze portfolios.",
+)
+
+
+def execute(query: str) -> str:
+    return agent.run(query)
+'''
+
+
+_DATABRICKS_FIXTURE = '''\
+"""Inline Databricks Mosaic / MLflow fixture for test_apply_databricks."""
+from __future__ import annotations
+
+import mlflow
+import mlflow.pyfunc
+from databricks.agents import ChatAgent
+
+
+class PortfolioAgent(ChatAgent):
+    def predict(self, context, messages):
+        return {"response": "ok"}
+
+
+agent = PortfolioAgent()
+
+with mlflow.start_run():
+    mlflow.pyfunc.log_model(artifact_path="portfolio_agent", python_model=agent)
+
+
+def reload_model():
+    return mlflow.pyfunc.load_model("models:/portfolio_agent/1")
+'''
+
+
+_COPILOT_FIXTURE = '''\
+"""Inline Copilot Studio Python Bot fixture for test_apply_copilot."""
+from __future__ import annotations
+
+from botbuilder.core import ActivityHandler, TurnContext
+from botbuilder.schema import Activity, ActivityTypes
+
+
+class PortfolioBot(ActivityHandler):
+    async def on_message_activity(self, turn_context: TurnContext) -> None:
+        await turn_context.send_activity(
+            Activity(type=ActivityTypes.message, text="Analyzing...")
+        )
+
+
+bot = PortfolioBot()
+
+
+def create_bot() -> PortfolioBot:
+    return PortfolioBot()
+'''
+
+
+def _write_fixture(repo: Path, filename: str, source: str) -> None:
+    """Drop a single-file fixture + minimal Dockerfile + requirements.txt."""
+    repo.mkdir(parents=True, exist_ok=True)
+    (repo / filename).write_text(source, encoding="utf-8")
+    (repo / "requirements.txt").write_text("# framework deps omitted at test time\n", encoding="utf-8")
+    (repo / "Dockerfile").write_text(
+        "FROM python:3.11-slim\n"
+        "WORKDIR /app\n"
+        "COPY requirements.txt /app/\n"
+        "RUN pip install --no-cache-dir -r requirements.txt\n"
+        "COPY . /app\n"
+        f'CMD ["python", "{filename}"]\n',
+        encoding="utf-8",
+    )
+
+
+def _scan_and_apply(repo: Path, tmp_path: Path, bu: str = "test-bu") -> Path:
+    """Run UniversalScanner + apply_report on ``repo`` and return the
+    modified source file path. Uses the in-process scanner (no
+    subprocess) so tests stay hermetic and fast.
+    """
+    from scanners.acp_scanner import UniversalScanner
+    from dataclasses import asdict
+
+    scanner = UniversalScanner(str(repo))
+    report = scanner.scan()
+    report_dict = asdict(report)
+    # project_root in the report must point at the repo the apply will
+    # modify in place — the scanner sets it to scanner.root.
+    report_dict["project_root"] = str(repo)
+    report_path = tmp_path / "scan.json"
+    report_path.write_text(json.dumps(report_dict, default=str), encoding="utf-8")
+
+    apply_report(
+        str(report_path),
+        bu=bu,
+        budget=5.0,
+        tier="TIER_2",
+        dry_run=False,
+    )
+
+    return report_dict
+
+
+def test_apply_azure_agent_service(tmp_path):
+    """Azure AI Agent Service: create_agent + create_and_process_run both wrap."""
+    import ast as _ast
+
+    repo = tmp_path / "azure_repo"
+    _write_fixture(repo, "azure_agent.py", _AZURE_AGENT_FIXTURE)
+
+    report = _scan_and_apply(repo, tmp_path)
+    assert "azure" in report["frameworks_detected"], (
+        f"scanner did not detect azure: {report['frameworks_detected']}"
+    )
+    # Both create_agent and create_and_process_run are compilation IPs
+    azure_ips = [
+        ip for ip in report["integration_points"] if ip["framework"] == "azure"
+    ]
+    assert len(azure_ips) >= 2, f"expected >=2 azure IPs, got {azure_ips}"
+
+    content = (repo / "azure_agent.py").read_text()
+    assert "from acp import govern" in content
+    assert "agent = govern(agent," in content
+    assert "run = govern(run," in content
+    _ast.parse(content)
+
+
+def test_apply_bedrock_strands(tmp_path):
+    """Bedrock: Agent() wraps at module scope, agent.run() left alone inside function."""
+    import ast as _ast
+
+    repo = tmp_path / "bedrock_repo"
+    _write_fixture(repo, "bedrock_agent.py", _BEDROCK_FIXTURE)
+
+    report = _scan_and_apply(repo, tmp_path)
+    assert "bedrock" in report["frameworks_detected"]
+
+    content = (repo / "bedrock_agent.py").read_text()
+    assert "from acp import govern" in content
+    # Module-level Agent() wrapped
+    assert "agent = govern(agent," in content
+    # No dead code: the `return agent.run(query)` inside execute() should
+    # NOT be followed by a govern insertion, which would be unreachable.
+    # Count govern() calls — should be exactly 1 (the module-level Agent).
+    assert content.count("= govern(") == 1, (
+        "bedrock should have exactly 1 govern() wrap at module level; "
+        "if >1, the dead-code guard regressed"
+    )
+    # Syntactically valid
+    _ast.parse(content)
+
+
+def test_apply_databricks_mlflow(tmp_path):
+    """Databricks: ChatAgent subclass detected; scanner treats mlflow
+    log/load as compilation. Assert at least one govern() landed and the
+    resulting file is syntactically valid — we do NOT assert a specific
+    wrap pattern because databricks wrapping semantics are the subject
+    of Session 10 work (the ideal wrap is at `agent = PortfolioAgent()`
+    but the scanner currently only flags mlflow.*.log_model as the
+    integration point).
+    """
+    import ast as _ast
+
+    repo = tmp_path / "databricks_repo"
+    _write_fixture(repo, "databricks_agent.py", _DATABRICKS_FIXTURE)
+
+    report = _scan_and_apply(repo, tmp_path)
+    assert "databricks" in report["frameworks_detected"]
+
+    content = (repo / "databricks_agent.py").read_text()
+    assert "from acp import govern" in content
+    assert "= govern(" in content
+    _ast.parse(content)
+
+
+def test_apply_copilot_bot_framework(tmp_path):
+    """Copilot Studio Python Bot: ActivityHandler subclass detected via
+    visit_ClassDef; the module-level `bot = PortfolioBot()` is flagged
+    as the real integration point, and the function-body copy inside
+    `create_bot()` is NOT wrapped (dead-code guard in apply)."""
+    import ast as _ast
+
+    repo = tmp_path / "copilot_repo"
+    _write_fixture(repo, "copilot_bot.py", _COPILOT_FIXTURE)
+
+    report = _scan_and_apply(repo, tmp_path)
+    assert "copilot" in report["frameworks_detected"]
+
+    content = (repo / "copilot_bot.py").read_text()
+    assert "from acp import govern" in content
+    # Module-level bot wrap should be present
+    assert "bot = govern(bot," in content
+    # The dead-code guard should have prevented a second govern inside
+    # create_bot() after the `return PortfolioBot()` statement.
+    # At most one `= govern(` should appear in the output.
+    assert content.count("= govern(") <= 1, (
+        "copilot should wrap only the module-level bot; any extra "
+        "govern() inside create_bot() is dead code after a return"
+    )
+    _ast.parse(content)
