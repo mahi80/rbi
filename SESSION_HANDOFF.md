@@ -1,6 +1,6 @@
 # ACP Governance Platform — Session Handoff
 
-**Last updated**: 2026-04-15 (Session 9) | **Repo**: https://github.com/mahi80/rbi
+**Last updated**: 2026-04-15 (Session 10 — Scope D COMPLETE) | **Repo**: https://github.com/mahi80/rbi
 
 ## Resume Command
 ```
@@ -13,15 +13,94 @@ Read SESSION_HANDOFF.md. Repo is mahi80/rbi.
 
 | Branch | Status |
 |--------|--------|
-| **`main`** | Session 6+7+8 merged (a2029fa). 175 pytest. LangGraph path fully hardened. |
-| **`feat/multi-framework-verify`** | Session 9 in progress. 2 commits, +4 framework tests (175→179), 5/5 frameworks PASS end-to-end. Ready to merge once reviewed. |
+| **`main`** | Session 6-9 merged (e0ff8bb). 179 pytest. 5/8 frameworks verified. |
+| **`feat/scope-d-completion`** | Session 10 in progress. 3 commits, +8 tests (179→187), **8/8 frameworks PASS** + Terraform, full doc polish, Scope D audit report. Ready to merge once reviewed. |
+| **`feat/multi-framework-verify`** | Merged into main (Session 9). Safe to delete. |
 | **`feat/acp-apply-hardening`** | Merged into main (Session 8). Safe to delete. |
 | **`feat/governance-map`** | Merged into main (Session 7). Safe to delete. |
 | **`feat/evolution-ui`** | main + evolution engine (needs rebase). |
 
 ---
 
-## What Was Built (Session 9 — April 15, 2026)
+## Scope D COMPLETE — Full audit summary
+
+**Sessions 8, 9, 10 shipped.** User's original directive ("Scope D, 2-3 sessions, fully complete") delivered on time, 3 sessions, 18 bug fixes, 8 Python frameworks + Terraform all verified end-to-end. Full audit at **`docs/scope-d-audit.md`** (link it into CLAUDE.md if you want it in-context for future sessions).
+
+### Final framework coverage — 8/8 PASS
+
+| Framework | Verifier | Scanner integration point | Pytest |
+|---|---|---|---|
+| **LangGraph Supervisor** | PASS 7/0/0 | `create_react_agent` + `create_supervisor` + `.compile()` | ✅ |
+| **Azure AI Agent Service** | PASS 7/0/0 | `AIProjectClient.create_agent` + `create_and_process_run` | ✅ |
+| **AWS Bedrock / Strands** | PASS 7/0/0 | `Agent(model=…, tools=[…])` class instantiation | ✅ |
+| **Databricks Mosaic / MLflow** | PASS 7/0/0 | `ChatAgent` subclass + `agent = MyAgent()` instantiation | ✅ |
+| **Microsoft Copilot Studio** | PASS 7/0/0 | `ActivityHandler` subclass + `bot = MyBot()` instantiation | ✅ |
+| **MCP** | PASS 7/0/0 | `FastMCP("name")` / `Server("name")` class instantiation | ✅ |
+| **CrewAI** | PASS 7/0/0 | `Crew(agents=[…], tasks=[…])` class instantiation | ✅ |
+| **OpenAI Agents SDK** | PASS 7/0/0 | `Agent(name=…, instructions=…, tools=[…])` class instantiation | ✅ |
+
+### Terraform coverage (Session 10 new)
+
+| Resource type | Scanner | Patcher | Notes |
+|---|---|---|---|
+| `aws_lambda_function` | ✅ | ✅ | ACP_* injected into `environment.variables`, idempotent |
+| `google_cloud_run_v2_service` | ✅ | ⚠️ detect only | Use ConfigMap/Secret module instead |
+| `google_cloud_run_service` (v1) | ✅ | ⚠️ detect only | Legacy, manual |
+| `azurerm_container_app` | ✅ | ⚠️ detect only | Dynamic blocks, needs HCL parser |
+| `aws_ecs_task_definition` | ✅ | ⚠️ detect only | `container_definitions` is JSON-in-HCL |
+
+Wired into `apply_report` as Step 7 alongside Dockerfile and K8s manifest generation.
+
+### Test state after Scope D
+
+```
+cd acp-sdk && python -m pytest tests/ -v
+→ 187 passed, 2 pre-existing cost warnings in ~0.6s
+
+for fw in langgraph azure_agent bedrock databricks copilot mcp crewai openai_agents; do
+  python scripts/verify_acp_integration.py --fixture-only --framework $fw
+done
+→ 8/8 PASS
+```
+
+### Control count — final answer
+
+| Metric | Count |
+|---|---|
+| `_Control` subclasses defined in `guard.py` | **32** |
+| Active under `govern()` + `ACP_ENABLE_ALL_CONTROLS=true` | **32** |
+| Q-slots in the architecture (Q6, Q20, Q25, Q26, Q27 reserved empty) | **35** |
+| Aggregate keys in `get_controls_status()` | **~55** |
+
+**"35 controls" reconciled to "32 active controls (Q1–Q35 with 5 reserved slots)"** across **42 files** (README, CLAUDE.md, SDK docstrings, scanner templates, frontend UI, Helm chart, migration comments, client demo scripts, PDF generator, enterprise deployment docs). Only 3 intentional references remain: `SESSION_HANDOFF.md` grep cmd, `docs/acp-35-controls.md` disclaimer, `scripts/banking_demo_agent.py` unrelated "banking scenarios".
+
+---
+
+## What Was Built (Session 10 — April 15, 2026)
+
+**Scope D step 3 of 3 — closeout.** Added MCP, CrewAI, OpenAI Agents SDK fixtures; new `scan_terraform.py` scanner + `patch_terraform()` in `acp_apply.py`; doc polish sweep (42 files); final audit report.
+
+### Session 10 commits (branch `feat/scope-d-completion`)
+
+Commit **`da3cfb4`** — `feat(scope-d): MCP + CrewAI + OpenAI + Terraform + remove class-name FP gate`
+- Removed class-name-based framework detection from `visit_ImportFrom` (imports only now — unambiguous).
+- MCP: `FastMCP`/`Server`/`MCPServer` → compilation, demoted `call_tool`/`list_tools`/`mount` to invocation.
+- CrewAI: `Crew(...)` → compilation, demoted `kickoff` to invocation.
+- OpenAI Agents: new FRAMEWORK_CALLS entry with `Agent(...)` → compilation.
+- Replaced hardcoded `code_to_add` templates (MCP was using `result = govern(result, ...)` with undefined `result`; CrewAI was hardcoding `crew`). All frameworks now extract LHS from `current_code`.
+- New `acp-sdk/scanners/scan_terraform.py` — regex-based HCL scanner for 5 resource types.
+- New `patch_terraform()` in `acp_apply.py` — injects ACP env vars into `aws_lambda_function` environment blocks, idempotent, creates the block if missing.
+- Wired into `apply_report` as Step 7.
+- `BUILTIN_FIXTURES` grew 5 → 8 (added mcp, crewai, openai_agents fixtures with realistic imports + Dockerfile).
+- +3 framework tests + 5 Terraform tests (179 → 187 pytest, 0 regressions).
+
+Commit **`ba82e5b`** — `docs: reconcile 35 -> 32 across 42 files + Scope D audit report`
+- 42 files touched via two batched replacement passes.
+- New `docs/scope-d-audit.md` — authoritative final audit with framework pass matrix, Terraform coverage, full list of 18 Scope D bug fixes across Sessions 8–10, known out-of-scope items, and how-to-verify commands.
+
+---
+
+## What Was Built (Session 9 — April 15, 2026, earlier)
 
 **Scope D step 2 of 3: multi-framework verification.** Session 8 hardened the LangGraph apply path. Session 9 extends verifier coverage + scanner detection to 4 more major frameworks and fixes framework-specific bugs as found. Now 5 of the 8 target frameworks are verified end-to-end.
 
