@@ -429,7 +429,7 @@ ${ips[0].variable || 'compiled'} = govern(
     bu="${bu}", budget=${budget},
     dashboard_url=os.environ.get("ACP_DASHBOARD_URL"),
     license_key=os.environ.get("ACP_LICENSE_KEY"),
-)  # 35 controls active`
+)  # 32 active controls`
   : `from acp import govern
 compiled = govern(compiled, name="${detail.agent_name}",
     bu="${bu}", budget=${budget})`
@@ -485,10 +485,10 @@ compiled = govern(compiled, name="${detail.agent_name}",
                   <li>Create branch <code>acp/govern-{detail.agent_code?.toLowerCase()}</code></li>
                   <li>Add <code>.env.sample</code> with ACP config</li>
                   <li>Add <code>acp-sdk</code> to requirements.txt</li>
-                  <li>Enable all 35 governance controls</li>
+                  <li>Enable all 32 active governance controls</li>
                 </ul>
 
-                {/* Still show 35 controls for preview */}
+                {/* Still show 32 active controls for preview */}
                 <Collapse size="small" items={[{
                   key: 'controls-preview',
                   label: <Text style={{ fontSize: 11 }}>35 Controls (will be applied)</Text>,

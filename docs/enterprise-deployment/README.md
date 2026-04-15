@@ -10,7 +10,7 @@ cd AgentControl/deploy/one-click
 ./setup.sh
 ```
 
-Dashboard runs at `https://your-domain:3000` with 50 agents, 35 controls out of the box.
+Dashboard runs at `https://your-domain:3000` with 50 agents, 32 active controls out of the box.
 
 ## Documents
 

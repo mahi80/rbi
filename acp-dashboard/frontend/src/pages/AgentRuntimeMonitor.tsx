@@ -13,7 +13,7 @@ import type { RuntimeControlEntry, RuntimeAuditEntry, RuntimeTraceEntry } from '
 
 const { Text, Title } = Typography;
 
-/* 35 controls metadata */
+/* 32 active controls metadata */
 const CONTROLS_META: Record<string, { q: string; name: string; cat: string }> = {
   Q1_LoopGuard: { q: 'Q1', name: 'Loop Guard', cat: 'critical' },
   _LoopGuardControl: { q: 'Q1', name: 'Loop Guard', cat: 'critical' },
@@ -246,7 +246,7 @@ export default function AgentRuntimeMonitor() {
                 ]}
               />
             ) : (
-              /* If no control data yet, show all 35 as defaults */
+              /* If no control data yet, show all 32 as defaults */
               <div style={{ fontSize: 11 }}>
                 <Row gutter={[4, 2]}>
                   {Object.entries(CONTROLS_META)

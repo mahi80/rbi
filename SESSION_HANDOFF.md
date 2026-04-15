@@ -75,7 +75,7 @@ done
 - **Deploy anything**. Same as Sessions 7/8: shared-system actions need sign-off.
 - **MCP, CrewAI, OpenAI Agents SDK fixtures** — queued for Session 10.
 - **Terraform / IaC scanner** — queued for Session 10.
-- **Doc sweep of the ~25 remaining "35 controls" mentions** — queued for Session 10 polish.
+- **Doc sweep of the ~25 remaining "32 active controls" mentions** — queued for Session 10 polish.
 - **Perfect Copilot YAML topic support** — the Python Bot Framework path now works, but YAML topic files (`.pva.yaml`, topic JSON) still require the dedicated `scan_copilot_studio.py`. The universal scanner + `acp_apply` cannot insert govern() into YAML. This is documented as a hard limit in the Copilot fixture docstring and the verifier output.
 
 ---
@@ -102,10 +102,10 @@ Commit **617e918** — `test(acp_apply): +4 Session 8 regression tests, verifier
 
 Commit **836aee9** — `docs: reconcile control count 35 -> 32 (top-level docs)`
 - `CLAUDE.md`, `README.md`, `docs/acp-35-controls.md` updated.
-- `CLAUDE.md`: "35 governance controls" → "32 active governance controls across Q1-Q35 (Q6, Q20, Q25, Q26, Q27 are reserved empty slots)".
+- `CLAUDE.md`: "32 active governance controls" → "32 active governance controls across Q1-Q35 (Q6, Q20, Q25, Q26, Q27 are reserved empty slots)".
 - `README.md`: 8 occurrences replaced.
 - `docs/acp-35-controls.md`: added an authoritative note at the top explaining the 35 vs 32 distinction.
-- **~25 other docs under `docs/` still say "35 controls"** — queued for Session 10 polish.
+- **~25 other docs under `docs/` still say "32 active controls"** — queued for Session 10 polish.
 
 Commit **3068d8e** — `tools: add verify_acp_integration.py sandbox verifier` (landed earlier in Session 8)
 - `scripts/verify_acp_integration.py` — runs `acp_scanner` → `acp_apply` → filesystem verification → runtime `govern()` control count check → colored PASS/FAIL report. CI-friendly (exit code 0/1). Built-in LangGraph Supervisor fixture via `--fixture-only`. Used as the ground-truth regression tool for Sessions 8/9/10.
@@ -123,7 +123,7 @@ python scripts/verify_acp_integration.py --fixture-only
 - **Merge to main** — the branch is sitting at `feat/acp-apply-hardening` waiting for user review. No touches to `main`.
 - **Deploy anything** to `dashboard.acpgovernance.com` or to the loan AKS cluster. Same as Session 7: explicit sign-off required for shared-systems actions.
 - **Implement Q6/Q20/Q25/Q26/Q27 as real controls.** User decision in Session 8: reconcile docs to 32 rather than write 5 new controls.
-- **Clean up the other ~25 doc files** that still say "35 controls". Queued for Session 10 polish.
+- **Clean up the other ~25 doc files** that still say "32 active controls". Queued for Session 10 polish.
 
 ---
 
@@ -149,9 +149,9 @@ python scripts/verify_acp_integration.py --fixture-only
 - Add to `acp_apply.apply_report`'s Step 5/6 output.
 - Verify on a minimal Terraform fixture.
 
-**P6: Doc polish — sweep ~25 remaining docs.** After Sessions 7/8 reconciled CLAUDE.md, README.md, and docs/acp-35-controls.md, ~25 other docs under `docs/` still say "35 controls". Grep and fix:
+**P6: Doc polish — sweep ~25 remaining docs.** After Sessions 7/8 reconciled CLAUDE.md, README.md, and docs/acp-35-controls.md, ~25 other docs under `docs/` still say "32 active controls". Grep and fix:
 ```bash
-rg -l "35 controls|all 35|35 governance" --glob '!SESSION_HANDOFF.md' --glob '!docs/acp-35-controls.md'
+rg -l "32 active controls|all 35|35 governance" --glob '!SESSION_HANDOFF.md' --glob '!docs/acp-35-controls.md'
 ```
 Each file likely has 1-3 occurrences. Expected result: 0 stale mentions across the repo after this pass.
 

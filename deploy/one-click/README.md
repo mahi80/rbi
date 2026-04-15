@@ -105,14 +105,14 @@ Get ENTERPRISE: msb80@gmail.com for an enterprise key
 1. Install SDK: `pip install acp-sdk`
 2. Scan your code: `acp-scan /path/to/your/agent`
 3. Apply governance: `acp-apply report.json --bu your-team --budget 5.0`
-4. Run your agent — 35 controls active!
+4. Run your agent — 32 active controls active!
 
 Or use the Dashboard UI: `http://localhost:3000/onboard`
 
 ## Architecture
 
 ```
-Your Agent ──→ govern() ──→ ACP SDK (35 controls)
+Your Agent ──→ govern() ──→ ACP SDK (32 active controls)
                               │
                               ├──→ Dashboard (monitoring, approvals, audit)
                               ├──→ Langfuse (traces, cost tracking)

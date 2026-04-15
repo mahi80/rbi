@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ACP Banking Demo Agent - Exercises all 35 governance controls.
+ACP Banking Demo Agent - Exercises all 32 active governance controls.
 
 Simulates a banking workflow (loan processing, KYC, fraud detection) that
 triggers every governance control to move them from 'inactive' to 'active'
@@ -185,7 +185,7 @@ def send_fleet_heartbeats(all_ids: dict, guard: ACPGuard):
 
 
 def create_guard():
-    """Create ACPGuard with all 35 controls enabled."""
+    """Create ACPGuard with all 32 active controls enabled."""
     config = ACPConfig(
         agent_name=AGENT_NAME,
         business_unit=AGENT_BU,
@@ -444,7 +444,7 @@ def main():
         sys.exit(1)
     time.sleep(1)
 
-    # Run demo (exercises all 35 controls, heartbeats all agents)
+    # Run demo (exercises all 32 active controls, heartbeats all agents)
     metrics = run_demo(primary_id, all_ids)
 
     print(f"\nDone. Check the Governance Map at: {DASHBOARD_URL}/governance-map")

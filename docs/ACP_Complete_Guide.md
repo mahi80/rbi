@@ -35,7 +35,7 @@ ACP (Agentic Control Plan) is an open-source framework that enforces governance,
 **The Solution**: ACP provides 24 integrated governance controls, 6 framework adapters, self-evolving agents, an MCP-native gateway, enterprise licensing, and deploy-anywhere infrastructure.
 
 **Key Numbers**:
-- 35 governance controls (Q1-Q35)
+- 32 active governance controls (Q1-Q35)
 - 6 framework adapters (LangGraph, CrewAI, Azure AI, Bedrock, Copilot Studio, Databricks)
 - 200+ agents monitored simultaneously
 - 2000+ sub-agents per workflow
@@ -59,7 +59,7 @@ ACP (Agentic Control Plan) is an open-source framework that enforces governance,
 |  ACP Evolution Engine (DSPy + evolveRL + RLHF)                   |
 |  Self-improving agents with safety boundaries                    |
 +------------------------------------------------------------------+
-|  ACP Core SDK (Python, 35 controls)                              |
+|  ACP Core SDK (Python, 32 active controls)                              |
 |  ACPGuard + ACPConfig + ACPDashboardReporter                     |
 +------+------+------+------+------+------+------+-----------------+
 | Lang | Crew | Azure| AWS  |Copil-|Datab-|      |                 |

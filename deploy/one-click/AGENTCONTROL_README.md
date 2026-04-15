@@ -5,7 +5,7 @@ Govern any AI agent with 35 runtime controls. One line of code. One-click deploy
 ```python
 from acp import govern
 agent = govern(agent, "my-agent", bu="lending", budget=5.0)
-# All 35 controls now active
+# All 32 active controls now active
 ```
 
 ## Quick Start
@@ -89,7 +89,7 @@ CIO reviews everything → Approve / Reject
     v
 [ACTIVE] ← govern() code auto-pushed to repo
           ← Agent registered in dashboard
-          ← 35 controls enforced at runtime
+          ← 32 active controls enforced at runtime
 ```
 
 ## Step 4: See It in the Dashboard
@@ -171,7 +171,7 @@ helm install acp infra/helm/acp-dashboard
 
 ## License
 
-**Embedded PRO** (default): 50 agents, 35 controls, works offline.
+**Embedded PRO** (default): 50 agents, 32 active controls, works offline.
 
 **ENTERPRISE**: Unlimited agents. Set `ACP_LICENSE_KEY` in `.env`.
 Contact msb80@gmail.com for an enterprise key.

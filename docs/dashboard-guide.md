@@ -508,7 +508,7 @@ Events trigger slide-in toast notifications (top-right corner) with severity col
 |--------|-------|------------|-------------|
 | GET | `/partials/metrics` | — | Live metric cards (auto-refresh) |
 | GET | `/partials/agents` | `bu` | Agent inventory table |
-| GET | `/partials/controls` | — | 35 controls status grid |
+| GET | `/partials/controls` | — | 32 active controls status grid |
 | GET | `/partials/audit` | `bu`, `page`, `limit` | Paginated audit log |
 | GET | `/partials/cost-chart` | — | 30-day cost bar chart |
 | GET | `/partials/drift-chart` | — | Accuracy + override trends |

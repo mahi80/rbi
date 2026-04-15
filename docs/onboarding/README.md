@@ -85,10 +85,10 @@ Per-agent config (floor)
 
 | Level | What it controls | Example |
 |-------|-----------------|---------|
-| **License** | Max agents, BUs, available features | PRO: 50 agents, 3 BUs, all 35 controls |
+| **License** | Max agents, BUs, available features | PRO: 50 agents, 3 BUs, all 32 active controls |
 | **BU** | Groups agents by department | `wealth-management` has 5 agents |
 | **Process** | Groups agents by workflow | `investment-advisory` has 4 agents |
-| **Agent** | Individual governance (35 controls) | `risk-gate`: TIER_2, $0.50, CVSS 5.0 |
+| **Agent** | Individual governance (32 active controls) | `risk-gate`: TIER_2, $0.50, CVSS 5.0 |
 
 **License can't be bypassed:**
 - FREE license → agent can't enable red team (Q23) even if config says so
@@ -136,7 +136,7 @@ Developer                                    ACP Dashboard
    - Organization (BU, process, risk, criticality)
    - Agent (code, name, framework, repo URL + git token)
    - Sub-agents (inherit parent, override tier/budget)
-   - Governance (template or custom 35 controls + budget)
+   - Governance (template or custom 32 active controls + budget)
    - Review & Submit
                                         4. Repo cloned (GitHub/GitLab/Azure DevOps/CodeCommit)
                                         5. ACP Scanner runs → framework + integration points
@@ -160,7 +160,7 @@ CIO
                                         17. Audit trail: SUBMITTED→SCANNED→VULN_SCANNED→
                                             BU_APPROVED→CIO_APPROVED→REGISTERED
 
-Developer applies govern() → agent goes live → 35 controls enforced
+Developer applies govern() → agent goes live → 32 active controls enforced
 ```
 
 ## How It All Works Together
@@ -259,7 +259,7 @@ graph = govern(graph, "my-agent", bu="wealth-management", budget=2.0)  # ← Add
 result = graph.invoke({"query": "..."})
 ```
 
-**That's it.** One line added. All 35 controls are now active.
+**That's it.** One line added. All 32 active controls are now active.
 
 ---
 
@@ -269,7 +269,7 @@ result = graph.invoke({"query": "..."})
 
 When your governed agent runs for the first time, it **automatically registers** with the ACP Dashboard. The SDK's Reporter:
 - Sends agent details to `POST /api/agents/register`
-- Includes governance config (all 35 control settings)
+- Includes governance config (all 32 active control settings)
 - Starts sending heartbeats every 30 seconds
 
 Just set these environment variables:
@@ -553,7 +553,7 @@ ACP_LICENSE_KEY=eyJ2IjoxLCJu...
 
 **4. Agent automatically registered on dashboard:**
 - Shows in "All Agents" with 7 registered agents
-- 35 controls active, heartbeat every 30s
+- 32 active controls active, heartbeat every 30s
 - Audit log captures every query and response
 - Compliance mapped to 6 frameworks
 
