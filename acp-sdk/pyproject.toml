@@ -34,11 +34,14 @@ langfuse = ["langfuse>=2.0"]
 langgraph = ["langgraph>=0.2"]
 crewai = ["crewai>=0.50"]
 mem0 = ["mem0ai>=0.1"]
+azure-foundry = ["azure-ai-inference>=1.0.0b7", "azure-core>=1.30.0"]
 all = [
     "langfuse>=2.0",
     "langgraph>=0.2",
     "crewai>=0.50",
     "mem0ai>=0.1",
+    "azure-ai-inference>=1.0.0b7",
+    "azure-core>=1.30.0",
 ]
 dev = [
     "pytest>=8.0",

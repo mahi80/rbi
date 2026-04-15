@@ -1,1 +1,0 @@
-import{n as e,t}from"./client-Bji9NYxA.js";function n(){return e({queryKey:[`controls`],queryFn:()=>t.get(`/api/controls`).then(e=>e.data?.controls||[]),refetchInterval:6e4})}export{n as t};

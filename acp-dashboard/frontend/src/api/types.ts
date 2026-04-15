@@ -27,6 +27,7 @@ export interface Agent {
   policies: string[];
   is_workflow: boolean;
   sub_agents: SubAgent[];
+  workflow_edges: { source: string; target: string; type: string }[];
   status: string;
   iterations: number;
   cost_usd: number;

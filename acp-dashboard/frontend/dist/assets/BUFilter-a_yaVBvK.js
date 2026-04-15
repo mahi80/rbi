@@ -1,1 +1,0 @@
-import{Ar as e}from"./typography-C-sq-M7O.js";import{t}from"./segmented-BWV7jzvA.js";var n=e();function r({bus:e,value:r,onChange:i}){return(0,n.jsx)(t,{options:[{label:`All`,value:`all`},...e.map(e=>({label:e.charAt(0).toUpperCase()+e.slice(1),value:e}))],value:r,onChange:e=>i(e),style:{marginBottom:16}})}export{r as t};

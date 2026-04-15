@@ -2158,6 +2158,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
     Events pushed to clients:
       heartbeat — agent metrics updated
+      pipeline_progress — agent reported current_stage + completion_pct in a heartbeat
       approval_created — new approval card
       approval_resolved — approval approved/rejected
       agent_registered — new agent added
@@ -2691,6 +2692,16 @@ async def register_agent(request: Request):
     if is_workflow is True or is_workflow == "on" or sub_agents:
         config["is_workflow"] = True
         config["sub_agents"] = sub_agents
+
+    # Workflow edges (from scan or manual)
+    workflow_edges = body.get("workflow_edges", [])
+    if isinstance(workflow_edges, str):
+        try:
+            workflow_edges = json.loads(workflow_edges)
+        except Exception:
+            workflow_edges = []
+    if workflow_edges:
+        config["workflow_edges"] = workflow_edges
 
     # Handle extra_config fields passed as JSON (from reporter)
     for key in ["is_workflow", "sub_agents"]:
@@ -3600,6 +3611,32 @@ async def submit_onboarding(request: Request):
                 detected_fw = scan_report.get("primary_framework", "")
                 if detected_fw and detected_fw != "unknown":
                     onb.framework = detected_fw
+                # Auto-extract workflow edges from scan
+                detected_edges = scan_report.get("workflow_edges", [])
+                if detected_edges:
+                    onb.workflow_edges_json = json.dumps(detected_edges)
+
+                # Validate scan quality — flag warnings for bad results
+                scan_warnings = []
+                if not scan_report.get("frameworks_detected"):
+                    scan_warnings.append("FRAMEWORK_NOT_DETECTED: No AI framework found in codebase")
+                if scan_report.get("primary_framework") == "unknown":
+                    scan_warnings.append("UNKNOWN_FRAMEWORK: Could not identify primary framework")
+                if not scan_report.get("integration_points"):
+                    scan_warnings.append("NO_INTEGRATION_POINTS: No govern() insertion points found")
+                if scan_report.get("sdk_requirements", {}).get("node_count", 0) == 0 and not scan_report.get("workflow_nodes"):
+                    scan_warnings.append("NO_AGENTS_DETECTED: Zero agent nodes found in code")
+                if not scan_report.get("workflow_edges"):
+                    scan_warnings.append("NO_EDGES: Zero workflow edges detected — graph topology unknown")
+                # Check for false positive: only integration points in non-agent files
+                ips = scan_report.get("integration_points", [])
+                if ips and all("alembic" in ip.get("file", "") or "migration" in ip.get("file", "") for ip in ips):
+                    scan_warnings.append("FALSE_POSITIVE: Integration points only in migration files, not agent code")
+                if scan_warnings:
+                    onb.scan_status = "warning"
+                    scan_report["scan_warnings"] = scan_warnings
+                    onb.scan_report_json = json.dumps(scan_report)
+                    logger.warning(f"[Scan] Warnings for {req_id}: {scan_warnings}")
             # Store vuln results immediately (available for BU/CIO review)
             if vuln_findings:
                 onb.vuln_scan_status = "completed"
@@ -3838,6 +3875,11 @@ async def cio_approve_onboarding(req_id: str, request: Request):
                     "status": "pending", "calls": 0, "cost": 0,
                 })
 
+        # Add workflow edges from scan
+        edges = json.loads(onb.workflow_edges_json) if onb.workflow_edges_json else []
+        if edges:
+            config["workflow_edges"] = edges
+
         agent_id = agent_store.register(
             onb.agent_name, onb.bu_name, onb.framework, onb.endpoint, config
         )
@@ -4006,7 +4048,9 @@ async def agent_heartbeat(agent_id: str, request: Request):
     ok = agent_store.heartbeat(agent_id, body)
 
     # ── Auto-Registration: If agent not found, register it from heartbeat data ──
-    if not ok and body.get("agent_name"):
+    # Disabled by default — agents must register via /api/agents/register or onboarding
+    auto_register = os.environ.get("ACP_AUTO_REGISTER_AGENTS", "false").lower() == "true"
+    if not ok and body.get("agent_name") and auto_register:
         # Check if agent already exists by name+bu (prevent duplicates from heartbeat)
         agent_name = body.get("agent_name", agent_id)
         agent_bu = body.get("bu", body.get("business_unit", "default"))
@@ -4051,6 +4095,16 @@ async def agent_heartbeat(agent_id: str, request: Request):
     # Broadcast to all WebSocket clients
     if ok:
         await _broadcast_event("heartbeat", {"agent_id": agent_id, **body})
+        # Pipeline progress: when a heartbeat carries current_stage + completion_pct,
+        # push a dedicated event so the frontend can render live stage/progress on the
+        # Governance Map without having to interpret arbitrary heartbeat payloads.
+        if body.get("current_stage"):
+            await _broadcast_event("pipeline_progress", {
+                "agent_id": agent_id,
+                "stage": body.get("current_stage"),
+                "progress": body.get("completion_pct", 0),
+                "agent_name": body.get("agent_name", ""),
+            })
         # Alert if agent is over budget or has issues
         agent = agent_store.get(agent_id)
         if agent and agent.get("cost_usd", 0) > agent.get("cost_budget", 999):
@@ -4077,7 +4131,10 @@ async def stop_agent(agent_id: str, request: Request):
             db_agent.status = "stopping"
             s.commit()
     await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "stopping", "name": agent.get("name", "")})
-    _log(request, "STOP", "agent", agent_id, severity="WARNING")
+    _log(request, "STOP", "agent", agent_id, severity="WARNING", details={
+        "agent_name": agent.get("name"), "previous_status": agent.get("status"),
+        "action": "Agent stopped from Governance Map",
+    })
     return {"status": "stopping", "agent_id": agent_id, "message": "Agent will stop on next heartbeat (~10s)"}
 
 
@@ -4093,7 +4150,10 @@ async def pause_agent(request: Request, agent_id: str):
             db_agent.status = "paused"
             s.commit()
     await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "paused", "name": agent.get("name", "")})
-    _log(request, "PAUSE", "agent", agent_id)
+    _log(request, "PAUSE", "agent", agent_id, severity="WARNING", details={
+        "agent_name": agent.get("name"), "previous_status": agent.get("status"),
+        "action": "Agent paused from Governance Map",
+    })
     return {"status": "paused", "agent_id": agent_id}
 
 
@@ -4112,7 +4172,10 @@ async def kill_agent(request: Request, agent_id: str):
     agent_store.log_audit(agent_id, "AGENT_KILLED", agent.get("bu", ""), "admin", False,
                           reason=f"Rogue agent killed from dashboard")
     await _broadcast_event("agent_alert", {"agent_id": agent_id, "type": "killed", "name": agent.get("name", "")})
-    _log(request, "KILL", "agent", agent_id, severity="CRITICAL")
+    _log(request, "KILL", "agent", agent_id, severity="CRITICAL", details={
+        "agent_name": agent.get("name"), "previous_status": agent.get("status"),
+        "action": "Agent killed from Governance Map — SIGKILL on next heartbeat",
+    })
     return {"status": "killed", "agent_id": agent_id, "message": "Agent force-killed. Will terminate on next heartbeat."}
 
 
@@ -4128,8 +4191,31 @@ async def resume_agent(request: Request, agent_id: str):
             db_agent.status = "running"
             s.commit()
     await _broadcast_event("heartbeat", {"agent_id": agent_id})
-    _log(request, "RESUME", "agent", agent_id)
+    _log(request, "RESUME", "agent", agent_id, details={
+        "agent_name": agent.get("name"), "previous_status": agent.get("status"),
+        "action": "Agent resumed from Governance Map",
+    })
     return {"status": "running", "agent_id": agent_id}
+
+
+@app.post("/api/agents/{agent_id}/deescalate")
+async def deescalate_agent(request: Request, agent_id: str):
+    """CIO acknowledges and clears escalation — sets status back to running."""
+    agent = agent_store.get(agent_id)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+    prev_status = agent.get("status", "unknown")
+    with _db_session() as s:
+        db_agent = s.get(AgentModel, agent_id)
+        if db_agent:
+            db_agent.status = "running"
+            s.commit()
+    await _broadcast_event("heartbeat", {"agent_id": agent_id})
+    _log(request, "DEESCALATE", "agent", agent_id, details={
+        "previous_status": prev_status,
+        "action": "CIO reviewed and cleared escalation",
+    })
+    return {"status": "running", "agent_id": agent_id, "message": f"Escalation cleared (was {prev_status})"}
 
 
 @app.delete("/api/agents/{agent_id}", dependencies=[Depends(require_api_key)])

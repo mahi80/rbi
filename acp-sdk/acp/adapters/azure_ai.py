@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import time
 from typing import Any, Callable, TypeVar
 
@@ -55,16 +56,54 @@ class AzureAIFoundryAdapter:
     def __init__(self, guard: ACPGuard):
         self.guard = guard
 
+    @staticmethod
+    def _is_claude_deployment(deployment_name: str) -> bool:
+        """Check whether a Foundry deployment name points at an Anthropic model.
+
+        Matches common patterns like ``claude-opus-4-6``, ``claude-sonnet-4-6``,
+        or ``Claude-Haiku-4-5``. Case-insensitive, prefix-based.
+        """
+        if not deployment_name:
+            return False
+        return "claude" in deployment_name.lower()
+
     def get_agent_config(self) -> dict[str, Any]:
         """Get Azure AI Foundry agent configuration.
 
-        Maps to AIProjectClient.agents.create_agent() parameters.
+        By default this targets an Azure OpenAI deployment (gpt-4o), mapping
+        to ``AIProjectClient.agents.create_agent()`` parameters. When the
+        environment declares a Foundry *inference* endpoint via
+        ``AZURE_AI_FOUNDRY_ENDPOINT`` and the deployment name looks like a
+        Claude model, the returned config switches ``provider`` and ``model``
+        so that consumers (``PolicyLLM``, ``acp_govern``) can route through
+        the ``azure-ai-inference`` SDK's ``ChatCompletionsClient`` instead of
+        the Azure OpenAI client. This is additive — existing callers that only
+        read ``name``/``metadata`` keep working.
         """
         cfg = self.guard.config
         tier = cfg.autonomy.default_tier
 
+        foundry_endpoint = os.environ.get("AZURE_AI_FOUNDRY_ENDPOINT", "")
+        foundry_deployment = os.environ.get("AZURE_AI_FOUNDRY_DEPLOYMENT", "")
+        use_foundry_claude = (
+            bool(foundry_endpoint)
+            and bool(foundry_deployment)
+            and self._is_claude_deployment(foundry_deployment)
+        )
+
+        if use_foundry_claude:
+            provider = "azure-ai-foundry"
+            model = foundry_deployment
+            endpoint = foundry_endpoint
+        else:
+            provider = "azure-openai"
+            model = os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-4o")
+            endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT", "")
+
         return {
-            "model": "gpt-4o",  # Override via env AZURE_OPENAI_DEPLOYMENT
+            "provider": provider,
+            "model": model,
+            "endpoint": endpoint,
             "name": cfg.agent_name,
             "instructions": None,  # Loaded from shared/instructions/ directory
             "temperature": cfg.determinism.temperature,

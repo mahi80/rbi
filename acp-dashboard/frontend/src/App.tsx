@@ -38,6 +38,7 @@ const ActivityLogPage = lazy(() => import('./pages/ActivityLog'));
 const VulnOps = lazy(() => import('./pages/VulnOps'));
 const RegisterOrganization = lazy(() => import('./pages/RegisterOrganization'));
 const AgentRuntimeMonitor = lazy(() => import('./pages/AgentRuntimeMonitor'));
+const GovernanceMap = lazy(() => import('./pages/GovernanceMap'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -84,6 +85,7 @@ export default function App() {
               <Route path="processes" element={<Suspense fallback={<Loading />}><Processes /></Suspense>} />
               <Route path="approvals" element={<Suspense fallback={<Loading />}><Approvals /></Suspense>} />
               <Route path="review" element={<Suspense fallback={<Loading />}><ReviewQueue /></Suspense>} />
+              <Route path="governance-map" element={<Suspense fallback={<Loading />}><GovernanceMap /></Suspense>} />
               <Route path="controls" element={<Controls />} />
               <Route path="audit" element={<AuditLog />} />
               <Route path="traces" element={<Suspense fallback={<Loading />}><Traces /></Suspense>} />
