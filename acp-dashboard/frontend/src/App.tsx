@@ -39,6 +39,7 @@ const VulnOps = lazy(() => import('./pages/VulnOps'));
 const RegisterOrganization = lazy(() => import('./pages/RegisterOrganization'));
 const AgentRuntimeMonitor = lazy(() => import('./pages/AgentRuntimeMonitor'));
 const GovernanceMap = lazy(() => import('./pages/GovernanceMap'));
+const Simulation3D = lazy(() => import('./pages/Simulation3D'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -110,6 +111,7 @@ export default function App() {
               <Route path="activity-log" element={<Suspense fallback={<Loading />}><ActivityLogPage /></Suspense>} />
               <Route path="vulnops" element={<Suspense fallback={<Loading />}><VulnOps /></Suspense>} />
               <Route path="organization" element={<Suspense fallback={<Loading />}><RegisterOrganization /></Suspense>} />
+              <Route path="simulation" element={<Suspense fallback={<Loading />}><Simulation3D /></Suspense>} />
             </Route>
           </Routes>
         </BrowserRouter>
