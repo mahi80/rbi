@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ACP Governance Simulation</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f1117; color: #e2e5ed; }
+
+  .header { background: linear-gradient(135deg, #1a1d2e 0%, #0f1117 100%); border-bottom: 1px solid #2a2d3e; padding: 16px 32px; display: flex; align-items: center; gap: 12px; }
+  .header h1 { font-size: 18px; font-weight: 600; }
+  .header .badge { background: #6366f1; color: white; padding: 2px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; }
+
+  .container { display: grid; grid-template-columns: 340px 1fr; height: calc(100vh - 56px); }
+
+  /* Left panel — inputs */
+  .config-panel { background: #1a1d2e; border-right: 1px solid #2a2d3e; padding: 20px; overflow-y: auto; }
+  .config-panel h2 { font-size: 14px; color: #9ca3af; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 16px; }
+  .field { margin-bottom: 16px; }
+  .field label { display: block; font-size: 12px; color: #9ca3af; margin-bottom: 4px; }
+  .field input, .field select { width: 100%; padding: 8px 12px; background: #0f1117; border: 1px solid #2a2d3e; border-radius: 6px; color: #e2e5ed; font-size: 14px; }
+  .field input:focus, .field select:focus { outline: none; border-color: #6366f1; }
+  .field .hint { font-size: 11px; color: #6b7280; margin-top: 2px; }
+  .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .section-divider { border-top: 1px solid #2a2d3e; margin: 20px 0 16px; }
+  .btn-simulate { width: 100%; padding: 12px; background: #6366f1; color: white; border: none; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; margin-top: 8px; }
+  .btn-simulate:hover { background: #5558e6; }
+
+  /* Right panel — simulation results */
+  .sim-panel { padding: 20px; overflow-y: auto; }
+  .sim-panel h2 { font-size: 14px; color: #9ca3af; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 16px; }
+  .summary-bar { display: flex; gap: 16px; margin-bottom: 20px; }
+  .summary-card { flex: 1; background: #1a1d2e; border-radius: 8px; padding: 12px 16px; border: 1px solid #2a2d3e; }
+  .summary-card .num { font-size: 28px; font-weight: 700; }
+  .summary-card .label { font-size: 11px; color: #9ca3af; margin-top: 2px; }
+  .summary-card.green .num { color: #22c55e; }
+  .summary-card.yellow .num { color: #eab308; }
+  .summary-card.red .num { color: #ef4444; }
+  .summary-card.blue .num { color: #6366f1; }
+
+  .controls-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+  .ctrl-card { background: #1a1d2e; border-radius: 8px; padding: 14px 16px; border-left: 4px solid #2a2d3e; transition: all 0.2s; }
+  .ctrl-card.active { border-left-color: #22c55e; }
+  .ctrl-card.warn { border-left-color: #eab308; }
+  .ctrl-card.block { border-left-color: #ef4444; }
+  .ctrl-card.monitor { border-left-color: #6366f1; }
+  .ctrl-card .q-tag { display: inline-block; background: #2a2d3e; color: #9ca3af; padding: 1px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; margin-right: 6px; }
+  .ctrl-card .name { font-size: 14px; font-weight: 600; display: inline; }
+  .ctrl-card .desc { font-size: 12px; color: #9ca3af; margin-top: 6px; line-height: 1.4; }
+  .ctrl-card .behavior { font-size: 12px; margin-top: 8px; padding: 6px 10px; border-radius: 4px; }
+  .ctrl-card.active .behavior { background: rgba(34,197,94,0.1); color: #22c55e; }
+  .ctrl-card.warn .behavior { background: rgba(234,179,8,0.1); color: #eab308; }
+  .ctrl-card.block .behavior { background: rgba(239,68,68,0.1); color: #ef4444; }
+  .ctrl-card.monitor .behavior { background: rgba(99,102,241,0.1); color: #a5b4fc; }
+
+  .scenario-box { background: #1a1d2e; border: 1px solid #2a2d3e; border-radius: 8px; padding: 16px; margin-top: 20px; }
+  .scenario-box h3 { font-size: 13px; color: #eab308; margin-bottom: 10px; }
+  .scenario-box .timeline { font-size: 12px; color: #9ca3af; line-height: 2; }
+  .scenario-box .timeline .step { display: flex; align-items: center; gap: 8px; }
+  .scenario-box .timeline .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .scenario-box .timeline .dot.green { background: #22c55e; }
+  .scenario-box .timeline .dot.yellow { background: #eab308; }
+  .scenario-box .timeline .dot.red { background: #ef4444; }
+  .scenario-box .timeline .dot.blue { background: #6366f1; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#6366f1" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+  <h1>ACP Governance Simulation</h1>
+  <span class="badge">32 ACTIVE CONTROLS</span>
+</div>
+
+<div class="container">
+  <!-- Left: Config inputs -->
+  <div class="config-panel">
+    <h2>Agent Configuration</h2>
+
+    <div class="field">
+      <label>Agent Name</label>
+      <input type="text" id="agentName" value="credit-card-processor" oninput="simulate()">
+    </div>
+    <div class="field">
+      <label>Business Unit</label>
+      <input type="text" id="bu" value="cards" oninput="simulate()">
+    </div>
+    <div class="field">
+      <label>Framework</label>
+      <select id="framework" onchange="simulate()">
+        <option value="langgraph">LangGraph Supervisor</option>
+        <option value="azure">Azure AI Agent Service</option>
+        <option value="bedrock">AWS Bedrock / Strands</option>
+        <option value="databricks">Databricks Mosaic</option>
+        <option value="copilot">Microsoft Copilot Studio</option>
+        <option value="mcp">MCP (Model Context Protocol)</option>
+        <option value="crewai">CrewAI</option>
+        <option value="openai_agents">OpenAI Agents SDK</option>
+      </select>
+    </div>
+
+    <div class="section-divider"></div>
+    <h2>Safety Limits</h2>
+
+    <div class="field-row">
+      <div class="field">
+        <label>Max Iterations</label>
+        <input type="number" id="maxIter" value="15" min="1" max="999" oninput="simulate()">
+      </div>
+      <div class="field">
+        <label>Token Budget</label>
+        <input type="number" id="tokenBudget" value="50000" min="1000" step="5000" oninput="simulate()">
+      </div>
+    </div>
+    <div class="field">
+      <label>Autonomy Tier</label>
+      <select id="tier" onchange="simulate()">
+        <option value="TIER_1">TIER 1 — Read Only (all actions need approval)</option>
+        <option value="TIER_2" selected>TIER 2 — Supervised (writes need approval)</option>
+        <option value="TIER_3">TIER 3 — Autonomous (auto-approve within budget)</option>
+      </select>
+    </div>
+
+    <div class="section-divider"></div>
+    <h2>Cost Controls</h2>
+
+    <div class="field">
+      <label>Budget per Task ($)</label>
+      <input type="number" id="budget" value="5.0" min="0.1" step="0.5" oninput="simulate()">
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label>Soft Limit (%)</label>
+        <input type="number" id="softLimit" value="80" min="10" max="100" oninput="simulate()">
+        <div class="hint">Warning notification</div>
+      </div>
+      <div class="field">
+        <label>Hard Block (%)</label>
+        <input type="number" id="hardBlock" value="200" min="100" max="500" oninput="simulate()">
+        <div class="hint">Immediate stop</div>
+      </div>
+    </div>
+
+    <div class="section-divider"></div>
+    <h2>Compliance & Security</h2>
+
+    <div class="field">
+      <label>Data Classification</label>
+      <select id="dataClass" onchange="simulate()">
+        <option value="PUBLIC">PUBLIC</option>
+        <option value="INTERNAL" selected>INTERNAL</option>
+        <option value="CONFIDENTIAL">CONFIDENTIAL</option>
+        <option value="RESTRICTED">RESTRICTED</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Memory Retention (days)</label>
+      <input type="number" id="retention" value="90" min="1" max="365" oninput="simulate()">
+    </div>
+    <div class="field">
+      <label>Rate Limit (calls/min)</label>
+      <input type="number" id="rateLimit" value="100" min="1" max="1000" oninput="simulate()">
+    </div>
+    <div class="field">
+      <label>Hallucination Threshold</label>
+      <input type="range" id="halluThreshold" value="70" min="0" max="100" oninput="simulate()">
+      <div class="hint">Block if confidence < <span id="halluVal">70</span>%</div>
+    </div>
+
+    <button class="btn-simulate" onclick="simulate()">Run Simulation</button>
+  </div>
+
+  <!-- Right: Simulation output -->
+  <div class="sim-panel" id="simOutput">
+    <!-- Populated by JS -->
+  </div>
+</div>
+
+<script>
+const CONTROLS = [
+  { q: "Q1",  name: "Loop Guard",        cat: "safety",     sim: (c) => `Stops at ${c.maxIter} iterations or ${c.tokenBudget.toLocaleString()} tokens. Deadman switch at ${c.maxIter * 5} steps.` },
+  { q: "Q2",  name: "Policy Engine",     cat: "safety",     sim: (c) => `Evaluates business rules before every tool call. ${c.dataClass === 'RESTRICTED' ? 'STRICT mode — all rules enforced, zero tolerance.' : 'Standard enforcement with audit logging.'}` },
+  { q: "Q3",  name: "Prompt Registry",   cat: "ops",        sim: (c) => `Validates prompt versions. Agent "${c.name}" must use registered prompts only.` },
+  { q: "Q4",  name: "Tracing",           cat: "monitor",    sim: (c) => `Every tool call traced to Langfuse + OpenTelemetry. BU="${c.bu}" tagged on all spans.` },
+  { q: "Q5",  name: "Saga Pattern",      cat: "safety",     sim: (c) => `Compensating transactions on failure. Failed tool calls → DLQ → retry or rollback.` },
+  { q: "Q7",  name: "Quality Tracker",   cat: "monitor",    sim: (c) => `Tracks accuracy, override rate, escalation rate, latency P95. Alerts if quality degrades.` },
+  { q: "Q8",  name: "Data Security",     cat: "block",      sim: (c) => `PII scanning + credential leak detection on every input/output. ${c.dataClass === 'RESTRICTED' ? 'BLOCKS any PII in output.' : 'Redacts PII, logs credential attempts.'}` },
+  { q: "Q9",  name: "Determinism",       cat: "safety",     sim: (c) => `Enforces JSON schema validation on agent outputs. Structured mode active.` },
+  { q: "Q10", name: "Drift Detection",   cat: "monitor",    sim: (c) => `Monitors agent performance drift. Alerts when retraining needed. Baseline auto-captured.` },
+  { q: "Q11", name: "Cost Control",      cat: "cost",       sim: (c) => {
+    const soft = (c.budget * c.softLimit / 100).toFixed(2);
+    const hard = (c.budget * c.hardBlock / 100).toFixed(2);
+    return `Budget: $${c.budget.toFixed(2)}/task. Warn at $${soft} (${c.softLimit}%). ${c.tier === 'TIER_3' ? 'Auto-approve' : 'Approval required'} at $${c.budget.toFixed(2)}. HARD BLOCK at $${hard} (${c.hardBlock}%).`;
+  }},
+  { q: "Q12", name: "Feedback Capture",  cat: "monitor",    sim: (c) => `Captures tool call outcomes for RLHF. Override rate tracked for evolution fitness.` },
+  { q: "Q13", name: "Compliance",        cat: "compliance", sim: (c) => `Active frameworks: EU AI Act, GDPR, RBI FREE-AI, OWASP LLM Top 10, NIST AI RMF, UK AI Framework.` },
+  { q: "Q14", name: "Fairness",          cat: "monitor",    sim: (c) => `Bias detection across protected attributes. ${c.bu === 'cards' || c.bu === 'lending' ? 'CRITICAL for lending — 4/5ths rule enforced on approval rates.' : 'Standard monitoring.'}` },
+  { q: "Q15", name: "Explainability",    cat: "monitor",    sim: (c) => `Chain-of-thought logging. Every decision gets a recorded rationale for audit.` },
+  { q: "Q16", name: "Dependency Mgr",    cat: "safety",     sim: (c) => `Circuit breakers for upstream services. Graceful degradation if external APIs fail.` },
+  { q: "Q17", name: "Experiments",       cat: "monitor",    sim: (c) => `A/B test routing: 90% control / 10% treatment. Safe experimentation with rollback.` },
+  { q: "Q18", name: "Multi-Tenancy",     cat: "block",      sim: (c) => `BU isolation: "${c.bu}". Agent CANNOT access data from other business units. Enforced at DB + API level.` },
+  { q: "Q19", name: "Consent",           cat: "compliance", sim: (c) => `GDPR Article 7. Checks user consent for: data_storage, decision_making, profiling.` },
+  { q: "Q21", name: "Disaster Recovery", cat: "safety",     sim: (c) => `State checkpoint every 5 steps. Resume from last good state on crash.` },
+  { q: "Q22", name: "SLA Monitor",       cat: "monitor",    sim: (c) => `Latency P95 + availability tracked. Alerts on SLO violations.` },
+  { q: "Q23", name: "Red Team",          cat: "block",      sim: (c) => `Adversarial testing on guard init. ${c.dataClass === 'RESTRICTED' ? 'MANDATORY pre-deploy pass required.' : 'Optional but logged.'}` },
+  { q: "Q24", name: "Orchestrator",      cat: "safety",     sim: (c) => `Deadlock detection in multi-agent workflows. ${c.framework === 'langgraph' ? 'Active — LangGraph supervisor graph monitored.' : 'Active for ' + c.framework + ' workflows.'}` },
+  { q: "Q28", name: "Hallucination Guard", cat: "block",    sim: (c) => `Blocks fabricated claims. Confidence threshold: ${c.halluThreshold}%. Output below this → BLOCKED + flagged for review.` },
+  { q: "Q29", name: "Injection Firewall",  cat: "block",    sim: (c) => `Semantic prompt injection detection. Sensitivity: ${c.halluThreshold}%. Malicious prompts → BLOCKED + alert.` },
+  { q: "Q30", name: "Tool Permissions",    cat: "block",    sim: (c) => {
+    const mode = c.tier === 'TIER_1' ? 'DEFAULT DENY — all tools require explicit approval' : c.tier === 'TIER_2' ? 'Write tools need approval, read tools auto-allowed' : 'All tools auto-allowed within budget';
+    return `Per-agent tool allowlist. ${mode}.`;
+  }},
+  { q: "Q31", name: "Memory Governance", cat: "compliance",  sim: (c) => `GDPR Article 17 (right to erasure). Retention: ${c.retention} days. PII mode: redact. BU isolation: "${c.bu}".` },
+  { q: "Q32", name: "Provenance",        cat: "compliance",  sim: (c) => `EU AI Act Article 50. Content watermarking + metadata tagging on all agent outputs.` },
+  { q: "Q33", name: "Rate Limiter",      cat: "safety",      sim: (c) => `${c.rateLimit} calls per minute max. Exceeding → queued with backpressure. Prevents API hammering.` },
+  { q: "Q34", name: "Confidentiality",   cat: "block",       sim: (c) => `Data classification: ${c.dataClass}. ${c.dataClass === 'RESTRICTED' ? 'NO data leaves the BU perimeter. All outputs encrypted at rest.' : c.dataClass === 'CONFIDENTIAL' ? 'Outputs logged + encrypted. No external sharing.' : 'Standard logging.'}` },
+  { q: "Q35", name: "Data Flow",         cat: "monitor",     sim: (c) => `Cross-agent taint tracking. Sensitive data from "${c.bu}" tagged + tracked across the entire workflow.` },
+];
+
+function getConfig() {
+  return {
+    name: document.getElementById('agentName').value,
+    bu: document.getElementById('bu').value,
+    framework: document.getElementById('framework').value,
+    maxIter: parseInt(document.getElementById('maxIter').value) || 15,
+    tokenBudget: parseInt(document.getElementById('tokenBudget').value) || 50000,
+    tier: document.getElementById('tier').value,
+    budget: parseFloat(document.getElementById('budget').value) || 5.0,
+    softLimit: parseInt(document.getElementById('softLimit').value) || 80,
+    hardBlock: parseInt(document.getElementById('hardBlock').value) || 200,
+    dataClass: document.getElementById('dataClass').value,
+    retention: parseInt(document.getElementById('retention').value) || 90,
+    rateLimit: parseInt(document.getElementById('rateLimit').value) || 100,
+    halluThreshold: parseInt(document.getElementById('halluThreshold').value) || 70,
+  };
+}
+
+function getCatClass(cat) {
+  if (cat === 'block') return 'block';
+  if (cat === 'cost') return 'warn';
+  if (cat === 'safety') return 'active';
+  if (cat === 'compliance') return 'active';
+  return 'monitor';
+}
+
+function simulate() {
+  const c = getConfig();
+  document.getElementById('halluVal').textContent = c.halluThreshold;
+
+  const blocks = CONTROLS.filter(ctrl => ctrl.cat === 'block').length;
+  const warns = CONTROLS.filter(ctrl => ctrl.cat === 'cost').length;
+  const monitors = CONTROLS.filter(ctrl => ctrl.cat === 'monitor').length;
+  const safety = CONTROLS.filter(ctrl => ctrl.cat === 'safety' || ctrl.cat === 'compliance').length;
+
+  // Scenario timeline
+  const softDollar = (c.budget * c.softLimit / 100).toFixed(2);
+  const hardDollar = (c.budget * c.hardBlock / 100).toFixed(2);
+  const tierLabel = c.tier === 'TIER_1' ? 'Read-Only' : c.tier === 'TIER_2' ? 'Supervised' : 'Autonomous';
+
+  let html = `
+    <h2>Simulation for "${c.name}" (${c.framework})</h2>
+
+    <div class="summary-bar">
+      <div class="summary-card blue"><div class="num">32</div><div class="label">Active Controls</div></div>
+      <div class="summary-card red"><div class="num">${blocks}</div><div class="label">Will BLOCK</div></div>
+      <div class="summary-card yellow"><div class="num">${warns}</div><div class="label">Will WARN</div></div>
+      <div class="summary-card green"><div class="num">${safety + monitors}</div><div class="label">Monitor + Safety</div></div>
+    </div>
+
+    <div class="scenario-box">
+      <h3>What happens when "${c.name}" runs a task</h3>
+      <div class="timeline">
+        <div class="step"><span class="dot blue"></span> <b>govern()</b> called — license validated (ENTERPRISE, 10,000 agents)</div>
+        <div class="step"><span class="dot green"></span> Agent registered with dashboard, heartbeat starts (every 10s)</div>
+        <div class="step"><span class="dot green"></span> <b>Q1</b> Loop Guard armed: max ${c.maxIter} iterations, ${c.tokenBudget.toLocaleString()} tokens</div>
+        <div class="step"><span class="dot green"></span> <b>Q18</b> Tenant isolation: "${c.bu}" — agent can only see "${c.bu}" data</div>
+        <div class="step"><span class="dot blue"></span> <b>Q30</b> Tool permissions: ${tierLabel} (${c.tier})</div>
+        <div class="step"><span class="dot green"></span> Agent starts executing tool calls...</div>
+        <div class="step"><span class="dot blue"></span> <b>Q8</b> Every input/output scanned for PII + credentials</div>
+        <div class="step"><span class="dot blue"></span> <b>Q28</b> Every output checked for hallucinations (threshold: ${c.halluThreshold}%)</div>
+        <div class="step"><span class="dot blue"></span> <b>Q29</b> Every input checked for prompt injection</div>
+        <div class="step"><span class="dot blue"></span> <b>Q4</b> Every call traced to Langfuse + OpenTelemetry</div>
+        <div class="step"><span class="dot yellow"></span> At $${softDollar} spent — <b>Q11</b> fires soft warning (notification sent)</div>
+        <div class="step"><span class="dot ${c.tier === 'TIER_3' ? 'green' : 'yellow'}"></span> At $${c.budget.toFixed(2)} spent — <b>Q11</b> ${c.tier === 'TIER_3' ? 'auto-approved (TIER_3)' : 'PAUSED — approval card sent to Teams/Slack'}</div>
+        <div class="step"><span class="dot red"></span> At $${hardDollar} spent — <b>Q11</b> HARD BLOCK — agent stopped immediately</div>
+        <div class="step"><span class="dot red"></span> At ${c.maxIter} iterations — <b>Q1</b> LOOP GUARD — agent terminated</div>
+        <div class="step"><span class="dot green"></span> Task completes → final heartbeat → agent goes idle on Governance Map</div>
+      </div>
+    </div>
+
+    <h2 style="margin-top:24px;">All 32 Controls — Behavior Preview</h2>
+    <div class="controls-grid">
+  `;
+
+  for (const ctrl of CONTROLS) {
+    const cls = getCatClass(ctrl.cat);
+    const behavior = ctrl.sim(c);
+    html += `
+      <div class="ctrl-card ${cls}">
+        <span class="q-tag">${ctrl.q}</span>
+        <span class="name">${ctrl.name}</span>
+        <div class="desc">${behavior}</div>
+      </div>
+    `;
+  }
+
+  html += '</div>';
+  document.getElementById('simOutput').innerHTML = html;
+}
+
+// Run on load
+simulate();
+</script>
+</body>
+</html>
