@@ -10,7 +10,7 @@ Version: 0.5.0 | Date: April 4, 2026 | Author: Mahendra (kmsb80@gmail.com)
 
 1. [Executive Summary](#1-executive-summary)
 2. [Architecture Overview](#2-architecture-overview)
-3. [The 35 Governance Controls](#3-the-24-governance-controls)
+3. [The 32 Active Governance Controls](#3-the-24-governance-controls)
 4. [Framework Adapters](#4-framework-adapters)
 5. [ACP SDK — Core Library](#5-acp-sdk--core-library)
 6. [ACP Dashboard — Monitoring & Approvals](#6-acp-dashboard--monitoring--approvals)
@@ -92,7 +92,7 @@ ACP (Agentic Control Plan) is an open-source framework that enforces governance,
 
 ---
 
-## 3. The 35 Governance Controls
+## 3. The 32 Active Governance Controls
 
 | # | Control | Risk | What It Does |
 |---|---------|------|-------------|

@@ -12,15 +12,12 @@
 | **Username** | `acp` |
 | **Password** | `acp_secure_2026` |
 
-### NiveshAI DB (NiveshAI VM)
+### NiveshAI DB — DELETED (April 16, 2026)
 
-| Field | Value |
-|---|---|
-| **Host** | `20.116.221.81` |
-| **Port** | `5433` |
-| **Database** | `nivesh_db` |
-| **Username** | `nivesh` |
-| **Password** | `nivesh_secret` |
+> NiveshAI standalone VM (20.116.221.81) was deleted during cost cleanup.
+> NiveshAI API now runs as a Docker container on vm-mirofish (port 5001)
+> using the shared ACP PostgreSQL at `acp-postgres-db.postgres.database.azure.com`.
+> The standalone `nivesh_db` database no longer exists.
 
 ---
 

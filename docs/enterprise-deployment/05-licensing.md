@@ -9,7 +9,7 @@ How ACP licensing works — tiers, activation, renewal, and what happens on expi
 | | FREE | PRO ($499/mo) | ENTERPRISE ($2,999/mo) |
 |---|---|---|---|
 | **Agents** | 5 | 50 | Unlimited |
-| **Controls** | 10 (Q1-Q10) | 24 (all) | 24 (all) |
+| **Controls** | 10 (Q1-Q10) | 32 active | 32 active |
 | **Business Units** | 1 | 3 | Unlimited |
 | **Evolution (RLHF)** | No | Yes | Yes |
 | **Swarm governance** | No | No | Yes |

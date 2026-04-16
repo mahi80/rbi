@@ -1,4 +1,4 @@
-# ACP 35 Governance Controls — Configuration Guide
+# ACP 32 Active Governance Controls — Configuration Guide
 
 ## How to Set Parameters
 
