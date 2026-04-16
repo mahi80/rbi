@@ -38,13 +38,14 @@ const menuItems = [
     { key: '/approvals', icon: <CheckCircleOutlined />, label: 'Approvals' },
     { key: '/review', icon: <MessageOutlined />, label: 'Review Queue' },
     { key: '/governance-map', icon: <ApartmentOutlined />, label: 'Governance Map' },
+    { key: '/simulation', icon: <ExperimentOutlined />, label: 'Simulation' },
   ]},
   { type: 'group' as const, label: 'ONBOARDING', children: [
     { key: '/onboard', icon: <FormOutlined />, label: 'Onboard Agent' },
     { key: '/onboarding', icon: <SolutionOutlined />, label: 'Onboarding Approvals' },
   ]},
   { type: 'group' as const, label: 'MONITORING', children: [
-    { key: '/controls', icon: <SafetyCertificateOutlined />, label: '35 Controls' },
+    { key: '/controls', icon: <SafetyCertificateOutlined />, label: '32 Controls' },
     { key: '/audit', icon: <AuditOutlined />, label: 'Audit Log' },
     { key: '/traces', icon: <CodeOutlined />, label: 'Traces' },
     { key: '/cost', icon: <DollarOutlined />, label: 'Cost Center' },
