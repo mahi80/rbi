@@ -142,9 +142,12 @@ FRAMEWORK_IMPORTS = {
     "mcp": [
         "mcp", "mcp.server", "mcp.client", "mcp.server.fastmcp",
         "fastapi_mcp", "langchain_mcp",
+        "toolbox_core", "toolbox_langchain", "toolbox_llamaindex",
     ],
     "a2a": [
-        "a2a", "google.adk.a2a", "a2a_sdk",
+        "a2a", "google.adk", "google.adk.a2a", "google.adk.agents",
+        "google.adk.tools", "google.adk.runners", "google.adk.apps",
+        "a2a_sdk",
     ],
     "evoagentx": [
         "evoagentx", "evoagentx.workflow", "evoagentx.agents",
@@ -159,8 +162,8 @@ FRAMEWORK_CLASSES = {
     "databricks": {"ChatAgent", "ResponsesAgent"},
     "crewai": {"Agent", "Crew", "Task"},
     "openai_agents": {"Agent", "Runner"},
-    "mcp": {"Server", "FastMCP", "MCPServer", "ClientSession", "MCPClient"},
-    "a2a": {"A2AClient", "A2AServer", "AgentCard"},
+    "mcp": {"Server", "FastMCP", "MCPServer", "ClientSession", "MCPClient", "ToolboxClient"},
+    "a2a": {"A2AClient", "A2AServer", "AgentCard", "Agent", "App", "InMemoryRunner"},
     "evoagentx": {"WorkFlowGraph", "WorkFlowNode", "WorkFlowEdge", "WorkFlow", "CustomizeAgent", "AgentManager"},
 }
 
@@ -247,6 +250,9 @@ FRAMEWORK_CALLS = {
         "send_message": ("invocation", "A2A message send"),
         "serve_a2a": ("config", "A2A server deployment"),
         "get_task": ("invocation", "A2A task retrieval"),
+        # Google ADK patterns
+        "Agent": ("compilation", "Google ADK Agent creation — add govern() here"),
+        "App": ("compilation", "Google ADK App creation — add govern() here"),
     },
     "evoagentx": {
         "execute": ("compilation", "Workflow execution — add govern() here"),
