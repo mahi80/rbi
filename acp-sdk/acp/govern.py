@@ -52,6 +52,7 @@ def govern(
     license_key: str | None = None,
     dashboard_url: str | None = None,
     governance_config: dict | None = None,
+    swarm: Any | None = None,
     **kwargs: Any,
 ) -> Any:
     """Govern any AI agent with ACP in 1 line.
@@ -192,7 +193,14 @@ def govern(
         tool_permissions=ToolPermissionConfig(default_deny=_enable_all),
     )
 
-    guard = ACPGuard(config)
+    # Create guard — either standalone or swarm-connected
+    if swarm is not None:
+        guard = swarm.register_agent(
+            _name, per_agent_budget=_budget, per_agent_iterations=_max_iter,
+        )
+        logger.info(f"[ACP] Agent '{_name}' registered with swarm '{swarm.name}'")
+    else:
+        guard = ACPGuard(config)
     guard._agent_code = _agent_code
 
     # Validate license if key provided

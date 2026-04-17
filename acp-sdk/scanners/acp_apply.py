@@ -615,6 +615,14 @@ def generate_env_file(
     if api_key:
         content += f"ACP_API_KEY={api_key}\n"
 
+    multi = report.get("multi_agent", {})
+    if multi.get("detected"):
+        content += f"\n# Multi-agent swarm governance\n"
+        content += f"ACP_SWARM_MODE=true\n"
+        content += f"ACP_SWARM_TYPE={multi.get('type', 'orchestrator')}\n"
+        content += f"ACP_SWARM_BUDGET={budget}\n"
+        content += f"ACP_SWARM_MAX_AGENTS={multi.get('sub_agent_count', 10)}\n"
+
     env_path = os.path.join(project_root, ".env.acp")
 
     if dry_run:
@@ -1157,6 +1165,9 @@ def apply_report(
     print(f"   Budget:     ${budget}")
     print(f"   Tier:       {tier}")
     print(f"   Points:     {len(integration_points)} integration point(s)")
+    multi = report.get("multi_agent", {})
+    if multi.get("detected"):
+        print(f"   Multi-Agent: {multi['type']} ({multi['sub_agent_count']} sub-agents)")
     print()
 
     if not integration_points:

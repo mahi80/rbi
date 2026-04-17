@@ -106,6 +106,7 @@ class ScanReport:
     recommended_config: Dict[str, Any] = field(default_factory=dict)
     workflow_edges: List[Dict[str, Any]] = field(default_factory=list)
     workflow_nodes: List[str] = field(default_factory=list)
+    multi_agent: Dict[str, Any] = field(default_factory=dict)
     # Diff fields (populated when --diff is used)
     diff: Optional[Dict[str, Any]] = None
 
@@ -283,6 +284,9 @@ class UniversalVisitor(ast.NodeVisitor):
         self.has_partial = False
         self.has_async = False
         self.has_sync = False
+        # Multi-agent detection
+        self.sub_agent_names: List[str] = []
+        self.multi_agent_type: Optional[str] = None   # "supervisor" | "crew" | "orchestrator"
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -479,6 +483,16 @@ class UniversalVisitor(ast.NodeVisitor):
                         name = self._extract_const(elt)
                         if name and name not in self.node_names:
                             self.node_names.append(name)
+                # Multi-agent: extract agents= keyword
+                if kw.arg == "agents" and isinstance(kw.value, ast.List):
+                    self.multi_agent_type = "crew"
+                    for elt in kw.value.elts:
+                        name = self._extract_const(elt)
+                        if name and name not in self.sub_agent_names:
+                            self.sub_agent_names.append(name)
+                    if not self.sub_agent_names:
+                        # Could not extract names (variable refs), use count
+                        self.sub_agent_names = [f"agent_{i}" for i in range(len(kw.value.elts))]
 
         # Azure AI Agent SDK: create_agent(tools=[...]) — each tool is a sub-capability
         if func_name == "create_agent" and isinstance(node.func, ast.Attribute):
@@ -501,19 +515,33 @@ class UniversalVisitor(ast.NodeVisitor):
         if func_name == "Agent":
             for kw in node.keywords:
                 if kw.arg == "handoffs" and isinstance(kw.value, ast.List):
-                    # Handoffs define edges from this agent to targets
+                    self.multi_agent_type = self.multi_agent_type or "orchestrator"
                     agent_name = None
                     for kw2 in node.keywords:
                         if kw2.arg == "name":
                             agent_name = self._extract_const(kw2.value)
                     for elt in kw.value.elts:
                         target = self._extract_const(elt)
+                        if target and target not in self.sub_agent_names:
+                            self.sub_agent_names.append(target)
                         if agent_name and target:
                             self.edge_list.append({"source": agent_name, "target": target, "type": "handoff"})
                 if kw.arg == "name":
                     name = self._extract_const(kw.value)
                     if name and name not in self.node_names:
                         self.node_names.append(name)
+
+        # LangGraph Supervisor: create_supervisor(agents=[a1, a2, a3])
+        if func_name == "create_supervisor":
+            for kw in node.keywords:
+                if kw.arg == "agents" and isinstance(kw.value, ast.List):
+                    self.multi_agent_type = "supervisor"
+                    for elt in kw.value.elts:
+                        name = self._extract_const(elt)
+                        if name and name not in self.sub_agent_names:
+                            self.sub_agent_names.append(name)
+                    if not self.sub_agent_names:
+                        self.sub_agent_names = [f"agent_{i}" for i in range(len(kw.value.elts))]
 
         # Copilot Studio / Bot Framework: waterfall dialog steps
         if func_name == "WaterfallDialog" or func_name == "ComponentDialog":
@@ -726,6 +754,8 @@ class UniversalScanner:
         self.json_files = 0
         self.all_nodes: List[str] = []
         self.all_edges: List[Dict[str, Any]] = []
+        self.all_sub_agent_names: List[str] = []
+        self.multi_agent_type: Optional[str] = None
         self.crew_process: str = ""
         self.total_tools = 0
         self.has_partial = False
@@ -768,6 +798,9 @@ class UniversalScanner:
         self.detected_frameworks.update(visitor.detected_frameworks)
         self.all_nodes.extend(visitor.node_names)
         self.all_edges.extend(visitor.edge_list)
+        self.all_sub_agent_names.extend(visitor.sub_agent_names)
+        if visitor.multi_agent_type:
+            self.multi_agent_type = visitor.multi_agent_type
         if visitor.crew_process:
             self.crew_process = visitor.crew_process
         self.total_tools += visitor.tool_count
@@ -944,6 +977,23 @@ class UniversalScanner:
                     "type": "sequential",
                 })
 
+        # Multi-agent detection: from visitor data + integration point count
+        all_sub_agents = list(dict.fromkeys(self.all_sub_agent_names))
+        multi_type = self.multi_agent_type
+        # Heuristic: if multiple compilation-point integration points exist,
+        # it's likely multi-agent even without explicit agents= keyword
+        compilation_ips = [ip for ip in self.integration_points if ip.insert_after]
+        if not multi_type and len(compilation_ips) > 2:
+            multi_type = "orchestrator"
+            if not all_sub_agents:
+                all_sub_agents = [f"agent_{i}" for i in range(len(compilation_ips))]
+        multi_agent = {
+            "detected": multi_type is not None,
+            "type": multi_type,
+            "sub_agent_count": len(all_sub_agents),
+            "sub_agent_names": all_sub_agents,
+        }
+
         return ScanReport(
             scan_time=datetime.now(timezone.utc).isoformat(),
             project_root=str(self.root),
@@ -974,7 +1024,8 @@ class UniversalScanner:
                 "tier": "TIER_2",
             },
             workflow_edges=unique_edges,
-            workflow_nodes=list(dict.fromkeys(self.all_nodes)),  # dedupe preserving order
+            workflow_nodes=list(dict.fromkeys(self.all_nodes)),
+            multi_agent=multi_agent,
         )
 
 
@@ -1019,6 +1070,11 @@ def print_report(report: ScanReport) -> None:
         print(f"   Nodes:       {nodes}")
     if tools:
         print(f"   Tools:       {tools}")
+    multi = report.multi_agent
+    if multi.get("detected"):
+        print(f"   Multi-Agent: YES ({multi['type']}) — {multi['sub_agent_count']} sub-agents")
+        if multi.get("sub_agent_names"):
+            print(f"   Sub-Agents:  {', '.join(multi['sub_agent_names'][:10])}")
     print()
 
     # Integration points
