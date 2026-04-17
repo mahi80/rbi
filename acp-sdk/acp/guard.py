@@ -109,6 +109,15 @@ class ACPGuard:
         self._authenticator = None
         self._agent_identity = None
 
+        # Production readiness: control circuit breaker + health
+        self._control_errors: dict[str, int] = {}
+        self._control_degraded: set[str] = set()
+
+        # Sort controls by priority (CRITICAL first, PASSIVE last)
+        self._controls.sort(
+            key=lambda c: _CONTROL_PRIORITIES.get(type(c).__name__, PRIORITY_MEDIUM)
+        )
+
         # Q20: Agent cryptographic identity — auto-register on init
         try:
             from .controls.agent_auth import AgentAuthenticator
@@ -297,13 +306,23 @@ class ACPGuard:
             self._gateway_check(gateway_url, tool_name, args, user_role)
 
         for control in self._controls:
+            ctrl_name = type(control).__name__
+            if ctrl_name in self._control_degraded:
+                continue  # Skip degraded controls
             try:
                 control.pre_check(tool_name=tool_name, args=args, user_role=user_role)
             except ACPViolation:
                 raise  # Intentional governance block — propagate
             except Exception as e:
-                logger.error(f"[ACP] Control {type(control).__name__} pre_check error: {e}")
-                self._emit(ACPEvent(event_type="control_error", data={"control": type(control).__name__, "error": str(e)}))
+                self._control_errors[ctrl_name] = self._control_errors.get(ctrl_name, 0) + 1
+                errs = self._control_errors[ctrl_name]
+                if errs >= CONTROL_ERROR_THRESHOLD:
+                    self._control_degraded.add(ctrl_name)
+                    logger.warning(f"[ACP] Control {ctrl_name} DEGRADED after {errs} errors: {e}")
+                    self._emit(ACPEvent(event_type="control_degraded", data={"control": ctrl_name, "error": str(e), "errors": errs}))
+                else:
+                    logger.error(f"[ACP] Control {ctrl_name} pre_check error ({errs}/{CONTROL_ERROR_THRESHOLD}): {e}")
+                    self._emit(ACPEvent(event_type="control_error", data={"control": ctrl_name, "error": str(e)}))
 
     def post_tool_call(
         self,
@@ -358,6 +377,9 @@ class ACPGuard:
         ))
 
         for control in self._controls:
+            ctrl_name = type(control).__name__
+            if ctrl_name in self._control_degraded:
+                continue
             try:
                 control.post_check(
                     tool_name=tool_name, result=result, tokens_used=tokens_used,
@@ -366,8 +388,14 @@ class ACPGuard:
             except ACPViolation:
                 raise
             except Exception as e:
-                logger.error(f"[ACP] Control {type(control).__name__} post_check error: {e}")
-                self._emit(ACPEvent(event_type="control_error", data={"control": type(control).__name__, "error": str(e)}))
+                self._control_errors[ctrl_name] = self._control_errors.get(ctrl_name, 0) + 1
+                errs = self._control_errors[ctrl_name]
+                if errs >= CONTROL_ERROR_THRESHOLD:
+                    self._control_degraded.add(ctrl_name)
+                    logger.warning(f"[ACP] Control {ctrl_name} DEGRADED after {errs} errors: {e}")
+                    self._emit(ACPEvent(event_type="control_degraded", data={"control": ctrl_name, "error": str(e), "errors": errs}))
+                else:
+                    logger.error(f"[ACP] Control {ctrl_name} post_check error ({errs}/{CONTROL_ERROR_THRESHOLD}): {e}")
 
     def should_continue(self) -> bool:
         """Check if the agent should continue executing.
@@ -445,10 +473,26 @@ class ACPGuard:
         status: dict[str, Any] = {}
         for control in self._controls:
             ctrl_name = type(control).__name__
-            ctrl_status = "active"
-            if hasattr(control, "get_status"):
+            if ctrl_name in self._control_degraded:
+                ctrl_status = "degraded"
+            elif hasattr(control, "get_status"):
                 ctrl_status = control.get_status()
+            else:
+                ctrl_status = "active"
             status[ctrl_name] = ctrl_status
+
+        # Control health summary
+        total = len(self._controls)
+        degraded = [n for n in self._control_degraded]
+        active = total - len(degraded)
+        health = "healthy" if not degraded else ("critical" if len(degraded) > total // 3 else "degraded")
+        status["_health"] = {
+            "controls_active": active,
+            "controls_degraded": degraded,
+            "controls_total": total,
+            "control_errors": dict(self._control_errors),
+            "health": health,
+        }
 
         # Aggregate control-specific data
         for control in self._controls:
@@ -644,8 +688,62 @@ class ACPGuard:
 # --- Internal control implementations ---
 
 
+## Control priority levels — lower = runs first.
+## CRITICAL controls (fast, no I/O) run before I/O-bound or passive controls.
+PRIORITY_CRITICAL = 0   # Q1 LoopGuard, Q8 Security, Q18 Tenant, Q30 ToolPermission
+PRIORITY_HIGH = 10      # Q29 Injection, Q6 Autonomy, Q33 RateLimiter
+PRIORITY_MEDIUM = 20    # Q2 Policy, Q9 Determinism, Q11 Cost, Q28 Hallucination
+PRIORITY_LOW = 30       # Q4 Tracing, Q7 Quality, Q12 Feedback, Q14 Fairness
+PRIORITY_PASSIVE = 40   # Q5 Saga, Q21 DR, Q32 Provenance, Q34 Confidentiality
+
+## Control circuit breaker threshold
+CONTROL_ERROR_THRESHOLD = 3
+
+## Priority assignments per control class name
+_CONTROL_PRIORITIES = {
+    # CRITICAL — fast in-memory checks, no I/O
+    "_LoopGuardControl": PRIORITY_CRITICAL,
+    "_SecurityControl": PRIORITY_CRITICAL,
+    "_TenantControl": PRIORITY_CRITICAL,
+    "_ToolPermissionControl": PRIORITY_CRITICAL,
+    "_RateLimiterControl": PRIORITY_CRITICAL,
+    # HIGH — may do fast pattern matching or need approval I/O
+    "_InjectionFirewallControl": PRIORITY_HIGH,
+    "_AutonomyControl": PRIORITY_HIGH,
+    "_OutputScanControl": PRIORITY_HIGH,
+    "_OrchestratorControl": PRIORITY_HIGH,
+    # MEDIUM — business logic checks, policy evaluation
+    "_CostControl": PRIORITY_MEDIUM,
+    "_PolicyEngineControl": PRIORITY_MEDIUM,
+    "_DeterminismControl": PRIORITY_MEDIUM,
+    "_HallucinationGuardControl": PRIORITY_MEDIUM,
+    "_FairnessControl": PRIORITY_MEDIUM,
+    "_ComplianceControl": PRIORITY_MEDIUM,
+    "_ConsentControl": PRIORITY_MEDIUM,
+    "_SLAControl": PRIORITY_MEDIUM,
+    "_DependencyControl": PRIORITY_MEDIUM,
+    "_DataFlowControl": PRIORITY_MEDIUM,
+    "_ConfidentialityControl": PRIORITY_MEDIUM,
+    # LOW — aggregators and trackers
+    "_TracingControl": PRIORITY_LOW,
+    "_QualityControl": PRIORITY_LOW,
+    "_DriftControl": PRIORITY_LOW,
+    "_FeedbackControl": PRIORITY_LOW,
+    "_ExplainabilityControl": PRIORITY_LOW,
+    "_ExperimentControl": PRIORITY_LOW,
+    "_MemoryGovernanceControl": PRIORITY_LOW,
+    # PASSIVE — loggers that never block
+    "_SagaControl": PRIORITY_PASSIVE,
+    "_DisasterRecoveryControl": PRIORITY_PASSIVE,
+    "_ProvenanceControl": PRIORITY_PASSIVE,
+    "_PromptRegistryControl": PRIORITY_PASSIVE,
+    "_RedTeamControl": PRIORITY_PASSIVE,
+}
+
+
 class _Control:
     """Base class for ACP controls."""
+    PRIORITY = PRIORITY_MEDIUM  # default; subclasses override
 
     def __init__(self, config: ACPConfig, state: ACPState):
         self.config = config
@@ -781,7 +879,9 @@ class _CostControl(_Control):
                     )
                 elif cfg.budget_mode == "approval_required":
                     if not self.state.budget_approval_pending and self.state.budget_approval_status != "approved":
+                        import time as _time
                         self.state.budget_approval_pending = True
+                        self.state._approval_requested_at = _time.time()
                         self._request_budget_approval(budget_type, cost, limit, utilization)
                         self._notify_budget_event(
                             f"APPROVAL REQUIRED: {budget_type} budget at {utilization:.0%}",
@@ -827,15 +927,23 @@ class _CostControl(_Control):
                 logger.warning("[ACP Q11] Budget extension rejected — agent stopping")
                 return False
             else:
-                # Still pending — check auto-approve timeout
+                # Still pending — check approval timeout
                 cfg = self.config.cost
                 import time as _time
-                elapsed_min = (_time.time() - self.state.started_at) / 60
+                requested_at = getattr(self.state, '_approval_requested_at', self.state.started_at)
+                elapsed_min = (_time.time() - requested_at) / 60
                 if elapsed_min > cfg.auto_approve_timeout_min:
-                    self.state.budget_approval_pending = False
-                    self.state.budget_approval_status = "approved"
-                    logger.info(f"[ACP Q11] Auto-approved after {cfg.auto_approve_timeout_min}m timeout")
-                    return True
+                    timeout_action = getattr(cfg, 'approval_timeout_action', 'approve')
+                    if timeout_action == 'block':
+                        self.state.budget_approval_pending = False
+                        self.state.budget_hard_blocked = True
+                        logger.critical(f"[ACP Q11] Approval timeout ({cfg.auto_approve_timeout_min}m) — hard block")
+                        return False
+                    else:
+                        self.state.budget_approval_pending = False
+                        self.state.budget_approval_status = "approved"
+                        logger.warning(f"[ACP Q11] Auto-approved after {elapsed_min:.0f}m timeout (no response)")
+                        return True
                 return False  # Agent stays paused
 
         return True
