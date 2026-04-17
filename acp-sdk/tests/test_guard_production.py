@@ -195,3 +195,72 @@ def test_all_controls_have_priority_mapping():
     for c in guard2._controls:
         name = type(c).__name__
         assert name in _CONTROL_PRIORITIES, f"{name} missing from _CONTROL_PRIORITIES"
+
+
+# ── Pause / Stop / Kill ──
+
+def test_pause_blocks_tool_calls():
+    """When _paused is True, pre_tool_call should raise ACPViolation."""
+    guard = _make_guard()
+    guard._paused = True
+
+    with pytest.raises(ACPViolation, match="AGENT_PAUSED"):
+        guard.pre_tool_call(tool_name="test_tool")
+
+
+def test_pause_blocks_should_continue():
+    """When _paused is True, should_continue should return False."""
+    guard = _make_guard()
+    guard._paused = True
+    assert guard.should_continue() is False
+
+
+def test_resume_allows_tool_calls():
+    """After clearing _paused, tool calls should work again."""
+    guard = _make_guard()
+    guard._paused = True
+
+    with pytest.raises(ACPViolation):
+        guard.pre_tool_call(tool_name="test_tool")
+
+    # Resume
+    guard._paused = False
+    guard.pre_tool_call(tool_name="test_tool")  # Should not raise
+    assert guard.state.iteration_count >= 1
+
+
+def test_pause_does_not_affect_state_counters():
+    """Paused tool calls should not increment iteration/tool counters."""
+    guard = _make_guard()
+    guard._paused = True
+
+    initial_iter = guard.state.iteration_count
+    initial_tool = guard.state.tool_call_count
+
+    with pytest.raises(ACPViolation):
+        guard.pre_tool_call(tool_name="test_tool")
+
+    # Counters should NOT have incremented (pause check is before counters)
+    assert guard.state.iteration_count == initial_iter
+    assert guard.state.tool_call_count == initial_tool
+
+
+def test_stop_via_status():
+    """Setting state.status to something other than 'running' stops the agent."""
+    guard = _make_guard()
+    guard.state.status = "stopped"
+    assert guard.should_continue() is False
+
+
+def test_kill_via_status():
+    """Killed status stops the agent loop."""
+    guard = _make_guard()
+    guard.state.status = "killed"
+    assert guard.should_continue() is False
+
+
+def test_normal_running_continues():
+    """Running state with no issues should continue."""
+    guard = _make_guard()
+    guard.state.status = "running"
+    assert guard.should_continue() is True

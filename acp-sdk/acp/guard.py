@@ -272,6 +272,14 @@ class ACPGuard:
             args: Tool call arguments
             user_role: Role of the user triggering this call
         """
+        # Pause check: block tool calls while agent is paused via dashboard
+        if getattr(self, '_paused', False):
+            raise ACPViolation(
+                "AGENT_PAUSED",
+                "Agent is paused by governance dashboard. Resume from dashboard to continue.",
+                code="ACP-150",
+            )
+
         self.state.iteration_count += 1
         self.state.tool_call_count += 1
         logger.info(
@@ -402,6 +410,9 @@ class ACPGuard:
 
         Returns False if any control says to stop (budget exceeded, loop detected, etc.)
         """
+        if getattr(self, '_paused', False):
+            logger.info(f"[ACP] should_continue=FALSE: agent={self.config.agent_name} PAUSED by dashboard")
+            return False
         for control in self._controls:
             if not control.should_continue():
                 ctrl_name = type(control).__name__
