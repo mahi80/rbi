@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ACP Governance Platform — Interactive Guide</title>
+<style>
+  :root { --bg: #0f1117; --card: #1a1d27; --border: #2a2d3a; --text: #e2e5ed; --muted: #9ca3af; --accent: #6366f1; --green: #22c55e; --red: #ef4444; --yellow: #eab308; --orange: #f97316; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .hero { text-align: center; padding: 60px 20px 40px; background: linear-gradient(135deg, #0f1117 0%, #1e1b4b 50%, #0f1117 100%); border-bottom: 1px solid var(--border); }
+  .hero h1 { font-size: 36px; font-weight: 800; background: linear-gradient(135deg, #818cf8, #6366f1, #4f46e5); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  .hero p { color: var(--muted); font-size: 16px; margin-top: 8px; }
+  .hero .badges { margin-top: 16px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .badge { display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; }
+  .badge-purple { background: #6366f122; color: #a5b4fc; border: 1px solid #6366f144; }
+  .badge-green { background: #22c55e22; color: #86efac; border: 1px solid #22c55e44; }
+  .badge-blue { background: #3b82f622; color: #93c5fd; border: 1px solid #3b82f644; }
+
+  .container { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+
+  /* TOC */
+  .toc { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 24px 32px; margin: 32px auto; }
+  .toc h2 { font-size: 18px; margin-bottom: 12px; color: var(--accent); }
+  .toc ol { padding-left: 20px; }
+  .toc li { margin: 6px 0; }
+  .toc a { font-size: 14px; }
+
+  /* Sections */
+  .section { margin: 48px 0; scroll-margin-top: 24px; }
+  .section-header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; padding-bottom: 12px; border-bottom: 2px solid var(--border); }
+  .section-num { background: var(--accent); color: #fff; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; flex-shrink: 0; }
+  .section-header h2 { font-size: 24px; font-weight: 700; }
+  .section-desc { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
+
+  /* Cards */
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin: 16px 0; }
+  .card h3 { font-size: 16px; font-weight: 600; margin-bottom: 8px; color: var(--accent); }
+  .card p { font-size: 13px; color: var(--muted); }
+
+  /* Page mockup */
+  .page-mock { background: #111318; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; margin: 16px 0; }
+  .page-mock-header { background: var(--card); padding: 10px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; }
+  .page-mock-header .dot { width: 10px; height: 10px; border-radius: 50%; }
+  .page-mock-header .url { color: var(--muted); font-size: 12px; font-family: monospace; margin-left: 8px; }
+  .page-mock-body { padding: 20px; }
+
+  /* Mock form */
+  .mock-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .mock-field { display: flex; flex-direction: column; gap: 4px; }
+  .mock-field label { font-size: 11px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
+  .mock-field .value { background: #1e2130; border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; font-size: 13px; color: var(--text); }
+  .mock-field .value.highlight { border-color: var(--accent); background: #6366f110; }
+
+  /* Mock table */
+  .mock-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .mock-table th { text-align: left; padding: 8px 12px; background: var(--card); color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; font-size: 10px; }
+  .mock-table td { padding: 8px 12px; border-top: 1px solid var(--border); }
+
+  /* Buttons */
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 6px; font-size: 12px; font-weight: 600; border: none; cursor: default; }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-green { background: var(--green); color: #fff; }
+  .btn-red { background: var(--red); color: #fff; }
+  .btn-yellow { background: var(--yellow); color: #000; }
+  .btn-orange { background: var(--orange); color: #fff; }
+  .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text); }
+
+  /* Tag */
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+  .tag-green { background: #22c55e22; color: #86efac; }
+  .tag-red { background: #ef444422; color: #fca5a5; }
+  .tag-blue { background: #3b82f622; color: #93c5fd; }
+  .tag-purple { background: #6366f122; color: #a5b4fc; }
+  .tag-yellow { background: #eab30822; color: #fde047; }
+  .tag-orange { background: #f9731622; color: #fdba74; }
+
+  /* Action table */
+  .action-table { width: 100%; border-collapse: collapse; margin: 12px 0; }
+  .action-table td { padding: 8px 12px; border-top: 1px solid var(--border); font-size: 13px; vertical-align: top; }
+  .action-table td:first-child { width: 180px; white-space: nowrap; }
+
+  /* Pipeline */
+  .pipeline { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 12px 0; }
+  .pipeline-stage { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; text-align: center; font-size: 11px; min-width: 90px; }
+  .pipeline-stage .icon { font-size: 18px; display: block; margin-bottom: 2px; }
+  .pipeline-arrow { color: var(--muted); font-size: 16px; }
+  .pipeline-stage.active { border-color: var(--accent); background: #6366f115; }
+  .pipeline-stage.passed { border-color: var(--green); }
+  .pipeline-stage.blocked { border-color: var(--red); }
+
+  /* Control grid */
+  .control-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin: 12px 0; }
+  .control-item { background: #1e2130; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 11px; display: flex; align-items: center; gap: 8px; }
+  .control-item .check { width: 16px; height: 16px; border-radius: 3px; border: 2px solid var(--accent); display: flex; align-items: center; justify-content: center; font-size: 10px; color: var(--accent); }
+  .control-item .check.on { background: var(--accent); color: #fff; }
+
+  /* Callout */
+  .callout { border-left: 3px solid var(--accent); background: #6366f108; padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 12px 0; font-size: 13px; }
+  .callout.warning { border-left-color: var(--yellow); background: #eab30808; }
+  .callout.success { border-left-color: var(--green); background: #22c55e08; }
+  .callout.danger { border-left-color: var(--red); background: #ef444408; }
+
+  .flow-diagram { font-family: monospace; font-size: 12px; line-height: 1.8; color: var(--muted); background: #111318; padding: 16px; border-radius: 8px; overflow-x: auto; white-space: pre; }
+  .flow-diagram b { color: var(--text); }
+  .flow-diagram .green { color: var(--green); }
+  .flow-diagram .red { color: var(--red); }
+  .flow-diagram .yellow { color: var(--yellow); }
+  .flow-diagram .accent { color: var(--accent); }
+
+  footer { text-align: center; padding: 40px 20px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--border); margin-top: 60px; }
+</style>
+</head>
+<body>
+
+<!-- HERO -->
+<div class="hero">
+  <h1>ACP Governance Platform</h1>
+  <p>Interactive Guide — How to use every feature</p>
+  <div class="badges">
+    <span class="badge badge-purple">32 Active Controls</span>
+    <span class="badge badge-green">9 Frameworks</span>
+    <span class="badge badge-blue">Credit Card Underwriting Example</span>
+  </div>
+</div>
+
+<div class="container">
+
+<!-- TOC -->
+<div class="toc">
+  <h2>Table of Contents</h2>
+  <ol>
+    <li><a href="#setup">Getting Started — Login &amp; License</a></li>
+    <li><a href="#org">Organization Setup — Add BU &amp; Processes</a></li>
+    <li><a href="#onboard">Onboard an Agent — 4-Step Wizard</a></li>
+    <li><a href="#agents">Agent Management — List, Control, Toggle</a></li>
+    <li><a href="#govmap">Governance Map — Live Pause / Stop / Kill</a></li>
+    <li><a href="#simulation">Simulation — Pipeline Visualization</a></li>
+    <li><a href="#approvals">Approvals &amp; Review Queue</a></li>
+    <li><a href="#monitoring">Monitoring — Controls, Audit, Traces, Cost</a></li>
+    <li><a href="#compliance">Compliance &amp; Security</a></li>
+    <li><a href="#license">License &amp; Global Policies</a></li>
+  </ol>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- SECTION 1: GETTING STARTED -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="section" id="setup">
+  <div class="section-header"><div class="section-num">1</div><h2>Getting Started</h2></div>
+  <p class="section-desc">First login, license activation, and navigating the dashboard.</p>
+
+  <div class="card">
+    <h3>Login</h3>
+    <p>Sign in with Google OAuth or Microsoft SSO. Only emails in <code>ALLOWED_EMAILS</code> can access the dashboard.</p>
+    <div style="margin-top: 12px">
+      <span class="btn btn-primary">Sign in with Google</span>
+      <span class="btn btn-outline" style="margin-left: 8px">Sign in with Microsoft</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>First Thing: Activate License</h3>
+    <p>Go to <b>Sidebar &rarr; License</b>. The platform starts in <span class="tag tag-blue">PRO (Embedded)</span> mode — 50 agents, 32 controls. For Enterprise (unlimited agents), paste your license key and click Activate.</p>
+    <div class="page-mock" style="margin-top: 12px">
+      <div class="page-mock-header">
+        <div class="dot" style="background:#ef4444"></div>
+        <div class="dot" style="background:#eab308"></div>
+        <div class="dot" style="background:#22c55e"></div>
+        <span class="url">/license</span>
+      </div>
+      <div class="page-mock-body">
+        <div style="display:flex; gap: 20px; align-items: center;">
+          <div>
+            <div style="font-size:32px; font-weight:800; color:var(--accent)">ENTERPRISE</div>
+            <div style="font-size:12px; color:var(--muted)">10,000 agents | 32 controls | 360 days</div>
+          </div>
+          <div style="flex:1">
+            <div class="mock-field">
+              <label>License Key</label>
+              <div class="value highlight" style="font-family:monospace; font-size:11px">eyJ2IjoxMSwidCI6IkVOVEVSUFJJU0UiLCJj...</div>
+            </div>
+            <div style="margin-top:8px"><span class="btn btn-primary">Activate</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="callout success">License is persisted in the database. Survives container restarts — no need to set env vars.</div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- SECTION 2: ORGANIZATION SETUP -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="section" id="org">
+  <div class="section-header"><div class="section-num">2</div><h2>Organization Setup</h2></div>
+  <p class="section-desc">Configure your business units and processes before onboarding agents.</p>
+
+  <div class="card">
+    <h3>Sidebar &rarr; Organization</h3>
+    <p>Add Business Units with cost centers, regions, and annual budgets. Each BU has processes with owners and per-agent budgets.</p>
+
+    <div class="page-mock" style="margin-top: 12px">
+      <div class="page-mock-header">
+        <div class="dot" style="background:#ef4444"></div><div class="dot" style="background:#eab308"></div><div class="dot" style="background:#22c55e"></div>
+        <span class="url">/organization</span>
+      </div>
+      <div class="page-mock-body">
+        <div style="margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center;">
+          <b style="font-size:16px">Business Units</b>
+          <span class="btn btn-primary">+ Add Business Unit</span>
+        </div>
+        <table class="mock-table">
+          <tr><th>BU Name</th><th>Code</th><th>Region</th><th>Cost Center</th><th>Annual Budget</th><th>Processes</th></tr>
+          <tr><td><b>Lending</b></td><td><span class="tag tag-purple">LND</span></td><td>India</td><td>CC-4500</td><td>$500,000</td><td>2</td></tr>
+          <tr><td><b>Insurance</b></td><td><span class="tag tag-purple">INS</span></td><td>India</td><td>CC-4600</td><td>$300,000</td><td>1</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Add a Process</h3>
+    <p>Inside a BU, add processes. Each process defines default risk level and per-agent budget that auto-fill during onboarding.</p>
+    <div class="mock-form" style="margin-top: 12px">
+      <div class="mock-field"><label>Process Name</label><div class="value">Credit Card Underwriting</div></div>
+      <div class="mock-field"><label>Process Code</label><div class="value">CCU</div></div>
+      <div class="mock-field"><label>Owner Email</label><div class="value">cio@bank.com</div></div>
+      <div class="mock-field"><label>Default Risk</label><div class="value highlight">CRITICAL</div></div>
+      <div class="mock-field"><label>Budget per Agent</label><div class="value">$5.00</div></div>
+      <div class="mock-field"><label>Sub-Processes</label><div class="value">Application Intake, KYC, Bureau Check, Risk Scoring</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- SECTION 3: ONBOARD AN AGENT -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="section" id="onboard">
+  <div class="section-header"><div class="section-num">3</div><h2>Onboard an Agent</h2></div>
+  <p class="section-desc">4-step wizard: Organization &rarr; Agent Details &rarr; Governance &rarr; Review</p>
+
+  <div class="card">
+    <h3>Step 1: Organization</h3>
+    <p>Select BU, Process, Sub-Process, and set risk level. Values auto-populate from Organization setup.</p>
+    <div class="mock-form" style="margin-top: 12px">
+      <div class="mock-field"><label>Business Unit</label><div class="value highlight">Lending (LND)</div></div>
+      <div class="mock-field"><label>Process</label><div class="value highlight">Credit Card Underwriting (CCU)</div></div>
+      <div class="mock-field"><label>Sub-Process</label><div class="value">Application Intake</div></div>
+      <div class="mock-field"><label>Risk Level</label><div class="value"><span class="tag tag-red">CRITICAL</span> (auto-set from process)</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Step 2: Agent Details &amp; Repository</h3>
+    <p>Agent code and name auto-generate. Connect your Git repo — ACP scans it to detect the framework automatically.</p>
+    <div class="mock-form" style="margin-top: 12px">
+      <div class="mock-field"><label>Agent Code</label><div class="value"><span class="tag tag-purple">LND-CCU-01</span> (auto-generated)</div></div>
+      <div class="mock-field"><label>Agent Name</label><div class="value">lending-credit-card-underwriting</div></div>
+      <div class="mock-field"><label>Git Token</label><div class="value" style="color:var(--muted)">ghp_xxxxxxxxxxxx</div></div>
+      <div class="mock-field"><label>Repository</label><div class="value highlight">rawathemant246/Loan-origination-Agents</div></div>
+      <div class="mock-field"><label>Branch</label><div class="value">main</div></div>
+      <div class="mock-field"><label>Framework Detected</label><div class="value"><span class="tag tag-purple">LangGraph</span> Auto-detected from code</div></div>
+    </div>
+    <div class="callout">On submit: AEGIS vulnerability scanner runs immediately. Framework, sub-agents, and protocols are auto-detected from your code.</div>
+  </div>
+
+  <div class="card">
+    <h3>Step 3: Governance Configuration</h3>
+    <p>Configure 32 governance controls. Live Risk Score, Monthly Cost Calculator, and Pipeline Preview update as you change values.</p>
+
+    <div style="display: flex; gap: 16px; margin: 12px 0; flex-wrap: wrap;">
+      <div style="text-align: center; padding: 12px 20px; background: #1e2130; border-radius: 8px; min-width: 100px;">
+        <div style="font-size: 28px; font-weight: 800; color: var(--green);">34</div>
+        <div class="tag tag-green">LOW RISK</div>
+      </div>
+      <div style="text-align: center; padding: 12px 20px; background: #1e2130; border-radius: 8px; min-width: 100px;">
+        <div style="font-size: 22px; font-weight: 700;">$162.50</div>
+        <div style="font-size: 10px; color: var(--muted);">Est. Monthly Cost</div>
+      </div>
+      <div style="flex:1; min-width: 200px;">
+        <span class="btn btn-primary" style="float:right">Preview Governance</span>
+        <div style="font-size: 11px; color: var(--muted); margin-top: 4px;">Opens /simulation with your current config values</div>
+      </div>
+    </div>
+
+    <div class="mock-form">
+      <div class="mock-field"><label>Criticality</label><div class="value highlight"><span class="tag tag-red">CRITICAL</span> Financial/PII data</div></div>
+      <div class="mock-field"><label>Max Iterations</label><div class="value">15</div></div>
+      <div class="mock-field"><label>Cost Budget ($)</label><div class="value">$1.00</div></div>
+      <div class="mock-field"><label>Autonomy Tier</label><div class="value"><span class="tag tag-blue">TIER_2</span> Supervised</div></div>
+      <div class="mock-field"><label>Bias Threshold</label><div class="value">0.05</div></div>
+      <div class="mock-field"><label>CVSS Block</label><div class="value">5.0</div></div>
+      <div class="mock-field"><label>Pre-deploy Red Team</label><div class="value"><span class="tag tag-green">ON</span></div></div>
+      <div class="mock-field"><label>Hallucination Guard</label><div class="value">0.80</div></div>
+    </div>
+
+    <h3 style="margin-top: 20px;">Active Controls (checkboxes)</h3>
+    <p>All 30 controls enabled by default. Uncheck to disable specific ones.</p>
+    <div class="control-grid" style="margin-top: 8px">
+      <div class="control-item"><div class="check on">&#10003;</div><b style="color:var(--accent)">Q1</b> Loop Guard</div>
+      <div class="control-item"><div class="check on">&#10003;</div><b style="color:var(--accent)">Q8</b> Data Security</div>
+      <div class="control-item"><div class="check on">&#10003;</div><b style="color:var(--accent)">Q11</b> Cost Control</div>
+      <div class="control-item"><div class="check on">&#10003;</div><b style="color:var(--accent)">Q14</b> Fairness</div>
+      <div class="control-item"><div class="check on">&#10003;</div><b style="color:var(--accent)">Q29</b> Injection Firewall</div>
+      <div class="control-item"><div class="check">&#10003;</div><b style="color:var(--muted)">Q17</b> <span style="color:var(--muted)">Experiments (disabled)</span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Step 4: Review &amp; Submit</h3>
+    <p>Review all values. On submit, AEGIS vulnerability scan runs, BU Head gets approval notification.</p>
+    <div style="margin-top: 12px"><span class="btn btn-primary" style="font-size: 14px; padding: 10px 24px;">Submit for BU Head Approval</span></div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- SECTION 4: AGENT MANAGEMENT -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="section" id="agents">
+  <div class="section-header"><div class="section-num">4</div><h2>Agent Management</h2></div>
+  <p class="section-desc">View all agents, manage lifecycle, toggle controls per agent.</p>
+
+  <div class="card">
+    <h3>Sidebar &rarr; All Agents</h3>
+    <div class="page-mock" style="margin-top: 12px">
+      <div class="page-mock-header"><div class="dot" style="background:#ef4444"></div><div class="dot" style="background:#eab308"></div><div class="dot" style="background:#22c55e"></div><span class="url">/agents</span></div>
+      <div class="page-mock-body">
+        <table class="mock-table">
+          <tr><th>Code</th><th>Agent</th><th>BU</th><th>Framework</th><th>Tier</th><th>Status</th><th>Cost</th><th>Actions</th></tr>
+          <tr>
+            <td><span class="tag tag-purple">LND-CCU-01</span></td>
+            <td><b>lending-cc-underwriting</b></td>
+            <td>Lending</td>
+            <td>LangGraph</td>
+            <td><span class="tag tag-blue">TIER_2</span></td>
+            <td><span class="tag tag-green">running</span></td>
+            <td>$0.42 / $1.00</td>
+            <td>
+              <span class="btn btn-yellow" style="font-size:10px; padding: 2px 8px;">Pause</span>
+              <span class="btn btn-outline" style="font-size:10px; padding: 2px 8px;">Stop</span>
+              <span class="btn btn-red" style="font-size:10px; padding: 2px 8px;">Kill</span>
+            </td>
+          </tr>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Agent Drawer &rarr; Governance Controls</h3>
+    <p>Click any agent row to open the detail drawer. Expand <b>"Governance Controls"</b> to toggle controls on/off and save.</p>
+    <table class="action-table">
+      <tr><td><span class="btn btn-yellow">Pause</span></td><td>Blocks all tool calls. Agent stays alive (heartbeat continues). Resume to continue. No data loss.</td></tr>
+      <tr><td><span class="btn btn-outline">Stop</span></td><td>Graceful shutdown (SIGTERM). Flushes audit trail and traces. Agent process exits cleanly.</td></tr>
+      <tr><td><span class="btn btn-red">Kill</span></td><td>Force termination (SIGKILL). No cleanup. Use for rogue agents or security incidents.</td></tr>
+      <tr><td><span class="btn btn-primary">Save Controls</span></td><td>Persist control toggles to DB. Takes effect on next heartbeat (~10s).</td></tr>
+    </table>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- SECTION 5: GOVERNANCE MAP -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="section" id="govmap">
+  <div class="section-header"><div class="section-num">5</div><h2>Governance Map</h2></div>
+  <p class="section-desc">Live overview of all agents with real-time control. The "mission control" for AI governance.</p>
+
+  <div class="card">
+    <h3>Agent Lifecycle Controls</h3>
+    <div class="flow-diagram"><b class="accent">Agent States:</b>
+
+  <span class="green">running</span> ──[Pause]──&gt; <span class="yellow">paused</span> ──[Resume]──&gt; <span class="green">running</span>
+  <span class="green">running</span> ──[Stop]───&gt; stopped
+  <span class="green">running</span> ──[Kill]───&gt; <span class="red">killed</span>
+  <span class="green">running</span> ──[Deadman]─&gt; <span class="yellow">escalated</span> ──[De-escalate]──&gt; <span class="green">running</span>
+
+<b>Sticky states</b> (heartbeat cannot overwrite): paused, stopped, killed, escalated
+<b>Only dashboard actions</b> (Resume/De-escalate) can clear them.</div>
+  </div>
+
+  <div class="card">
+    <h3>What happens to the 32 controls</h3>
+    <table class="action-table">
+      <tr><td><b>PAUSE</b></td><td>All 32 controls <b>skipped</b> — pause check fires before control loop. No iteration/cost counters increment. Heartbeat continues.</td></tr>
+      <tr><td><b>STOP</b></td><td>Controls flush (tracing spans, audit entries). Then SIGTERM. State partially preserved via atexit handlers.</td></tr>
+      <tr><td><b>KILL</b></td><td>All 32 controls <b>immediately terminated</b>. No flush. Pending spans/DLQ entries lost. SIGKILL.</td></tr>
+      <tr><td><b>ESCALATE</b></td><td><code>should_continue()</code> returns False. Controls frozen. CIO reviews traces then de-escalates.</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h3>Multi-Agent (Swarm) Cascade</h3>
+    <p>For workflows with 1000+ sub-agents, cascade operations apply to ALL agents in the swarm:</p>
+    <table class="action-table">
+      <tr><td><code>swarm.pause_all()</code></td><td>Sets <code>_paused=True</code> on all 1000 guards in ~1ms</td></tr>
+      <tr><td><code>swarm.kill_all()</code></td><td>Kills all agents, blocks all tool calls immediately</td></tr>
+      <tr><td><code>swarm.kill_agent(id)</code></td><td>Kill one agent, others continue running</td></tr>
+    </table>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- SECTION 6: SIMULATION -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="section" id="simulation">
+  <div class="section-header"><div class="section-num">6</div><h2>Simulation</h2></div>
+  <p class="section-desc">Credit Card Underwriting Pipeline — 7 stages, 30 controls, 4 scenarios.</p>
+
+  <div class="card">
+    <h3>Pipeline Stages</h3>
+    <div class="pipeline">
+      <div class="pipeline-stage passed"><span class="icon">&#128221;</span>Application</div>
+      <div class="pipeline-arrow">&rarr;</div>
+      <div class="pipeline-stage passed"><span class="icon">&#129450;</span>KYC</div>
+      <div class="pipeline-arrow">&rarr;</div>
+      <div class="pipeline-stage active"><span class="icon">&#128202;</span>Bureau Check</div>
+      <div class="pipeline-arrow">&rarr;</div>
+      <div class="pipeline-stage"><span class="icon">&#9878;&#65039;</span>Risk Assessment</div>
+      <div class="pipeline-arrow">&rarr;</div>
+      <div class="pipeline-stage"><span class="icon">&#128274;</span>Compliance</div>
+      <div class="pipeline-arrow">&rarr;</div>
+      <div class="pipeline-stage"><span class="icon">&#9989;</span>Decision</div>
+      <div class="pipeline-arrow">&rarr;</div>
+      <div class="pipeline-stage"><span class="icon">&#128179;</span>Card Issuance</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>4 Scenario Buttons</h3>
+    <table class="action-table">
+      <tr><td><span class="btn btn-green">Approved</span></td><td>Happy path — all 7 stages pass, all 30 controls fire green, card issued to customer.</td></tr>
+      <tr><td><span class="btn btn-red">KYC Failure</span></td><td>Q8 Data Security blocks at KYC stage — PAN card mismatch detected. Application returned.</td></tr>
+      <tr><td><span class="btn btn-orange">Risk Block</span></td><td>Q14 Fairness blocks at Risk Assessment — bias score 0.31 exceeds threshold. Sent to manual review.</td></tr>
+      <tr><td><span class="btn btn-yellow">Compliance Hold</span></td><td>Q13 Compliance pauses at Compliance — RBI FREE-AI regulation requires CIO sign-off.</td></tr>
+    </table>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- SECTION 7: APPROVALS & REVIEW -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="section" id="approvals">
+  <div class="section-header"><div class="section-num">7</div><h2>Approvals &amp; Review Queue</h2></div>
+
+  <div class="card">
+    <h3>Approvals (/approvals)</h3>
+    <p><b>What goes here:</b> Agent registration approvals + runtime budget extension requests.</p>
+    <table class="action-table">
+      <tr><td><b>Agent onboarded</b></td><td>TIER_2 agent needs BU Head sign-off (Q6 Autonomy) &rarr; appears as Pending approval</td></tr>
+      <tr><td><b>Budget exceeded</b></td><td>Q11 Cost at 100% &rarr; agent paused, approval card created for budget extension</td></tr>
+      <tr><td><b>Destructive action</b></td><td>Q30 Tool Permission flags a write/delete &rarr; approval required before execution</td></tr>
+    </table>
+    <div style="margin-top: 12px;">
+      <span class="btn btn-green">Approve</span>
+      <span class="btn btn-red" style="margin-left: 8px">Reject</span>
+      <span style="color: var(--muted); font-size: 12px; margin-left: 12px;">Approve = agent resumes. Reject = agent stops.</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Review Queue (/review)</h3>
+    <p><b>What goes here:</b> Low-confidence AI decisions flagged for human rating (RLHF feedback loop).</p>
+    <table class="action-table">
+      <tr><td><b>Q7 Quality</b></td><td>Decision confidence below threshold &rarr; flagged for human review</td></tr>
+      <tr><td><b>Q12 Feedback</b></td><td>Captures human star rating (1-5) for continuous improvement</td></tr>
+      <tr><td><b>Rating</b></td><td>Human rates decision quality &rarr; feeds back into Q7 accuracy metrics</td></tr>
+    </table>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- SECTION 8: MONITORING -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="section" id="monitoring">
+  <div class="section-header"><div class="section-num">8</div><h2>Monitoring</h2></div>
+  <p class="section-desc">Real-time visibility into controls, audit trail, traces, and costs.</p>
+
+  <div class="card">
+    <h3>32 Controls (/controls)</h3>
+    <p>Live status grid of all governance controls across all agents. Grouped by risk category.</p>
+    <div class="control-grid">
+      <div class="control-item"><div class="check on" style="background:var(--green); border-color:var(--green)">&#10003;</div><b>Q1</b> Loop Guard <span class="tag tag-green" style="margin-left:auto">active</span></div>
+      <div class="control-item"><div class="check on" style="background:var(--yellow); border-color:var(--yellow)">!</div><b>Q11</b> Cost Control <span class="tag tag-yellow" style="margin-left:auto">warning</span></div>
+      <div class="control-item"><div class="check" style="border-color:var(--muted)">-</div><b style="color:var(--muted)">Q17</b> <span style="color:var(--muted)">Experiments</span> <span class="tag" style="margin-left:auto; background:#333; color:var(--muted)">inactive</span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Audit Log (/audit)</h3>
+    <p>Every tool call recorded with verdict: <span class="tag tag-green">ALLOWED</span> or <span class="tag tag-red">BLOCKED</span>. Filterable by agent, BU, time range.</p>
+  </div>
+
+  <div class="card">
+    <h3>Traces (/traces)</h3>
+    <p>Full execution trace spans — LLM calls, tool invocations, node transitions, decisions. With cost and token breakdown per span.</p>
+  </div>
+
+  <div class="card">
+    <h3>Cost Center (/cost)</h3>
+    <p>Spend tracking per BU with 30-day daily chart. Shows budget utilization and cost per agent.</p>
+  </div>
+
+  <div class="card">
+    <h3>Drift Monitor (/drift)</h3>
+    <p>Q10 tracks quality drift over time. Alerts when accuracy drops below baseline. Shows retraining triggers.</p>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- SECTION 9: COMPLIANCE & SECURITY -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="section" id="compliance">
+  <div class="section-header"><div class="section-num">9</div><h2>Compliance &amp; Security</h2></div>
+
+  <div class="card">
+    <h3>Compliance (/compliance)</h3>
+    <p>Maps your agents against 6 regulatory frameworks. Shows gaps and compliance score per framework.</p>
+    <div style="display:flex; gap: 8px; flex-wrap: wrap; margin-top: 8px;">
+      <span class="tag tag-purple">EU AI Act</span>
+      <span class="tag tag-purple">GDPR</span>
+      <span class="tag tag-purple">OWASP LLM Top 10</span>
+      <span class="tag tag-purple">RBI FREE-AI</span>
+      <span class="tag tag-purple">NIST AI RMF</span>
+      <span class="tag tag-purple">UK AI Framework</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Red Team (/redteam)</h3>
+    <p>Q23 pre-deployment adversarial testing. Runs OWASP LLM Top 10 attack suite — prompt injection, jailbreak, data exfiltration, SQL injection.</p>
+  </div>
+
+  <div class="card">
+    <h3>DLP / PII Scanner (/dlp)</h3>
+    <p>Q8 + Q31 scan agent inputs/outputs for PII. Shows detected patterns (SSN, PAN, email, phone) with redaction options.</p>
+  </div>
+
+  <div class="card">
+    <h3>VulnOps (/vulnops)</h3>
+    <p>AEGIS vulnerability scanner results. Shows CVSS scores per finding. Q23 blocks agents above <code>cvss_block_threshold</code>.</p>
+  </div>
+
+  <div class="card">
+    <h3>Incidents (/incidents)</h3>
+    <p>P1-P4 severity incident tracking with SLA timers. Auto-created when controls trigger critical violations.</p>
+  </div>
+
+  <div class="card">
+    <h3>DPIA (/dpia)</h3>
+    <p>Data Protection Impact Assessment — auto-generated from agent's data processing patterns. Required for GDPR Article 35.</p>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- SECTION 10: LICENSE & POLICIES -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="section" id="license">
+  <div class="section-header"><div class="section-num">10</div><h2>License &amp; Global Policies</h2></div>
+
+  <div class="card">
+    <h3>License (/license)</h3>
+    <p>Shows current tier, agent count, days remaining, features enabled. Activate enterprise key from the UI — persists to database, survives restarts.</p>
+    <table class="action-table">
+      <tr><td><span class="tag tag-blue">PRO (Embedded)</span></td><td>50 agents, 32 controls. Free, no license key needed.</td></tr>
+      <tr><td><span class="tag tag-purple">ENTERPRISE</span></td><td>Unlimited agents. Requires license key from acpgovernance.com</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h3>Global Policies (/policies)</h3>
+    <p>Define governance templates (strict, moderate, minimal) that can be linked to agents. When a template changes, all linked agents update automatically.</p>
+    <table class="action-table">
+      <tr><td><b>Strict</b></td><td>Banking-grade: 15 iterations, $1 budget, TIER_2, pre-deploy red team, CVSS 5.0</td></tr>
+      <tr><td><b>Moderate</b></td><td>Enterprise: 25 iterations, $5 budget, TIER_2</td></tr>
+      <tr><td><b>Minimal</b></td><td>Dev/test: 100 iterations, $50 budget, TIER_3</td></tr>
+    </table>
+  </div>
+</div>
+
+</div><!-- /container -->
+
+<footer>
+  ACP Governance Platform &mdash; onecontrol.ai &mdash; 32 Active Controls | 9 Frameworks | 210 Tests<br>
+  Built for BFSI &mdash; EU AI Act, GDPR, RBI FREE-AI, OWASP LLM, NIST AI RMF, UK AI compliant
+</footer>
+
+</body>
+</html>

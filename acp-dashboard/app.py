@@ -5320,6 +5320,18 @@ async def activate_license(request: Request):
         })
 
 
+# ── Static Guide Page ────────────────────────────────────
+
+@app.get("/guide")
+async def guide_page():
+    """Serve the interactive ACP guide (static HTML)."""
+    guide_path = os.path.join(os.path.dirname(__file__), "static", "guide.html")
+    if os.path.isfile(guide_path):
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse(content=open(guide_path, encoding="utf-8").read())
+    return _serve_spa()
+
+
 # ── SPA Catch-All (must be LAST route) ──────────────────
 
 @app.get("/{full_path:path}")
