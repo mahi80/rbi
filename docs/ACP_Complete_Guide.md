@@ -10,7 +10,7 @@ Version: 0.5.0 | Date: April 4, 2026 | Author: Mahendra (kmsb80@gmail.com)
 
 1. [Executive Summary](#1-executive-summary)
 2. [Architecture Overview](#2-architecture-overview)
-3. [The 32 Active Governance Controls](#3-the-24-governance-controls)
+3. [The 32 Active Governance Controls](#3-the-32-active-governance-controls)
 4. [Framework Adapters](#4-framework-adapters)
 5. [ACP SDK — Core Library](#5-acp-sdk--core-library)
 6. [ACP Dashboard — Monitoring & Approvals](#6-acp-dashboard--monitoring--approvals)
@@ -32,16 +32,16 @@ ACP (Agentic Control Plan) is an open-source framework that enforces governance,
 
 **The Problem**: 73% of enterprise teams report AI agent costs exceeding projections. EU AI Act mandates compliance by August 2026. Cross-BU data leakage, silent model drift, and undetected bias are governance failures waiting to happen.
 
-**The Solution**: ACP provides 24 integrated governance controls, 6 framework adapters, self-evolving agents, an MCP-native gateway, enterprise licensing, and deploy-anywhere infrastructure.
+**The Solution**: ACP provides 32 active governance controls, 8 framework adapters, self-evolving agents, an MCP-native gateway, enterprise licensing, and deploy-anywhere infrastructure.
 
 **Key Numbers**:
-- 32 active governance controls (Q1-Q35)
-- 6 framework adapters (LangGraph, CrewAI, Azure AI, Bedrock, Copilot Studio, Databricks)
+- 32 active governance controls (Q1-Q35, 5 reserved slots)
+- 8 framework adapters (LangGraph, CrewAI, Azure AI, Bedrock, Copilot Studio, Databricks, MCP, OpenAI Agents)
 - 200+ agents monitored simultaneously
 - 2000+ sub-agents per workflow
 - RSA-4096 + AES-256-GCM license encryption
-- 154 tests passing
-- 27+ documentation files
+- 187 tests passing
+- 60+ documentation files
 - MIT open-source license
 
 ---
@@ -191,8 +191,8 @@ acp-sdk/acp/
 +-- licensing.py         # License validation with 7-day grace
 +-- integrity.py         # SDK tamper detection
 +-- env.py               # Environment loader
-+-- controls/            # 35 control implementations
-+-- adapters/            # 6 framework adapters
++-- controls/            # 32 active control implementations
++-- adapters/            # 8 framework adapters
 +-- observability/       # Langfuse callback
 +-- memory/              # Mem0 wrapper with BU isolation
 +-- plugins/             # Extension system

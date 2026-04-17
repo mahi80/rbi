@@ -36,6 +36,16 @@ class Base(DeclarativeBase):
 
 # ── Models ──────────────────────────────────────────────
 
+class PlatformSetting(Base):
+    """Key-value store for platform-wide settings (e.g. license key).
+    Persists across container restarts — used when env vars are not set."""
+    __tablename__ = "platform_settings"
+
+    key = Column(String(128), primary_key=True)
+    value = Column(Text, nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
+
+
 class AgentModel(Base):
     __tablename__ = "agents"
 

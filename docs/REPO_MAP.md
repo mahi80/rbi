@@ -17,7 +17,7 @@ acp-platform/
 ├── SECURITY.md                     # Security policy and vulnerability reporting
 │
 │
-├── acp-sdk/                        # Core Python SDK — 32 active governance controls + 6 adapters
+├── acp-sdk/                        # Core Python SDK — 32 active governance controls + 8 adapters
 │   ├── pyproject.toml              # Package config (hatchling, deps, extras: langgraph/crewai/all)
 │   ├── setup_cython.py             # Cython compiler for binary-hardened builds (guard, licensing)
 │   ├── README.md                   # SDK-specific documentation

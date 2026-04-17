@@ -430,10 +430,67 @@ def apply_file_integration_points(
         # inside the function, and the outer (correct) assignment is
         # typically handled by a different integration point. Common
         # terminators: return, raise, yield, break, continue.
+        #
+        # EXCEPTION (Session 12): if the line is `return expr.compile(...)`
+        # (a compilation point returned directly), split into:
+        #   _compiled = expr.compile(...)
+        #   _compiled = govern(_compiled, ...)
+        #   return _compiled
         if target_line > 0 and target_line <= len(lines):
             actual_line = lines[target_line - 1].strip()
             _terminators = ("return", "return ", "raise", "raise ", "yield", "yield ", "break", "continue")
             if actual_line == "return" or actual_line.startswith(_terminators):
+                # Check if this is a `return expr.compile(...)` pattern we can split
+                _is_compilation = ip.get("category") == "compilation" or ip.get("method") in ("compile", "compile()")
+                if actual_line.startswith("return ") and _is_compilation:
+                    # Split the return: extract the expression after 'return '
+                    indent = get_indentation(lines[target_line - 1])
+                    # Find the full multi-line return statement
+                    return_start = target_line - 1
+                    return_end = return_start
+                    # Walk forward to find closing paren for multi-line returns
+                    paren_depth = 0
+                    for ri in range(return_start, len(lines)):
+                        for ch in lines[ri]:
+                            if ch == '(':
+                                paren_depth += 1
+                            elif ch == ')':
+                                paren_depth -= 1
+                        if paren_depth <= 0:
+                            return_end = ri
+                            break
+                    # Reconstruct the full return expression
+                    full_return = "\n".join(lines[return_start:return_end + 1])
+                    return_expr = full_return.strip()
+                    if return_expr.startswith("return "):
+                        return_expr = return_expr[len("return "):].strip()
+                    # Build replacement: assign + govern + return
+                    govern_code = build_govern_code(ip, bu, budget, tier)
+                    # Extract the LHS from the govern template (e.g. "compiled")
+                    lhs = _extract_assignment_lhs(govern_code)
+                    if not lhs:
+                        lhs = "_compiled"
+                    replacement_lines = [
+                        f"{indent}{lhs} = {return_expr}",
+                        f"{indent}{lhs} = govern({lhs}, \"{ip.get('agent_name', 'agent')}\", bu=\"{bu}\", budget={budget})",
+                        f"{indent}return {lhs}",
+                    ]
+                    replacement = "\n".join(replacement_lines) + "\n"
+                    if not dry_run:
+                        lines[return_start:return_end + 1] = [replacement]
+                        any_applied = True
+                        change["status"] = "applied"
+                        change["details"] = f"Split return+compile into assign+govern+return at line {target_line}"
+                        if first_applied_idx is None:
+                            first_applied_idx = orig_idx
+                    else:
+                        change["status"] = "would_apply"
+                        change["details"] = (
+                            f"Would split return+compile at line {target_line} into:\n"
+                            f"  {replacement.strip()}"
+                        )
+                    continue
+                # Non-compilation return/raise/yield — skip as before
                 change["status"] = "warning"
                 change["details"] = (
                     f"Integration point at line {target_line} is inside a "

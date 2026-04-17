@@ -195,7 +195,7 @@ print(final)
 
 ## Using with Framework Adapters
 
-ACP supports 6 frameworks. The simplest approach is `govern()` (1 line). For advanced per-tool control, use the adapter pattern.
+ACP supports 8 frameworks (LangGraph, CrewAI, Azure AI Agent, Bedrock/Strands, Copilot Studio, Databricks/MLflow, MCP, OpenAI Agents). The simplest approach is `govern()` (1 line). For advanced per-tool control, use the adapter pattern.
 
 ### LangGraph (1 Line)
 

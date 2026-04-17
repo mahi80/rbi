@@ -282,6 +282,36 @@ _LICENSE_CHECK_INTERVAL = 86400  # 24 hours
 _LICENSE_GRACE_DAYS = 3
 
 
+def _get_platform_setting(key: str) -> str | None:
+    """Read a platform setting from the database."""
+    try:
+        from db import PlatformSetting, PersistentAgentStore
+        store = PersistentAgentStore()
+        with store.Session() as session:
+            row = session.query(PlatformSetting).filter_by(key=key).first()
+            return row.value if row else None
+    except Exception as e:
+        logger.debug(f"[Settings] Could not read {key}: {e}")
+        return None
+
+
+def _save_platform_setting(key: str, value: str) -> None:
+    """Upsert a platform setting into the database."""
+    try:
+        from db import PlatformSetting, PersistentAgentStore
+        store = PersistentAgentStore()
+        with store.Session() as session:
+            row = session.query(PlatformSetting).filter_by(key=key).first()
+            if row:
+                row.value = value
+            else:
+                session.add(PlatformSetting(key=key, value=value))
+            session.commit()
+        logger.info(f"[Settings] Saved {key} to database")
+    except Exception as e:
+        logger.warning(f"[Settings] Could not save {key}: {e}")
+
+
 def _get_dashboard_org_fingerprint() -> str:
     """Org fingerprint for this dashboard VM."""
     try:
@@ -304,6 +334,13 @@ def _get_dashboard_org_fingerprint() -> str:
 def _validate_license_with_server() -> dict:
     """Call license server and return license info dict."""
     license_key = os.environ.get("ACP_LICENSE_KEY", "")
+    if not license_key:
+        # Check DB for a key activated via the UI
+        stored = _get_platform_setting("license_key")
+        if stored:
+            license_key = stored
+            os.environ["ACP_LICENSE_KEY"] = stored
+            logger.info("[License] Loaded license key from database (UI-activated)")
     if not license_key:
         # Embedded PRO: 50 agents, 32 active controls, no license server needed
         max_agents = int(os.environ.get("ACP_MAX_AGENTS", "50"))
@@ -5267,6 +5304,8 @@ async def activate_license(request: Request):
         # Keep the new key and update cache
         with _license_cache_lock:
             _license_cache.update(result)
+        # Persist to DB so key survives container restarts
+        _save_platform_setting("license_key", license_key)
         logger.info(f"[License] Activated: {result.get('tier')} | {result.get('customer')} | "
                    f"{result.get('max_agents')} agents | {result.get('days_remaining')} days")
         _log(request, "ACTIVATE", "license", result.get("license_id", ""),

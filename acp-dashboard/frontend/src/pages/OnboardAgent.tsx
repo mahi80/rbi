@@ -2,13 +2,20 @@ import { useState, useMemo, useEffect } from 'react';
 import {
   Typography, Steps, Card, Form, Input, Select, Radio, InputNumber, Switch,
   Button, Space, Checkbox, Descriptions, Tag, Alert, message, Divider, Tooltip,
+  Statistic, Badge, Row, Col,
 } from 'antd';
-import { PlusOutlined, MinusCircleOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import {
+  PlusOutlined, MinusCircleOutlined, QuestionCircleOutlined,
+  EyeOutlined, DollarOutlined, RobotOutlined, SafetyCertificateOutlined,
+  ThunderboltOutlined, ApiOutlined,
+} from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useSubmitOnboarding } from '../api/hooks/useOnboarding';
 import { useTemplates } from '../api/hooks/useTemplates';
 import { useQuery } from '@tanstack/react-query';
 import api from '../api/client';
+import CreditCardPipeline, { RiskGauge } from '../components/pipeline/CreditCardPipeline';
+import { riskScore, riskLabel, monthlyCost, type GovernanceConfig, DEFAULT_GOV } from '../components/pipeline/pipelineStore';
 
 const { Title, Text } = Typography;
 
@@ -84,6 +91,10 @@ export default function OnboardAgent() {
 
   const bus = entConfig?.business_units || [];
 
+  // Framework auto-detection state
+  const [detectedFramework, setDetectedFramework] = useState<string | null>(null);
+  const [fwDetecting, setFwDetecting] = useState(false);
+
   // Repo browser state
   const [hasToken, setHasToken] = useState(false);
   const [repos, setRepos] = useState<any[] | null>(null);
@@ -135,6 +146,73 @@ export default function OnboardAgent() {
 
   // Load recommended template when criticality changes
   const recommendation = CRITICALITY_RECOMMENDATIONS[selectedCriticality || 'STANDARD'];
+
+  // ── Live governance config for pipeline preview & risk score ──
+  const watchIter = Form.useWatch('max_iterations', form);
+  const watchTokens = Form.useWatch('token_budget', form);
+  const watchCost = Form.useWatch('cost_budget', form);
+  const watchTier = Form.useWatch('autonomy_tier', form);
+  const watchBias = Form.useWatch('bias_threshold', form);
+  const watchLatency = Form.useWatch('latency_target_ms', form);
+  const watchCvss = Form.useWatch('cvss_block_threshold', form);
+  const watchRedTeam = Form.useWatch('pre_deploy_red_team', form);
+  const watchHalluc = Form.useWatch('hallucination_threshold', form);
+  const watchInject = Form.useWatch('injection_sensitivity', form);
+  const watchDenyTools = Form.useWatch('tool_default_deny', form);
+  const watchPiiMode = Form.useWatch('memory_pii_mode', form);
+  const watchRetention = Form.useWatch('memory_retention_days', form);
+  const watchRateLimit = Form.useWatch('rate_limit_global', form);
+  const watchClassify = Form.useWatch('default_classification', form);
+
+  const liveGovConfig = useMemo<GovernanceConfig>(() => ({
+    max_iterations: watchIter ?? 15,
+    token_budget: watchTokens ?? 50000,
+    cost_budget: watchCost ?? 1.0,
+    autonomy_tier: watchTier ?? 'TIER_2',
+    bias_threshold: watchBias ?? 0.15,
+    latency_target_ms: watchLatency ?? 5000,
+    cvss_block_threshold: watchCvss ?? 7.0,
+    pre_deploy_red_team: watchRedTeam ?? false,
+    hallucination_threshold: watchHalluc ?? 0.7,
+    injection_sensitivity: watchInject ?? 0.7,
+    tool_default_deny: watchDenyTools ?? false,
+    memory_pii_mode: watchPiiMode ?? 'redact',
+    memory_retention_days: watchRetention ?? 90,
+    rate_limit_global: watchRateLimit ?? 100,
+    default_classification: watchClassify ?? 'INTERNAL',
+    criticality: selectedCriticality || 'STANDARD',
+  }), [watchIter, watchTokens, watchCost, watchTier, watchBias, watchLatency,
+    watchCvss, watchRedTeam, watchHalluc, watchInject, watchDenyTools,
+    watchPiiMode, watchRetention, watchRateLimit, watchClassify, selectedCriticality]);
+
+  const liveRisk = useMemo(() => riskScore(liveGovConfig), [liveGovConfig]);
+  const liveRiskInfo = useMemo(() => riskLabel(liveRisk), [liveRisk]);
+  const liveCost = useMemo(() => monthlyCost(liveGovConfig), [liveGovConfig]);
+
+  // Build URL for "Preview Governance" button
+  const previewUrl = useMemo(() => {
+    const p = new URLSearchParams();
+    Object.entries(liveGovConfig).forEach(([k, v]) => p.set(k, String(v)));
+    return `/simulation?${p.toString()}`;
+  }, [liveGovConfig]);
+
+  // Framework auto-detection when repo is selected
+  useEffect(() => {
+    if (!selectedRepo) return;
+    const token = form.getFieldValue('git_access_token');
+    const branch = form.getFieldValue('git_branch') || 'main';
+    const subdir = form.getFieldValue('repo_subdir') || '';
+    if (!token) return;
+    setFwDetecting(true);
+    api.get(`/api/onboarding/detect-framework?token=${encodeURIComponent(token)}&repo=${encodeURIComponent(selectedRepo)}&branch=${branch}&subdir=${subdir}`)
+      .then(r => {
+        if (r.data?.framework && r.data.framework !== 'unknown') {
+          setDetectedFramework(r.data.framework);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setFwDetecting(false));
+  }, [selectedRepo, form]);
 
   const handleTemplateLoad = async (tmplId: string) => {
     if (!tmplId || !templates) return;
@@ -410,7 +488,36 @@ export default function OnboardAgent() {
             <Alert type="info" style={{ marginTop: 8 }}
               message="On submit: AEGIS vulnerability scan runs immediately. Framework, sub-agents, and protocols auto-detected from code." />
 
-            <Form.Item name="description" label="Description">
+            {/* ── Framework Auto-Detection Badge ── */}
+            {selectedRepo && (
+              <Card size="small" style={{
+                marginTop: 16, background: '#fafafa',
+                borderLeft: `4px solid ${detectedFramework ? '#6366f1' : '#d1d5db'}`,
+              }}>
+                <Space size={12} align="center">
+                  <ApiOutlined style={{ fontSize: 18, color: detectedFramework ? '#6366f1' : '#9ca3af' }} />
+                  <div>
+                    <Text style={{ fontSize: 12, color: '#6b7280' }}>Framework Detection</Text>
+                    <div>
+                      {fwDetecting ? (
+                        <Tag color="processing">Scanning repository...</Tag>
+                      ) : detectedFramework ? (
+                        <Space size={8}>
+                          <Tag color="purple" style={{ fontSize: 13, fontWeight: 600, padding: '2px 10px' }}>
+                            {detectedFramework.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}
+                          </Tag>
+                          <Text style={{ fontSize: 11, color: '#16a34a' }}>Auto-detected from code</Text>
+                        </Space>
+                      ) : (
+                        <Tag color="default">Auto-detect on submit</Tag>
+                      )}
+                    </div>
+                  </div>
+                </Space>
+              </Card>
+            )}
+
+            <Form.Item name="description" label="Description" style={{ marginTop: 16 }}>
               <Input.TextArea rows={2} placeholder="What does this agent do?" />
             </Form.Item>
           </Card>
@@ -418,7 +525,69 @@ export default function OnboardAgent() {
 
         {/* ── Step 3: Governance ── */}
         {step === 2 && (
-          <Card title="Governance Configuration">
+          <Card title={
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Governance Configuration</span>
+              <Space size={12}>
+                <Button
+                  type="primary"
+                  icon={<EyeOutlined />}
+                  size="small"
+                  href={previewUrl}
+                  target="_blank"
+                  style={{ background: '#6366f1', borderColor: '#6366f1' }}
+                >
+                  Preview Governance
+                </Button>
+              </Space>
+            </div>
+          }>
+            {/* ── Live Risk Score + Cost Calculator + Pipeline Preview ── */}
+            <div style={{
+              display: 'flex', gap: 16, marginBottom: 20,
+              background: '#fafbfc', borderRadius: 10, padding: 16,
+              border: '1px solid #e5e7eb',
+            }}>
+              {/* Risk Score Gauge */}
+              <div style={{
+                display: 'flex', flexDirection: 'column', alignItems: 'center',
+                minWidth: 100, padding: '4px 12px',
+                borderRight: '1px solid #e5e7eb',
+              }}>
+                <SafetyCertificateOutlined style={{ fontSize: 18, color: liveRiskInfo.color, marginBottom: 4 }} />
+                <div style={{ fontSize: 28, fontWeight: 800, color: liveRiskInfo.color, lineHeight: 1 }}>
+                  {liveRisk}
+                </div>
+                <Tag color={liveRiskInfo.color} style={{
+                  margin: '4px 0 0', fontSize: 10, fontWeight: 700,
+                  borderColor: liveRiskInfo.color, background: `${liveRiskInfo.color}15`,
+                }}>
+                  {liveRiskInfo.text} RISK
+                </Tag>
+              </div>
+
+              {/* Monthly Cost Calculator */}
+              <div style={{
+                display: 'flex', flexDirection: 'column', alignItems: 'center',
+                minWidth: 120, padding: '4px 12px',
+                borderRight: '1px solid #e5e7eb',
+              }}>
+                <DollarOutlined style={{ fontSize: 18, color: '#6366f1', marginBottom: 4 }} />
+                <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 2 }}>Est. Monthly Cost</div>
+                <div style={{ fontSize: 22, fontWeight: 700, color: '#111827', lineHeight: 1 }}>
+                  ${liveCost.total}
+                </div>
+                <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 4 }}>
+                  Compute: ${liveCost.compute} + Platform: ${liveCost.platform}
+                </div>
+              </div>
+
+              {/* Inline pipeline preview */}
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <CreditCardPipeline compact configOverride={liveGovConfig} />
+              </div>
+            </div>
+
             <Form.Item name="criticality" label={<HelpLabel label="Criticality Level" field="criticality" />}>
               <Select options={[
                 { value: 'STANDARD', label: 'STANDARD — Normal operations' },
