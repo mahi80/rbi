@@ -333,11 +333,96 @@ class ACPSwarm:
         """Get the agent-to-agent call graph."""
         return {k: list(v) for k, v in self._call_graph.items()}
 
+    # ── Cascade operations: pause/stop/kill all agents ──
+
+    def pause_all(self, reason: str = "Swarm paused by dashboard") -> int:
+        """Cascade PAUSE to all running agents. Returns count of agents paused."""
+        count = 0
+        with self._lock:
+            for reg in self._agents.values():
+                if reg.status in ("running", "idle"):
+                    reg.guard._paused = True
+                    reg.status = "paused"
+                    count += 1
+        logger.warning(f"[Swarm] PAUSE ALL: {count}/{len(self._agents)} agents paused — {reason}")
+        self._events.append({"event_type": "swarm_pause", "agents_affected": count, "reason": reason})
+        return count
+
+    def resume_all(self) -> int:
+        """Resume all paused agents. Returns count resumed."""
+        count = 0
+        with self._lock:
+            for reg in self._agents.values():
+                if reg.status == "paused" or getattr(reg.guard, '_paused', False):
+                    reg.guard._paused = False
+                    reg.status = "idle"
+                    count += 1
+        logger.info(f"[Swarm] RESUME ALL: {count} agents resumed")
+        self._events.append({"event_type": "swarm_resume", "agents_affected": count})
+        return count
+
+    def stop_all(self, reason: str = "Swarm stopped by dashboard") -> int:
+        """Cascade graceful STOP to all agents. Sets status and pauses guards."""
+        count = 0
+        with self._lock:
+            for reg in self._agents.values():
+                if reg.status not in ("completed", "failed", "stopped", "killed"):
+                    reg.guard._paused = True
+                    reg.guard.state.status = "stopped"
+                    reg.status = "stopped"
+                    count += 1
+        logger.warning(f"[Swarm] STOP ALL: {count}/{len(self._agents)} agents stopped — {reason}")
+        self._events.append({"event_type": "swarm_stop", "agents_affected": count, "reason": reason})
+        return count
+
+    def kill_all(self, reason: str = "Swarm killed by dashboard") -> int:
+        """Cascade KILL to all agents. Immediate block — no cleanup."""
+        count = 0
+        with self._lock:
+            for reg in self._agents.values():
+                if reg.status not in ("completed", "failed", "killed"):
+                    reg.guard._paused = True
+                    reg.guard.state.status = "killed"
+                    reg.status = "killed"
+                    count += 1
+        logger.critical(f"[Swarm] KILL ALL: {count}/{len(self._agents)} agents killed — {reason}")
+        self._events.append({"event_type": "swarm_kill", "agents_affected": count, "reason": reason})
+        return count
+
+    def pause_agent(self, agent_id: str) -> bool:
+        """Pause a single agent by ID."""
+        reg = self._agents.get(agent_id)
+        if not reg:
+            return False
+        reg.guard._paused = True
+        reg.status = "paused"
+        logger.warning(f"[Swarm] PAUSE: {reg.agent_name} ({agent_id})")
+        return True
+
+    def resume_agent(self, agent_id: str) -> bool:
+        """Resume a single agent by ID."""
+        reg = self._agents.get(agent_id)
+        if not reg:
+            return False
+        reg.guard._paused = False
+        reg.status = "idle"
+        logger.info(f"[Swarm] RESUME: {reg.agent_name} ({agent_id})")
+        return True
+
+    def kill_agent(self, agent_id: str) -> bool:
+        """Kill a single agent by ID."""
+        reg = self._agents.get(agent_id)
+        if not reg:
+            return False
+        reg.guard._paused = True
+        reg.guard.state.status = "killed"
+        reg.status = "killed"
+        logger.critical(f"[Swarm] KILL: {reg.agent_name} ({agent_id})")
+        return True
+
     def shutdown(self) -> dict[str, Any]:
         """Shutdown the swarm and return final metrics."""
-        for agent in self._agents.values():
-            if agent.status == "running":
-                agent.status = "stopped"
+        self.stop_all(reason="Swarm shutdown")
         metrics = self.get_swarm_metrics()
         logger.info(f"[Swarm] {self.name} shutdown: {metrics['total_agents']} agents, ${metrics['global_cost_usd']:.2f} total cost")
         return metrics

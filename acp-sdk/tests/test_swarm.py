@@ -105,3 +105,99 @@ def test_200_agents():
     metrics = swarm.get_swarm_metrics()
     assert metrics["total_agents"] == 200
     assert metrics["global_iterations"] == 50
+
+
+# ── Cascade pause/stop/kill tests ──
+
+def test_pause_all():
+    swarm = ACPSwarm("test", global_budget_usd=10, max_concurrent_agents=10, global_iteration_limit=100)
+    for i in range(5):
+        swarm.register_agent(f"agent-{i}")
+    # Start 3 agents
+    ids = swarm.get_agent_ids()
+    for aid in ids[:3]:
+        swarm.pre_tool_call(aid, "tool")
+
+    paused = swarm.pause_all()
+    assert paused == 5  # all agents paused (3 running + 2 idle)
+    # All guards should have _paused = True
+    for reg in swarm._agents.values():
+        assert reg.guard._paused is True
+        assert reg.status == "paused"
+
+
+def test_resume_all():
+    swarm = ACPSwarm("test", global_budget_usd=10, max_concurrent_agents=10, global_iteration_limit=100)
+    for i in range(3):
+        swarm.register_agent(f"agent-{i}")
+    swarm.pause_all()
+    resumed = swarm.resume_all()
+    assert resumed == 3
+    for reg in swarm._agents.values():
+        assert reg.guard._paused is False
+
+
+def test_kill_all():
+    swarm = ACPSwarm("test", global_budget_usd=10, max_concurrent_agents=10, global_iteration_limit=100)
+    for i in range(5):
+        swarm.register_agent(f"agent-{i}")
+    killed = swarm.kill_all(reason="Security incident")
+    assert killed == 5
+    for reg in swarm._agents.values():
+        assert reg.status == "killed"
+        assert reg.guard.state.status == "killed"
+        assert reg.guard._paused is True
+
+
+def test_kill_single_agent():
+    swarm = ACPSwarm("test", global_budget_usd=10, max_concurrent_agents=10, global_iteration_limit=100)
+    for i in range(3):
+        swarm.register_agent(f"agent-{i}")
+    ids = swarm.get_agent_ids()
+    assert swarm.kill_agent(ids[1]) is True
+    assert swarm._agents[ids[1]].status == "killed"
+    assert swarm._agents[ids[0]].status == "idle"  # others unaffected
+    assert swarm._agents[ids[2]].status == "idle"
+
+
+def test_pause_blocks_tool_calls_in_swarm():
+    """Paused agents should raise ACPViolation when calling tools."""
+    from acp.guard import ACPViolation
+    swarm = ACPSwarm("test", global_budget_usd=10, max_concurrent_agents=10, global_iteration_limit=100)
+    guard = swarm.register_agent("agent-0")
+    swarm.pause_all()
+    with pytest.raises(ACPViolation, match="AGENT_PAUSED"):
+        guard.pre_tool_call(tool_name="some_tool")
+
+
+def test_stop_all_then_metrics():
+    swarm = ACPSwarm("test", global_budget_usd=10, max_concurrent_agents=10, global_iteration_limit=100)
+    for i in range(10):
+        swarm.register_agent(f"agent-{i}")
+    swarm.stop_all()
+    metrics = swarm.get_swarm_metrics()
+    stopped = sum(1 for a in metrics["agents"].values() if a["status"] == "stopped")
+    assert stopped == 10
+
+
+def test_1000_agents_cascade():
+    """Test cascade operations with 1000 agents."""
+    swarm = ACPSwarm("mega", global_budget_usd=1000, max_concurrent_agents=1000, global_iteration_limit=100000)
+    for i in range(1000):
+        swarm.register_agent(f"agent-{i:04d}")
+    assert len(swarm.get_agent_ids()) == 1000
+
+    # Pause all
+    paused = swarm.pause_all()
+    assert paused == 1000
+
+    # Resume all
+    resumed = swarm.resume_all()
+    assert resumed == 1000
+
+    # Kill all
+    killed = swarm.kill_all()
+    assert killed == 1000
+
+    metrics = swarm.get_swarm_metrics()
+    assert metrics["total_agents"] == 1000
