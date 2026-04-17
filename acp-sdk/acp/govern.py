@@ -154,7 +154,14 @@ def govern(
 
     _enable_all = os.environ.get("ACP_ENABLE_ALL_CONTROLS", "true").lower() == "true"
 
+    # User-selected disabled controls (from dashboard checkbox or env var)
+    _disabled_raw = (governance_config or {}).get("disabled_controls", [])
+    if not _disabled_raw:
+        _disabled_env = os.environ.get("ACP_DISABLED_CONTROLS", "")
+        _disabled_raw = [q.strip() for q in _disabled_env.split(",") if q.strip()] if _disabled_env else []
+
     config = ACPConfig(
+        disabled_controls=_disabled_raw,
         agent_name=_name,
         license_key=_license,
         loop_guard=LoopGuardConfig(

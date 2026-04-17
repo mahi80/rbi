@@ -420,6 +420,12 @@ class ACPConfig(BaseModel):
     risk_rating: RiskRating = Field(default=RiskRating.HIGH)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    # Control selection — users can disable specific controls via dashboard
+    disabled_controls: list[str] = Field(
+        default_factory=list,
+        description="List of Q-numbers to disable (e.g. ['Q17', 'Q12']). Empty = all active."
+    )
+
     @classmethod
     def from_yaml(cls, path: str) -> ACPConfig:
         """Load config from YAML file."""

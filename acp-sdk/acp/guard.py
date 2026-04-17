@@ -242,6 +242,32 @@ class ACPGuard:
         if self.config.data_flow.taint_propagation:
             controls.append(_DataFlowControl(self.config, self.state))
 
+        # Filter out user-disabled controls (from dashboard checkbox selection)
+        disabled = set(self.config.disabled_controls)
+        if disabled:
+            # Map Q-numbers to control class names
+            q_to_class = {
+                'Q1': '_LoopGuardControl', 'Q2': '_PolicyEngineControl', 'Q3': '_PromptRegistryControl',
+                'Q4': '_TracingControl', 'Q5': '_SagaControl', 'Q7': '_QualityControl',
+                'Q8': '_SecurityControl', 'Q9': '_DeterminismControl', 'Q10': '_DriftControl',
+                'Q11': '_CostControl', 'Q12': '_FeedbackControl', 'Q13': '_ComplianceControl',
+                'Q14': '_FairnessControl', 'Q15': '_ExplainabilityControl', 'Q16': '_DependencyControl',
+                'Q17': '_ExperimentControl', 'Q18': '_TenantControl', 'Q19': '_ConsentControl',
+                'Q21': '_DisasterRecoveryControl', 'Q22': '_SLAControl', 'Q23': '_RedTeamControl',
+                'Q24': '_OrchestratorControl', 'Q28': '_HallucinationGuardControl',
+                'Q29': '_InjectionFirewallControl', 'Q30': '_ToolPermissionControl',
+                'Q31': '_MemoryGovernanceControl', 'Q32': '_ProvenanceControl',
+                'Q33': '_RateLimiterControl', 'Q34': '_ConfidentialityControl',
+                'Q35': '_DataFlowControl',
+            }
+            disabled_classes = {q_to_class[q] for q in disabled if q in q_to_class}
+            # Also match class names directly (for flexibility)
+            disabled_classes.update(disabled)
+            before = len(controls)
+            controls = [c for c in controls if type(c).__name__ not in disabled_classes]
+            if len(controls) < before:
+                logger.info(f"[ACP] Disabled {before - len(controls)} controls: {sorted(disabled)}")
+
         return controls
 
     def on_event(self, handler: Callable[[ACPEvent], None]) -> None:

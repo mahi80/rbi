@@ -51,6 +51,51 @@ const CRITICALITY_RECOMMENDATIONS: Record<string, { text: string; template: stri
   SUPER_CRITICAL: { text: 'Recommended: Strict + Manual approval for ALL actions + TIER_1 read-only', template: 'strict', color: '#7f1d1d' },
 };
 
+const CONTROL_GROUPS = [
+  { title: 'Safety & Security', color: '#1890ff', controls: [
+    { id: 'Q1', name: 'Loop Guard', desc: 'Prevents infinite loops and runaway cost' },
+    { id: 'Q8', name: 'Data Security', desc: 'PII/credential scanning in inputs and outputs' },
+    { id: 'Q18', name: 'Multi-Tenancy', desc: 'Cross-BU data isolation' },
+    { id: 'Q23', name: 'Red Team', desc: 'Adversarial defense and prompt injection blocking' },
+    { id: 'Q29', name: 'Injection Firewall', desc: 'Semantic prompt injection detection' },
+    { id: 'Q33', name: 'Rate Limiter', desc: 'Tool call rate limiting per minute' },
+    { id: 'Q34', name: 'Confidentiality', desc: 'Data classification enforcement' },
+  ]},
+  { title: 'Cost & Performance', color: '#52c41a', controls: [
+    { id: 'Q11', name: 'Cost Control', desc: '3-tier budget enforcement (soft/approval/hard)' },
+    { id: 'Q22', name: 'SLA Monitor', desc: 'Response time tracking and breach alerts' },
+    { id: 'Q16', name: 'Dependency Mgr', desc: 'Circuit breaker for downstream services' },
+    { id: 'Q10', name: 'Drift Detection', desc: 'Detect silent quality degradation' },
+    { id: 'Q7', name: 'Quality', desc: 'Decision quality scoring and thresholds' },
+  ]},
+  { title: 'Compliance & Audit', color: '#722ed1', controls: [
+    { id: 'Q13', name: 'Compliance', desc: 'EU AI Act, GDPR, RBI FREE-AI mapping' },
+    { id: 'Q4', name: 'Tracing', desc: 'Full audit trail for every tool call' },
+    { id: 'Q15', name: 'Explainability', desc: 'Chain-of-thought logging for regulators' },
+    { id: 'Q19', name: 'Consent', desc: 'Data processing consent management' },
+    { id: 'Q14', name: 'Fairness', desc: 'Bias detection across demographics' },
+    { id: 'Q32', name: 'Provenance', desc: 'AI output watermarking (EU AI Act Art. 50)' },
+    { id: 'Q35', name: 'Data Flow', desc: 'Cross-BU data transfer tracking' },
+  ]},
+  { title: 'Governance & Control', color: '#fa8c16', controls: [
+    { id: 'Q2', name: 'Policy Engine', desc: 'Business rule enforcement' },
+    { id: 'Q3', name: 'Prompt Registry', desc: 'Prompt version control' },
+    { id: 'Q12', name: 'Feedback', desc: 'Continuous learning feedback capture' },
+    { id: 'Q21', name: 'Disaster Recovery', desc: 'State checkpointing for recovery' },
+    { id: 'Q31', name: 'Memory Governance', desc: 'PII handling in agent memory (GDPR)' },
+    { id: 'Q30', name: 'Tool Permissions', desc: 'Allow/deny list for agent tools' },
+  ]},
+  { title: 'Operations', color: '#13c2c2', controls: [
+    { id: 'Q24', name: 'Orchestrator', desc: 'Deadlock detection in multi-agent workflows' },
+    { id: 'Q5', name: 'Saga Pattern', desc: 'Transaction rollback on partial failure' },
+    { id: 'Q9', name: 'Determinism', desc: 'JSON schema validation for predictable outputs' },
+    { id: 'Q17', name: 'Experiments', desc: 'A/B testing and feature flags' },
+    { id: 'Q28', name: 'Hallucination Guard', desc: 'Grounding check to block fabricated claims' },
+  ]},
+];
+
+const ALL_CONTROL_IDS = CONTROL_GROUPS.flatMap(g => g.controls.map(c => c.id));
+
 const COMPLIANCE_FRAMEWORKS = [
   { value: 'eu_ai_act', label: 'EU AI Act' },
   { value: 'gdpr', label: 'GDPR' },
@@ -256,6 +301,8 @@ export default function OnboardAgent() {
         rate_limiter: { global_limit: v.rate_limit_global || 100 },
         confidentiality: { default_level: v.default_classification || 'INTERNAL' },
         data_flow: { require_consent_for_cross_bu: v.cross_bu_consent !== false },
+        enabled_controls: v.enabled_controls || ALL_CONTROL_IDS,
+        disabled_controls: ALL_CONTROL_IDS.filter((id: string) => !(v.enabled_controls || []).includes(id)),
       },
       workflow_budget_usd: v.workflow_budget || 0, per_million_tokens_usd: v.per_million_token_cost || 0,
       budget_extension_limit_usd: v.budget_extension_limit || 0, budget_extendable: v.budget_extendable || false,
@@ -294,6 +341,7 @@ export default function OnboardAgent() {
         tool_default_deny: false, memory_pii_mode: 'redact', memory_retention_days: 90,
         provenance_watermark: true, rate_limit_global: 100,
         default_classification: 'INTERNAL', cross_bu_consent: true,
+        enabled_controls: ALL_CONTROL_IDS,
       }}>
         {/* ── Step 1: Organization ── */}
         {step === 0 && (
@@ -701,6 +749,34 @@ export default function OnboardAgent() {
                 <Switch />
               </Form.Item>
             </Space>
+
+            <Divider>Active Controls</Divider>
+            <Alert type="info" style={{ marginBottom: 16 }}
+              message="All 30 controls are enabled by default. Uncheck any controls you want to disable for this agent." />
+            <Form.Item name="enabled_controls" valuePropName="value">
+              <Checkbox.Group style={{ width: '100%' }}>
+                {CONTROL_GROUPS.map(group => (
+                  <div key={group.title} style={{ marginBottom: 16 }}>
+                    <div style={{
+                      fontWeight: 600, fontSize: 13, color: group.color,
+                      marginBottom: 6, borderLeft: `3px solid ${group.color}`,
+                      paddingLeft: 8,
+                    }}>
+                      {group.title}
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '4px 16px', paddingLeft: 12 }}>
+                      {group.controls.map(ctrl => (
+                        <Checkbox key={ctrl.id} value={ctrl.id} style={{ fontSize: 12 }}>
+                          <span style={{ fontWeight: 600, color: '#6366f1' }}>{ctrl.id}</span>{' '}
+                          <span>{ctrl.name}</span>
+                          <span style={{ color: '#9ca3af', fontSize: 11 }}> — {ctrl.desc}</span>
+                        </Checkbox>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </Checkbox.Group>
+            </Form.Item>
           </Card>
         )}
 
