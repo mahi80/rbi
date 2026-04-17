@@ -122,9 +122,11 @@ FRAMEWORK_IMPORTS = {
     "azure": [
         "azure.ai.projects", "azure.ai.agents", "azure.ai.inference",
         "azure.identity", "azure.ai.evaluation",
+        "agent_framework_azure_ai",
     ],
     "bedrock": [
         "strands", "strands.tools", "strands.multiagent",
+        "boto3",
     ],
     "databricks": [
         "mlflow", "mlflow.pyfunc", "mlflow.langchain",
@@ -157,7 +159,7 @@ FRAMEWORK_IMPORTS = {
 
 FRAMEWORK_CLASSES = {
     "langgraph": {"StateGraph", "CompiledGraph", "CompiledStateGraph"},
-    "azure": {"AIProjectClient", "AgentsClient", "AzureOpenAI"},
+    "azure": {"AIProjectClient", "AgentsClient", "AzureOpenAI", "AzureAIAgentClient"},
     "bedrock": {"Agent"},  # Strands Agent
     "databricks": {"ChatAgent", "ResponsesAgent"},
     "crewai": {"Agent", "Crew", "Task"},
@@ -193,12 +195,12 @@ FRAMEWORK_CALLS = {
         # Strands Agent class instantiation — this is the correct
         # wrapping point (the Agent object is the stateful thing).
         "Agent": ("compilation", "Strands Agent creation — add govern() here"),
-        # Agent.run(prompt) is an invocation, not a compilation. Wrapping
-        # inside a call-site function body leaves dead code after a
-        # return statement; the Agent assignment above is where govern()
-        # actually belongs.
+        # Agent.run(prompt) is an invocation, not a compilation.
         "run": ("invocation", "Agent execution"),
         "serve_a2a": ("config", "Agent-to-Agent deployment"),
+        # boto3 Bedrock patterns
+        "invoke_agent": ("invocation", "Bedrock agent invocation"),
+        "create_agent": ("compilation", "Bedrock agent creation — add govern() here"),
     },
     "databricks": {
         # MLflow model methods live on module functions, not on variables.
