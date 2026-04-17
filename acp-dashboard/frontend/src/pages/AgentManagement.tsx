@@ -1,23 +1,122 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Table, Card, Drawer, Descriptions, Typography, Space, Button, Popconfirm,
   message, InputNumber, Input, Select, Tag, Collapse, Tooltip, Divider,
+  Checkbox, Alert,
 } from 'antd';
 import {
   ClearOutlined, SearchOutlined, PlayCircleOutlined, PauseCircleOutlined,
   StopOutlined, CloseCircleOutlined, ThunderboltOutlined, MonitorOutlined,
+  SaveOutlined, SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import { useAgents, useDeleteAgent, useCleanupAgents, useAgentAction, useKillAgent } from '../api/hooks/useAgents';
 import { useTemplates, useApplyTemplate, useUnlinkTemplate } from '../api/hooks/useTemplates';
 import { StatusBadge, RiskBadge, TierBadge } from '../components/StatusBadge';
 import BUFilter from '../components/BUFilter';
 import WorkflowFlow from '../components/WorkflowFlow';
+import { CONTROL_GROUPS, ALL_CONTROL_IDS } from '../constants/controls';
+import api from '../api/client';
 import KillConfirmModal from '../components/KillConfirmModal';
 import type { Agent, SubAgent } from '../api/types';
 import dayjs from 'dayjs';
 
 const { Title, Text } = Typography;
+
+function AgentControlPanel({ agentId, govConfig }: { agentId: string; govConfig: Record<string, unknown> }) {
+  const existingDisabled = (govConfig?.disabled_controls as string[]) || [];
+  const existingEnabled = (govConfig?.enabled_controls as string[]) || [];
+  // Derive initial checked list: if enabled_controls exists, use it; otherwise all minus disabled
+  const initial = existingEnabled.length > 0
+    ? existingEnabled
+    : ALL_CONTROL_IDS.filter(id => !existingDisabled.includes(id));
+
+  const [checked, setChecked] = useState<string[]>(initial);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  useEffect(() => {
+    const init = existingEnabled.length > 0
+      ? existingEnabled
+      : ALL_CONTROL_IDS.filter(id => !existingDisabled.includes(id));
+    setChecked(init);
+    setDirty(false);
+  }, [agentId]);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const disabled = ALL_CONTROL_IDS.filter(id => !checked.includes(id));
+      await api.post(`/api/agents/${agentId}/governance-config`, {
+        ...govConfig,
+        enabled_controls: checked,
+        disabled_controls: disabled,
+      });
+      message.success(`Controls updated — ${checked.length} active, ${disabled.length} disabled`);
+      setDirty(false);
+    } catch {
+      message.error('Failed to update controls');
+    }
+    setSaving(false);
+  };
+
+  return (
+    <div style={{ marginTop: 16 }}>
+      <Collapse defaultActiveKey={[]} items={[{
+        key: 'controls',
+        label: (
+          <Space>
+            <SafetyCertificateOutlined />
+            <span>Governance Controls ({checked.length}/{ALL_CONTROL_IDS.length} active)</span>
+            {dirty && <Tag color="orange" style={{ fontSize: 10 }}>unsaved</Tag>}
+          </Space>
+        ),
+        children: (
+          <div>
+            <Alert type="info" style={{ marginBottom: 12 }}
+              message={`${checked.length} of ${ALL_CONTROL_IDS.length} controls active. Uncheck to disable.`} />
+            <Checkbox.Group
+              value={checked}
+              onChange={(vals) => { setChecked(vals as string[]); setDirty(true); }}
+              style={{ width: '100%' }}
+            >
+              {CONTROL_GROUPS.map(group => (
+                <div key={group.title} style={{ marginBottom: 12 }}>
+                  <div style={{
+                    fontWeight: 600, fontSize: 12, color: group.color,
+                    marginBottom: 4, borderLeft: `3px solid ${group.color}`,
+                    paddingLeft: 8,
+                  }}>
+                    {group.title}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 12 }}>
+                    {group.controls.map(ctrl => (
+                      <Checkbox key={ctrl.id} value={ctrl.id} style={{ fontSize: 11, lineHeight: 1.6 }}>
+                        <span style={{ fontWeight: 600, color: '#6366f1' }}>{ctrl.id}</span>{' '}
+                        {ctrl.name}
+                        <span style={{ color: '#9ca3af', fontSize: 10 }}> — {ctrl.desc}</span>
+                      </Checkbox>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </Checkbox.Group>
+            <div style={{ marginTop: 12, textAlign: 'right' }}>
+              <Button
+                type="primary" icon={<SaveOutlined />}
+                loading={saving} disabled={!dirty}
+                onClick={handleSave}
+                style={{ background: '#6366f1', borderColor: '#6366f1' }}
+              >
+                Save Control Selection
+              </Button>
+            </div>
+          </div>
+        ),
+      }]} />
+    </div>
+  );
+}
 
 export default function AgentManagement() {
   const navigate = useNavigate();
@@ -287,18 +386,8 @@ export default function AgentManagement() {
               </div>
             )}
 
-            {/* Governance Config */}
-            {selected.governance_config_json && Object.keys(selected.governance_config_json).length > 0 && (
-              <Collapse style={{ marginTop: 16 }} items={[{
-                key: 'gov',
-                label: 'Governance Configuration (35 Controls)',
-                children: (
-                  <pre style={{ fontSize: 11, maxHeight: 300, overflow: 'auto', background: '#f5f5f5', padding: 12, borderRadius: 8 }}>
-                    {JSON.stringify(selected.governance_config_json, null, 2)}
-                  </pre>
-                ),
-              }]} />
-            )}
+            {/* Governance Controls — toggle on/off per agent */}
+            <AgentControlPanel agentId={selected.id} govConfig={selected.governance_config_json || {}} />
 
             <div style={{ marginTop: 16 }}>
               <Popconfirm
