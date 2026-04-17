@@ -440,8 +440,12 @@ def apply_file_integration_points(
             actual_line = lines[target_line - 1].strip()
             _terminators = ("return", "return ", "raise", "raise ", "yield", "yield ", "break", "continue")
             if actual_line == "return" or actual_line.startswith(_terminators):
-                # Check if this is a `return expr.compile(...)` pattern we can split
-                _is_compilation = ip.get("category") == "compilation" or ip.get("method") in ("compile", "compile()")
+                # Check if this is a `return expr(...)` pattern at a compilation point we can split.
+                # Covers: return builder.compile(...), return Crew(...), return Agent(...), return FastMCP(...)
+                _is_compilation = (
+                    ip.get("category") == "compilation"
+                    or ip.get("insert_after", False)  # scanner marks compilation points with insert_after=True
+                )
                 if actual_line.startswith("return ") and _is_compilation:
                     # Split the return: extract the expression after 'return '
                     indent = get_indentation(lines[target_line - 1])
