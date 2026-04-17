@@ -41,7 +41,7 @@ function AgentControlPanel({ agentId, govConfig }: { agentId: string; govConfig:
       : ALL_CONTROL_IDS.filter(id => !existingDisabled.includes(id));
     setChecked(init);
     setDirty(false);
-  }, [agentId]);
+  }, [agentId, existingEnabled.length, existingDisabled.length]);
 
   const handleSave = async () => {
     setSaving(true);

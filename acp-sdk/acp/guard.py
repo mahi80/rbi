@@ -80,7 +80,7 @@ class ACPViolation(Exception):
 
 
 class ACPGuard:
-    """Main orchestrator that enforces all 24 ACP governance controls.
+    """Main orchestrator that enforces all 32 active ACP governance controls.
 
     Usage:
         config = ACPConfig(
@@ -112,6 +112,7 @@ class ACPGuard:
         # Production readiness: control circuit breaker + health
         self._control_errors: dict[str, int] = {}
         self._control_degraded: set[str] = set()
+        self._paused: bool = False
 
         # Sort controls by priority (CRITICAL first, PASSIVE last)
         self._controls.sort(
@@ -299,7 +300,7 @@ class ACPGuard:
             user_role: Role of the user triggering this call
         """
         # Pause check: block tool calls while agent is paused via dashboard
-        if getattr(self, '_paused', False):
+        if self._paused:
             raise ACPViolation(
                 "AGENT_PAUSED",
                 "Agent is paused by governance dashboard. Resume from dashboard to continue.",
@@ -436,7 +437,7 @@ class ACPGuard:
 
         Returns False if any control says to stop (budget exceeded, loop detected, etc.)
         """
-        if getattr(self, '_paused', False):
+        if self._paused:
             logger.info(f"[ACP] should_continue=FALSE: agent={self.config.agent_name} PAUSED by dashboard")
             return False
         for control in self._controls:

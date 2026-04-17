@@ -204,6 +204,7 @@ def govern(
     if swarm is not None:
         guard = swarm.register_agent(
             _name, per_agent_budget=_budget, per_agent_iterations=_max_iter,
+            config_overrides={"disabled_controls": _disabled_raw} if _disabled_raw else None,
         )
         logger.info(f"[ACP] Agent '{_name}' registered with swarm '{swarm.name}'")
     else:

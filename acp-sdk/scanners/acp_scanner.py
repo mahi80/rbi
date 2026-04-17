@@ -1134,7 +1134,7 @@ def print_report(report: ScanReport) -> None:
 
     # Controls
     print()
-    print("   CONTROLS THAT WILL ACTIVATE (24 total):")
+    print("   CONTROLS THAT WILL ACTIVATE (32 active):")
     print(f"   Q1  Loop Guard ........... max_iterations={reqs.get('node_count', 15) + 6}")
     print(f"   Q8  Data Security ........ PII/credential scanning")
     print(f"   Q11 Cost ................. ${report.recommended_config.get('budget', 3.0):.2f} budget")

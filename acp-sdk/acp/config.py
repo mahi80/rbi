@@ -420,6 +420,9 @@ class ACPConfig(BaseModel):
     risk_rating: RiskRating = Field(default=RiskRating.HIGH)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    # License (passed through to LicenseClient; stored here for config serialization)
+    license_key: str = Field(default="", description="ACP license key")
+
     # Control selection — users can disable specific controls via dashboard
     disabled_controls: list[str] = Field(
         default_factory=list,

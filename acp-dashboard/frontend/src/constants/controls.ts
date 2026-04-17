@@ -1,6 +1,7 @@
 /**
  * Governance control groups — shared between onboarding form and agent management.
- * 30 active controls across Q1-Q35 (5 reserved slots: Q6, Q20, Q25, Q26, Q27).
+ * 32 active controls across Q1-Q35 (5 reserved slots: Q6, Q20, Q25, Q26, Q27).
+ * This file lists the 30 user-configurable controls (excludes OutputScan and AgentAuth which are always-on).
  */
 
 export interface ControlDef {
