@@ -16,6 +16,7 @@ import { useWSInvalidation } from '../hooks/useWSInvalidation';
 import { useAuth } from '../api/hooks/useAuth';
 import { useQuery } from '@tanstack/react-query';
 import api from '../api/client';
+import FloatingMascot from '../components/FloatingMascot';
 
 const { Sider, Content } = Layout;
 const { Text } = Typography;
@@ -233,6 +234,9 @@ export default function DashboardLayout() {
           <Outlet />
         </Content>
       </Layout>
+
+      {/* Floating mascot — reacts to WebSocket events, navigates on click */}
+      <FloatingMascot />
     </Layout>
   );
 }
