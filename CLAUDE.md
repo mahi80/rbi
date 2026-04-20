@@ -31,11 +31,13 @@
 - vm-acp-dashboard (B2ms, duplicate unused VM) — saved ~$60/mo
 - acp-monitoring (B2s, standalone monitoring VM) — saved ~$30/mo (Grafana can be re-added as container on vm-mirofish when needed)
 
-## Monthly Azure Cost: ~$75/mo (test-mode, down from $525/mo)
+## Monthly Azure Cost: ~$50/mo (test-mode, down from $525/mo)
 - vm-mirofish (B2s, downgraded from B4ms; auto-shutdown 9pm IST daily): ~$15
-- acp-postgres-db (B1ms, downgraded from D2ds_v5): ~$25
+- PostgreSQL now containerized on vm-mirofish (was managed B1ms, saved $25/mo)
+- Redis container on vm-mirofish (acp-redis, hardened with password + AOF)
 - AI agent dev infra (pay-per-use): ~$30
 - Storage + backups + IPs: ~$5
+- Azure managed PostgreSQL (acp-postgres-db): DEPRECATED — stuck in Updating state Apr 20, will delete when unstuck
 
 **Production capacity recovery (30 min):**
 - Upgrade vm-mirofish B2s → B4ms: `az vm resize -g RG-ACP-DASHBOARD -n vm-mirofish --size Standard_B4ms`
