@@ -75,6 +75,10 @@ class ACPDashboardReporter:
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._registered = False
+        self._registration_error: str = ""
+        self._registration_attempts: int = 0
+        self._last_heartbeat_at: float | None = None
+        self._fetched_governance_config: dict | None = None
         self._pending_audit: list[dict] = []
         self._audit_lock = threading.Lock()
         self._pending_traces: list[dict] = []
@@ -94,11 +98,33 @@ class ACPDashboardReporter:
             self.agent_id = self._register()
 
         if not self.agent_id:
-            logger.warning("[Reporter] Registration failed — heartbeat disabled")
+            logger.warning(
+                "[Reporter] Registration failed — heartbeat disabled",
+                extra={"acp_error": self._registration_error, "acp_attempts": self._registration_attempts},
+            )
             return None
 
         self._registered = True
         self._session_id = None
+
+        # Pull the dashboard's canonical governance_config so policies the
+        # operator set in the wizard (disabled_controls, tool allowlist,
+        # budget_mode, etc.) take effect immediately — instead of the SDK
+        # running with whichever defaults govern() happened to be called with.
+        fetched = self.fetch_governance_config()
+        if fetched:
+            try:
+                self._apply_fetched_governance_config(fetched)
+                logger.info(
+                    "[Reporter] Governance config synced from dashboard",
+                    extra={"acp_agent_id": self.agent_id,
+                           "acp_enabled_controls": len(fetched.get("enabled_controls", []) or []),
+                           "acp_disabled_controls": fetched.get("disabled_controls") or [],
+                           "acp_tool_default_deny": (fetched.get("tool_permissions") or {}).get("default_deny"),
+                           "acp_tool_allowlist_size": len((fetched.get("tool_permissions") or {}).get("allowlist") or [])},
+                )
+            except Exception as e:
+                logger.warning(f"[Reporter] Failed to apply fetched config: {e}")
 
         # Register as event handler to capture tool call events for audit log
         self.guard.on_event(self._on_acp_event)
@@ -228,61 +254,241 @@ class ACPDashboardReporter:
             logger.debug(f"[Reporter] Audit flush failed: {e}")
 
     def _register(self) -> str | None:
-        """POST /api/agents/register to get an agent_id."""
+        """POST /api/agents/register to get an agent_id.
+
+        Retries with exponential backoff on transient failures. On 409
+        Conflict (agent already registered under the same agent_code),
+        falls back to looking up the existing agent_id by agent_code so
+        the heartbeat loop can still attach to the pre-created row.
+        """
         try:
             import httpx
-
-            config = self.guard.config
-            # Build governance_config from current guard config
-            gc = {}
-            gc["loop_guard"] = {"max_iterations": config.loop_guard.max_iterations, "token_budget": config.loop_guard.token_budget}
-            gc["cost"] = {"budget_per_task_usd": config.cost.budget_per_task_usd, "budget_mode": config.cost.budget_mode}
-            gc["autonomy"] = {"default_tier": config.autonomy.default_tier.value}
-            if hasattr(config, "security"):
-                gc["security"] = {"data_classification": getattr(config.security, "data_classification", "INTERNAL")}
-            if hasattr(config, "sla"):
-                gc["sla"] = {"latency_target_sec": config.sla.latency_p95_sec if hasattr(config.sla, "latency_p95_sec") else 5.0}
-
-            payload = {
-                "agent_code": getattr(self.guard, "_agent_code", None),
-                "name": config.agent_name,
-                "bu": config.tenant.business_unit,
-                "framework": self.framework,
-                "endpoint": self.endpoint,
-                "max_iterations": config.loop_guard.max_iterations,
-                "cost_budget": config.cost.budget_per_task_usd,
-                "token_budget": config.loop_guard.token_budget,
-                "autonomy_tier": config.autonomy.default_tier.value,
-                "require_approval": bool(config.autonomy.require_approval_for),
-                "process_name": self.process_name,
-                "process_type": self.process_type,
-                "license_key": os.environ.get("ACP_LICENSE_KEY", ""),
-                "org_fingerprint": self._get_org_fingerprint(),
-                "governance_config": gc,
-                **self.extra_config,
-            }
-
-            with httpx.Client(timeout=10, headers={"X-API-Key": self._api_key}) as client:
-                resp = client.post(
-                    f"{self.dashboard_url}/api/agents/register",
-                    json=payload,  # JSON to support governance_config dict
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                agent_id = data.get("agent_id")
-                if agent_id:
-                    logger.info(f"[Reporter] Registered: {config.agent_name} → {agent_id}")
-                    return agent_id
-                else:
-                    logger.error(f"[Reporter] Registration response missing agent_id: {data}")
-                    return None
-
         except ImportError:
             logger.error("[Reporter] httpx not installed. pip install httpx")
+            self._registration_error = "httpx missing"
             return None
+
+        config = self.guard.config
+        # Build governance_config from current guard config
+        gc = {}
+        gc["loop_guard"] = {"max_iterations": config.loop_guard.max_iterations, "token_budget": config.loop_guard.token_budget}
+        gc["cost"] = {"budget_per_task_usd": config.cost.budget_per_task_usd, "budget_mode": config.cost.budget_mode}
+        gc["autonomy"] = {"default_tier": config.autonomy.default_tier.value}
+        if hasattr(config, "security"):
+            gc["security"] = {"data_classification": getattr(config.security, "data_classification", "INTERNAL")}
+        if hasattr(config, "sla"):
+            gc["sla"] = {"latency_target_sec": config.sla.latency_p95_sec if hasattr(config.sla, "latency_p95_sec") else 5.0}
+
+        payload = {
+            "agent_code": getattr(self.guard, "_agent_code", None),
+            "name": config.agent_name,
+            "bu": config.tenant.business_unit,
+            "framework": self.framework,
+            "endpoint": self.endpoint,
+            "max_iterations": config.loop_guard.max_iterations,
+            "cost_budget": config.cost.budget_per_task_usd,
+            "token_budget": config.loop_guard.token_budget,
+            "autonomy_tier": config.autonomy.default_tier.value,
+            "require_approval": bool(config.autonomy.require_approval_for),
+            "process_name": self.process_name,
+            "process_type": self.process_type,
+            "license_key": os.environ.get("ACP_LICENSE_KEY", ""),
+            "org_fingerprint": self._get_org_fingerprint(),
+            "governance_config": gc,
+            **self.extra_config,
+        }
+
+        max_attempts = 3
+        last_err = ""
+        for attempt in range(max_attempts):
+            self._registration_attempts = attempt + 1
+            try:
+                with httpx.Client(timeout=10, headers={"X-API-Key": self._api_key}) as client:
+                    resp = client.post(f"{self.dashboard_url}/api/agents/register", json=payload)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        agent_id = data.get("agent_id")
+                        if agent_id:
+                            self._registration_error = ""
+                            logger.info(
+                                "[Reporter] Registered",
+                                extra={"agent": config.agent_name, "agent_id": agent_id,
+                                       "attempts": self._registration_attempts},
+                            )
+                            return agent_id
+                        last_err = f"response missing agent_id: {data}"
+                    elif resp.status_code == 409:
+                        # Agent already exists under this agent_code — look it up.
+                        linked = self._link_by_agent_code(client, payload.get("agent_code"))
+                        if linked:
+                            logger.info(
+                                "[Reporter] Linked to existing agent",
+                                extra={"agent": config.agent_name, "agent_id": linked,
+                                       "agent_code": payload.get("agent_code")},
+                            )
+                            self._registration_error = ""
+                            return linked
+                        last_err = f"409 Conflict, link lookup failed: {resp.text[:200]}"
+                    elif 500 <= resp.status_code < 600:
+                        last_err = f"{resp.status_code} server error: {resp.text[:200]}"
+                    else:
+                        last_err = f"{resp.status_code}: {resp.text[:200]}"
+                        break  # 4xx other than 409 — don't retry
+            except Exception as e:
+                last_err = f"{type(e).__name__}: {e}"
+
+            if attempt < max_attempts - 1:
+                backoff = 2 ** attempt  # 1s, 2s, 4s
+                logger.warning(
+                    f"[Reporter] Registration attempt {attempt + 1}/{max_attempts} failed: {last_err} — retrying in {backoff}s",
+                )
+                time.sleep(backoff)
+
+        self._registration_error = last_err
+        logger.error(
+            "[Reporter] Registration failed after retries",
+            extra={"acp_agent": config.agent_name, "acp_attempts": max_attempts, "acp_error": last_err},
+        )
+        return None
+
+    def _link_by_agent_code(self, client: Any, agent_code: str | None) -> str | None:
+        """Look up an existing agent_id by agent_code.
+
+        Used when register returns 409 Conflict (the agent was already
+        created by onboarding or a previous run). Keeps the SDK able to
+        attach and heartbeat even against older dashboard builds whose
+        /register endpoint isn't idempotent.
+        """
+        if not agent_code:
+            return None
+        try:
+            r = client.get(f"{self.dashboard_url}/api/agents", params={"agent_code": agent_code})
+            if r.status_code == 200:
+                body = r.json()
+                rows = body if isinstance(body, list) else body.get("agents", [])
+                for row in rows:
+                    if (row.get("agent_code") or "").upper() == agent_code.upper():
+                        return row.get("id") or row.get("agent_id")
         except Exception as e:
-            logger.error(f"[Reporter] Registration failed: {e}")
+            logger.debug(f"[Reporter] link_by_agent_code failed: {e}")
+        return None
+
+    def fetch_governance_config(self) -> dict | None:
+        """GET the dashboard's stored governance_config for this agent.
+
+        Called after successful registration so the live SDK honours the
+        policies an operator configured via the onboarding wizard
+        (enabled_controls, disabled_controls, tool_permissions.allowlist,
+        tool_permissions.default_deny, budget_mode, etc.) instead of
+        falling back to local defaults. Best-effort: a 404 or network
+        failure leaves the SDK on whatever config it had at construction.
+        """
+        if not self.dashboard_url or not self.agent_id:
             return None
+        try:
+            import httpx
+            with httpx.Client(timeout=5, headers={"X-API-Key": self._api_key}) as client:
+                r = client.get(f"{self.dashboard_url}/api/agents/{self.agent_id}/governance-config")
+                if r.status_code == 200:
+                    body = r.json()
+                    gc = body.get("governance_config") if isinstance(body, dict) else None
+                    if gc is None and isinstance(body, dict):
+                        gc = body  # some endpoints return the config dict directly
+                    if isinstance(gc, dict):
+                        self._fetched_governance_config = gc
+                        return gc
+                else:
+                    logger.debug(f"[Reporter] Governance-config fetch: HTTP {r.status_code}")
+        except Exception as e:
+            logger.debug(f"[Reporter] Governance-config fetch failed: {e}")
+        return None
+
+    def _apply_fetched_governance_config(self, gc: dict) -> None:
+        """Merge a governance_config dict (from dashboard) into the live guard.
+
+        Only mutates fields the dashboard actually provides — anything absent
+        is left at whatever value ``govern()`` set up. This is intentionally
+        lenient: the wizard stores a flat shape (``max_iterations``,
+        ``cost_budget``) while older templates use a nested shape
+        (``loop_guard.max_iterations``, ``cost.budget_per_task_usd``), so we
+        read both and prefer the nested-if-present variant.
+        """
+        config = self.guard.config
+
+        # ── Loop guard ──
+        lg = gc.get("loop_guard") or {}
+        max_iter = lg.get("max_iterations", gc.get("max_iterations"))
+        token_budget = lg.get("token_budget", gc.get("token_budget"))
+        if isinstance(max_iter, int) and max_iter > 0:
+            config.loop_guard.max_iterations = max_iter
+        if isinstance(token_budget, int) and token_budget > 0:
+            config.loop_guard.token_budget = token_budget
+
+        # ── Cost ──
+        cost = gc.get("cost") or {}
+        budget = cost.get("budget_per_task_usd", gc.get("cost_budget"))
+        if isinstance(budget, (int, float)) and budget > 0:
+            config.cost.budget_per_task_usd = float(budget)
+        mode = cost.get("budget_mode")
+        if isinstance(mode, str):
+            config.cost.budget_mode = mode
+
+        # ── Tool permissions (Q30) ──
+        tp = gc.get("tool_permissions") or {}
+        if "default_deny" in tp:
+            config.tool_permissions.default_deny = bool(tp["default_deny"])
+        allowlist = tp.get("allowlist")
+        if isinstance(allowlist, list):
+            config.tool_permissions.allowlist = [str(t) for t in allowlist]
+        denylist = tp.get("denylist")
+        if isinstance(denylist, list):
+            config.tool_permissions.denylist = [str(t) for t in denylist]
+
+        # ── Disabled controls ──
+        disabled = gc.get("disabled_controls")
+        if isinstance(disabled, list) and disabled:
+            # Merge without duplicates, preserving anything govern() already set.
+            existing = set(getattr(config, "disabled_controls", []) or [])
+            config.disabled_controls = sorted(existing.union({str(q) for q in disabled}))
+
+        # Let any live _ToolPermissionControl pick up the new allow/deny list.
+        try:
+            from .guard import _ToolPermissionControl
+            from .controls.tool_permissions import AgentToolPolicy
+            for ctrl in getattr(self.guard, "_controls", []) or []:
+                if isinstance(ctrl, _ToolPermissionControl) and ctrl._matrix is not None:
+                    ctrl._matrix.default_deny = config.tool_permissions.default_deny
+                    ctrl._matrix.register_agent(
+                        config.agent_name,
+                        AgentToolPolicy(
+                            allow_list=list(config.tool_permissions.allowlist or []),
+                            deny_list=list(config.tool_permissions.denylist or []),
+                            bu=config.tenant.business_unit,
+                        ),
+                    )
+        except Exception as e:
+            logger.debug(f"[Reporter] Could not re-wire Q30 matrix live: {e}")
+
+    def registration_status(self) -> dict:
+        """Structured snapshot of the SDK ↔ dashboard link state.
+
+        Hosting apps can surface this in their own /health endpoint so
+        ops can tell whether a running agent is actually being observed
+        by the dashboard (vs. silently running un-reported).
+        """
+        thread_alive = bool(self._thread and self._thread.is_alive())
+        return {
+            "registered": bool(self._registered),
+            "agent_id": self.agent_id,
+            "agent_code": getattr(self.guard, "_agent_code", None),
+            "dashboard_url": self.dashboard_url,
+            "heartbeat_active": thread_alive and not self._stop_event.is_set(),
+            "heartbeat_interval_sec": self.heartbeat_sec,
+            "last_heartbeat_at": self._last_heartbeat_at,
+            "registration_attempts": self._registration_attempts,
+            "registration_error": self._registration_error,
+            "fetched_governance_config": bool(self._fetched_governance_config),
+        }
 
     def _heartbeat_loop(self) -> None:
         """Background thread: send heartbeat every N seconds."""
@@ -333,6 +539,7 @@ class ACPDashboardReporter:
                     json=payload,
                 )
                 if resp.status_code == 200:
+                    self._last_heartbeat_at = time.time()
                     data = resp.json()
                     # Check if dashboard sent a stop/pause command
                     action = data.get("action")

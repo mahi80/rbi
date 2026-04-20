@@ -160,6 +160,17 @@ def govern(
         _disabled_env = os.environ.get("ACP_DISABLED_CONTROLS", "")
         _disabled_raw = [q.strip() for q in _disabled_env.split(",") if q.strip()] if _disabled_env else []
 
+    # Q30 Tool Permissions — honour dashboard config when present, fall back
+    # to the ACP_TOOL_ALLOWLIST env var, and finally to _enable_all defaults.
+    _tp = (governance_config or {}).get("tool_permissions", {}) or {}
+    _tp_default_deny = _tp["default_deny"] if "default_deny" in _tp else _enable_all
+    _tp_allowlist = _tp.get("allowlist")
+    if not _tp_allowlist:
+        _allow_env = os.environ.get("ACP_TOOL_ALLOWLIST", "")
+        _tp_allowlist = [t.strip() for t in _allow_env.split(",") if t.strip()] if _allow_env else None
+    _tp_denylist = _tp.get("denylist") or []
+    _tp_auto_esc = _tp.get("auto_escalate_destructive", True)
+
     config = ACPConfig(
         disabled_controls=_disabled_raw,
         agent_name=_name,
@@ -192,12 +203,16 @@ def govern(
         disaster_recovery=DisasterRecoveryConfig(enable_checkpoints=_enable_all),
         redteam=RedTeamConfig(enable_pre_deploy=_enable_all),
         orchestration=OrchestrationConfig(enable_deadlock_detection=_enable_all),
-        # Q30: per-agent tool allowlist. The _ToolPermissionControl class
-        # exists in guard.py but was previously never instantiated because
-        # the default config had default_deny=False. Flipping it under
-        # ACP_ENABLE_ALL_CONTROLS=true closes the last gap between class
-        # definitions (32) and runtime-active controls (was 31).
-        tool_permissions=ToolPermissionConfig(default_deny=_enable_all),
+        # Q30: per-agent tool allowlist. Dashboard-sourced values win over
+        # env var (ACP_TOOL_ALLOWLIST) which wins over the local enable-all
+        # default — so operators can relax default_deny for specific agents
+        # from the wizard without redeploying code.
+        tool_permissions=ToolPermissionConfig(
+            default_deny=_tp_default_deny,
+            auto_escalate_destructive=_tp_auto_esc,
+            allowlist=_tp_allowlist,
+            denylist=_tp_denylist,
+        ),
     )
 
     # Create guard — either standalone or swarm-connected
@@ -233,7 +248,17 @@ def govern(
     _type_info = f" ({_process_type})" if _process_type else ""
     logger.info(
         f"[ACP] Governed: {_name} | BU: {_bu}{_proc_info}{_type_info} | "
-        f"Budget: ${_budget} | Tier: {_tier_str} | Max: {_max_iter} iterations"
+        f"Budget: ${_budget} | Tier: {_tier_str} | Max: {_max_iter} iterations",
+        extra={
+            "event": "governance_started",
+            "acp_agent": _name, "acp_agent_code": _agent_code, "acp_bu": _bu,
+            "acp_budget": _budget, "acp_tier": _tier_str, "acp_max_iterations": _max_iter,
+            "acp_process_name": _process_name, "acp_framework": framework or "auto-detect",
+            "acp_disabled_controls": _disabled_raw,
+            "acp_tool_default_deny": _tp_default_deny,
+            "acp_tool_allowlist_size": len(_tp_allowlist or []),
+            "acp_config_source": "arg" if governance_config else "env+defaults",
+        },
     )
 
     return protected

@@ -321,6 +321,8 @@ class ToolPermissionConfig(BaseModel):
 
     default_deny: bool = Field(default=False, description="Deny tools not explicitly allowed")
     auto_escalate_destructive: bool = Field(default=True, description="Auto-escalate destructive tool calls for approval")
+    allowlist: list[str] | None = Field(default=None, description="Tool names this agent may call. If set, overrides default_deny for listed tools. Auto-populated from dashboard governance_config.tool_permissions.allowlist when sync is enabled.")
+    denylist: list[str] = Field(default_factory=list, description="Tool names this agent may never call. Hard block regardless of default_deny.")
 
 
 class MemoryGovernanceConfig(BaseModel):

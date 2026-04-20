@@ -275,6 +275,29 @@ class ACPGuard:
         """Register an event handler (for Langfuse, OTel, etc.)."""
         self._event_handlers.append(handler)
 
+    def registration_status(self) -> dict[str, Any]:
+        """Snapshot of the ACP Dashboard link state (for app /health handlers).
+
+        Returns a best-effort status dict — if no reporter has been attached
+        (e.g. ``ACP_DASHBOARD_URL`` isn't set), all fields are null/False so
+        callers can treat the agent as running in standalone mode.
+        """
+        reporter = getattr(self, "_reporter", None)
+        if reporter is not None and hasattr(reporter, "registration_status"):
+            return reporter.registration_status()
+        return {
+            "registered": False,
+            "agent_id": None,
+            "agent_code": getattr(self, "_agent_code", None),
+            "dashboard_url": "",
+            "heartbeat_active": False,
+            "heartbeat_interval_sec": None,
+            "last_heartbeat_at": None,
+            "registration_attempts": 0,
+            "registration_error": "reporter not attached",
+            "fetched_governance_config": False,
+        }
+
     def _emit(self, event: ACPEvent) -> None:
         """Emit an event to all registered handlers."""
         event.agent_name = self.config.agent_name
@@ -2093,12 +2116,28 @@ class _ToolPermissionControl(_Control):
         super().__init__(config, state)
         self._matrix = None
         try:
-            from .controls.tool_permissions import ToolPermissionMatrix
+            from .controls.tool_permissions import ToolPermissionMatrix, AgentToolPolicy
             self._matrix = ToolPermissionMatrix(
                 default_deny=config.tool_permissions.default_deny,
                 auto_escalate_destructive=config.tool_permissions.auto_escalate_destructive,
             )
-            logger.info(f"[ACP Q30] Tool permission matrix active (default_deny={config.tool_permissions.default_deny})")
+            allowlist = config.tool_permissions.allowlist or []
+            denylist = config.tool_permissions.denylist or []
+            if allowlist or denylist:
+                self._matrix.register_agent(
+                    config.agent_name,
+                    AgentToolPolicy(
+                        allow_list=list(allowlist),
+                        deny_list=list(denylist),
+                        bu=config.tenant.business_unit,
+                    ),
+                )
+            logger.info(
+                "[ACP Q30] Tool permission matrix active",
+                extra={"control": "Q30", "default_deny": config.tool_permissions.default_deny,
+                       "allowlist_size": len(allowlist), "denylist_size": len(denylist),
+                       "agent": config.agent_name},
+            )
         except Exception as e:
             logger.debug(f"[ACP Q30] ToolPermissionMatrix not available: {e}")
 
