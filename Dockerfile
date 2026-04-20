@@ -63,6 +63,8 @@ COPY acp-dashboard/report_generator.py /app/acp-dashboard/report_generator.py
 COPY acp-dashboard/seed_sample_data.py /app/acp-dashboard/seed_sample_data.py
 COPY acp-dashboard/activity_logger.py /app/acp-dashboard/activity_logger.py
 COPY acp-dashboard/metrics.py /app/acp-dashboard/metrics.py
+COPY acp-dashboard/vuln_ops.py /app/acp-dashboard/vuln_ops.py
+COPY acp-dashboard/vuln_scanner/ /app/acp-dashboard/vuln_scanner/
 # Templates and static removed — React SPA serves from frontend/dist/
 COPY acp-dashboard/alembic.ini /app/acp-dashboard/alembic.ini
 COPY acp-dashboard/alembic/ /app/acp-dashboard/alembic/

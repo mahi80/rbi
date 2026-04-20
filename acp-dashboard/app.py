@@ -3487,12 +3487,15 @@ def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_i
             acp_report = asdict(report)
 
         # ── AEGIS Vulnerability Scanner ──
+        aegis_error = ""
         try:
             from vuln_scanner import run_vuln_scan
             vuln_findings, vuln_summary, vuln_pdf_path = run_vuln_scan(scan_dir, req_id)
         except Exception as ve:
+            aegis_error = str(ve)[:200]
             logger.warning(f"[AEGIS] Vuln scan failed: {ve}")
-            vuln_summary = {"error": str(ve)[:200]}
+            vuln_summary = {"error": aegis_error}
+        vuln_summary["_aegis_error"] = aegis_error  # empty string when scan ran cleanly
 
         return acp_report, vuln_findings, vuln_summary, vuln_pdf_path, ""
     except Exception as e:
@@ -3785,17 +3788,20 @@ async def submit_onboarding(request: Request):
                     onb.scan_report_json = json.dumps(scan_report)
                     logger.warning(f"[Scan] Warnings for {req_id}: {scan_warnings}")
             # Store vuln results immediately (available for BU/CIO review)
-            if vuln_findings:
+            aegis_error = (vuln_summary or {}).get("_aegis_error", "") if isinstance(vuln_summary, dict) else ""
+            onb.vuln_report_json = json.dumps(vuln_findings or [])
+            onb.vuln_summary_json = json.dumps(vuln_summary or {})
+            if aegis_error or scan_error:
+                onb.vuln_scan_status = "failed"
+            elif vuln_findings:
                 onb.vuln_scan_status = "completed"
-                onb.vuln_report_json = json.dumps(vuln_findings)
-                onb.vuln_summary_json = json.dumps(vuln_summary)
                 if isinstance(vuln_pdf, bytes) and vuln_pdf:
                     onb.vuln_pdf_data = vuln_pdf
                     onb.vuln_pdf_path = f"db://vuln_report_{req_id}.pdf"
                 else:
                     onb.vuln_pdf_path = vuln_pdf if isinstance(vuln_pdf, str) else ""
             else:
-                onb.vuln_scan_status = "no_findings" if not scan_error else "failed"
+                onb.vuln_scan_status = "no_findings"
 
             # NOTE: ACP Apply + branch push moved to CIO approval step
             s.commit()

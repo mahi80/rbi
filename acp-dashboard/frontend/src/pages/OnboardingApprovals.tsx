@@ -257,7 +257,11 @@ export default function OnboardingApprovals() {
   ];
 
   const scanReport = detail?.scan_report_json || (detail as any)?.scan_report;
-  const vulnSummary = detail?.vuln_summary_json || (detail as any)?.vuln_summary;
+  const rawVulnSummary = (detail?.vuln_summary_json || (detail as any)?.vuln_summary) as Record<string, unknown> | null;
+  const vulnScanStatus: string = (detail as any)?.vuln_scan_status || '';
+  const aegisError: string = (rawVulnSummary?._aegis_error as string) || (rawVulnSummary?.error as string) || '';
+  const vulnSummary = rawVulnSummary && Object.keys(rawVulnSummary).some(k => !k.startsWith('_') && k !== 'error')
+    ? rawVulnSummary : null;
 
   /* ═══════════════════════════════════════════════════════════
      FULL-PAGE DETAIL VIEW  (replaces the narrow drawer)
@@ -375,10 +379,18 @@ export default function OnboardingApprovals() {
             )}
 
             <Section icon={<BugOutlined />} title="AEGIS Vulnerability Report"
-              tag={vulnSummary ? <Tag color="green" style={{ fontSize: 10 }}>Completed</Tag> :
-                ((detail as any).vuln_scan_status === 'failed' ? <Tag color="red" style={{ fontSize: 10 }}>Failed</Tag> :
-                <Tag color="default" style={{ fontSize: 10 }}>N/A</Tag>)}>
-              {vulnSummary ? (
+              tag={
+                vulnScanStatus === 'failed' ? <Tag color="red" style={{ fontSize: 10 }}>Failed</Tag> :
+                vulnScanStatus === 'completed' ? <Tag color="green" style={{ fontSize: 10 }}>Completed</Tag> :
+                vulnScanStatus === 'no_findings' ? <Tag color="blue" style={{ fontSize: 10 }}>No findings</Tag> :
+                vulnScanStatus === 'scanning' ? <Tag color="orange" style={{ fontSize: 10 }}>Scanning…</Tag> :
+                <Tag color="default" style={{ fontSize: 10 }}>N/A</Tag>
+              }>
+              {vulnScanStatus === 'failed' ? (
+                <Text type="danger" style={{ fontSize: 12 }}>
+                  Scan failed: {aegisError || 'repo may require access token, or scanner module is unavailable.'}
+                </Text>
+              ) : vulnSummary ? (
                 <Space direction="vertical" style={{ width: '100%' }} size={8}>
                   <SeverityBoxes summary={vulnSummary} />
                   {((detail as any).vuln_pdf_path || (detail as any).vuln_pdf_data) && (
@@ -388,12 +400,12 @@ export default function OnboardingApprovals() {
                     </Button>
                   )}
                 </Space>
-              ) : (
+              ) : vulnScanStatus === 'no_findings' ? (
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  {(detail as any).vuln_scan_status === 'failed'
-                    ? 'Scan failed — repo may require access token.'
-                    : 'No vulnerability data available.'}
+                  Scan completed cleanly — no vulnerabilities detected.
                 </Text>
+              ) : (
+                <Text type="secondary" style={{ fontSize: 12 }}>No vulnerability data available.</Text>
               )}
             </Section>
           </Col>
