@@ -5320,11 +5320,15 @@ async def activate_license(request: Request):
         })
 
 
-# ── Static Guide Page ────────────────────────────────────
+# ── Static Guide Page (auth required) ───────────────────
 
 @app.get("/guide")
-async def guide_page():
-    """Serve the interactive ACP guide (static HTML)."""
+async def guide_page(request: Request):
+    """Serve the interactive ACP guide. Requires login."""
+    user = require_auth(request)
+    if not user:
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(url="/login?next=/guide", status_code=307)
     guide_path = os.path.join(os.path.dirname(__file__), "static", "guide.html")
     if os.path.isfile(guide_path):
         from fastapi.responses import HTMLResponse
