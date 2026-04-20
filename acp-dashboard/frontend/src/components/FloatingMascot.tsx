@@ -135,18 +135,17 @@ export default function FloatingMascot() {
     : state === 'alert' ? 'mascot-wiggle 0.8s ease-in-out infinite'
     : 'mascot-breathe 3s ease-in-out infinite';
 
-  // Eyes based on expression
+  // Eyes based on expression — Warden-style solid black ovals (no whites/highlights)
   const renderEyes = () => {
     switch (visual.eyes) {
       case 'dead':
-        // X eyes
         return (
           <>
-            <g transform="translate(38 52)" stroke="#0a0b10" strokeWidth="3" strokeLinecap="round">
+            <g transform="translate(44 55)" stroke="#0a0b10" strokeWidth="3.5" strokeLinecap="round">
               <line x1="-5" y1="-5" x2="5" y2="5" />
               <line x1="-5" y1="5" x2="5" y2="-5" />
             </g>
-            <g transform="translate(82 52)" stroke="#0a0b10" strokeWidth="3" strokeLinecap="round">
+            <g transform="translate(76 55)" stroke="#0a0b10" strokeWidth="3.5" strokeLinecap="round">
               <line x1="-5" y1="-5" x2="5" y2="5" />
               <line x1="-5" y1="5" x2="5" y2="-5" />
             </g>
@@ -156,33 +155,26 @@ export default function FloatingMascot() {
         // Curved ^ ^ happy eyes
         return (
           <>
-            <path d="M 32 55 Q 38 46 44 55" fill="none" stroke="#0a0b10" strokeWidth="3" strokeLinecap="round" />
-            <path d="M 76 55 Q 82 46 88 55" fill="none" stroke="#0a0b10" strokeWidth="3" strokeLinecap="round" />
+            <path d="M 38 58 Q 44 48 50 58" fill="none" stroke="#0a0b10" strokeWidth="4" strokeLinecap="round" />
+            <path d="M 70 58 Q 76 48 82 58" fill="none" stroke="#0a0b10" strokeWidth="4" strokeLinecap="round" />
           </>
         );
       case 'wide':
-        // Big startled eyes
+        // Big startled eyes (bigger solid ovals)
         return (
           <>
-            <circle cx="38" cy="52" r="9" fill="#fff" stroke="#0a0b10" strokeWidth="2" />
-            <circle cx="39" cy="52" r="4" fill="#0a0b10" />
-            <circle cx="82" cy="52" r="9" fill="#fff" stroke="#0a0b10" strokeWidth="2" />
-            <circle cx="83" cy="52" r="4" fill="#0a0b10" />
+            <ellipse cx="44" cy="55" rx="7" ry="9" fill="#0a0b10" />
+            <ellipse cx="76" cy="55" rx="7" ry="9" fill="#0a0b10" />
           </>
         );
       default:
-        // Normal big round eyes (Warden-style) with blink animation
+        // Normal Warden-style: solid black rounded ovals, gentle blink
         return (
           <>
-            <ellipse cx="38" cy="52" rx="7" ry="8" fill="#fff" />
-            <circle cx="39" cy="53" r="3.5" fill="#0a0b10"
-              style={{ animation: 'mascot-blink 5s ease-in-out infinite', transformOrigin: '39px 53px' }} />
-            <circle cx="40" cy="50.5" r="1.2" fill="#fff" />
-
-            <ellipse cx="82" cy="52" rx="7" ry="8" fill="#fff" />
-            <circle cx="83" cy="53" r="3.5" fill="#0a0b10"
-              style={{ animation: 'mascot-blink 5s ease-in-out infinite 0.15s', transformOrigin: '83px 53px' }} />
-            <circle cx="84" cy="50.5" r="1.2" fill="#fff" />
+            <ellipse cx="44" cy="55" rx="5" ry="7" fill="#0a0b10"
+              style={{ animation: 'mascot-blink 5s ease-in-out infinite', transformOrigin: '44px 55px' }} />
+            <ellipse cx="76" cy="55" rx="5" ry="7" fill="#0a0b10"
+              style={{ animation: 'mascot-blink 5s ease-in-out infinite 0.15s', transformOrigin: '76px 55px' }} />
           </>
         );
     }
@@ -236,13 +228,13 @@ export default function FloatingMascot() {
         }} />
       )}
 
-      {/* Outer glow (always on) */}
+      {/* Outer glow halo (big, blurred, always on) */}
       <div style={{
         position: 'absolute',
-        inset: -12,
+        inset: -24,
         borderRadius: '50%',
-        background: `radial-gradient(circle, ${visual.highlight}66 0%, ${visual.color}22 50%, transparent 70%)`,
-        filter: 'blur(8px)',
+        background: `radial-gradient(circle, ${visual.highlight}88 0%, ${visual.color}44 40%, transparent 75%)`,
+        filter: 'blur(16px)',
         pointerEvents: 'none',
       }} />
 
@@ -256,60 +248,54 @@ export default function FloatingMascot() {
       }}>
         <svg width="120" height="130" viewBox="0 0 120 130" style={{ position: 'absolute', left: -10, top: -10, overflow: 'visible' }}>
           <defs>
-            {/* Body gradient — lighter at top-left, darker at bottom-right */}
-            <radialGradient id={`${uid}-body`} cx="35%" cy="30%" r="70%">
-              <stop offset="0%" stopColor={visual.highlight} stopOpacity="1" />
-              <stop offset="60%" stopColor={visual.color} stopOpacity="1" />
-              <stop offset="100%" stopColor={visual.color} stopOpacity="0.9" />
+            {/* Body gradient — Warden-style: bright highlight center, darker edges for holographic feel */}
+            <radialGradient id={`${uid}-body`} cx="45%" cy="40%" r="65%">
+              <stop offset="0%"  stopColor={visual.highlight} stopOpacity="1" />
+              <stop offset="45%" stopColor={visual.color}     stopOpacity="0.95" />
+              <stop offset="100%" stopColor={visual.color}    stopOpacity="0.75" />
             </radialGradient>
             {/* Ear gradient */}
             <linearGradient id={`${uid}-ear`} x1="0%" y1="0%" x2="0%" y2="100%">
               <stop offset="0%" stopColor={visual.highlight} />
               <stop offset="100%" stopColor={visual.color} />
             </linearGradient>
-            {/* Inner glow */}
-            <radialGradient id={`${uid}-glow`} cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor={visual.highlight} stopOpacity="0.6" />
+            {/* Strong inner glow — big luminous center */}
+            <radialGradient id={`${uid}-glow`} cx="50%" cy="45%" r="60%">
+              <stop offset="0%" stopColor={visual.highlight} stopOpacity="0.85" />
+              <stop offset="40%" stopColor={visual.highlight} stopOpacity="0.35" />
               <stop offset="100%" stopColor={visual.highlight} stopOpacity="0" />
             </radialGradient>
           </defs>
 
-          {/* Left ear (triangular antenna) */}
+          {/* Left ear — rounded cat ear shape */}
           <path
-            d="M 32 18 L 26 2 L 44 16 Z"
+            d="M 28 20 Q 26 4 38 10 Q 44 14 44 22 Z"
             fill={`url(#${uid}-ear)`}
-            opacity="0.95"
           />
           {/* Right ear */}
           <path
-            d="M 88 18 L 94 2 L 76 16 Z"
+            d="M 92 20 Q 94 4 82 10 Q 76 14 76 22 Z"
             fill={`url(#${uid}-ear)`}
-            opacity="0.95"
           />
 
-          {/* Body — slightly teardrop (wider at middle) */}
+          {/* Body — translucent glassy orb with strong inner gradient */}
           <ellipse
             cx="60" cy="65"
             rx="40" ry="42"
             fill={`url(#${uid}-body)`}
-            stroke={visual.color}
-            strokeWidth="0.5"
           />
 
-          {/* Inner glow */}
+          {/* Strong inner glow (makes it look holographic) */}
           <ellipse
-            cx="60" cy="65"
-            rx="38" ry="40"
+            cx="60" cy="62"
+            rx="30" ry="32"
             fill={`url(#${uid}-glow)`}
             style={{ animation: 'mascot-glow-inner 2s ease-in-out infinite' }}
           />
 
-          {/* Shiny highlight on top-left (gives 3D depth) */}
-          <ellipse cx="42" cy="42" rx="14" ry="10" fill="#ffffff" opacity="0.25" />
-
-          {/* Cheek blush */}
-          <circle cx="28" cy="68" r="5" fill={visual.highlight} opacity="0.6" />
-          <circle cx="92" cy="68" r="5" fill={visual.highlight} opacity="0.6" />
+          {/* Cheek blush (subtle brighter spots) */}
+          <circle cx="30" cy="70" r="6" fill={visual.highlight} opacity="0.5" />
+          <circle cx="90" cy="70" r="6" fill={visual.highlight} opacity="0.5" />
 
           {/* Face */}
           {renderEyes()}
