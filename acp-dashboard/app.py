@@ -2865,7 +2865,37 @@ async def register_agent(request: Request):
     if limit_error:
         return limit_error
 
-    agent_id = agent_store.register(name, bu, framework, endpoint, config)
+    # Idempotent: if an agent with this agent_code already exists (e.g. created
+    # during onboarding + CIO approval), update its config and return the
+    # existing agent_id instead of INSERTing a duplicate.
+    existing_code = config.get("agent_code") or ""
+    agent_id = ""
+    if existing_code:
+        try:
+            with _db_session() as s:
+                existing = s.query(AgentModel).filter_by(agent_code=existing_code).first()
+                if existing:
+                    agent_id = existing.id
+                    # Refresh the fields the SDK just reported — name, framework,
+                    # endpoint, governance_config — but keep wizard/DB values for
+                    # the enforced limits (max_iterations, cost_budget, tier).
+                    existing.name = name or existing.name
+                    existing.framework = framework or existing.framework
+                    existing.endpoint = endpoint or existing.endpoint
+                    if config.get("governance_config"):
+                        existing.governance_config_json = json.dumps(config["governance_config"])
+                    if config.get("is_workflow"):
+                        existing.is_workflow = True
+                    if config.get("sub_agents"):
+                        existing.sub_agents_json = json.dumps(config["sub_agents"])
+                    s.commit()
+                    logger.info(f"[Register] Existing agent_code={existing_code} updated; reusing id={agent_id}")
+        except Exception as e:
+            logger.warning(f"[Register] Idempotent lookup failed for {existing_code}: {e}")
+            agent_id = ""
+
+    if not agent_id:
+        agent_id = agent_store.register(name, bu, framework, endpoint, config)
 
     # ── Auto-create process if process_name provided ──
     if process_name:
