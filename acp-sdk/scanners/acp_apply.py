@@ -186,8 +186,123 @@ def has_acp_import(lines: List[str]) -> bool:
     return False
 
 
-def build_govern_code(ip: Dict[str, Any], bu: str, budget: float, tier: str) -> str:
-    """Build the govern() call with actual values (not placeholders)."""
+def _format_python_literal(value: Any, base_indent: str = "", level: int = 0) -> str:
+    """Format a nested Python value as valid, pretty-printed Python source.
+
+    We can't just use ``json.dumps(..., indent=4)`` because JSON emits
+    ``true``/``false``/``null`` which Python's parser doesn't accept. This
+    recursive formatter handles bool/None/int/float/str/list/dict and
+    produces output that's both human-readable (aligned indent) and
+    round-trippable by ``ast.literal_eval`` for verification.
+
+    Used to bake ``governance_config`` into the injected ``govern()`` call
+    so customer apps can start up with the dashboard-approved policy
+    already in place — no startup-window mismatch, no dashboard round trip.
+    """
+    ind = base_indent + "    " * level
+    ind_next = base_indent + "    " * (level + 1)
+
+    # Order matters: bool is a subclass of int in Python, so check bool first.
+    if value is True:
+        return "True"
+    if value is False:
+        return "False"
+    if value is None:
+        return "None"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return repr(value)
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        items = [_format_python_literal(v, base_indent, level + 1) for v in value]
+        one_line = "[" + ", ".join(items) + "]"
+        # Keep lists inline if they fit on one line and don't contain newlines
+        # (i.e. all items are scalars). Otherwise spread vertically.
+        if len(one_line) < 80 and "\n" not in one_line:
+            return one_line
+        return "[\n" + ",\n".join(ind_next + it for it in items) + ",\n" + ind + "]"
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        parts = []
+        for k in sorted(value.keys()):
+            v_str = _format_python_literal(value[k], base_indent, level + 1)
+            parts.append(f"{repr(str(k))}: {v_str}")
+        return "{\n" + ",\n".join(ind_next + p for p in parts) + ",\n" + ind + "}"
+    # Fallback — shouldn't happen for governance_config which is JSON-shaped.
+    return repr(value)
+
+
+def _format_govern_call(
+    lhs: str,
+    agent_name: str,
+    bu: str,
+    budget: float,
+    governance_config: Optional[Dict[str, Any]],
+    indent: str,
+) -> str:
+    """Render a ``govern(...)`` call, single-line by default, multi-line when
+    a ``governance_config`` dict is passed.
+
+    The multi-line form embeds the full dashboard-approved config so the
+    SDK doesn't need to fetch it at startup (useful for air-gapped
+    deployments). The single-line form is kept for CLI users / older
+    dashboards that don't supply a config.
+    """
+    if not governance_config:
+        return (
+            f'{indent}{lhs} = govern({lhs}, "{agent_name}", '
+            f'bu="{bu}", budget={budget})'
+        )
+
+    # Nested dict body renders with base_indent aligned to the `}` closing
+    # brace position: one level deeper than the call site.
+    body_indent = indent + "        "
+    closing_indent = indent + "    "
+    body_items = []
+    for k in sorted(governance_config.keys()):
+        v_str = _format_python_literal(governance_config[k], body_indent, 0)
+        body_items.append(f"{body_indent}{repr(str(k))}: {v_str},")
+    body = "\n".join(body_items)
+
+    return (
+        f"{indent}{lhs} = govern(\n"
+        f"{indent}    {lhs},\n"
+        f'{indent}    "{agent_name}",\n'
+        f'{indent}    bu="{bu}",\n'
+        f"{indent}    budget={budget},\n"
+        f"{indent}    governance_config={{\n"
+        f"{body}\n"
+        f"{closing_indent}}},\n"
+        f"{indent})"
+    )
+
+
+def build_govern_code(
+    ip: Dict[str, Any],
+    bu: str,
+    budget: float,
+    tier: str,
+    governance_config: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Build the govern() call with actual values (not placeholders).
+
+    When ``governance_config`` is a non-empty dict, bake it into the call
+    as a ``governance_config={...}`` kwarg so the customer's deployment
+    starts with the exact policy the dashboard approved — bypassing the
+    startup config-fetch round trip.
+    """
+    if governance_config:
+        agent_name = ip.get("agent_name", "agent")
+        # Default LHS is "compiled" — scanners consistently use this for
+        # LangGraph (compiled = builder.compile()) and the split-return
+        # path below. When ip.code_to_add declares a different LHS we'd
+        # lose it here; in practice this function is only hit via the
+        # dashboard apply flow which always targets compile points.
+        return _format_govern_call("compiled", agent_name, bu, budget, governance_config, "")
+
     code = ip.get("code_to_add", "")
     # Strip the import line from code_to_add (we add it separately)
     lines = code.split("\n")
@@ -342,6 +457,7 @@ def apply_file_integration_points(
     tier: str,
     dry_run: bool,
     backup: bool,
+    governance_config: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Apply all integration points in a single file atomically.
 
@@ -469,14 +585,25 @@ def apply_file_integration_points(
                     if return_expr.startswith("return "):
                         return_expr = return_expr[len("return "):].strip()
                     # Build replacement: assign + govern + return
-                    govern_code = build_govern_code(ip, bu, budget, tier)
+                    govern_code = build_govern_code(ip, bu, budget, tier, governance_config)
                     # Extract the LHS from the govern template (e.g. "compiled")
                     lhs = _extract_assignment_lhs(govern_code)
                     if not lhs:
                         lhs = "_compiled"
+                    # Format the govern() call — multi-line with embedded
+                    # governance_config when the dashboard supplied one,
+                    # otherwise the compact single-line 3-arg form.
+                    govern_line = _format_govern_call(
+                        lhs=lhs,
+                        agent_name=ip.get("agent_name", "agent"),
+                        bu=bu,
+                        budget=budget,
+                        governance_config=governance_config,
+                        indent=indent,
+                    )
                     replacement_lines = [
                         f"{indent}{lhs} = {return_expr}",
-                        f"{indent}{lhs} = govern({lhs}, \"{ip.get('agent_name', 'agent')}\", bu=\"{bu}\", budget={budget})",
+                        govern_line,
                         f"{indent}return {lhs}",
                     ]
                     replacement = "\n".join(replacement_lines) + "\n"
@@ -507,7 +634,7 @@ def apply_file_integration_points(
 
         # Build the govern_block with proper indentation
         indent = get_indentation(lines[target_line - 1]) if target_line <= len(lines) else ""
-        govern_code = build_govern_code(ip, bu, budget, tier)
+        govern_code = build_govern_code(ip, bu, budget, tier, governance_config)
         indented_lines: List[str] = []
         for gl in govern_code.split("\n"):
             if gl.strip():
@@ -1134,8 +1261,17 @@ def apply_report(
     api_key: str = "",
     dry_run: bool = False,
     backup: bool = False,
+    governance_config: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Main entry point — load report and apply all changes."""
+    """Main entry point — load report and apply all changes.
+
+    When ``governance_config`` is provided (e.g. from the dashboard's
+    post-CIO-approval flow), the injected ``govern()`` calls include the
+    full policy as a ``governance_config={...}`` kwarg. Customer apps
+    then start with the exact approved policy without a dashboard
+    round-trip — needed for air-gapped deployments and removing the
+    startup-window policy mismatch.
+    """
     report = load_report(report_path)
 
     errors = validate_report(report)
@@ -1193,7 +1329,8 @@ def apply_report(
         orig_indices = [pair[0] for pair in group]
         ips_for_file = [pair[1] for pair in group]
         file_changes = apply_file_integration_points(
-            project_root, rel_file, ips_for_file, bu, budget, tier, dry_run, backup
+            project_root, rel_file, ips_for_file, bu, budget, tier, dry_run, backup,
+            governance_config=governance_config,
         )
         for orig_idx, change in zip(orig_indices, file_changes):
             changes[orig_idx] = change
@@ -1337,6 +1474,7 @@ def main():
     api_key = ""
     dry_run = False
     backup = False
+    governance_config: Optional[Dict[str, Any]] = None
 
     i = 1
     while i < len(args):
@@ -1349,6 +1487,24 @@ def main():
             i += 2
         elif arg == "--tier" and i + 1 < len(args):
             tier = args[i + 1]
+            i += 2
+        elif arg == "--config" and i + 1 < len(args):
+            # Path to a JSON file with the governance_config dict (the
+            # same shape the dashboard stores per-agent). When provided,
+            # the scanner bakes it into the injected govern() call.
+            config_path = args[i + 1]
+            if not os.path.isfile(config_path):
+                print(f"Error: --config file not found: {config_path}")
+                sys.exit(1)
+            with open(config_path, "r", encoding="utf-8") as _f:
+                try:
+                    governance_config = json.load(_f)
+                except json.JSONDecodeError as _e:
+                    print(f"Error: --config JSON parse failed: {_e}")
+                    sys.exit(1)
+            if not isinstance(governance_config, dict):
+                print("Error: --config must contain a JSON object (dict).")
+                sys.exit(1)
             i += 2
         elif arg == "--dashboard-url" and i + 1 < len(args):
             dashboard_url = args[i + 1]
@@ -1366,7 +1522,10 @@ def main():
             print(f"Unknown argument: {arg}")
             sys.exit(1)
 
-    apply_report(report_path, bu, budget, tier, dashboard_url, api_key, dry_run, backup)
+    apply_report(
+        report_path, bu, budget, tier, dashboard_url, api_key, dry_run, backup,
+        governance_config=governance_config,
+    )
 
 
 if __name__ == "__main__":

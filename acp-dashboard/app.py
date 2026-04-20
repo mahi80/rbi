@@ -3536,8 +3536,14 @@ def _clone_and_scan(repo_url: str, branch: str, token: str, provider: str, req_i
 
 
 def _apply_and_push(repo_url: str, branch: str, token: str, provider: str,
-                    scan_report: dict, agent_code: str, bu: str, budget: float) -> tuple[str, str]:
+                    scan_report: dict, agent_code: str, bu: str, budget: float,
+                    governance_config: dict | None = None) -> tuple[str, str]:
     """Apply govern() to scanned code and push as a new branch.
+
+    When ``governance_config`` is provided (the CIO-approved policy dict
+    stored on the onboarding request), the scanner bakes it into the
+    injected ``govern(...)`` call so the customer's deployment starts
+    with the exact approved policy — no dashboard round-trip on startup.
 
     Returns: (branch_name, error_string)
     """
@@ -3569,7 +3575,8 @@ def _apply_and_push(repo_url: str, branch: str, token: str, provider: str,
         with open(report_path, "w") as f:
             _json.dump(scan_report_copy, f)
 
-        # Run acp_apply
+        # Run acp_apply — pass through the dashboard-approved governance
+        # config dict so it gets baked into the injected govern() call.
         import sys
         sys.path.insert(0, "/app/acp-sdk/scanners")
         try:
@@ -3581,11 +3588,15 @@ def _apply_and_push(repo_url: str, branch: str, token: str, provider: str,
                 tier="TIER_2",
                 dry_run=False,
                 backup=False,
+                governance_config=governance_config,
             )
         except ImportError:
             sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "acp-sdk", "scanners"))
             from acp_apply import apply_report
-            apply_report(report_path=report_path, bu=bu, budget=budget, tier="TIER_2")
+            apply_report(
+                report_path=report_path, bu=bu, budget=budget, tier="TIER_2",
+                governance_config=governance_config,
+            )
         except Exception as e:
             logger.warning(f"[ACP_APPLY] Apply failed: {e}")
             return "", f"Apply failed: {str(e)[:200]}"
@@ -4089,10 +4100,14 @@ async def cio_approve_onboarding(req_id: str, request: Request):
             scan_report = json.loads(onb.scan_report_json) if onb.scan_report_json else {}
             if scan_report.get("integration_points") and git_token:
                 try:
+                    # Pass the CIO-approved governance_config through so it
+                    # gets baked into the injected govern() call. `gc` was
+                    # loaded above from onb.governance_config_json.
                     applied_branch, apply_error = _apply_and_push(
                         onb.repo_url, onb.git_branch or "main", git_token, onb.git_provider or "github",
                         scan_report, onb.agent_code, onb.bu_name,
-                        onb.workflow_budget_usd or 50.0)
+                        onb.workflow_budget_usd or 50.0,
+                        governance_config=gc if isinstance(gc, dict) and gc else None)
                     if applied_branch:
                         onb.applied_branch = applied_branch
                         logger.info(f"[ACP_APPLY] Post-CIO: govern() pushed to branch: {applied_branch}")
