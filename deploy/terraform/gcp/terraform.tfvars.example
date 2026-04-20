@@ -1,0 +1,19 @@
+# Copy to terraform.tfvars and fill in your values
+
+project_id   = "my-acp-project"
+region       = "us-central1"
+zone         = "us-central1-a"
+domain       = "dashboard.yourcompany.com"
+admin_emails = "admin@yourcompany.com,ops@yourcompany.com"
+
+# Sizing (defaults are cost-optimized for testing)
+vm_type    = "e2-small"         # ~$15/mo. Use e2-medium for prod (~$30/mo)
+db_tier    = "db-g1-small"      # ~$45/mo shared. Use db-custom-2-4096 for prod
+db_ha      = false              # true = regional replica (doubles DB cost)
+redis_tier = "BASIC"            # BASIC = single node. STANDARD_HA for prod
+
+# License
+max_agents = 20                 # 20-agent embedded PRO (unlimited lifetime)
+
+# Destroy-prevention
+db_deletion_protection = true   # set false only before `terraform destroy`
