@@ -123,6 +123,129 @@ See [architecture.md](docs/architecture.md) and [architecture-diagrams.md](docs/
 
 ---
 
+## Onboarding Flow — Full End-to-End
+
+Complete agent lifecycle from first click to live runtime governance.
+
+### Stage 1 — Onboarding (Dashboard UI)
+
+User opens `/onboard` and completes the 4-step wizard.
+
+| Step | What | API call |
+|---|---|---|
+| **1. Organization** | BU → Process → Sub-Process → Risk Level | `GET /api/enterprise/config` |
+| **2. Agent Details** | Git token → repo → branch → subdirectory | `GET /api/git/repos`, `POST /api/onboarding/detect-framework` |
+| **3. Governance** | Criticality + 30+ control params + checkbox grid to enable/disable specific controls | *(client-side until submit)* |
+| **4. Review** | Confirm all fields → submit | `POST /api/onboarding` |
+
+Live feedback during Step 3:
+- Risk Score gauge updates as sliders change
+- Monthly cost estimator recalculates
+- Inline pipeline preview animates with new config
+- "Preview Governance" button opens `/simulation` with current config
+
+On submit:
+- Creates `OnboardingRequest` row with status `pending`
+- Triggers AEGIS vulnerability scanner on the repo (async, 30-60 sec)
+- Returns `{ request_id, status: "pending" }`
+
+### Stage 2 — Approval Workflow
+
+| Role | Page | Action | API call |
+|---|---|---|---|
+| **BU Head** | `/onboarding` | Reviews AEGIS scan + governance config → Approve | `POST /api/onboarding/{id}/bu-approve` |
+| **CIO** | `/onboarding` | Final sign-off (required for HIGH/CRITICAL risk) | `POST /api/onboarding/{id}/cio-approve` |
+
+On CIO approval, backend inserts an `AgentModel` row:
+```sql
+INSERT INTO agents (
+  id, agent_code, name, bu, framework,
+  max_iterations, cost_budget, autonomy_tier,
+  governance_config_json,     -- full 30+ control config
+  status                      -- 'idle' until first heartbeat
+) VALUES (...);
+```
+
+Agent is now registered and ready to receive heartbeats.
+
+### Stage 3 — Agent Runtime (On client's machine)
+
+DevOps installs the SDK on the machine where the agent runs:
+
+```bash
+pip install acp-sdk
+```
+
+Set environment variables:
+```bash
+export ACP_DASHBOARD_URL=https://dashboard.yourcompany.com
+export ACP_API_KEY=<api_key>
+export ACP_AGENT_NAME=lending-cc-underwriting   # must match onboarding name
+export ACP_BU=Lending
+export ACP_BUDGET=1.0
+```
+
+Wrap the agent with one line:
+```python
+from acp import govern
+agent = build_graph()                                # your LangGraph / CrewAI / etc. agent
+agent = govern(agent, "lending-cc-underwriting",
+               bu="Lending", budget=1.0)
+agent.invoke({"query": "..."})                        # runs normally
+```
+
+On first invocation, the SDK:
+1. Reads env vars + pulls governance config from dashboard
+2. Creates `ACPGuard` with all 30 active controls
+3. Spawns background heartbeat thread (every 10s)
+4. Wraps every tool call with pre/post checks
+
+### Stage 4 — Runtime Governance
+
+Every 10 seconds (heartbeat):
+```
+POST /api/agents/{id}/heartbeat  →  Redis buffer  →  PostgreSQL (via 30s flush)
+                                                  →  WebSocket broadcast  →  Mascot reacts
+```
+
+Every tool call (before execution):
+```
+guard.pre_tool_call(args)
+  Q1  Loop Guard       → iterations <= max?
+  Q8  Data Security    → scan args for PII
+  Q29 Injection        → detect prompt injection
+  Q30 Permissions      → tool in allowlist?
+  ... 30 controls in priority order (CRITICAL first)
+```
+
+Tool executes, then:
+```
+guard.post_tool_call(cost, tokens, success)
+  Q11 Cost             → soft limit 80% / approval 100% / hard block 200%
+  Q4  Tracing          → record span to Langfuse
+  Q14 Fairness         → track by demographic group
+  Q28 Hallucination    → grounding check vs source docs
+```
+
+Live dashboard updates:
+- `/agents` — status, cost, iterations tick up in real-time
+- `/governance-map` — live pipeline stage of each agent
+- `/audit` — every tool call logged as ALLOWED / BLOCKED
+- `/traces` — full span with tokens + cost breakdown
+- `/cost` — BU cost totals
+- Mascot (bottom-right) — changes color on alerts/blocks, click navigates to the violating agent
+
+### Smoke test
+
+Run the demo script to verify the full pipeline end-to-end:
+```bash
+python scripts/demo_agent.py
+```
+
+The script registers a mock credit-card-underwriting agent, executes 7 pipeline stages with heartbeats every 3s, and intentionally crosses budget to trigger the mascot. Zero dependencies — pure HTTP.
+
+---
+
 ## Live Deployments
 
 | Service | URL |
