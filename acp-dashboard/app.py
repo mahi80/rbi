@@ -3653,9 +3653,9 @@ python your_agent.py
 {sub_text}
 ## Governance Config Applied
 - **Template:** {req.get('template_id', 'Custom')}
-- **Tier:** {gc.get('autonomy', {}).get('default_tier', 'TIER_2')}
-- **Budget:** ${gc.get('cost', {}).get('budget_per_task_usd', 5.0)}
-- **Max Iterations:** {gc.get('loop_guard', {}).get('max_iterations', 25)}
+- **Tier:** {gc.get('autonomy_tier') or gc.get('autonomy', {}).get('default_tier') or 'TIER_2'}
+- **Budget:** ${gc.get('cost_budget') or gc.get('cost', {}).get('budget_per_task_usd') or 5.0}
+- **Max Iterations:** {gc.get('max_iterations') or gc.get('loop_guard', {}).get('max_iterations') or 25}
 """
 
 
@@ -3996,13 +3996,13 @@ async def cio_approve_onboarding(req_id: str, request: Request):
         onb.status = "APPROVED"
         gc = json.loads(onb.governance_config_json) if onb.governance_config_json else {}
 
-        # Register agent on dashboard
+        # Register agent on dashboard — accept both flat (from wizard) and nested (from templates) shapes
         config = {
             "agent_code": onb.agent_code,
-            "max_iterations": gc.get("loop_guard", {}).get("max_iterations", 25),
-            "cost_budget": gc.get("cost", {}).get("budget_per_task_usd", 5.0),
-            "token_budget": gc.get("loop_guard", {}).get("token_budget", 100000),
-            "autonomy_tier": gc.get("autonomy", {}).get("default_tier", "TIER_2"),
+            "max_iterations": gc.get("max_iterations") or gc.get("loop_guard", {}).get("max_iterations") or 25,
+            "cost_budget": gc.get("cost_budget") or gc.get("cost", {}).get("budget_per_task_usd") or 5.0,
+            "token_budget": gc.get("token_budget") or gc.get("loop_guard", {}).get("token_budget") or 100000,
+            "autonomy_tier": gc.get("autonomy_tier") or gc.get("autonomy", {}).get("default_tier") or "TIER_2",
             "require_approval": True,
             "governance_config": gc,
         }

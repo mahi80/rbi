@@ -60,3 +60,50 @@ export const CONTROL_GROUPS: ControlGroup[] = [
 ];
 
 export const ALL_CONTROL_IDS = CONTROL_GROUPS.flatMap(g => g.controls.map(c => c.id));
+
+// Always-on controls — applied to every agent unconditionally, not user-toggleable.
+export const ALWAYS_ON_CONTROLS: ControlDef[] = [
+  { id: 'Q6',  name: 'Output Scan', desc: 'Output content scanning (PII, secrets, toxicity) — always-on' },
+  { id: 'Q15', name: 'Agent Auth',  desc: 'Agent identity + API key verification — always-on' },
+];
+
+// Reserved Q-slots — numbered for future expansion, no implementation yet.
+export const RESERVED_CONTROLS: ControlDef[] = [
+  { id: 'Q20', name: 'Reserved (Q20)', desc: 'Reserved slot — no implementation yet' },
+  { id: 'Q25', name: 'Reserved (Q25)', desc: 'Reserved slot — no implementation yet' },
+  { id: 'Q26', name: 'Reserved (Q26)', desc: 'Reserved slot — no implementation yet' },
+  { id: 'Q27', name: 'Reserved (Q27)', desc: 'Reserved slot — no implementation yet' },
+];
+
+// Single source of truth for every Q-slot, Q1 through Q35.
+// Used by the Onboarding Approvals modal, Runtime Monitor, and any UI that enumerates controls.
+export type ControlStatus = 'toggleable' | 'always_on' | 'reserved';
+
+export interface ControlRef extends ControlDef {
+  status: ControlStatus;
+}
+
+export const ALL_CONTROLS_BY_ID: Record<string, ControlRef> = (() => {
+  const map: Record<string, ControlRef> = {};
+  CONTROL_GROUPS.forEach(g => g.controls.forEach(c => {
+    map[c.id] = { ...c, status: 'toggleable' };
+  }));
+  ALWAYS_ON_CONTROLS.forEach(c => { map[c.id] = { ...c, status: 'always_on' }; });
+  RESERVED_CONTROLS.forEach(c => { map[c.id] = { ...c, status: 'reserved' }; });
+  return map;
+})();
+
+// Ordered list Q1..Q35 for display — falls back to a stub if a slot is unknown.
+export const ALL_Q_SLOTS: ControlRef[] = Array.from({ length: 35 }, (_, i) => {
+  const id = `Q${i + 1}`;
+  return ALL_CONTROLS_BY_ID[id] || { id, name: `Reserved (${id})`, desc: 'Reserved slot', status: 'reserved' };
+});
+
+// Counts for summary text.
+export const CONTROL_COUNTS = {
+  toggleable: ALL_CONTROL_IDS.length,
+  always_on: ALWAYS_ON_CONTROLS.length,
+  reserved: RESERVED_CONTROLS.length,
+  active_total: ALL_CONTROL_IDS.length + ALWAYS_ON_CONTROLS.length,
+  slot_total: 35,
+};

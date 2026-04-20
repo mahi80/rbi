@@ -14,6 +14,7 @@ import {
 } from '../api/hooks/useOnboarding';
 import { useAuth } from '../api/hooks/useAuth';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
+import { ALL_Q_SLOTS, CONTROL_COUNTS, type ControlRef } from '../constants/controls';
 import type { OnboardingRequest, OnboardingAuditEntry } from '../api/types';
 
 const { Title, Text } = Typography;
@@ -29,46 +30,23 @@ const STATUS_STEPS: Record<string, { color: string; order: number }> = {
   REJECTED: { color: '#dc2626', order: -1 },
 };
 
-const CONTROLS_DATA = [
-  { q: 'Q1', name: 'Loop Guard', cat: 'critical' },
-  { q: 'Q2', name: 'Content Scanner', cat: 'critical' },
-  { q: 'Q3', name: 'Cost Budget', cat: 'warning' },
-  { q: 'Q4', name: 'Autonomy Tier', cat: 'warning' },
-  { q: 'Q5', name: 'SLA Monitor', cat: 'core' },
-  { q: 'Q6', name: 'Security Gateway', cat: 'core' },
-  { q: 'Q7', name: 'Tracing', cat: 'core' },
-  { q: 'Q8', name: 'Fairness / Bias', cat: 'core' },
-  { q: 'Q9', name: 'Explainability', cat: 'core' },
-  { q: 'Q10', name: 'Consent Mgmt', cat: 'core' },
-  { q: 'Q11', name: 'Drift Monitor', cat: 'core' },
-  { q: 'Q12', name: 'Quality Gate', cat: 'core' },
-  { q: 'Q13', name: 'Versioning', cat: 'core' },
-  { q: 'Q14', name: 'Dependency Check', cat: 'core' },
-  { q: 'Q15', name: 'Agent Auth', cat: 'core' },
-  { q: 'Q16', name: 'Determinism', cat: 'core' },
-  { q: 'Q17', name: 'Feedback Loop', cat: 'ops' },
-  { q: 'Q18', name: 'Compliance', cat: 'ops' },
-  { q: 'Q19', name: 'Notifications', cat: 'ops' },
-  { q: 'Q20', name: 'Policy Engine', cat: 'ops' },
-  { q: 'Q21', name: 'Experiment A/B', cat: 'ops' },
-  { q: 'Q22', name: 'Disaster Recovery', cat: 'ops' },
-  { q: 'Q23', name: 'Red Team Defense', cat: 'ops' },
-  { q: 'Q24', name: 'Multi-Agent Orch', cat: 'ops' },
-  { q: 'Q25', name: 'PII/DLP Scanner', cat: 'critical' },
-  { q: 'Q26', name: 'Data Residency', cat: 'critical' },
-  { q: 'Q27', name: 'Incident Escalation', cat: 'critical' },
-  // 2026 controls
-  { q: 'Q28', name: 'Hallucination Guard', cat: 'critical' },
-  { q: 'Q29', name: 'Injection Firewall', cat: 'critical' },
-  { q: 'Q30', name: 'Tool Permissions', cat: 'warning' },
-  { q: 'Q31', name: 'Memory Governance', cat: 'ops' },
-  { q: 'Q32', name: 'AI Provenance', cat: 'ops' },
-  { q: 'Q33', name: 'Rate Limiter', cat: 'warning' },
-  { q: 'Q34', name: 'Confidentiality', cat: 'critical' },
-  { q: 'Q35', name: 'Data Flow Control', cat: 'critical' },
-];
+type AppliedState = 'enabled' | 'disabled' | 'always_on' | 'reserved';
 
-const catColor = (c: string) => c === 'critical' ? 'red' : c === 'warning' ? 'orange' : c === 'ops' ? 'green' : 'blue';
+function controlState(c: ControlRef, enabled: Set<string>, disabled: Set<string>): AppliedState {
+  if (c.status === 'always_on') return 'always_on';
+  if (c.status === 'reserved') return 'reserved';
+  if (disabled.has(c.id)) return 'disabled';
+  // Toggleable controls default to enabled if not explicitly disabled.
+  if (enabled.has(c.id) || enabled.size === 0) return 'enabled';
+  return 'disabled';
+}
+
+const STATE_STYLE: Record<AppliedState, { color: string; label: string; opacity: number; strike: boolean }> = {
+  enabled:   { color: 'green',  label: 'ON',       opacity: 1,    strike: false },
+  always_on: { color: 'blue',   label: 'ALWAYS',   opacity: 1,    strike: false },
+  disabled:  { color: 'red',    label: 'OFF',      opacity: 0.6,  strike: true  },
+  reserved:  { color: 'default', label: 'RESERVED', opacity: 0.45, strike: false },
+};
 
 function SeverityBoxes({ summary }: { summary: Record<string, unknown> | null }) {
   if (!summary) return null;
@@ -100,6 +78,25 @@ function SeverityBoxes({ summary }: { summary: Record<string, unknown> | null })
         <div style={{ fontSize: 10, fontWeight: 600, color: '#6b7280', letterSpacing: 0.5 }}>TOTAL</div>
       </div>
     </div>
+  );
+}
+
+function ControlsGrid({ enabled, disabled, compact }: { enabled: Set<string>; disabled: Set<string>; compact?: boolean }) {
+  const fontSize = compact ? 10 : 11;
+  const tagSize = compact ? 9 : 10;
+  return (
+    <Row gutter={[4, 1]}>
+      {ALL_Q_SLOTS.map(c => {
+        const state = controlState(c, enabled, disabled);
+        const s = STATE_STYLE[state];
+        return (
+          <Col span={12} key={c.id} style={{ fontSize, lineHeight: 1.7, opacity: s.opacity }}>
+            <Tag color={s.color} style={{ fontSize: tagSize, padding: '0 4px' }}>{c.id}</Tag>
+            <span style={{ textDecoration: s.strike ? 'line-through' : 'none' }}>{c.name}</span>
+          </Col>
+        );
+      })}
+    </Row>
   );
 }
 
@@ -179,6 +176,17 @@ export default function OnboardingApprovals() {
         const branch = data?.data?.applied_branch || data?.applied_branch;
         const agentId = data?.data?.agent_id || data?.agent_id;
         if (branch) {
+          const gc = (detail as any)?.governance_config || {};
+          const enabled = new Set<string>(Array.isArray(gc.enabled_controls) ? gc.enabled_controls : []);
+          const disabled = new Set<string>(Array.isArray(gc.disabled_controls) ? gc.disabled_controls : []);
+          const states = ALL_Q_SLOTS.map(c => ({ c, state: controlState(c, enabled, disabled) }));
+          const counts = states.reduce<Record<AppliedState, number>>(
+            (acc, { state }) => ({ ...acc, [state]: (acc[state] || 0) + 1 }),
+            { enabled: 0, disabled: 0, always_on: 0, reserved: 0 },
+          );
+          const titleText = `${counts.enabled + counts.always_on} of ${CONTROL_COUNTS.active_total} governance controls active` +
+            (counts.disabled > 0 ? ` — ${counts.disabled} disabled` : '') +
+            ` (${CONTROL_COUNTS.reserved} reserved slots)`;
           Modal.success({
             title: 'Agent Registered + Governance Applied',
             width: '90vw',
@@ -207,12 +215,24 @@ export default function OnboardingApprovals() {
                     )}
                   </Col>
                   <Col span={12}>
-                    <Text strong style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>35 Governance Controls Applied:</Text>
+                    <Text strong style={{ fontSize: 12, display: 'block', marginBottom: 2 }}>{titleText}</Text>
+                    <Space size={6} style={{ marginBottom: 8, fontSize: 10 }}>
+                      <Tag color="green" style={{ fontSize: 10 }}>{counts.enabled} enabled</Tag>
+                      <Tag color="blue" style={{ fontSize: 10 }}>{counts.always_on} always-on</Tag>
+                      {counts.disabled > 0 && <Tag color="red" style={{ fontSize: 10 }}>{counts.disabled} disabled</Tag>}
+                      <Tag style={{ fontSize: 10 }}>{counts.reserved} reserved</Tag>
+                    </Space>
                     <div style={{ fontSize: 11, lineHeight: 1.6 }}>
                       <Row gutter={[4, 2]}>
-                        {CONTROLS_DATA.map(c => (
-                          <Col span={12} key={c.q}><Tag color={catColor(c.cat)} style={{ fontSize: 10 }}>{c.q}</Tag> {c.name}</Col>
-                        ))}
+                        {states.map(({ c, state }) => {
+                          const s = STATE_STYLE[state];
+                          return (
+                            <Col span={12} key={c.id} style={{ opacity: s.opacity }}>
+                              <Tag color={s.color} style={{ fontSize: 10 }}>{c.id}</Tag>
+                              <span style={{ textDecoration: s.strike ? 'line-through' : 'none' }}>{c.name}</span>
+                            </Col>
+                          );
+                        })}
                       </Row>
                     </div>
                   </Col>
@@ -468,18 +488,16 @@ compiled = govern(compiled, name="${detail.agent_name}",
                   )}
                 </Section>
 
-                {/* 35 Controls — always visible, not collapsed */}
+                {/* Governance controls — post-approval, reflecting what was actually applied */}
                 <Card size="small" style={{ marginBottom: 8 }}
                   title={<Space size={6}><SafetyCertificateOutlined style={{ color: '#6366f1' }} />
-                    <Text strong style={{ fontSize: 13 }}>35 Controls Applied</Text></Space>}
+                    <Text strong style={{ fontSize: 13 }}>Governance Controls Applied</Text></Space>}
                   styles={{ body: { padding: '6px 12px' } }}>
-                  <Row gutter={[4, 1]}>
-                    {CONTROLS_DATA.map(c => (
-                      <Col span={12} key={c.q} style={{ fontSize: 11, lineHeight: 1.7 }}>
-                        <Tag color={catColor(c.cat)} style={{ fontSize: 10, padding: '0 4px' }}>{c.q}</Tag> {c.name}
-                      </Col>
-                    ))}
-                  </Row>
+                  <ControlsGrid
+                    enabled={new Set<string>(Array.isArray(((detail as any)?.governance_config)?.enabled_controls) ? ((detail as any).governance_config.enabled_controls as string[]) : [])}
+                    disabled={new Set<string>(Array.isArray(((detail as any)?.governance_config)?.disabled_controls) ? ((detail as any).governance_config.disabled_controls as string[]) : [])}
+                    compact={false}
+                  />
                 </Card>
               </>
             ) : (
@@ -497,21 +515,21 @@ compiled = govern(compiled, name="${detail.agent_name}",
                   <li>Create branch <code>acp/govern-{detail.agent_code?.toLowerCase()}</code></li>
                   <li>Add <code>.env.sample</code> with ACP config</li>
                   <li>Add <code>acp-sdk</code> to requirements.txt</li>
-                  <li>Enable all 32 active governance controls</li>
+                  <li>Enable {CONTROL_COUNTS.active_total} active governance controls ({CONTROL_COUNTS.always_on} always-on + {CONTROL_COUNTS.toggleable} toggleable)</li>
                 </ul>
 
-                {/* Still show 32 active controls for preview */}
+                {/* Preview of the submitted control selection */}
                 <Collapse size="small" items={[{
                   key: 'controls-preview',
-                  label: <Text style={{ fontSize: 11 }}>35 Controls (will be applied)</Text>,
+                  label: <Text style={{ fontSize: 11 }}>
+                    {CONTROL_COUNTS.active_total} controls (will be applied) · {CONTROL_COUNTS.reserved} reserved
+                  </Text>,
                   children: (
-                    <Row gutter={[4, 1]}>
-                      {CONTROLS_DATA.map(c => (
-                        <Col span={12} key={c.q} style={{ fontSize: 10, lineHeight: 1.7 }}>
-                          <Tag color={catColor(c.cat)} style={{ fontSize: 9, padding: '0 3px' }}>{c.q}</Tag> {c.name}
-                        </Col>
-                      ))}
-                    </Row>
+                    <ControlsGrid
+                      enabled={new Set<string>(Array.isArray(((detail as any)?.governance_config)?.enabled_controls) ? ((detail as any).governance_config.enabled_controls as string[]) : [])}
+                      disabled={new Set<string>(Array.isArray(((detail as any)?.governance_config)?.disabled_controls) ? ((detail as any).governance_config.disabled_controls as string[]) : [])}
+                      compact
+                    />
                   ),
                 }]} />
               </Card>
