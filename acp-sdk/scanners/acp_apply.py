@@ -761,9 +761,31 @@ def generate_env_file(
     return f"Created {env_path}"
 
 
+def _get_sdk_install_spec() -> str:
+    """Return the pip-installable spec for acp-sdk.
+
+    Resolution order:
+    1. ``ACP_SDK_INSTALL_SPEC`` env var — lets air-gapped customers point
+       at their internal PyPI mirror (e.g. ``"acp-sdk==0.2.0"``).
+    2. Git URL pointing at the canonical ACP monorepo — works today
+       because ``acp-sdk`` isn't yet on public PyPI. Bare ``acp-sdk``
+       would fail ``pip install`` for customers.
+    """
+    override = os.environ.get("ACP_SDK_INSTALL_SPEC", "").strip()
+    if override:
+        return override
+    return "acp-sdk @ git+https://github.com/mahi80/rbi.git#subdirectory=acp-sdk"
+
+
 def add_sdk_dependency(project_root: str, dry_run: bool) -> str:
-    """Add acp-sdk to requirements.txt or pyproject.toml."""
-    dep = "acp-sdk>=0.1.0"
+    """Add acp-sdk to requirements.txt or pyproject.toml.
+
+    Writes a pip-installable spec (git URL by default — ``acp-sdk`` isn't
+    on public PyPI yet), so the customer's ``pip install -r requirements.txt``
+    just works after pulling the govern branch. Override with
+    ``ACP_SDK_INSTALL_SPEC`` env var for private mirrors.
+    """
+    dep = _get_sdk_install_spec()
 
     # Check requirements.txt
     req_path = os.path.join(project_root, "requirements.txt")
@@ -797,7 +819,7 @@ def add_sdk_dependency(project_root: str, dry_run: bool) -> str:
                 f.write(content)
             return f"Added '{dep}' to pyproject.toml"
 
-    return "No requirements.txt or pyproject.toml found — install manually: pip install acp-sdk"
+    return f"No requirements.txt or pyproject.toml found — install manually: pip install '{dep}'"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1114,13 +1136,17 @@ def patch_dockerfile(project_root: str, bu: str, tier: str, dry_run: bool = Fals
         f"ENV ACP_TIER={tier}\n"
     )
 
-    # Case 2: no install layer — inject one so acp-sdk lands in the image
+    # Case 2: no install layer — inject one so acp-sdk lands in the image.
+    # Use the same pip spec as add_sdk_dependency (git URL today, env
+    # override for private mirrors) so a Dockerfile-only deployment
+    # still resolves a real, installable package.
     install_block = ""
     if not has_install_layer:
+        _sdk_spec = _get_sdk_install_spec()
         install_block = (
             "\n# ACP SDK — injected because this Dockerfile has no existing "
             "pip/poetry/uv install layer\n"
-            "RUN pip install --no-cache-dir acp-sdk\n"
+            f"RUN pip install --no-cache-dir '{_sdk_spec}'\n"
         )
 
     acp_block = install_block + env_block
@@ -1441,7 +1467,7 @@ def apply_report(
         print("   1. Review the changes above")
         print("   2. Re-run without --dry-run to apply")
     else:
-        print("   1. Install SDK:  pip install acp-sdk")
+        print(f"   1. Install SDK:  pip install '{_get_sdk_install_spec()}'")
         print("   2. Load env:     source .env.acp  (or add to docker-compose)")
         print("   3. Build image:  docker build -t your-app:latest .")
         print("   4. Deploy K8s:   kubectl apply -f k8s/")

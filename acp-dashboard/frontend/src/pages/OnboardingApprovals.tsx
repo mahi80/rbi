@@ -2,11 +2,13 @@ import { useState } from 'react';
 import {
   Typography, Table, Card, Tag, Space, Button, Segmented, Descriptions,
   Timeline, Collapse, Popconfirm, Input, message, Spin, Row, Col, Modal,
+  Alert, Tooltip,
 } from 'antd';
 import {
   CheckCircleOutlined, CloseCircleOutlined, DownloadOutlined,
   FileSearchOutlined, BugOutlined, AuditOutlined, ArrowLeftOutlined,
   BranchesOutlined, SafetyCertificateOutlined, GithubOutlined,
+  ExclamationCircleOutlined,
 } from '@ant-design/icons';
 import {
   useOnboardingRequests, useOnboardingRequest, useBUApprove, useCIOApprove,
@@ -298,6 +300,19 @@ export default function OnboardingApprovals() {
     const isBUPending = detail.status === 'VULN_SCANNED' || detail.status === 'SCANNED' || detail.status === 'PENDING_BU_REVIEW';
     const isCIOPending = detail.status === 'BU_APPROVED' || detail.status === 'PENDING_CIO_APPROVAL';
 
+    // Scan-quality guardrail: if the scanner reported zero govern()
+    // integration points (no framework auto-detected AND no
+    // `# acp:inject` sentinel comments found), block BU/CIO approval.
+    // Otherwise ACP Apply would push an empty branch and the agent
+    // would run ungoverned in production. Surface EVERY scan warning
+    // in a banner so operators can see what the scanner found.
+    const scanWarnings: string[] = Array.isArray(sr.scan_warnings) ? sr.scan_warnings : [];
+    const hasNoIntegrationPoints = scanWarnings.some((w: string) => w.startsWith('NO_INTEGRATION_POINTS'));
+    const approvalBlocked = hasNoIntegrationPoints;
+    const blockedReason = hasNoIntegrationPoints
+      ? 'The scanner found no govern() integration points. Add a `# acp:inject` comment above your agent\'s compile/build line and re-run the onboarding, or specify the integration point manually.'
+      : '';
+
     return (
       <div style={{ overflow: 'hidden' }}>
         {/* Header bar */}
@@ -313,12 +328,19 @@ export default function OnboardingApprovals() {
           {isAdmin && (isBUPending || isCIOPending) && (
             <Space size="small" wrap>
               {isBUPending && (
-                <Button type="primary" size="small" icon={<CheckCircleOutlined />} loading={buApprove.isPending}
-                  onClick={() => handleBUApprove(detail.id)}>BU Approve</Button>
+                <Tooltip title={approvalBlocked ? blockedReason : ''}>
+                  <Button type="primary" size="small" icon={<CheckCircleOutlined />}
+                    loading={buApprove.isPending} disabled={approvalBlocked}
+                    onClick={() => handleBUApprove(detail.id)}>BU Approve</Button>
+                </Tooltip>
               )}
               {isCIOPending && (
-                <Button type="primary" size="small" icon={<CheckCircleOutlined />} loading={cioApprove.isPending}
-                  onClick={() => handleCIOApprove(detail.id)} style={{ background: '#059669' }}>CIO Approve & Register</Button>
+                <Tooltip title={approvalBlocked ? blockedReason : ''}>
+                  <Button type="primary" size="small" icon={<CheckCircleOutlined />}
+                    loading={cioApprove.isPending} disabled={approvalBlocked}
+                    onClick={() => handleCIOApprove(detail.id)}
+                    style={{ background: approvalBlocked ? undefined : '#059669' }}>CIO Approve & Register</Button>
+                </Tooltip>
               )}
               <Popconfirm title="Reject?" description={
                 <Input.TextArea value={rejectComment} onChange={e => setRejectComment(e.target.value)}
@@ -329,6 +351,48 @@ export default function OnboardingApprovals() {
             </Space>
           )}
         </div>
+
+        {/* Scan-quality warnings — red when blocking, orange otherwise */}
+        {scanWarnings.length > 0 && (
+          <Alert
+            type={approvalBlocked ? 'error' : 'warning'}
+            showIcon
+            icon={<ExclamationCircleOutlined />}
+            style={{ marginBottom: 12 }}
+            message={
+              approvalBlocked
+                ? `Approval blocked — ${scanWarnings.length} scan warning(s)`
+                : `${scanWarnings.length} scan warning(s)`
+            }
+            description={
+              <div style={{ fontSize: 12 }}>
+                <ul style={{ margin: '4px 0 8px 16px', paddingLeft: 0 }}>
+                  {scanWarnings.map((w: string, i: number) => (
+                    <li key={i}>
+                      <Text code style={{ fontSize: 11 }}>{w.split(':')[0]}</Text>
+                      {' — '}
+                      {w.includes(':') ? w.substring(w.indexOf(':') + 1).trim() : ''}
+                    </li>
+                  ))}
+                </ul>
+                {hasNoIntegrationPoints && (
+                  <div style={{ background: '#fff1f0', border: '1px solid #ffccc7', borderRadius: 4, padding: 8, marginTop: 4 }}>
+                    <Text strong style={{ fontSize: 12 }}>How to fix:</Text>
+                    <div style={{ fontSize: 11, marginTop: 4 }}>
+                      Add a <Text code style={{ fontSize: 10 }}># acp:inject</Text> comment on the line
+                      immediately above your agent's compile or build call, commit, and re-submit
+                      this onboarding. Example:
+                      <pre style={{ fontSize: 10, margin: '6px 0', padding: '6px 8px', background: '#fff', borderRadius: 3, border: '1px solid #ffccc7' }}>
+{`# acp:inject
+compiled = my_orchestrator.build(tools=[...])`}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+              </div>
+            }
+          />
+        )}
 
         {/* ── Responsive 3-column layout ── */}
         <Row gutter={[12, 12]}>

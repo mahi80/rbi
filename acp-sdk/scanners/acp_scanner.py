@@ -819,6 +819,108 @@ class UniversalScanner:
             ip.code_to_add = self._generate_govern_call(ip.framework, ip.method, ip.current_code)
             self.integration_points.append(ip)
 
+        # ── Developer-provided sentinel comments ──
+        # A repo whose framework doesn't match any of the built-in patterns
+        # (LangGraph compile, CrewAI Crew(), FastMCP, OpenAI Agents, etc.)
+        # can still opt in by marking the integration point explicitly with
+        # a ``# acp:inject`` comment on the line immediately before the
+        # assignment ACP should wrap. This was the "Option A" fix from the
+        # framework-detection-gap discussion: without it, custom / exotic
+        # agent frameworks either silently produce zero integration points
+        # or get wrapped at the wrong spot.
+        #
+        # Example:
+        #     # acp:inject
+        #     compiled = my_custom_orchestrator.build(tools=[...])
+        #
+        # The sentinel is case-insensitive, ignores trailing text, and
+        # scans the file AFTER the framework-specific AST visitor so its
+        # results are additive — a LangGraph repo with a sentinel produces
+        # both the auto-detected and the sentinel-declared integration
+        # points (dedup happens at apply time by file+line).
+        for sentinel_ip in self._scan_sentinels(path, source, tree, rel_path, lines):
+            self.integration_points.append(sentinel_ip)
+
+    def _scan_sentinels(
+        self,
+        path: Path,
+        source: str,
+        tree: ast.AST,
+        rel_path: str,
+        lines: List[str],
+    ) -> List[IntegrationPoint]:
+        """Find ``# acp:inject`` markers and turn each into an integration point.
+
+        Algorithm: find the line number of every ``# acp:inject`` comment,
+        then walk the AST for the nearest ``Assign`` node whose line is
+        after the marker. Use the assignment's line as the integration
+        point. This is resilient to indentation, blank lines, and
+        docstrings between the marker and the target assignment.
+        """
+        import re as _re
+
+        # Match `# acp:inject` (and common variants) at the start of the
+        # comment, with arbitrary leading whitespace and optional trailing
+        # commentary. Deliberately strict on the keyword so we never match
+        # unrelated comments like "# not acp:inject-something-else".
+        marker_re = _re.compile(r"^\s*#\s*acp:inject\b", _re.IGNORECASE)
+        marker_lines: List[int] = []
+        for idx, line_text in enumerate(lines, start=1):
+            if marker_re.match(line_text):
+                marker_lines.append(idx)
+
+        if not marker_lines:
+            return []
+
+        # Collect every assignment's lineno for quick "next assignment
+        # after marker" lookup. We use the top-level lineno of each
+        # ``Assign`` / ``AnnAssign`` so indentation inside nested functions
+        # works correctly.
+        assign_lines: List[tuple[int, ast.AST]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                assign_lines.append((node.lineno, node))
+        assign_lines.sort(key=lambda pair: pair[0])
+
+        sentinels: List[IntegrationPoint] = []
+        for marker_line in marker_lines:
+            target_node: ast.AST | None = None
+            for a_line, a_node in assign_lines:
+                if a_line > marker_line:
+                    target_node = a_node
+                    target_line = a_line
+                    break
+            if target_node is None:
+                # Sentinel with no assignment after it — surface as an info
+                # finding so the developer knows the marker was ignored.
+                self.findings.append(Finding(
+                    rel_path, marker_line, "# acp:inject",
+                    "definition", "custom",
+                    "sentinel found but no assignment follows it — remove or move",
+                    "warning",
+                ))
+                continue
+
+            current_code = lines[target_line - 1].strip() if 0 < target_line <= len(lines) else ""
+            ip = IntegrationPoint(
+                file=rel_path,
+                line=target_line,
+                current_code=current_code,
+                framework="custom",
+                method="sentinel",
+                code_to_add=self._generate_govern_call("custom", "sentinel", current_code),
+                insert_after=True,
+            )
+            sentinels.append(ip)
+            self.findings.append(Finding(
+                rel_path, target_line, current_code[:80],
+                "compilation", "custom",
+                "developer-declared integration point (# acp:inject)",
+                "integration_point",
+            ))
+
+        return sentinels
+
     def _scan_json(self, path: Path) -> None:
         try:
             data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
