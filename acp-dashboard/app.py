@@ -4798,6 +4798,88 @@ async def health():
     return result
 
 
+@app.get("/health/detailed")
+async def health_detailed():
+    """Detailed health check — DB, Redis, heartbeat buffer, license cron status.
+    Used by monitoring systems (Prometheus, Grafana) and ops dashboards.
+    """
+    import time as _time
+    result: dict = {
+        "status": "healthy",
+        "service": "acp-dashboard",
+        "version": "0.4.0",
+        "checks": {},
+    }
+    # 1. PostgreSQL
+    try:
+        from sqlalchemy import text as _sql_text
+        t0 = _time.time()
+        with _db_session() as s:
+            s.execute(_sql_text("SELECT 1"))
+        result["checks"]["postgresql"] = {
+            "status": "ok",
+            "latency_ms": round((_time.time() - t0) * 1000, 2),
+        }
+    except Exception as e:
+        result["checks"]["postgresql"] = {"status": "down", "error": str(e)[:200]}
+        result["status"] = "degraded"
+
+    # 2. Redis + heartbeat buffer
+    r = get_redis()
+    if r is None:
+        result["checks"]["redis"] = {"status": "disabled", "note": "ACP_REDIS_URL not set"}
+    else:
+        try:
+            t0 = _time.time()
+            r.ping()
+            info = r.info("memory")
+            buffered = len(list(r.scan_iter("hb:*", count=10000)))
+            result["checks"]["redis"] = {
+                "status": "ok",
+                "latency_ms": round((_time.time() - t0) * 1000, 2),
+                "used_memory_mb": round(info.get("used_memory", 0) / 1024 / 1024, 1),
+                "maxmemory_mb": round(info.get("maxmemory", 0) / 1024 / 1024, 1) if info.get("maxmemory") else None,
+                "heartbeats_buffered": buffered,
+            }
+        except Exception as e:
+            result["checks"]["redis"] = {"status": "down", "error": str(e)[:200]}
+            result["status"] = "degraded"
+
+    # 3. Heartbeat buffer config
+    result["checks"]["heartbeat_buffer"] = {
+        "enabled": _HEARTBEAT_BUFFER_ENABLED,
+        "flush_interval_sec": _HEARTBEAT_FLUSH_INTERVAL,
+    }
+
+    # 4. License cron status
+    result["checks"]["license"] = {
+        "last_checked": _license_cache.get("last_checked", 0),
+        "valid": _license_cache.get("valid", False),
+        "tier": _license_cache.get("tier", ""),
+    }
+
+    # 5. Background threads
+    active_threads = [t.name for t in threading.enumerate() if t.daemon]
+    result["checks"]["background_threads"] = {
+        "license_cron": "license-cron" in active_threads,
+        "heartbeat_flush": "hb-flush" in active_threads,
+        "all_daemon_threads": active_threads,
+    }
+
+    # 6. Agent counts
+    try:
+        gm = agent_store.get_global_metrics()
+        result["checks"]["agents"] = {
+            "total": gm.get("total_agents", 0),
+            "running": gm.get("running_agents", 0),
+            "global_cost_usd": gm.get("global_cost", 0),
+        }
+    except Exception as e:
+        result["checks"]["agents"] = {"status": "error", "error": str(e)[:200]}
+
+    return result
+
+
 # ── Prometheus Metrics ─────────────────────────────────────
 try:
     from metrics import update_metrics, acp_request_latency
