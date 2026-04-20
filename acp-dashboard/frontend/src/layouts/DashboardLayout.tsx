@@ -23,7 +23,7 @@ const { Text } = Typography;
 const menuItems = [
   { type: 'group' as const, label: 'OVERVIEW', children: [
     { key: '/', icon: <DashboardOutlined />, label: 'Overview' },
-    { key: '/guide', icon: <ReadOutlined />, label: 'Guide' },
+    { key: '/guide', icon: <ReadOutlined />, label: 'Help / Guide \u2197' },
   ]},
   { type: 'group' as const, label: 'ADMINISTRATION', children: [
     { key: '/organization', icon: <BankOutlined />, label: 'Organization' },
@@ -169,7 +169,7 @@ export default function DashboardLayout() {
             items={menuItems}
             onClick={({ key }) => {
               if (key === '/guide') {
-                window.location.href = '/guide';
+                window.open('/guide', '_blank', 'noopener,noreferrer');
               } else {
                 navigate(key);
               }
