@@ -8,6 +8,7 @@ import {
   SettingOutlined, BellOutlined, KeyOutlined, EyeOutlined, CodeOutlined,
   FormOutlined, SolutionOutlined, UserOutlined, LogoutOutlined,
   LockOutlined, AlertOutlined, BookOutlined, FileTextOutlined, SecurityScanOutlined,
+  ReadOutlined,
 } from '@ant-design/icons';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
@@ -22,6 +23,7 @@ const { Text } = Typography;
 const menuItems = [
   { type: 'group' as const, label: 'OVERVIEW', children: [
     { key: '/', icon: <DashboardOutlined />, label: 'Overview' },
+    { key: '/guide', icon: <ReadOutlined />, label: 'Guide' },
   ]},
   { type: 'group' as const, label: 'ADMINISTRATION', children: [
     { key: '/organization', icon: <BankOutlined />, label: 'Organization' },
@@ -165,7 +167,13 @@ export default function DashboardLayout() {
             mode="inline"
             selectedKeys={[location.pathname]}
             items={menuItems}
-            onClick={({ key }) => navigate(key)}
+            onClick={({ key }) => {
+              if (key === '/guide') {
+                window.location.href = '/guide';
+              } else {
+                navigate(key);
+              }
+            }}
             style={{ border: 'none', paddingBottom: 16 }}
           />
         </div>
