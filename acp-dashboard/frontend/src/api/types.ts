@@ -172,8 +172,18 @@ export interface HealthResponse {
   processes: number;
 }
 
+export type WSEventType =
+  | 'heartbeat'
+  | 'approval_created'
+  | 'approval_resolved'
+  | 'agent_registered'
+  | 'agent_alert'
+  | 'pipeline_progress'
+  | 'control_degraded'
+  | 'pong';
+
 export interface WSEvent {
-  type: 'heartbeat' | 'approval_created' | 'approval_resolved' | 'agent_registered' | 'agent_alert' | 'pong';
+  type: WSEventType | string;  // allow forward-compat with unknown event types
   data: Record<string, unknown>;
   timestamp: number;
 }
