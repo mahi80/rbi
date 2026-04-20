@@ -147,7 +147,41 @@ Live feedback during Step 3:
 On submit:
 - Creates `OnboardingRequest` row with status `pending`
 - Triggers AEGIS vulnerability scanner on the repo (async, 30-60 sec)
+- Triggers ACP integration-point scanner (framework auto-detect + sentinel fallback)
 - Returns `{ request_id, status: "pending" }`
+
+#### Framework auto-detection vs `# acp:inject` sentinel
+
+The ACP scanner pattern-matches on known compile-point shapes. Auto-detected frameworks:
+
+| Framework | Pattern |
+|---|---|
+| LangGraph | `.compile()` on var named graph/builder/workflow/chain/supervisor/app |
+| CrewAI | `Crew(...)` instantiation |
+| OpenAI Agents | `Agent(...)` / `Runner(...)` |
+| FastMCP / MCP | `FastMCP(...)` / `MCPServer(...)` |
+| Azure AI Foundry | `create_agent(...)` on `AIProjectClient` |
+| AWS Bedrock (Strands) | `Agent(...)` |
+| Databricks | classes inheriting `ChatAgent` / `ResponsesAgent` |
+| Copilot Studio | classes inheriting `ActivityHandler` |
+| Google A2A | `A2AClient` / `A2AServer` / `InMemoryRunner` |
+| EvoAgentX | workflow graph build |
+
+**If your framework isn't in the table** (custom orchestrator, in-house DSL, exotic pattern), add a `# acp:inject` comment one line above the assignment you want governance wrapped around:
+
+```python
+# acp:inject
+supervisor = MyCustomOrchestrator.from_spec(tools=tools, policy="react")
+```
+
+The scanner treats the next `Assign` / `AnnAssign` node as an integration point (`framework=custom, method=sentinel`). Additive to framework detection — a LangGraph repo with a sentinel gets both the auto-detected `.compile()` point AND the sentinel-declared one.
+
+Rules:
+- Case-insensitive (`# ACP:inject` works)
+- Comment must be on its own line
+- Trailing text after the keyword is ignored
+- Works at module level or inside functions/methods
+- Multiple sentinels per file = multiple integration points
 
 ### Stage 2 — Approval Workflow
 
@@ -155,6 +189,21 @@ On submit:
 |---|---|---|---|
 | **BU Head** | `/onboarding` | Reviews AEGIS scan + governance config → Approve | `POST /api/onboarding/{id}/bu-approve` |
 | **CIO** | `/onboarding` | Final sign-off (required for HIGH/CRITICAL risk) | `POST /api/onboarding/{id}/cio-approve` |
+
+#### Scan-quality guardrail
+
+Before any human approval, the Approvals detail view renders every
+`scan_warnings` entry from the scanner in a prominent Alert banner.
+If `NO_INTEGRATION_POINTS` is present (scanner found neither a
+recognized framework pattern nor a `# acp:inject` sentinel), **both
+approve buttons are disabled** with a tooltip explaining the fix.
+Prevents pushing an empty govern() branch that would leave the agent
+ungoverned in production.
+
+To unblock: dev adds a `# acp:inject` comment (see Stage 1 above) and
+re-submits the onboarding. Other warnings (FRAMEWORK_NOT_DETECTED,
+UNKNOWN_FRAMEWORK, NO_EDGES, FALSE_POSITIVE) render in the banner as
+informational — they don't block approval.
 
 On CIO approval, backend inserts an `AgentModel` row:
 ```sql
@@ -170,35 +219,51 @@ Agent is now registered and ready to receive heartbeats.
 
 ### Stage 3 — Agent Runtime (On client's machine)
 
-DevOps installs the SDK on the machine where the agent runs:
+After CIO approval, ACP Apply has already pushed a branch
+`acp/govern-<agent-code>` to the customer's repo with govern()
+injected at every integration point, the full approved governance
+config baked into each call, and a pip-installable acp-sdk entry in
+`requirements.txt`. The dev just pulls and runs:
 
 ```bash
-pip install acp-sdk
+git pull origin acp/govern-len-loa-01
+pip install -r requirements.txt        # includes acp-sdk @ git+https://github.com/mahi80/rbi.git#subdirectory=acp-sdk
 ```
 
 Set environment variables:
 ```bash
 export ACP_DASHBOARD_URL=https://dashboard.yourcompany.com
 export ACP_API_KEY=<api_key>
-export ACP_AGENT_NAME=lending-cc-underwriting   # must match onboarding name
+export ACP_AGENT_CODE=LEN-LOA-01             # must match onboarding agent_code
+export ACP_AGENT_NAME=lending-loan-processing-disbursement   # optional, uses onboarding name
 export ACP_BU=Lending
-export ACP_BUDGET=1.0
+export ACP_BUDGET=5.0                        # optional, uses onboarding budget
+# Plus your own LLM provider keys (ANTHROPIC_API_KEY / OPENAI_API_KEY / Azure / etc.)
 ```
 
-Wrap the agent with one line:
-```python
-from acp import govern
-agent = build_graph()                                # your LangGraph / CrewAI / etc. agent
-agent = govern(agent, "lending-cc-underwriting",
-               bu="Lending", budget=1.0)
-agent.invoke({"query": "..."})                        # runs normally
+Run the agent — the injected `govern(..., governance_config={...})`
+call wraps it automatically:
+
+```bash
+python my_agent.py
 ```
+
+Air-gapped / private PyPI mirror? Override the SDK install spec at
+apply time with `ACP_SDK_INSTALL_SPEC=acp-sdk==0.2.0` (or any pip
+spec) — the scanner writes that into `requirements.txt` instead of
+the default git URL.
 
 On first invocation, the SDK:
-1. Reads env vars + pulls governance config from dashboard
-2. Creates `ACPGuard` with all 30 active controls
-3. Spawns background heartbeat thread (every 10s)
-4. Wraps every tool call with pre/post checks
+1. Reads env vars + merges them with the baked-in `governance_config`
+2. Creates `ACPGuard` with all 30 toggleable + 2 always-on controls
+3. Calls `POST /api/agents/register` — idempotent, attaches to the
+   pre-created row if agent_code already exists from onboarding
+4. Calls `GET /api/agents/{id}/governance-config` to pick up any
+   wizard changes since the branch was pushed
+5. Spawns background heartbeat thread (every 10s)
+6. Wraps every tool call with pre/post checks
+7. Emits structured logs with `extra={"event", "acp_control_q", ...}`
+   so Splunk/Datadog/Loki can query by Q-number without regex
 
 ### Stage 4 — Runtime Governance
 
