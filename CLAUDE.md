@@ -27,11 +27,20 @@
 - NiveshAI demo web app (rg-niveshai-demo)
 - Databricks workspace (itc-bd-ne-adb in Itc_Bigdata)
 
-## Monthly Azure Cost: ~$400/mo
-- vm-mirofish (B4ms): ~$120
-- acp-monitoring (B2s): ~$30
-- acp-postgres-db (Flexible): ~$200
-- AI agent dev infra (pay-per-use): ~$50
+## Deleted (April 17, 2026 — test-mode cost optimization)
+- vm-acp-dashboard (B2ms, duplicate unused VM) — saved ~$60/mo
+- acp-monitoring (B2s, standalone monitoring VM) — saved ~$30/mo (Grafana can be re-added as container on vm-mirofish when needed)
+
+## Monthly Azure Cost: ~$75/mo (test-mode, down from $525/mo)
+- vm-mirofish (B2s, downgraded from B4ms; auto-shutdown 9pm IST daily): ~$15
+- acp-postgres-db (B1ms, downgraded from D2ds_v5): ~$25
+- AI agent dev infra (pay-per-use): ~$30
+- Storage + backups + IPs: ~$5
+
+**Production capacity recovery (30 min):**
+- Upgrade vm-mirofish B2s → B4ms: `az vm resize -g RG-ACP-DASHBOARD -n vm-mirofish --size Standard_B4ms`
+- Upgrade PostgreSQL B1ms → D2ds_v5: `az postgres flexible-server update -g RG-ACP-DASHBOARD -n acp-postgres-db --sku-name Standard_D2ds_v5 --tier GeneralPurpose --yes`
+- Disable auto-shutdown: `az vm auto-shutdown -g RG-ACP-DASHBOARD -n vm-mirofish --off`
 
 ## Key Facts
 - 32 active governance controls across Q1-Q35 (5 reserved empty slots)
