@@ -268,6 +268,46 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 
 ---
 
+## Scalability Roadmap
+
+Current setup (PostgreSQL B1ms + single dashboard VM) handles **~1,000 agents**.
+Each agent heartbeats every 10s + emits audit/trace events per tool call.
+
+### Option A — Redis write buffer **[IMPLEMENTED on `feat/redis-heartbeat-buffer` branch]**
+- Redis container buffers heartbeats (30s flush window)
+- Reduces DB writes ~3x per agent
+- Enable with `ACP_ENABLE_HEARTBEAT_BUFFER=true`
+- **Capacity: ~3,000 agents**
+
+### Option B — TimescaleDB for audit/traces **[TODO]**
+- [ ] Install TimescaleDB extension on PostgreSQL
+- [ ] Convert `audit_log` and `trace_spans` to hypertables (partition by day)
+- [ ] Add retention policy (drop audit > 90 days, traces > 30 days)
+- [ ] Upgrade DB SKU to `Standard_D2ds_v5` (+$120/mo, 8 vCPU)
+- [ ] Add PostgreSQL read replica for dashboard queries
+- **Capacity: ~8,000 agents**
+- **Effort: 3 days**
+
+### Option C — Event-driven architecture **[TODO]**
+- [ ] Kafka / Azure Event Hubs between agents and dashboard
+- [ ] ClickHouse for audit/traces (analytical workload)
+- [ ] Cassandra or DynamoDB for heartbeats (write-optimized)
+- [ ] PostgreSQL stays for control plane only (agents, approvals, licenses)
+- [ ] Horizontal scaling: 3+ dashboard replicas behind load balancer
+- [ ] Redis Cluster for session + rate limiting
+- **Capacity: 100,000+ agents**
+- **Effort: 2 weeks**
+- **Cost: +$800/mo**
+
+### Other scalability TODOs
+- [ ] Batch-insert syntax for `/api/audit/batch` (single INSERT ... VALUES(...), (...))
+- [ ] Connection pooling tuning (currently 20 base + 10 overflow)
+- [ ] gRPC between SDK and dashboard (vs HTTP) for lower latency
+- [ ] Compress heartbeat payloads (gzip)
+- [ ] Move WebSocket to dedicated service (currently same process as API)
+
+---
+
 ## Support
 
 Enterprise licenses and deployment: msb80@gmail.com
