@@ -120,7 +120,12 @@ class ToolPermissionMatrix:
 
         # 1. Agent-level deny list
         if policy and tool_lower in [t.lower() for t in policy.deny_list]:
-            logger.warning(f"[Q30] DENIED: agent={agent_name} tool={tool_name} reason=AGENT_DENY_LIST")
+            logger.warning(
+                f"[Q30] DENIED: agent={agent_name} tool={tool_name} reason=AGENT_DENY_LIST",
+                extra={"event": "control_fired", "acp_control_q": "Q30",
+                       "acp_agent": agent_name, "acp_tool": tool_name,
+                       "acp_verdict": "denied", "acp_reason": "AGENT_DENY_LIST"},
+            )
             return ToolPermissionResult(
                 allowed=False, tool_name=tool_name, agent_name=agent_name,
                 reason="DENIED_BY_POLICY", policy_source="agent_policy",
@@ -131,7 +136,13 @@ class ToolPermissionMatrix:
         if bu and bu.lower() in self._bu_policies:
             bu_deny = self._bu_policies[bu.lower()].get("deny", [])
             if tool_lower in [t.lower() for t in bu_deny]:
-                logger.warning(f"[Q30] DENIED: agent={agent_name} tool={tool_name} reason=BU_DENY_LIST bu={bu}")
+                logger.warning(
+                    f"[Q30] DENIED: agent={agent_name} tool={tool_name} reason=BU_DENY_LIST bu={bu}",
+                    extra={"event": "control_fired", "acp_control_q": "Q30",
+                           "acp_agent": agent_name, "acp_tool": tool_name,
+                           "acp_verdict": "denied", "acp_reason": "BU_DENY_LIST",
+                           "acp_bu": bu},
+                )
                 return ToolPermissionResult(
                     allowed=False, tool_name=tool_name, agent_name=agent_name,
                     reason="DENIED_BY_BU_POLICY", policy_source="bu_policy",
@@ -140,7 +151,13 @@ class ToolPermissionMatrix:
         # 3. MCP destructiveHint annotation
         if mcp_annotations and self.auto_escalate_destructive:
             if mcp_annotations.get("destructiveHint", False):
-                logger.info(f"[Q30] APPROVAL_REQUIRED: agent={agent_name} tool={tool_name} reason=DESTRUCTIVE_HINT")
+                logger.info(
+                    f"[Q30] APPROVAL_REQUIRED: agent={agent_name} tool={tool_name} reason=DESTRUCTIVE_HINT",
+                    extra={"event": "control_action", "acp_control_q": "Q30",
+                           "acp_agent": agent_name, "acp_tool": tool_name,
+                           "acp_verdict": "requires_approval",
+                           "acp_reason": "DESTRUCTIVE_HINT"},
+                )
                 return ToolPermissionResult(
                     allowed=True, tool_name=tool_name, agent_name=agent_name,
                     reason="REQUIRES_APPROVAL_DESTRUCTIVE", requires_approval=True,
@@ -172,7 +189,12 @@ class ToolPermissionMatrix:
                     allowed=True, tool_name=tool_name, agent_name=agent_name,
                     reason="ALLOWED", policy_source="agent_policy",
                 )
-            logger.warning(f"[Q30] DENIED: agent={agent_name} tool={tool_name} reason=NOT_IN_ALLOWLIST")
+            logger.warning(
+                f"[Q30] DENIED: agent={agent_name} tool={tool_name} reason=NOT_IN_ALLOWLIST",
+                extra={"event": "control_fired", "acp_control_q": "Q30",
+                       "acp_agent": agent_name, "acp_tool": tool_name,
+                       "acp_verdict": "denied", "acp_reason": "NOT_IN_ALLOWLIST"},
+            )
             return ToolPermissionResult(
                 allowed=False, tool_name=tool_name, agent_name=agent_name,
                 reason="NOT_IN_ALLOWLIST", policy_source="agent_policy",

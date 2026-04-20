@@ -77,7 +77,12 @@ class DeterminismGuard:
                     )
 
         if errors:
-            logger.warning(f"[Q9] Schema validation failed: {errors}")
+            logger.warning(
+                f"[Q9] Schema validation failed: {errors}",
+                extra={"event": "control_fired", "acp_control_q": "Q9",
+                       "acp_errors_count": len(errors),
+                       "acp_mode": self.config.mode.value if hasattr(self.config.mode, "value") else str(self.config.mode)},
+            )
             if self.config.mode == DeterminismMode.RULES:
                 raise DeterminismViolation(
                     f"Structured output validation failed in RULES mode: {errors}"
@@ -109,7 +114,11 @@ class DeterminismGuard:
             from pathlib import Path
             self._schema = json.loads(Path(path).read_text())
         except Exception as e:
-            logger.warning(f"[Q9] Failed to load schema from {path}: {e}")
+            logger.warning(
+                f"[Q9] Failed to load schema from {path}: {e}",
+                extra={"event": "control_unavailable", "acp_control_q": "Q9",
+                       "acp_schema_path": path, "acp_error": str(e)[:200]},
+            )
 
 
 class DeterminismViolation(Exception):

@@ -64,7 +64,11 @@ class AgentAuthenticator:
             metadata=metadata,
         )
         self._agents[agent_id] = identity
-        logger.info(f"[Q20] Agent registered: {agent_name} ({agent_id})")
+        logger.info(
+            f"[Q20] Agent registered: {agent_name} ({agent_id})",
+            extra={"event": "control_action", "acp_control_q": "Q20",
+                   "acp_agent": agent_name, "acp_agent_id": agent_id},
+        )
         return identity
 
     def sign_intent(

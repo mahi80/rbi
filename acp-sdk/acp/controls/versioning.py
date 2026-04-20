@@ -86,7 +86,12 @@ class PromptRegistry:
         )
         self._versions[version] = pv
         self._log("register", version)
-        logger.info(f"[Q3] Registered prompt {version} (hash: {pv.hash})")
+        logger.info(
+            f"[Q3] Registered prompt {version} (hash: {pv.hash})",
+            extra={"event": "control_action", "acp_control_q": "Q3",
+                   "acp_action": "register", "acp_version": version,
+                   "acp_hash": pv.hash},
+        )
         return pv
 
     def activate(self, version: str, approved_by: str = "") -> None:
@@ -102,7 +107,12 @@ class PromptRegistry:
         pv.approved_by = approved_by
         self._active_version = version
         self._log("activate", version, approved_by=approved_by)
-        logger.info(f"[Q3] Activated prompt {version} (approved by: {approved_by})")
+        logger.info(
+            f"[Q3] Activated prompt {version} (approved by: {approved_by})",
+            extra={"event": "control_action", "acp_control_q": "Q3",
+                   "acp_action": "activate", "acp_version": version,
+                   "acp_approved_by": approved_by or None},
+        )
 
     def get_active(self) -> PromptVersion | None:
         """Get the currently active prompt version."""
@@ -121,7 +131,12 @@ class PromptRegistry:
         previous = self._active_version
         self.activate(target_version, approved_by="ROLLBACK")
         self._log("rollback", target_version, previous_version=previous)
-        logger.warning(f"[Q3] ROLLBACK: {previous} → {target_version}")
+        logger.warning(
+            f"[Q3] ROLLBACK: {previous} → {target_version}",
+            extra={"event": "control_fired", "acp_control_q": "Q3",
+                   "acp_action": "rollback", "acp_from_version": previous,
+                   "acp_to_version": target_version},
+        )
 
     def shadow_compare(
         self,

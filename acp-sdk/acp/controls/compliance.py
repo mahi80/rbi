@@ -132,7 +132,11 @@ class ComplianceTracker:
             check.status = "non_compliant"
             check.evidence = evidence
             check.checked_at = time.time()
-            logger.warning(f"[Q13] NON-COMPLIANT: {framework} / {requirement}")
+            logger.warning(
+                f"[Q13] NON-COMPLIANT: {framework} / {requirement}",
+                extra={"event": "control_fired", "acp_control_q": "Q13",
+                       "acp_framework": framework, "acp_requirement": requirement},
+            )
 
     def get_compliance_score(self, framework: str) -> float:
         """Get compliance score (0-100) for a framework."""

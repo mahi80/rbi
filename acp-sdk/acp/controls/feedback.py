@@ -55,7 +55,12 @@ class FeedbackCollector:
     ) -> FeedbackEntry:
         """Record a feedback entry."""
         if feedback_type not in self.config.feedback_types:
-            logger.warning(f"[Q12] Unknown feedback type: {feedback_type}")
+            logger.warning(
+                f"[Q12] Unknown feedback type: {feedback_type}",
+                extra={"event": "control_skipped", "acp_control_q": "Q12",
+                       "acp_feedback_type": feedback_type,
+                       "acp_reason": "unknown_feedback_type"},
+            )
 
         entry = FeedbackEntry(
             feedback_id=feedback_id,
@@ -66,7 +71,12 @@ class FeedbackCollector:
             metadata=metadata,
         )
         self._entries.append(entry)
-        logger.info(f"[Q12] Feedback recorded: {feedback_type} for {decision_id}")
+        logger.info(
+            f"[Q12] Feedback recorded: {feedback_type} for {decision_id}",
+            extra={"event": "control_action", "acp_control_q": "Q12",
+                   "acp_feedback_type": feedback_type, "acp_decision_id": decision_id,
+                   "acp_reviewer": reviewer or None},
+        )
         return entry
 
     def get_feedback(

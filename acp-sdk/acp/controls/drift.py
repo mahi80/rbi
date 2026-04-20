@@ -51,7 +51,12 @@ class DriftDetector:
     def set_baseline(self, snapshot: DriftSnapshot) -> None:
         """Set the go-live baseline snapshot."""
         self.baseline = snapshot
-        logger.info(f"[Q10] Baseline set: accuracy={snapshot.accuracy:.2%}")
+        logger.info(
+            f"[Q10] Baseline set: accuracy={snapshot.accuracy:.2%}",
+            extra={"event": "control_action", "acp_control_q": "Q10",
+                   "acp_action": "baseline_set",
+                   "acp_baseline_accuracy": snapshot.accuracy},
+        )
 
     def record_current(self, snapshot: DriftSnapshot) -> None:
         """Record current metrics for comparison."""
@@ -72,7 +77,12 @@ class DriftDetector:
                 f"(threshold: {self.config.retrain_trigger_accuracy_drop:.1%})"
             )
             alerts.append(alert)
-            logger.warning(f"[Q10] DRIFT: {alert}")
+            logger.warning(
+                f"[Q10] DRIFT: {alert}",
+                extra={"event": "control_fired", "acp_control_q": "Q10",
+                       "acp_drift_type": "accuracy_drop",
+                       "acp_accuracy_drop": accuracy_drop},
+            )
 
         if self.current.override_rate > self.config.retrain_trigger_override_rate:
             alert = (
@@ -80,7 +90,12 @@ class DriftDetector:
                 f"{self.config.retrain_trigger_override_rate:.1%} trigger"
             )
             alerts.append(alert)
-            logger.warning(f"[Q10] DRIFT: {alert}")
+            logger.warning(
+                f"[Q10] DRIFT: {alert}",
+                extra={"event": "control_fired", "acp_control_q": "Q10",
+                       "acp_drift_type": "override_rate",
+                       "acp_override_rate": self.current.override_rate},
+            )
 
         if (self.baseline.input_distribution and self.current.input_distribution):
             js_div = self._jensen_shannon_divergence(
@@ -93,7 +108,12 @@ class DriftDetector:
                     f"{self.config.js_divergence_threshold}"
                 )
                 alerts.append(alert)
-                logger.warning(f"[Q10] DRIFT: {alert}")
+                logger.warning(
+                    f"[Q10] DRIFT: {alert}",
+                    extra={"event": "control_fired", "acp_control_q": "Q10",
+                           "acp_drift_type": "input_distribution",
+                           "acp_js_divergence": round(js_div, 4)},
+                )
 
         if alerts:
             self._alerts.append({

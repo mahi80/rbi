@@ -109,7 +109,12 @@ class Saga:
                     step.status = StepStatus.SUCCESS
                     step.completed_at = time.time()
                     completed_steps.append(step)
-                    logger.info(f"[Q5] Step '{step.name}' succeeded ({step.duration_ms:.0f}ms)")
+                    logger.info(
+                        f"[Q5] Step '{step.name}' succeeded ({step.duration_ms:.0f}ms)",
+                        extra={"event": "control_action", "acp_control_q": "Q5",
+                               "acp_step": step.name, "acp_state": "success",
+                               "acp_duration_ms": step.duration_ms},
+                    )
 
                     if isinstance(step.result, dict):
                         ctx.update(step.result)
@@ -129,9 +134,19 @@ class Saga:
                             "context": ctx,
                             "timestamp": time.time(),
                         })
-                        logger.error(f"[Q5] Step '{step.name}' FAILED: {e}")
+                        logger.error(
+                            f"[Q5] Step '{step.name}' FAILED: {e}",
+                            extra={"event": "control_fired", "acp_control_q": "Q5",
+                                   "acp_step": step.name, "acp_state": "failed",
+                                   "acp_error": str(e)[:200]},
+                        )
                     else:
-                        logger.warning(f"[Q5] Step '{step.name}' retry {retries}/{self.max_retries}")
+                        logger.warning(
+                            f"[Q5] Step '{step.name}' retry {retries}/{self.max_retries}",
+                            extra={"event": "control_action", "acp_control_q": "Q5",
+                                   "acp_step": step.name, "acp_state": "retrying",
+                                   "acp_retry": retries, "acp_max_retries": self.max_retries},
+                        )
 
         if failed:
             self._compensate(completed_steps, ctx)
@@ -152,7 +167,11 @@ class Saga:
         )
 
         if status == "PARTIAL" and self.escalate_on_partial:
-            logger.warning(f"[Q5] Saga '{self.name}' PARTIAL — escalating to human")
+            logger.warning(
+                f"[Q5] Saga '{self.name}' PARTIAL — escalating to human",
+                extra={"event": "control_fired", "acp_control_q": "Q5",
+                       "acp_saga": self.name, "acp_state": "partial_escalated"},
+            )
 
         return result
 
@@ -163,9 +182,18 @@ class Saga:
                 try:
                     step.compensate(ctx)
                     step.status = StepStatus.COMPENSATED
-                    logger.info(f"[Q5] Compensated step '{step.name}'")
+                    logger.info(
+                        f"[Q5] Compensated step '{step.name}'",
+                        extra={"event": "control_action", "acp_control_q": "Q5",
+                               "acp_step": step.name, "acp_state": "compensated"},
+                    )
                 except Exception as e:
-                    logger.error(f"[Q5] Compensation FAILED for '{step.name}': {e}")
+                    logger.error(
+                        f"[Q5] Compensation FAILED for '{step.name}': {e}",
+                        extra={"event": "control_fired", "acp_control_q": "Q5",
+                               "acp_step": step.name, "acp_state": "compensation_failed",
+                               "acp_error": str(e)[:200]},
+                    )
                     self._dead_letter.append({
                         "step": f"{step.name}_compensation",
                         "error": str(e),

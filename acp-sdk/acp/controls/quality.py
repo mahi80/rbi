@@ -101,12 +101,22 @@ class QualityTracker:
     def record_escalation(self, decision_id: str, reason: str = "") -> None:
         """Record a decision escalated to human."""
         self.metrics.escalated_decisions += 1
-        logger.info(f"[Q7] Escalated: {decision_id} — {reason}")
+        logger.info(
+            f"[Q7] Escalated: {decision_id} — {reason}",
+            extra={"event": "control_action", "acp_control_q": "Q7",
+                   "acp_decision_id": decision_id, "acp_action": "escalated",
+                   "acp_reason": str(reason)[:200]},
+        )
 
     def record_override(self, decision_id: str, reason: str = "") -> None:
         """Record a human override of agent decision."""
         self.metrics.overridden_decisions += 1
-        logger.info(f"[Q7] Overridden: {decision_id} — {reason}")
+        logger.info(
+            f"[Q7] Overridden: {decision_id} — {reason}",
+            extra={"event": "control_action", "acp_control_q": "Q7",
+                   "acp_decision_id": decision_id, "acp_action": "overridden",
+                   "acp_reason": str(reason)[:200]},
+        )
 
     def check_thresholds(self) -> list[str]:
         """Check if quality metrics are within targets. Returns violations."""

@@ -144,7 +144,11 @@ class Tracer:
         """End a trace span."""
         span = self._find_span(span_id)
         if not span:
-            logger.warning(f"[Q4] Span not found: {span_id}")
+            logger.warning(
+                f"[Q4] Span not found: {span_id}",
+                extra={"event": "control_skipped", "acp_control_q": "Q4",
+                       "acp_span_id": span_id, "acp_reason": "span_not_found"},
+            )
             return None
 
         span.tokens_used = tokens_used
@@ -185,7 +189,12 @@ class Tracer:
             **metadata,
         }
         self.trace.decisions.append(decision)
-        logger.info(f"[Q4] Decision recorded: {decision_id} (confidence: {confidence:.2f})")
+        logger.info(
+            f"[Q4] Decision recorded: {decision_id} (confidence: {confidence:.2f})",
+            extra={"event": "control_action", "acp_control_q": "Q4",
+                   "acp_decision_id": decision_id,
+                   "acp_confidence": round(confidence, 2)},
+        )
 
     def finalize(self, status: str = "completed") -> Trace:
         """Finalize the trace."""

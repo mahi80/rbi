@@ -63,7 +63,12 @@ class ExplainabilityEngine:
         )
         self._explanations.append(exp)
         if self.enable_cot:
-            logger.info(f"[Q15] Explanation for {decision_id}: {summary}")
+            logger.info(
+                f"[Q15] Explanation for {decision_id}: {summary}",
+                extra={"event": "control_action", "acp_control_q": "Q15",
+                       "acp_decision_id": decision_id,
+                       "acp_confidence": confidence if "confidence" in locals() else None},
+            )
         return exp
 
     def get_explanation(self, decision_id: str) -> Explanation | None:

@@ -92,7 +92,11 @@ class PolicyEngine:
     def add_policy(self, policy: Policy) -> None:
         """Register a policy."""
         self._policies.append(policy)
-        logger.info(f"[Q2] Registered policy: {policy.name}")
+        logger.info(
+            f"[Q2] Registered policy: {policy.name}",
+            extra={"event": "control_action", "acp_control_q": "Q2",
+                   "acp_policy_name": policy.name, "acp_action": "register"},
+        )
 
     def add_policies(self, policies: list[Policy]) -> None:
         """Register multiple policies."""

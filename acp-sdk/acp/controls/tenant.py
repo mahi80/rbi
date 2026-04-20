@@ -56,7 +56,11 @@ class TenantIsolator:
         """Check if a BU can access a resource."""
         ctx = self._tenants.get(business_unit)
         if not ctx:
-            logger.warning(f"[Q18] Unknown tenant: {business_unit}")
+            logger.warning(
+                f"[Q18] Unknown tenant: {business_unit}",
+                extra={"event": "control_fired", "acp_control_q": "Q18",
+                       "acp_bu": business_unit, "acp_reason": "unknown_tenant"},
+            )
             return False
 
         if ctx.allowed_resources and resource not in ctx.allowed_resources:

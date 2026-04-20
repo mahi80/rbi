@@ -92,7 +92,11 @@ class DependencyManager:
         if dep.state == CircuitState.HALF_OPEN:
             dep.state = CircuitState.CLOSED
             dep.failure_count = 0
-            logger.info(f"[Q16] Circuit CLOSED for '{dep.name}'")
+            logger.info(
+                f"[Q16] Circuit CLOSED for '{dep.name}'",
+                extra={"event": "control_action", "acp_control_q": "Q16",
+                       "acp_dependency": dep.name, "acp_circuit_state": "closed"},
+            )
 
     def _record_failure(self, dep: DependencyStatus, error: str) -> None:
         dep.failure_count += 1
@@ -101,7 +105,12 @@ class DependencyManager:
         if dep.failure_count >= self.config.circuit_breaker_threshold:
             dep.state = CircuitState.OPEN
             dep.opened_at = time.time()
-            logger.warning(f"[Q16] Circuit OPENED for '{dep.name}' after {dep.failure_count} failures")
+            logger.warning(
+                f"[Q16] Circuit OPENED for '{dep.name}' after {dep.failure_count} failures",
+                extra={"event": "control_fired", "acp_control_q": "Q16",
+                       "acp_dependency": dep.name, "acp_circuit_state": "open",
+                       "acp_failure_count": dep.failure_count},
+            )
 
     def _should_attempt_reset(self, dep: DependencyStatus) -> bool:
         if dep.opened_at is None:
@@ -112,7 +121,12 @@ class DependencyManager:
     def _use_fallback(self, name: str, dep: DependencyStatus) -> Any:
         fallback = self._fallbacks.get(name)
         if fallback:
-            logger.info(f"[Q16] Using fallback for '{name}' (circuit: {dep.state.value})")
+            logger.info(
+                f"[Q16] Using fallback for '{name}' (circuit: {dep.state.value})",
+                extra={"event": "control_action", "acp_control_q": "Q16",
+                       "acp_dependency": name, "acp_circuit_state": dep.state.value,
+                       "acp_using_fallback": True},
+            )
             return fallback()
         raise DependencyUnavailable(f"Dependency '{name}' unavailable, no fallback configured")
 

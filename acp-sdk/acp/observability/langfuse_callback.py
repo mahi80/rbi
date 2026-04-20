@@ -204,13 +204,24 @@ class ACPLangfuseCallback:
             return
         decision_id = data.get("decision_id", "")
         confidence = data.get("confidence", 0.0)
-        logger.info(f"[Q4] Decision: {decision_id} (confidence: {confidence:.2f})")
+        logger.info(
+            f"[Q4] Decision: {decision_id} (confidence: {confidence:.2f})",
+            extra={"event": "control_action", "acp_control_q": "Q4",
+                   "acp_decision_id": decision_id,
+                   "acp_confidence": round(confidence, 2)},
+        )
         self._log_score("decision_confidence", confidence, comment=decision_id)
 
     def _on_override(self, data: dict, agent_name: str) -> None:
         decision_id = data.get("decision_id", "")
         reason = data.get("reason", "")
-        logger.info(f"[Q7/Q12] Override: {decision_id} — {reason}")
+        logger.info(
+            f"[Q7/Q12] Override: {decision_id} — {reason}",
+            extra={"event": "control_action", "acp_control_q": "Q7",
+                   "acp_decision_id": decision_id,
+                   "acp_action": "human_override",
+                   "acp_reason": str(reason)[:200]},
+        )
         self._log_score("human_override", 1.0, comment=f"{decision_id}: {reason}")
 
     def _on_session_end(self, data: dict, agent_name: str) -> None:

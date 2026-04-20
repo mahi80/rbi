@@ -56,7 +56,12 @@ class ConsentManager:
             expires_at=time.time() + (days * 86400),
         )
         self._records.append(record)
-        logger.info(f"[Q19] Consent granted: {user_id} / {consent_type}")
+        logger.info(
+            f"[Q19] Consent granted: {user_id} / {consent_type}",
+            extra={"event": "control_action", "acp_control_q": "Q19",
+                   "acp_action": "grant", "acp_user_id": user_id,
+                   "acp_consent_type": consent_type},
+        )
         return record
 
     def revoke(self, user_id: str, consent_type: str) -> None:
@@ -64,7 +69,12 @@ class ConsentManager:
         for r in self._records:
             if r.user_id == user_id and r.consent_type == consent_type and r.is_valid:
                 r.revoked_at = time.time()
-                logger.info(f"[Q19] Consent revoked: {user_id} / {consent_type}")
+                logger.info(
+                    f"[Q19] Consent revoked: {user_id} / {consent_type}",
+                    extra={"event": "control_action", "acp_control_q": "Q19",
+                           "acp_action": "revoke", "acp_user_id": user_id,
+                           "acp_consent_type": consent_type},
+                )
 
     def check(self, user_id: str, consent_type: str) -> bool:
         """Check if user has valid consent."""

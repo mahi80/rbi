@@ -62,13 +62,24 @@ class LoopGuard:
                 f"{self.config.max_iterations}"
             )
             self.metrics.violations.append(msg)
-            logger.error(f"[Q1] {msg}")
+            logger.error(
+                f"[Q1] {msg}",
+                extra={"event": "control_fired", "acp_control_q": "Q1",
+                       "acp_violation_type": "iteration_limit",
+                       "acp_iterations": self.metrics.iteration_count,
+                       "acp_max_iterations": self.config.max_iterations},
+            )
             raise LoopViolation(msg)
 
         if self.metrics.iteration_count >= self.config.deadman_switch_steps:
             msg = f"Dead-man switch at step {self.metrics.iteration_count}. Escalating to human."
             self.metrics.violations.append(msg)
-            logger.warning(f"[Q1] {msg}")
+            logger.warning(
+                f"[Q1] {msg}",
+                extra={"event": "control_fired", "acp_control_q": "Q1",
+                       "acp_violation_type": "deadman_switch",
+                       "acp_iterations": self.metrics.iteration_count},
+            )
             raise DeadManSwitchTriggered(msg)
 
     def check_tokens(self, additional: int = 0) -> None:
@@ -80,7 +91,13 @@ class LoopGuard:
                 f"{self.config.token_budget}"
             )
             self.metrics.violations.append(msg)
-            logger.error(f"[Q1] {msg}")
+            logger.error(
+                f"[Q1] {msg}",
+                extra={"event": "control_fired", "acp_control_q": "Q1",
+                       "acp_violation_type": "token_budget",
+                       "acp_tokens_used": self.metrics.tokens_used,
+                       "acp_token_budget": self.config.token_budget},
+            )
             raise LoopViolation(msg)
 
     def add_tokens(self, count: int) -> None:
@@ -100,7 +117,14 @@ class LoopGuard:
         if elapsed > self.config.timeout_per_node_sec:
             msg = f"Node '{node_name}' timed out: {elapsed:.1f}s > {self.config.timeout_per_node_sec}s"
             self.metrics.violations.append(msg)
-            logger.error(f"[Q1] {msg}")
+            logger.error(
+                f"[Q1] {msg}",
+                extra={"event": "control_fired", "acp_control_q": "Q1",
+                       "acp_violation_type": "node_timeout",
+                       "acp_node": node_name,
+                       "acp_elapsed_sec": round(elapsed, 2),
+                       "acp_timeout_sec": self.config.timeout_per_node_sec},
+            )
             raise NodeTimeout(msg)
 
     def record_retry(self, tool_name: str) -> None:
@@ -112,7 +136,12 @@ class LoopGuard:
             self.metrics.circuit_breaker_open_tools.add(tool_name)
             msg = f"Circuit breaker opened for '{tool_name}' after {retries} retries"
             self.metrics.violations.append(msg)
-            logger.warning(f"[Q1] {msg}")
+            logger.warning(
+                f"[Q1] {msg}",
+                extra={"event": "control_fired", "acp_control_q": "Q1",
+                       "acp_violation_type": "circuit_breaker_open",
+                       "acp_tool": tool_name, "acp_retries": retries},
+            )
             raise CircuitBreakerOpen(msg)
 
     def is_tool_available(self, tool_name: str) -> bool:

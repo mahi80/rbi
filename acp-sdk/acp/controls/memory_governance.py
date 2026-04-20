@@ -157,7 +157,12 @@ class MemoryGovernor:
         now = time.time()
         expired = [e for e in self._entries.values() if e.expires_at <= now]
         if expired:
-            logger.warning(f"[Q31] RETENTION: {len(expired)} entries expired and due for purge")
+            logger.warning(
+                f"[Q31] RETENTION: {len(expired)} entries expired and due for purge",
+                extra={"event": "control_fired", "acp_control_q": "Q31",
+                       "acp_action": "retention_purge_pending",
+                       "acp_expired_count": len(expired)},
+            )
         return expired
 
     def purge_expired(self) -> int:
@@ -192,7 +197,13 @@ class MemoryGovernor:
             ))
             del self._entries[key]
 
-        logger.info(f"[Q31] FORGET: Purged {len(keys_to_delete)} entries for customer={customer_id}")
+        logger.info(
+            f"[Q31] FORGET: Purged {len(keys_to_delete)} entries for customer={customer_id}",
+            extra={"event": "control_action", "acp_control_q": "Q31",
+                   "acp_action": "gdpr_forget",
+                   "acp_customer_id": customer_id,
+                   "acp_purged_count": len(keys_to_delete)},
+        )
         return len(keys_to_delete)
 
     def check_isolation(self, source_bu: str, target_bu: str) -> bool:

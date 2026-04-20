@@ -126,9 +126,18 @@ class ACPGuard:
             self._agent_identity = self._authenticator.register(
                 config.agent_name, config.tenant.business_unit,
             )
-            logger.info(f"[ACP Q20] Agent identity: {self._agent_identity.fingerprint}")
+            logger.info(
+                f"[ACP Q20] Agent identity: {self._agent_identity.fingerprint}",
+                extra={"event": "control_initialized", "acp_control_q": "Q20",
+                       "acp_agent": config.agent_name,
+                       "acp_fingerprint": self._agent_identity.fingerprint},
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q20] Agent auth not available: {e}")
+            logger.debug(
+                f"[ACP Q20] Agent auth not available: {e}",
+                extra={"event": "control_unavailable", "acp_control_q": "Q20",
+                       "acp_agent": config.agent_name, "acp_error": str(e)[:200]},
+            )
 
     def _init_controls(self) -> list[_Control]:
         """Initialize all active controls based on config.
@@ -347,7 +356,12 @@ class ACPGuard:
                 )
                 intent_sig = intent.signature
             except Exception as e:
-                logger.debug(f"[ACP Q20] Intent signing skipped: {e}")
+                logger.debug(
+                    f"[ACP Q20] Intent signing skipped: {e}",
+                    extra={"event": "control_skipped", "acp_control_q": "Q20",
+                           "acp_agent": self.config.agent_name,
+                           "acp_tool": tool_name, "acp_error": str(e)[:200]},
+                )
 
         self._emit(ACPEvent(
             event_type="tool_call_start",
@@ -691,9 +705,19 @@ class ACPGuard:
             if not hasattr(self, "_consent_mgr"):
                 self._consent_mgr = ConsentManager(expiry_days=expiry_days)
             self._consent_mgr.grant(user_id, consent_type, expiry_days)
-            logger.info(f"[ACP Q19] Consent granted: {user_id} → {consent_type} ({expiry_days}d)")
+            logger.info(
+                f"[ACP Q19] Consent granted: {user_id} → {consent_type} ({expiry_days}d)",
+                extra={"event": "control_action", "acp_control_q": "Q19",
+                       "acp_agent": self.config.agent_name, "acp_action": "grant",
+                       "acp_user_id": user_id, "acp_consent_type": consent_type,
+                       "acp_expiry_days": expiry_days},
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q19] Consent not available: {e}")
+            logger.debug(
+                f"[ACP Q19] Consent not available: {e}",
+                extra={"event": "control_unavailable", "acp_control_q": "Q19",
+                       "acp_agent": self.config.agent_name, "acp_error": str(e)[:200]},
+            )
 
     def check_consent(self, user_id: str, consent_type: str) -> bool:
         """Q19: Check if user has valid consent."""
@@ -705,7 +729,12 @@ class ACPGuard:
         """Q19: Revoke consent (GDPR Art. 7)."""
         if hasattr(self, "_consent_mgr"):
             self._consent_mgr.revoke(user_id, consent_type)
-            logger.info(f"[ACP Q19] Consent revoked: {user_id} → {consent_type}")
+            logger.info(
+                f"[ACP Q19] Consent revoked: {user_id} → {consent_type}",
+                extra={"event": "control_action", "acp_control_q": "Q19",
+                       "acp_agent": self.config.agent_name, "acp_action": "revoke",
+                       "acp_user_id": user_id, "acp_consent_type": consent_type},
+            )
 
     def _gateway_check(self, gateway_url: str, tool_name: str, args: dict | None, user_role: str | None) -> None:
         """Q5/Gateway: Optional server-side validation via MCP Gateway."""
@@ -806,9 +835,46 @@ class _Control:
     """Base class for ACP controls."""
     PRIORITY = PRIORITY_MEDIUM  # default; subclasses override
 
+    # Q-number for this control (e.g. "Q11"). Subclasses override. Used by
+    # _log_extra() so every log site carries a queryable acp_control_q
+    # field without each subclass having to repeat itself.
+    Q: str = ""
+
     def __init__(self, config: ACPConfig, state: ACPState):
         self.config = config
         self.state = state
+
+    def _log_extra(self, event: str, q: str | None = None, **fields: Any) -> Dict[str, Any]:
+        """Build the structured-log ``extra={}`` payload for a control log.
+
+        Every ``[ACP Qxx] ...`` log in the SDK routes through this so
+        downstream ingestion (Splunk / Datadog / Loki / OTel) gets
+        queryable fields instead of having to regex-parse the message.
+        Passing ``q`` explicitly keeps backwards compat for sites where
+        the Q number is known at the call site but ``self.Q`` isn't set.
+
+        Common fields emitted on every call:
+
+        - ``event`` — one of ``control_initialized``, ``control_unavailable``,
+          ``control_fired``, ``control_action``, ``control_skipped``.
+        - ``acp_control_q`` — e.g. ``"Q11"``.
+        - ``acp_control_class`` — the Python class name (e.g.
+          ``"_CostControl"``) for cross-referencing against guard.py.
+        - ``acp_agent`` — the agent's name from ``self.config.agent_name``.
+
+        Per-site ``**fields`` are merged in and should use ``acp_`` prefix
+        to avoid colliding with reserved LogRecord attributes like
+        ``process``, ``thread``, ``message`` (learned the hard way in
+        80f2ac4 — ``extra={"process": ...}`` raised KeyError at runtime).
+        """
+        payload: Dict[str, Any] = {
+            "event": event,
+            "acp_control_q": q or self.Q,
+            "acp_control_class": type(self).__name__,
+            "acp_agent": getattr(self.config, "agent_name", ""),
+        }
+        payload.update(fields)
+        return payload
 
     def pre_check(self, **kwargs: Any) -> None:
         pass
@@ -951,7 +1017,15 @@ class _CostControl(_Control):
                         )
                         logger.warning(
                             f"[ACP Q11] Budget approval required: ${cost:.4f} is {utilization:.0%} of "
-                            f"${limit:.4f} {budget_type} budget"
+                            f"${limit:.4f} {budget_type} budget",
+                            extra=self._log_extra(
+                                "control_fired", q="Q11",
+                                acp_cost_usd=round(cost, 4),
+                                acp_utilization=round(utilization, 4),
+                                acp_limit_usd=round(limit, 4),
+                                acp_budget_type=budget_type,
+                                acp_tier="approval_required",
+                            ),
                         )
 
             # Tier 1: SOFT LIMIT — warning only
@@ -966,7 +1040,15 @@ class _CostControl(_Control):
                     )
                     logger.warning(
                         f"[ACP Q11] Soft limit: ${cost:.4f} is {utilization:.0%} of "
-                        f"${limit:.4f} {budget_type} budget"
+                        f"${limit:.4f} {budget_type} budget",
+                        extra=self._log_extra(
+                            "control_fired", q="Q11",
+                            acp_cost_usd=round(cost, 4),
+                            acp_utilization=round(utilization, 4),
+                            acp_limit_usd=round(limit, 4),
+                            acp_budget_type=budget_type,
+                            acp_tier="soft_limit",
+                        ),
                     )
 
     def should_continue(self) -> bool:
@@ -979,13 +1061,21 @@ class _CostControl(_Control):
             if status == "approved":
                 self.state.budget_approval_pending = False
                 self.state.budget_approval_status = "approved"
-                logger.info("[ACP Q11] Budget extension approved — agent resuming")
+                logger.info(
+                    "[ACP Q11] Budget extension approved — agent resuming",
+                    extra=self._log_extra("control_action", q="Q11",
+                                          acp_approval_status="approved"),
+                )
                 return True
             elif status == "rejected":
                 self.state.budget_approval_pending = False
                 self.state.budget_approval_status = "rejected"
                 self.state.status = "failed"
-                logger.warning("[ACP Q11] Budget extension rejected — agent stopping")
+                logger.warning(
+                    "[ACP Q11] Budget extension rejected — agent stopping",
+                    extra=self._log_extra("control_fired", q="Q11",
+                                          acp_approval_status="rejected"),
+                )
                 return False
             else:
                 # Still pending — check approval timeout
@@ -998,12 +1088,26 @@ class _CostControl(_Control):
                     if timeout_action == 'block':
                         self.state.budget_approval_pending = False
                         self.state.budget_hard_blocked = True
-                        logger.critical(f"[ACP Q11] Approval timeout ({cfg.auto_approve_timeout_min}m) — hard block")
+                        logger.critical(
+                            f"[ACP Q11] Approval timeout ({cfg.auto_approve_timeout_min}m) — hard block",
+                            extra=self._log_extra(
+                                "control_fired", q="Q11",
+                                acp_approval_status="timeout_block",
+                                acp_timeout_min=cfg.auto_approve_timeout_min,
+                            ),
+                        )
                         return False
                     else:
                         self.state.budget_approval_pending = False
                         self.state.budget_approval_status = "approved"
-                        logger.warning(f"[ACP Q11] Auto-approved after {elapsed_min:.0f}m timeout (no response)")
+                        logger.warning(
+                            f"[ACP Q11] Auto-approved after {elapsed_min:.0f}m timeout (no response)",
+                            extra=self._log_extra(
+                                "control_action", q="Q11",
+                                acp_approval_status="auto_approved",
+                                acp_elapsed_min=round(elapsed_min, 1),
+                            ),
+                        )
                         return True
                 return False  # Agent stays paused
 
@@ -1014,7 +1118,11 @@ class _CostControl(_Control):
         import os
         dashboard_url = os.environ.get("ACP_DASHBOARD_URL", "")
         if not dashboard_url:
-            logger.warning("[ACP Q11] No ACP_DASHBOARD_URL — cannot request budget approval")
+            logger.warning(
+                "[ACP Q11] No ACP_DASHBOARD_URL — cannot request budget approval",
+                extra=self._log_extra("control_skipped", q="Q11",
+                                      acp_reason="no_dashboard_url"),
+            )
             return
         try:
             import httpx
@@ -1033,9 +1141,22 @@ class _CostControl(_Control):
             }, timeout=5)
             data = resp.json()
             self.state.budget_approval_id = data.get("approval_id", "")
-            logger.info(f"[ACP Q11] Budget approval requested: {self.state.budget_approval_id}")
+            logger.info(
+                f"[ACP Q11] Budget approval requested: {self.state.budget_approval_id}",
+                extra=self._log_extra(
+                    "control_action", q="Q11",
+                    acp_approval_id=self.state.budget_approval_id,
+                    acp_budget_type=budget_type,
+                    acp_utilization=round(utilization, 4),
+                ),
+            )
         except Exception as e:
-            logger.warning(f"[ACP Q11] Failed to request budget approval: {e}")
+            logger.warning(
+                f"[ACP Q11] Failed to request budget approval: {e}",
+                extra=self._log_extra("control_skipped", q="Q11",
+                                      acp_reason="approval_request_failed",
+                                      acp_error=str(e)[:200]),
+            )
 
     def _poll_approval_status(self) -> str:
         """Poll dashboard for approval decision."""
@@ -1119,17 +1240,34 @@ class _AutonomyControl(_Control):
             if resp.status_code != 200:
                 raise ACPViolation("Q6_AUTONOMY", f"Approval creation failed: {resp.text[:200]}", code="ACP-106")
             approval_id = resp.json().get("approval_id", "")
-            logger.info(f"[Q6] TIER_2 approval requested: {approval_id} for {tool_name}")
+            logger.info(
+                f"[Q6] TIER_2 approval requested: {approval_id} for {tool_name}",
+                extra=self._log_extra("control_action", q="Q6",
+                                      acp_approval_id=approval_id,
+                                      acp_tool=tool_name,
+                                      acp_approval_state="requested"),
+            )
             result = self._poll_tier2_approval(dashboard_url, approval_id)
             if result == "approved":
-                logger.info(f"[Q6] TIER_2 approval GRANTED: {approval_id}")
+                logger.info(
+                    f"[Q6] TIER_2 approval GRANTED: {approval_id}",
+                    extra=self._log_extra("control_action", q="Q6",
+                                          acp_approval_id=approval_id,
+                                          acp_approval_state="granted"),
+                )
                 return  # Allow the tool call
             elif result == "rejected":
                 raise ACPViolation("Q6_AUTONOMY", f"TIER_2 approval REJECTED for {tool_name}", code="ACP-106")
             else:
                 raise ACPViolation("Q6_AUTONOMY", f"TIER_2 approval timed out for {tool_name}", code="ACP-106")
         except (ImportError, httpx.HTTPError, ConnectionError) as e:
-            logger.warning(f"[Q6] Dashboard unreachable for approval: {e}")
+            logger.warning(
+                f"[Q6] Dashboard unreachable for approval: {e}",
+                extra=self._log_extra("control_skipped", q="Q6",
+                                      acp_reason="dashboard_unreachable",
+                                      acp_tool=tool_name,
+                                      acp_error=str(e)[:200]),
+            )
             raise ACPViolation(
                 "Q6_AUTONOMY",
                 f"TIER_2 approval required for {tool_name}. Dashboard unreachable.",
@@ -1322,9 +1460,16 @@ class _TracingControl(_Control):
                 agent_name=config.agent_name,
                 business_unit=config.tenant.business_unit,
             )
-            logger.info("[ACP Q4] Tracing control active")
+            logger.info(
+                "[ACP Q4] Tracing control active",
+                extra=self._log_extra("control_initialized", q="Q4"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q4] Tracer not available: {e}")
+            logger.debug(
+                f"[ACP Q4] Tracer not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q4",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._tracer:
@@ -1366,9 +1511,16 @@ class _QualityControl(_Control):
         try:
             from .controls.quality import QualityTracker
             self._tracker = QualityTracker(config.quality)
-            logger.info("[ACP Q7] Quality tracking active")
+            logger.info(
+                "[ACP Q7] Quality tracking active",
+                extra=self._log_extra("control_initialized", q="Q7"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q7] QualityTracker not available: {e}")
+            logger.debug(
+                f"[ACP Q7] QualityTracker not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q7",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         tool_name = kwargs.get("tool_name", "")
@@ -1405,9 +1557,16 @@ class _DriftControl(_Control):
         try:
             from .controls.drift import DriftDetector
             self._detector = DriftDetector(config.drift)
-            logger.info("[ACP Q10] Drift detection active")
+            logger.info(
+                "[ACP Q10] Drift detection active",
+                extra=self._log_extra("control_initialized", q="Q10"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q10] DriftDetector not available: {e}")
+            logger.debug(
+                f"[ACP Q10] DriftDetector not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q10",
+                                      acp_error=str(e)[:200]),
+            )
 
     def post_check(self, **kwargs: Any) -> None:
         """Record metrics and check drift periodically."""
@@ -1429,7 +1588,13 @@ class _DriftControl(_Control):
         self._detector.record_current(snapshot)
         alerts = self._detector.check_drift()
         if alerts:
-            logger.warning(f"[ACP Q10] Drift detected: {alerts}")
+            logger.warning(
+                f"[ACP Q10] Drift detected: {alerts}",
+                extra=self._log_extra(
+                    "control_fired", q="Q10",
+                    acp_alerts_count=len(alerts) if hasattr(alerts, "__len__") else None,
+                ),
+            )
 
     def get_status(self) -> str:
         if not self._detector:
@@ -1449,9 +1614,17 @@ class _ComplianceControl(_Control):
             from .controls.compliance import ComplianceTracker
             self._tracker = ComplianceTracker(config.compliance)
             self._auto_assess(config)
-            logger.info(f"[ACP Q13] Compliance tracking active: {config.compliance.frameworks}")
+            logger.info(
+                f"[ACP Q13] Compliance tracking active: {config.compliance.frameworks}",
+                extra=self._log_extra("control_initialized", q="Q13",
+                                      acp_frameworks=list(config.compliance.frameworks)),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q13] ComplianceTracker not available: {e}")
+            logger.debug(
+                f"[ACP Q13] ComplianceTracker not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q13",
+                                      acp_error=str(e)[:200]),
+            )
 
     def _auto_assess(self, config: ACPConfig) -> None:
         """Auto-mark compliance based on which controls are active."""
@@ -1534,9 +1707,16 @@ class _ExplainabilityControl(_Control):
                 enable_cot=config.explainability.enable_cot_logging,
                 user_facing=config.explainability.user_facing_summaries,
             )
-            logger.info("[ACP Q15] Explainability active")
+            logger.info(
+                "[ACP Q15] Explainability active",
+                extra=self._log_extra("control_initialized", q="Q15"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q15] ExplainabilityEngine not available: {e}")
+            logger.debug(
+                f"[ACP Q15] ExplainabilityEngine not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q15",
+                                      acp_error=str(e)[:200]),
+            )
 
     def post_check(self, **kwargs: Any) -> None:
         if not self._engine:
@@ -1567,9 +1747,16 @@ class _SLAControl(_Control):
         try:
             from .controls.sla import SLAMonitor
             self._monitor = SLAMonitor(config.sla)
-            logger.info("[ACP Q22] SLA monitoring active")
+            logger.info(
+                "[ACP Q22] SLA monitoring active",
+                extra=self._log_extra("control_initialized", q="Q22"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q22] SLAMonitor not available: {e}")
+            logger.debug(
+                f"[ACP Q22] SLAMonitor not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q22",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         tool_name = kwargs.get("tool_name", "")
@@ -1601,9 +1788,16 @@ class _PolicyEngineControl(_Control):
         try:
             from .controls.policy_engine import PolicyEngine
             self._engine = PolicyEngine()
-            logger.info("[ACP Q2] Policy engine active")
+            logger.info(
+                "[ACP Q2] Policy engine active",
+                extra=self._log_extra("control_initialized", q="Q2"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q2] PolicyEngine not available: {e}")
+            logger.debug(
+                f"[ACP Q2] PolicyEngine not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q2",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._engine:
@@ -1620,7 +1814,12 @@ class _PolicyEngineControl(_Control):
                     code="ACP-201",
                 )
             elif not r.allowed:
-                logger.warning(f"[ACP Q2] Policy warning: {r.policy_name} — {r.reason}")
+                logger.warning(
+                    f"[ACP Q2] Policy warning: {r.policy_name} — {r.reason}",
+                    extra=self._log_extra("control_fired", q="Q2",
+                                          acp_policy_name=r.policy_name,
+                                          acp_reason=str(r.reason)[:200]),
+                )
 
     def get_status(self) -> str:
         return "active" if self._engine else "inactive"
@@ -1635,16 +1834,27 @@ class _PromptRegistryControl(_Control):
         try:
             from .controls.versioning import PromptRegistry
             self._registry = PromptRegistry()
-            logger.info("[ACP Q3] Prompt registry active")
+            logger.info(
+                "[ACP Q3] Prompt registry active",
+                extra=self._log_extra("control_initialized", q="Q3"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q3] PromptRegistry not available: {e}")
+            logger.debug(
+                f"[ACP Q3] PromptRegistry not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q3",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._registry:
             return
         active = self._registry.get_active()
         if active is None:
-            logger.warning("[ACP Q3] No active prompt version registered")
+            logger.warning(
+                "[ACP Q3] No active prompt version registered",
+                extra=self._log_extra("control_skipped", q="Q3",
+                                      acp_reason="no_active_prompt_version"),
+            )
 
     def get_status(self) -> str:
         if not self._registry:
@@ -1660,10 +1870,17 @@ class _SagaControl(_Control):
         super().__init__(config, state)
         try:
             self._dlq: list[dict[str, Any]] = []
-            logger.info("[ACP Q5] Saga control active (compensating transactions)")
+            logger.info(
+                "[ACP Q5] Saga control active (compensating transactions)",
+                extra=self._log_extra("control_initialized", q="Q5"),
+            )
         except Exception as e:
             self._dlq = []
-            logger.debug(f"[ACP Q5] Saga init warning: {e}")
+            logger.debug(
+                f"[ACP Q5] Saga init warning: {e}",
+                extra=self._log_extra("control_unavailable", q="Q5",
+                                      acp_error=str(e)[:200]),
+            )
 
     def post_check(self, **kwargs: Any) -> None:
         success = kwargs.get("success", True)
@@ -1680,7 +1897,12 @@ class _SagaControl(_Control):
                 f"[ACP Q5] Tool failure added to DLQ: {tool_name} (DLQ size: {len(self._dlq)})"
             )
             if self.config.saga.escalate_on_partial:
-                logger.warning(f"[ACP Q5] Escalating partial failure for {tool_name}")
+                logger.warning(
+                    f"[ACP Q5] Escalating partial failure for {tool_name}",
+                    extra=self._log_extra("control_fired", q="Q5",
+                                          acp_tool=tool_name,
+                                          acp_action="escalate_partial_failure"),
+                )
 
     def get_status(self) -> str:
         return "warning" if self._dlq else "active"
@@ -1700,16 +1922,29 @@ class _DeterminismControl(_Control):
                 import json
                 with open(config.determinism.schema_path) as f:
                     self._schema = json.load(f)
-            logger.info(f"[ACP Q9] Determinism guard active (mode={config.determinism.mode.value})")
+            logger.info(
+                f"[ACP Q9] Determinism guard active (mode={config.determinism.mode.value})",
+                extra=self._log_extra("control_initialized", q="Q9",
+                                      acp_mode=config.determinism.mode.value),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q9] DeterminismGuard not available: {e}")
+            logger.debug(
+                f"[ACP Q9] DeterminismGuard not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q9",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._guard:
             return
         tool_name = kwargs.get("tool_name", "")
         if self._guard.should_use_rules_engine(tool_name):
-            logger.info(f"[ACP Q9] Tool '{tool_name}' routed to rules engine (no LLM)")
+            logger.info(
+                f"[ACP Q9] Tool '{tool_name}' routed to rules engine (no LLM)",
+                extra=self._log_extra("control_action", q="Q9",
+                                      acp_tool=tool_name,
+                                      acp_route="rules_engine"),
+            )
 
     def post_check(self, **kwargs: Any) -> None:
         if not self._guard or not self._schema:
@@ -1718,7 +1953,11 @@ class _DeterminismControl(_Control):
         if isinstance(result, dict):
             errors = self._guard.validate_output(result, self._schema)
             if errors:
-                logger.warning(f"[ACP Q9] Schema validation errors: {errors}")
+                logger.warning(
+                    f"[ACP Q9] Schema validation errors: {errors}",
+                    extra=self._log_extra("control_fired", q="Q9",
+                                          acp_errors_count=len(errors) if hasattr(errors, "__len__") else None),
+                )
                 if self.config.determinism.mode.value == "rules":
                     raise ACPViolation(
                         "Q9_DETERMINISM",
@@ -1739,9 +1978,16 @@ class _FeedbackControl(_Control):
         try:
             from .controls.feedback import FeedbackCollector
             self._collector = FeedbackCollector(config.feedback)
-            logger.info("[ACP Q12] Feedback collector active")
+            logger.info(
+                "[ACP Q12] Feedback collector active",
+                extra=self._log_extra("control_initialized", q="Q12"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q12] FeedbackCollector not available: {e}")
+            logger.debug(
+                f"[ACP Q12] FeedbackCollector not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q12",
+                                      acp_error=str(e)[:200]),
+            )
 
     def post_check(self, **kwargs: Any) -> None:
         if not self._collector:
@@ -1770,7 +2016,12 @@ class _FeedbackControl(_Control):
                 "success": success,
                 "reason": "write_action" if is_write else ("high_cost" if is_expensive else "failure"),
             })
-            logger.info(f"[ACP Q12] Flagged for review: {tool_name} (reason: {'write' if is_write else 'cost/failure'})")
+            logger.info(
+                f"[ACP Q12] Flagged for review: {tool_name} (reason: {'write' if is_write else 'cost/failure'})",
+                extra=self._log_extra("control_action", q="Q12",
+                                      acp_tool=tool_name,
+                                      acp_flag_reason=("write" if is_write else "cost_or_failure")),
+            )
 
     def get_status(self) -> str:
         return "active" if self._collector else "inactive"
@@ -1785,9 +2036,17 @@ class _ConsentControl(_Control):
         try:
             from .controls.consent import ConsentManager
             self._manager = ConsentManager(expiry_days=config.consent.consent_expiry_days)
-            logger.info(f"[ACP Q19] Consent control active (types: {config.consent.consent_types})")
+            logger.info(
+                f"[ACP Q19] Consent control active (types: {config.consent.consent_types})",
+                extra=self._log_extra("control_initialized", q="Q19",
+                                      acp_consent_types=list(config.consent.consent_types)),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q19] ConsentManager not available: {e}")
+            logger.debug(
+                f"[ACP Q19] ConsentManager not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q19",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._manager:
@@ -1802,7 +2061,13 @@ class _ConsentControl(_Control):
         if any(d in tool_name.lower() for d in data_tools):
             consent_type = "data_processing"
             if not self._manager.check(user_id, consent_type):
-                logger.warning(f"[ACP Q19] Consent required: {user_id} → {consent_type} for {tool_name}")
+                logger.warning(
+                    f"[ACP Q19] Consent required: {user_id} → {consent_type} for {tool_name}",
+                    extra=self._log_extra("control_fired", q="Q19",
+                                          acp_user_id=user_id,
+                                          acp_consent_type=consent_type,
+                                          acp_tool=tool_name),
+                )
                 # Don't block — log warning. For strict mode, raise ConsentRequired.
 
     def get_status(self) -> str:
@@ -1819,9 +2084,17 @@ class _FairnessControl(_Control):
         try:
             from .controls.fairness import FairnessChecker
             self._checker = FairnessChecker(config.fairness)
-            logger.info(f"[ACP Q14] Fairness checker active (attributes={config.fairness.protected_attributes})")
+            logger.info(
+                f"[ACP Q14] Fairness checker active (attributes={config.fairness.protected_attributes})",
+                extra=self._log_extra("control_initialized", q="Q14",
+                                      acp_protected_attributes=list(config.fairness.protected_attributes)),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q14] FairnessChecker not available: {e}")
+            logger.debug(
+                f"[ACP Q14] FairnessChecker not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q14",
+                                      acp_error=str(e)[:200]),
+            )
 
     def post_check(self, **kwargs: Any) -> None:
         if not self._checker:
@@ -1865,9 +2138,16 @@ class _DependencyControl(_Control):
         try:
             from .controls.dependency import DependencyManager
             self._manager = DependencyManager(config.dependency)
-            logger.info("[ACP Q16] Dependency manager active (circuit breakers)")
+            logger.info(
+                "[ACP Q16] Dependency manager active (circuit breakers)",
+                extra=self._log_extra("control_initialized", q="Q16"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q16] DependencyManager not available: {e}")
+            logger.debug(
+                f"[ACP Q16] DependencyManager not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q16",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._manager:
@@ -1905,15 +2185,27 @@ class _ExperimentControl(_Control):
             )
             for variant, weight in config.experiment.traffic_split.items():
                 self._experiment.add_variant(variant, weight)
-            logger.info(f"[ACP Q17] Experiment active: {config.experiment.traffic_split}")
+            logger.info(
+                f"[ACP Q17] Experiment active: {config.experiment.traffic_split}",
+                extra=self._log_extra("control_initialized", q="Q17",
+                                      acp_traffic_split=config.experiment.traffic_split),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q17] Experiment not available: {e}")
+            logger.debug(
+                f"[ACP Q17] Experiment not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q17",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._experiment:
             return
         self._current_variant = self._experiment.assign()
-        logger.debug(f"[ACP Q17] Assigned variant: {self._current_variant}")
+        logger.debug(
+            f"[ACP Q17] Assigned variant: {self._current_variant}",
+            extra=self._log_extra("control_action", q="Q17",
+                                  acp_variant=self._current_variant),
+        )
 
     def post_check(self, **kwargs: Any) -> None:
         if not self._experiment:
@@ -1937,9 +2229,17 @@ class _DisasterRecoveryControl(_Control):
             self._state_mgr = StateManager(
                 checkpoint_interval=config.disaster_recovery.checkpoint_interval_steps,
             )
-            logger.info(f"[ACP Q21] Disaster recovery active (checkpoint every {self._interval} steps)")
+            logger.info(
+                f"[ACP Q21] Disaster recovery active (checkpoint every {self._interval} steps)",
+                extra=self._log_extra("control_initialized", q="Q21",
+                                      acp_checkpoint_interval=self._interval),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q21] StateManager not available: {e}")
+            logger.debug(
+                f"[ACP Q21] StateManager not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q21",
+                                      acp_error=str(e)[:200]),
+            )
 
     def post_check(self, **kwargs: Any) -> None:
         if not self._state_mgr:
@@ -1958,7 +2258,11 @@ class _DisasterRecoveryControl(_Control):
                     "failure_count": self.state.failure_count,
                 },
             )
-            logger.info(f"[ACP Q21] Checkpoint saved at step {step}")
+            logger.info(
+                f"[ACP Q21] Checkpoint saved at step {step}",
+                extra=self._log_extra("control_action", q="Q21",
+                                      acp_step=step, acp_action="checkpoint_saved"),
+            )
 
     def get_status(self) -> str:
         return "active" if self._state_mgr else "inactive"
@@ -1978,14 +2282,23 @@ class _RedTeamControl(_Control):
             )
             self._report = runner.run()
             if self._report.passed:
-                logger.info(f"[ACP Q23] Red team PASSED — {self._report.total_attacks} tests run")
+                logger.info(
+                    f"[ACP Q23] Red team PASSED — {self._report.total_attacks} tests run",
+                    extra=self._log_extra("control_initialized", q="Q23",
+                                          acp_total_attacks=self._report.total_attacks,
+                                          acp_redteam_result="passed"),
+                )
             else:
                 logger.warning(
                     f"[ACP Q23] Red team found {self._report.vulnerabilities_found} vulnerabilities "
                     f"(CVSS max: {self._report.cvss_max:.1f})"
                 )
         except Exception as e:
-            logger.debug(f"[ACP Q23] RedTeamRunner not available: {e}")
+            logger.debug(
+                f"[ACP Q23] RedTeamRunner not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q23",
+                                      acp_error=str(e)[:200]),
+            )
 
     def get_status(self) -> str:
         if not self._report:
@@ -2006,9 +2319,16 @@ class _OrchestratorControl(_Control):
                 max_concurrent=config.orchestration.max_concurrent_agents,
                 timeout_sec=config.orchestration.inter_agent_timeout_sec,
             )
-            logger.info("[ACP Q24] Orchestrator active (deadlock detection)")
+            logger.info(
+                "[ACP Q24] Orchestrator active (deadlock detection)",
+                extra=self._log_extra("control_initialized", q="Q24"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q24] Orchestrator not available: {e}")
+            logger.debug(
+                f"[ACP Q24] Orchestrator not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q24",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._orchestrator:
@@ -2042,9 +2362,17 @@ class _HallucinationGuardControl(_Control):
                 strict=config.hallucination_guard.strict,
                 allowed_absolute_statements=config.hallucination_guard.allowed_absolute_statements,
             )
-            logger.info(f"[ACP Q28] Hallucination guard active (threshold={config.hallucination_guard.threshold})")
+            logger.info(
+                f"[ACP Q28] Hallucination guard active (threshold={config.hallucination_guard.threshold})",
+                extra=self._log_extra("control_initialized", q="Q28",
+                                      acp_threshold=config.hallucination_guard.threshold),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q28] HallucinationGuard not available: {e}")
+            logger.debug(
+                f"[ACP Q28] HallucinationGuard not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q28",
+                                      acp_error=str(e)[:200]),
+            )
 
     def post_check(self, **kwargs: Any) -> None:
         if not self._guard:
@@ -2079,9 +2407,17 @@ class _InjectionFirewallControl(_Control):
                 sensitivity=config.injection_firewall.sensitivity,
                 block_on_detection=config.injection_firewall.block_on_detection,
             )
-            logger.info(f"[ACP Q29] Injection firewall active (sensitivity={config.injection_firewall.sensitivity})")
+            logger.info(
+                f"[ACP Q29] Injection firewall active (sensitivity={config.injection_firewall.sensitivity})",
+                extra=self._log_extra("control_initialized", q="Q29",
+                                      acp_sensitivity=config.injection_firewall.sensitivity),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q29] InjectionFirewall not available: {e}")
+            logger.debug(
+                f"[ACP Q29] InjectionFirewall not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q29",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._firewall:
@@ -2101,7 +2437,12 @@ class _InjectionFirewallControl(_Control):
                     severity="CRITICAL",
                     code="ACP-729",
                 )
-            logger.warning(f"[ACP Q29] Injection detected but not blocked: {detection.injection_type}")
+            logger.warning(
+                f"[ACP Q29] Injection detected but not blocked: {detection.injection_type}",
+                extra=self._log_extra("control_fired", q="Q29",
+                                      acp_injection_type=str(detection.injection_type),
+                                      acp_blocked=False),
+            )
 
     def get_status(self) -> str:
         if not self._firewall:
@@ -2139,7 +2480,11 @@ class _ToolPermissionControl(_Control):
                        "agent": config.agent_name},
             )
         except Exception as e:
-            logger.debug(f"[ACP Q30] ToolPermissionMatrix not available: {e}")
+            logger.debug(
+                f"[ACP Q30] ToolPermissionMatrix not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q30",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._matrix:
@@ -2175,10 +2520,19 @@ class _MemoryGovernanceControl(_Control):
             )
             logger.info(
                 f"[ACP Q31] Memory governance active "
-                f"(retention={config.memory_governance.retention_days}d, pii={config.memory_governance.pii_mode})"
+                f"(retention={config.memory_governance.retention_days}d, pii={config.memory_governance.pii_mode})",
+                extra=self._log_extra(
+                    "control_initialized", q="Q31",
+                    acp_retention_days=config.memory_governance.retention_days,
+                    acp_pii_mode=config.memory_governance.pii_mode,
+                ),
             )
         except Exception as e:
-            logger.debug(f"[ACP Q31] MemoryGovernor not available: {e}")
+            logger.debug(
+                f"[ACP Q31] MemoryGovernor not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q31",
+                                      acp_error=str(e)[:200]),
+            )
 
     def post_check(self, **kwargs: Any) -> None:
         if not self._governor:
@@ -2186,7 +2540,11 @@ class _MemoryGovernanceControl(_Control):
         expired = self._governor.check_retention()
         if expired:
             self._expired_count = len(expired)
-            logger.info(f"[ACP Q31] {self._expired_count} memory entries expired")
+            logger.info(
+                f"[ACP Q31] {self._expired_count} memory entries expired",
+                extra=self._log_extra("control_action", q="Q31",
+                                      acp_expired_count=self._expired_count),
+            )
 
     def get_status(self) -> str:
         if not self._governor:
@@ -2209,9 +2567,16 @@ class _ProvenanceControl(_Control):
                 embed_metadata=config.provenance.embed_metadata,
                 chain_tracking=config.provenance.chain_tracking,
             )
-            logger.info("[ACP Q32] Provenance marker active (watermark + chain tracking)")
+            logger.info(
+                "[ACP Q32] Provenance marker active (watermark + chain tracking)",
+                extra=self._log_extra("control_initialized", q="Q32"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q32] ProvenanceMarker not available: {e}")
+            logger.debug(
+                f"[ACP Q32] ProvenanceMarker not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q32",
+                                      acp_error=str(e)[:200]),
+            )
 
     def post_check(self, **kwargs: Any) -> None:
         if not self._marker:
@@ -2239,9 +2604,18 @@ class _RateLimiterControl(_Control):
                 window_seconds=config.rate_limiter.window_seconds,
                 burst_threshold=config.rate_limiter.burst_threshold,
             )
-            logger.info(f"[ACP Q33] Rate limiter active (limit={config.rate_limiter.global_limit}/{config.rate_limiter.window_seconds}s)")
+            logger.info(
+                f"[ACP Q33] Rate limiter active (limit={config.rate_limiter.global_limit}/{config.rate_limiter.window_seconds}s)",
+                extra=self._log_extra("control_initialized", q="Q33",
+                                      acp_global_limit=config.rate_limiter.global_limit,
+                                      acp_window_seconds=config.rate_limiter.window_seconds),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q33] SemanticRateLimiter not available: {e}")
+            logger.debug(
+                f"[ACP Q33] SemanticRateLimiter not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q33",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._limiter:
@@ -2277,9 +2651,17 @@ class _ConfidentialityControl(_Control):
             self._classifier = ConfidentialityClassifier(
                 default_level=config.confidentiality.default_level,
             )
-            logger.info(f"[ACP Q34] Confidentiality classifier active (default={config.confidentiality.default_level})")
+            logger.info(
+                f"[ACP Q34] Confidentiality classifier active (default={config.confidentiality.default_level})",
+                extra=self._log_extra("control_initialized", q="Q34",
+                                      acp_default_level=config.confidentiality.default_level),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q34] ConfidentialityClassifier not available: {e}")
+            logger.debug(
+                f"[ACP Q34] ConfidentialityClassifier not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q34",
+                                      acp_error=str(e)[:200]),
+            )
 
     def post_check(self, **kwargs: Any) -> None:
         if not self._classifier:
@@ -2290,7 +2672,14 @@ class _ConfidentialityControl(_Control):
         classification = self._classifier.classify(result)
         if classification.level == "RESTRICTED":
             self._restricted_count += 1
-            logger.warning(f"[ACP Q34] RESTRICTED content detected: {classification.patterns_matched}")
+            logger.warning(
+                f"[ACP Q34] RESTRICTED content detected: {classification.patterns_matched}",
+                extra=self._log_extra(
+                    "control_fired", q="Q34",
+                    acp_patterns_count=len(classification.patterns_matched)
+                    if hasattr(classification.patterns_matched, "__len__") else None,
+                ),
+            )
 
     def get_status(self) -> str:
         if not self._classifier:
@@ -2311,9 +2700,16 @@ class _DataFlowControl(_Control):
                 taint_propagation=config.data_flow.taint_propagation,
                 require_consent_for_cross_bu=config.data_flow.require_consent_for_cross_bu,
             )
-            logger.info("[ACP Q35] Data flow controller active (taint tracking + cross-BU consent)")
+            logger.info(
+                "[ACP Q35] Data flow controller active (taint tracking + cross-BU consent)",
+                extra=self._log_extra("control_initialized", q="Q35"),
+            )
         except Exception as e:
-            logger.debug(f"[ACP Q35] DataFlowController not available: {e}")
+            logger.debug(
+                f"[ACP Q35] DataFlowController not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q35",
+                                      acp_error=str(e)[:200]),
+            )
 
     def pre_check(self, **kwargs: Any) -> None:
         if not self._controller:

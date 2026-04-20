@@ -41,7 +41,12 @@ class StateManager:
         """Save a state checkpoint."""
         cp = Checkpoint(checkpoint_id=checkpoint_id, step=step, state=state)
         self._checkpoints.append(cp)
-        logger.info(f"[Q21] Checkpoint saved: {checkpoint_id} at step {step}")
+        logger.info(
+            f"[Q21] Checkpoint saved: {checkpoint_id} at step {step}",
+            extra={"event": "control_action", "acp_control_q": "Q21",
+                   "acp_checkpoint_id": checkpoint_id, "acp_step": step,
+                   "acp_action": "checkpoint_saved"},
+        )
         return cp
 
     def should_checkpoint(self, step: int) -> bool:
@@ -53,7 +58,12 @@ class StateManager:
         if not self._checkpoints:
             return None
         latest = self._checkpoints[-1]
-        logger.info(f"[Q21] Restoring checkpoint: {latest.checkpoint_id} (step {latest.step})")
+        logger.info(
+            f"[Q21] Restoring checkpoint: {latest.checkpoint_id} (step {latest.step})",
+            extra={"event": "control_action", "acp_control_q": "Q21",
+                   "acp_checkpoint_id": latest.checkpoint_id, "acp_step": latest.step,
+                   "acp_action": "checkpoint_restored"},
+        )
         return latest.state
 
     def restore_by_id(self, checkpoint_id: str) -> dict[str, Any] | None:

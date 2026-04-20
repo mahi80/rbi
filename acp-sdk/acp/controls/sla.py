@@ -62,8 +62,13 @@ class SLAMonitor:
             self.metrics.successful_requests += 1
         else:
             self.metrics.errors += 1
-        logger.debug("[Q22] Request recorded: latency=%.0fms success=%s (total=%d)",
-                      latency_ms, success, self.metrics.total_requests)
+        logger.debug(
+            "[Q22] Request recorded: latency=%.0fms success=%s (total=%d)",
+            latency_ms, success, self.metrics.total_requests,
+            extra={"event": "control_action", "acp_control_q": "Q22",
+                   "acp_latency_ms": latency_ms, "acp_success": bool(success),
+                   "acp_total_requests": self.metrics.total_requests},
+        )
 
     def check_violations(self) -> list[str]:
         """Check for SLA violations."""
@@ -83,10 +88,21 @@ class SLAMonitor:
 
         if violations:
             for v in violations:
-                logger.warning("[Q22] SLA VIOLATION: %s", v)
+                logger.warning(
+                    "[Q22] SLA VIOLATION: %s", v,
+                    extra={"event": "control_fired", "acp_control_q": "Q22",
+                           "acp_violation": v,
+                           "acp_availability": self.metrics.availability,
+                           "acp_latency_p95_ms": self.metrics.latency_p95},
+                )
         else:
-            logger.debug("[Q22] No SLA violations (availability=%.3f%% p95=%.0fms)",
-                          self.metrics.availability * 100, self.metrics.latency_p95)
+            logger.debug(
+                "[Q22] No SLA violations (availability=%.3f%% p95=%.0fms)",
+                self.metrics.availability * 100, self.metrics.latency_p95,
+                extra={"event": "control_action", "acp_control_q": "Q22",
+                       "acp_availability": self.metrics.availability,
+                       "acp_latency_p95_ms": self.metrics.latency_p95},
+            )
         return violations
 
     def get_error_budget_remaining(self) -> float:
@@ -98,11 +114,23 @@ class SLAMonitor:
             return 0.0
         remaining = max(0.0, 1.0 - (self.metrics.errors / allowed_errors))
         if remaining <= 0:
-            logger.warning("[Q22] Error budget EXHAUSTED (%d errors / %.0f allowed)",
-                            self.metrics.errors, allowed_errors)
+            logger.warning(
+                "[Q22] Error budget EXHAUSTED (%d errors / %.0f allowed)",
+                self.metrics.errors, allowed_errors,
+                extra={"event": "control_fired", "acp_control_q": "Q22",
+                       "acp_budget_state": "exhausted",
+                       "acp_errors": self.metrics.errors,
+                       "acp_allowed_errors": allowed_errors},
+            )
         else:
-            logger.info("[Q22] Error budget: %.1f%% remaining (%d errors / %.0f allowed)",
-                         remaining * 100, self.metrics.errors, allowed_errors)
+            logger.info(
+                "[Q22] Error budget: %.1f%% remaining (%d errors / %.0f allowed)",
+                remaining * 100, self.metrics.errors, allowed_errors,
+                extra={"event": "control_action", "acp_control_q": "Q22",
+                       "acp_budget_remaining_pct": round(remaining * 100, 2),
+                       "acp_errors": self.metrics.errors,
+                       "acp_allowed_errors": allowed_errors},
+            )
         return remaining
 
     def get_report(self) -> dict[str, Any]:
@@ -114,7 +142,14 @@ class SLAMonitor:
             "error_budget_remaining": self.get_error_budget_remaining(),
             "violations": self.check_violations(),
         }
-        logger.info("[Q22] SLA Report: availability=%.3f%% p95=%.0fms errors=%.3f%% budget=%.1f%%",
-                      self.metrics.availability * 100, self.metrics.latency_p95,
-                      self.metrics.error_rate * 100, report["error_budget_remaining"] * 100)
+        logger.info(
+            "[Q22] SLA Report: availability=%.3f%% p95=%.0fms errors=%.3f%% budget=%.1f%%",
+            self.metrics.availability * 100, self.metrics.latency_p95,
+            self.metrics.error_rate * 100, report["error_budget_remaining"] * 100,
+            extra={"event": "control_action", "acp_control_q": "Q22",
+                   "acp_availability": self.metrics.availability,
+                   "acp_latency_p95_ms": self.metrics.latency_p95,
+                   "acp_error_rate": self.metrics.error_rate,
+                   "acp_budget_remaining_pct": round(report["error_budget_remaining"] * 100, 2)},
+        )
         return report

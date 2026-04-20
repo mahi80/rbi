@@ -66,7 +66,12 @@ class SecurityGuard:
                 violations.append(f"Credential pattern detected: {pattern}")
 
         if violations and self.config.zero_credential_injection:
-            logger.error(f"[Q8] Credential injection detected: {len(violations)} patterns")
+            logger.error(
+                f"[Q8] Credential injection detected: {len(violations)} patterns",
+                extra={"event": "control_fired", "acp_control_q": "Q8",
+                       "acp_violation_type": "credential_injection",
+                       "acp_patterns_count": len(violations)},
+            )
             raise CredentialInjection(
                 f"Zero credential injection policy violated. "
                 f"Found {len(violations)} credential patterns in text."
@@ -119,7 +124,12 @@ class SecurityGuard:
         elif provider == "aws_secrets":
             return self._get_aws_secret(key)
         else:
-            logger.warning(f"[Q8] Unknown vault provider: {provider}")
+            logger.warning(
+                f"[Q8] Unknown vault provider: {provider}",
+                extra={"event": "control_skipped", "acp_control_q": "Q8",
+                       "acp_vault_provider": provider,
+                       "acp_reason": "unknown_provider"},
+            )
             return None
 
     def _get_azure_secret(self, key: str) -> str | None:
@@ -131,7 +141,12 @@ class SecurityGuard:
             client = SecretClient(vault_url=vault_url, credential=DefaultAzureCredential())
             return client.get_secret(key).value
         except Exception as e:
-            logger.error(f"[Q8] Azure Key Vault error: {e}")
+            logger.error(
+                f"[Q8] Azure Key Vault error: {e}",
+                extra={"event": "control_unavailable", "acp_control_q": "Q8",
+                       "acp_vault_provider": "azure_keyvault",
+                       "acp_error": str(e)[:200]},
+            )
             return None
 
     def _get_aws_secret(self, key: str) -> str | None:
@@ -142,7 +157,12 @@ class SecurityGuard:
             response = client.get_secret_value(SecretId=key)
             return response.get("SecretString")
         except Exception as e:
-            logger.error(f"[Q8] AWS Secrets Manager error: {e}")
+            logger.error(
+                f"[Q8] AWS Secrets Manager error: {e}",
+                extra={"event": "control_unavailable", "acp_control_q": "Q8",
+                       "acp_vault_provider": "aws_secrets",
+                       "acp_error": str(e)[:200]},
+            )
             return None
 
     def get_audit_log(self) -> list[dict[str, Any]]:

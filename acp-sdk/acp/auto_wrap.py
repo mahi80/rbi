@@ -44,7 +44,11 @@ def acp_protect(agent: Any, guard: Any, framework: str | None = None) -> Any:
         agent = acp_protect(my_langgraph_agent, guard)
     """
     fw = framework or _detect_framework(agent)
-    logger.info(f"[ACP] Auto-protecting agent (framework: {fw})")
+    logger.info(
+        f"[ACP] Auto-protecting agent (framework: {fw})",
+        extra={"event": "auto_wrap", "acp_framework": fw,
+               "acp_agent": getattr(guard.config, "agent_name", "")},
+    )
 
     if fw == "langgraph":
         return _wrap_langgraph(agent, guard)
@@ -235,7 +239,12 @@ def _wrap_langgraph(graph: Any, guard: Any) -> Any:
                     bound.invoke = _make_invoke_wrapper(_original_invoke, node_name, guard)
                 wrapped_count += 1
 
-    logger.info(f"[ACP] LangGraph: wrapped {wrapped_count} tools/nodes")
+    logger.info(
+        f"[ACP] LangGraph: wrapped {wrapped_count} tools/nodes",
+        extra={"event": "auto_wrap", "acp_framework": "langgraph",
+               "acp_wrapped_count": wrapped_count,
+               "acp_agent": getattr(guard.config, "agent_name", "")},
+    )
 
     # Start reporter if dashboard URL is set
     _auto_start_reporter(guard, framework="langgraph")
@@ -271,7 +280,12 @@ def _wrap_crewai(agent: Any, guard: Any) -> Any:
         for crew_agent in agent.agents:
             _wrap_crewai(crew_agent, guard)
 
-    logger.info(f"[ACP] CrewAI: wrapped {wrapped_count} tools")
+    logger.info(
+        f"[ACP] CrewAI: wrapped {wrapped_count} tools",
+        extra={"event": "auto_wrap", "acp_framework": "crewai",
+               "acp_wrapped_count": wrapped_count,
+               "acp_agent": getattr(guard.config, "agent_name", "")},
+    )
     _auto_start_reporter(guard, framework="crewai")
     return agent
 
@@ -294,7 +308,12 @@ def _wrap_openai_agents(agent: Any, guard: Any) -> Any:
                 tool._acp_wrapped = True
                 wrapped_count += 1
 
-    logger.info(f"[ACP] OpenAI Agents: wrapped {wrapped_count} tools")
+    logger.info(
+        f"[ACP] OpenAI Agents: wrapped {wrapped_count} tools",
+        extra={"event": "auto_wrap", "acp_framework": "openai",
+               "acp_wrapped_count": wrapped_count,
+               "acp_agent": getattr(guard.config, "agent_name", "")},
+    )
     _auto_start_reporter(guard, framework="openai")
     return agent
 
@@ -338,7 +357,12 @@ def _wrap_generic(agent: Any, guard: Any) -> Any:
                     getattr(agent, attr_name)._acp_wrapped = True
                     wrapped_count += 1
 
-    logger.info(f"[ACP] Generic: wrapped {wrapped_count} tools/methods")
+    logger.info(
+        f"[ACP] Generic: wrapped {wrapped_count} tools/methods",
+        extra={"event": "auto_wrap", "acp_framework": "generic",
+               "acp_wrapped_count": wrapped_count,
+               "acp_agent": getattr(guard.config, "agent_name", "")},
+    )
     _auto_start_reporter(guard, framework="generic")
     return agent
 
@@ -462,6 +486,15 @@ def _auto_start_reporter(guard: Any, framework: str = "custom") -> None:
         reporter.start()
         guard._reporter = reporter
         guard._reporter_started = True
-        logger.info(f"[ACP] Auto-started dashboard reporter → {dashboard_url} (framework: {framework})")
+        logger.info(
+            f"[ACP] Auto-started dashboard reporter → {dashboard_url} (framework: {framework})",
+            extra={"event": "reporter_started", "acp_framework": framework,
+                   "acp_dashboard_url": dashboard_url,
+                   "acp_agent": getattr(guard.config, "agent_name", "")},
+        )
     except Exception as e:
-        logger.debug(f"[ACP] Reporter auto-start failed: {e}")
+        logger.debug(
+            f"[ACP] Reporter auto-start failed: {e}",
+            extra={"event": "reporter_unavailable",
+                   "acp_dashboard_url": dashboard_url, "acp_error": str(e)[:200]},
+        )

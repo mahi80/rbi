@@ -90,7 +90,12 @@ class Orchestrator:
                 dfs(name)
 
         if cycles:
-            logger.error(f"[Q24] DEADLOCK detected: {cycles}")
+            logger.error(
+                f"[Q24] DEADLOCK detected: {cycles}",
+                extra={"event": "control_fired", "acp_control_q": "Q24",
+                       "acp_violation_type": "deadlock",
+                       "acp_cycles_count": len(cycles)},
+            )
         return cycles
 
     def get_execution_order(self) -> list[list[str]]:
@@ -105,7 +110,12 @@ class Orchestrator:
                 if all(dep in completed for dep in self._agents[name].depends_on)
             ]
             if not ready:
-                logger.error(f"[Q24] Unresolvable dependencies: {remaining}")
+                logger.error(
+                    f"[Q24] Unresolvable dependencies: {remaining}",
+                    extra={"event": "control_fired", "acp_control_q": "Q24",
+                           "acp_violation_type": "unresolvable_deps",
+                           "acp_remaining_count": len(remaining)},
+                )
                 break
             levels.append(ready)
             completed.update(ready)
@@ -146,12 +156,21 @@ class Orchestrator:
                     if isinstance(result, dict):
                         ctx.update(result)
 
-                    logger.info(f"[Q24] Agent '{agent_name}' completed")
+                    logger.info(
+                        f"[Q24] Agent '{agent_name}' completed",
+                        extra={"event": "control_action", "acp_control_q": "Q24",
+                               "acp_sub_agent": agent_name, "acp_state": "completed"},
+                    )
                 except Exception as e:
                     agent.status = AgentStatus.FAILED
                     agent.error = str(e)
                     agent.completed_at = time.time()
-                    logger.error(f"[Q24] Agent '{agent_name}' failed: {e}")
+                    logger.error(
+                        f"[Q24] Agent '{agent_name}' failed: {e}",
+                        extra={"event": "control_fired", "acp_control_q": "Q24",
+                               "acp_sub_agent": agent_name, "acp_state": "failed",
+                               "acp_error": str(e)[:200]},
+                    )
 
         return {
             "status": "completed" if all(

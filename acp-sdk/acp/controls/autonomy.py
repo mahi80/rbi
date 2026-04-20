@@ -100,7 +100,12 @@ class AutonomyGate:
             tier=tier,
         )
         self._pending_approvals.append(req)
-        logger.info(f"[Q6] Approval requested: {request_id} for {tool_name}")
+        logger.info(
+            f"[Q6] Approval requested: {request_id} for {tool_name}",
+            extra={"event": "control_action", "acp_control_q": "Q6",
+                   "acp_request_id": request_id, "acp_tool": tool_name,
+                   "acp_state": "requested"},
+        )
         return req
 
     def approve(self, request_id: str, approved_by: str) -> None:
@@ -116,7 +121,12 @@ class AutonomyGate:
                     "by": approved_by,
                     "timestamp": time.time(),
                 })
-                logger.info(f"[Q6] Approved: {request_id} by {approved_by}")
+                logger.info(
+                    f"[Q6] Approved: {request_id} by {approved_by}",
+                    extra={"event": "control_action", "acp_control_q": "Q6",
+                           "acp_request_id": request_id, "acp_state": "approved",
+                           "acp_approved_by": approved_by},
+                )
                 return
         raise ValueError(f"Approval request {request_id} not found")
 
@@ -132,7 +142,12 @@ class AutonomyGate:
                     "reason": reason,
                     "timestamp": time.time(),
                 })
-                logger.info(f"[Q6] Denied: {request_id} by {denied_by}: {reason}")
+                logger.info(
+                    f"[Q6] Denied: {request_id} by {denied_by}: {reason}",
+                    extra={"event": "control_fired", "acp_control_q": "Q6",
+                           "acp_request_id": request_id, "acp_state": "denied",
+                           "acp_denied_by": denied_by, "acp_reason": str(reason)[:200]},
+                )
                 return
         raise ValueError(f"Approval request {request_id} not found")
 
