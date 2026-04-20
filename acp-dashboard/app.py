@@ -410,6 +410,113 @@ def _start_license_cron():
 _start_license_cron()
 
 
+# ── Redis Heartbeat Buffer (Option A scalability) ──────────
+#
+# At scale (1000+ agents), each heartbeat generates 5-15 DB writes
+# (agents table + control_status + compliance_scores + drift_snapshots).
+# With 1000 agents heartbeating every 10s, that's 500-1500 writes/sec —
+# saturates a B1ms PostgreSQL instance.
+#
+# Fix: buffer heartbeats in Redis (fast, in-memory), flush to DB every
+# 30s as a batch. Reduces DB writes by ~3x per agent (6 heartbeats/min
+# becomes ~2 DB writes/min) and bulks writes into fewer transactions.
+#
+# Enabled via ACP_ENABLE_HEARTBEAT_BUFFER=true. If disabled (default),
+# heartbeats go directly to DB as before.
+
+_redis_client = None
+_redis_init_lock = threading.Lock()
+
+def get_redis():
+    """Lazily initialize Redis client. Returns None if unavailable."""
+    global _redis_client
+    if _redis_client is not None:
+        return _redis_client
+    with _redis_init_lock:
+        if _redis_client is not None:
+            return _redis_client
+        try:
+            import redis
+            url = os.environ.get("ACP_REDIS_URL", "")
+            if not url:
+                return None
+            client = redis.from_url(url, socket_connect_timeout=2, socket_timeout=2)
+            client.ping()
+            _redis_client = client
+            logger.info(f"[Redis] Connected to {url.split('@')[-1]}")
+            return _redis_client
+        except Exception as e:
+            logger.warning(f"[Redis] Unavailable: {e} — falling back to direct DB writes")
+            return None
+
+
+_HEARTBEAT_BUFFER_ENABLED = os.environ.get("ACP_ENABLE_HEARTBEAT_BUFFER", "false").lower() == "true"
+_HEARTBEAT_FLUSH_INTERVAL = int(os.environ.get("ACP_HEARTBEAT_FLUSH_SEC", "30"))
+
+
+def buffer_heartbeat(agent_id: str, body: dict) -> bool:
+    """Write heartbeat to Redis with 60s TTL. Returns True on success."""
+    r = get_redis()
+    if r is None:
+        return False
+    try:
+        import json as _json
+        r.setex(f"hb:{agent_id}", 60, _json.dumps(body, default=str))
+        return True
+    except Exception as e:
+        logger.debug(f"[Redis] Heartbeat buffer failed for {agent_id}: {e}")
+        return False
+
+
+def _flush_heartbeats_to_db():
+    """Background thread — flush buffered heartbeats to DB every N seconds."""
+    import json as _json
+    while True:
+        time.sleep(_HEARTBEAT_FLUSH_INTERVAL)
+        r = get_redis()
+        if r is None:
+            continue
+        try:
+            keys = list(r.scan_iter("hb:*", count=1000))
+            if not keys:
+                continue
+            flushed = 0
+            for key in keys:
+                try:
+                    data = r.get(key)
+                    if not data:
+                        continue
+                    key_str = key.decode() if isinstance(key, bytes) else key
+                    agent_id = key_str.replace("hb:", "", 1)
+                    body = _json.loads(data)
+                    ok = agent_store.heartbeat(agent_id, body)
+                    if ok:
+                        r.delete(key)
+                        flushed += 1
+                except Exception as inner:
+                    logger.debug(f"[Redis Flush] {key}: {inner}")
+            if flushed > 0:
+                logger.info(f"[Redis Flush] {flushed} heartbeats persisted to DB")
+        except Exception as e:
+            logger.error(f"[Redis Flush] Error: {e}")
+
+
+def _start_heartbeat_flush_cron():
+    if not _HEARTBEAT_BUFFER_ENABLED:
+        logger.info("[Redis] Heartbeat buffer disabled (ACP_ENABLE_HEARTBEAT_BUFFER=false)")
+        return
+    # Validate Redis is reachable before starting the thread
+    if get_redis() is None:
+        logger.warning("[Redis] Heartbeat buffer requested but Redis unreachable — disabled")
+        return
+    t = threading.Thread(target=_flush_heartbeats_to_db, daemon=True, name="hb-flush")
+    t.start()
+    logger.info(f"[Redis] Heartbeat buffer ACTIVE (flush every {_HEARTBEAT_FLUSH_INTERVAL}s)")
+
+
+_start_heartbeat_flush_cron()
+
+
 async def check_license_agent_limit(license_key: str, new_agent_count: int = 1) -> dict | None:
     """Check if adding new agents would exceed the license limit.
 
@@ -4085,7 +4192,16 @@ async def agent_heartbeat(agent_id: str, request: Request):
         body = await request.json()
     except Exception:
         body = {}
-    ok = agent_store.heartbeat(agent_id, body)
+
+    # Redis buffering path (Option A scalability): write to Redis instead
+    # of DB. Background thread flushes to DB every 30s. Falls back to
+    # direct DB write if Redis unavailable or for first-time agents
+    # (where agent_store.heartbeat() returns False and triggers auto-register).
+    if _HEARTBEAT_BUFFER_ENABLED and buffer_heartbeat(agent_id, body):
+        # Agent exists check (for auto-register decision) via lightweight get()
+        ok = agent_store.get(agent_id) is not None
+    else:
+        ok = agent_store.heartbeat(agent_id, body)
 
     # ── Auto-Registration: If agent not found, register it from heartbeat data ──
     # Disabled by default — agents must register via /api/agents/register or onboarding
@@ -4679,6 +4795,88 @@ async def health():
                 }
         except Exception:
             pass  # License server unreachable — skip
+    return result
+
+
+@app.get("/health/detailed")
+async def health_detailed():
+    """Detailed health check — DB, Redis, heartbeat buffer, license cron status.
+    Used by monitoring systems (Prometheus, Grafana) and ops dashboards.
+    """
+    import time as _time
+    result: dict = {
+        "status": "healthy",
+        "service": "acp-dashboard",
+        "version": "0.4.0",
+        "checks": {},
+    }
+    # 1. PostgreSQL
+    try:
+        from sqlalchemy import text as _sql_text
+        t0 = _time.time()
+        with _db_session() as s:
+            s.execute(_sql_text("SELECT 1"))
+        result["checks"]["postgresql"] = {
+            "status": "ok",
+            "latency_ms": round((_time.time() - t0) * 1000, 2),
+        }
+    except Exception as e:
+        result["checks"]["postgresql"] = {"status": "down", "error": str(e)[:200]}
+        result["status"] = "degraded"
+
+    # 2. Redis + heartbeat buffer
+    r = get_redis()
+    if r is None:
+        result["checks"]["redis"] = {"status": "disabled", "note": "ACP_REDIS_URL not set"}
+    else:
+        try:
+            t0 = _time.time()
+            r.ping()
+            info = r.info("memory")
+            buffered = len(list(r.scan_iter("hb:*", count=10000)))
+            result["checks"]["redis"] = {
+                "status": "ok",
+                "latency_ms": round((_time.time() - t0) * 1000, 2),
+                "used_memory_mb": round(info.get("used_memory", 0) / 1024 / 1024, 1),
+                "maxmemory_mb": round(info.get("maxmemory", 0) / 1024 / 1024, 1) if info.get("maxmemory") else None,
+                "heartbeats_buffered": buffered,
+            }
+        except Exception as e:
+            result["checks"]["redis"] = {"status": "down", "error": str(e)[:200]}
+            result["status"] = "degraded"
+
+    # 3. Heartbeat buffer config
+    result["checks"]["heartbeat_buffer"] = {
+        "enabled": _HEARTBEAT_BUFFER_ENABLED,
+        "flush_interval_sec": _HEARTBEAT_FLUSH_INTERVAL,
+    }
+
+    # 4. License cron status
+    result["checks"]["license"] = {
+        "last_checked": _license_cache.get("last_checked", 0),
+        "valid": _license_cache.get("valid", False),
+        "tier": _license_cache.get("tier", ""),
+    }
+
+    # 5. Background threads
+    active_threads = [t.name for t in threading.enumerate() if t.daemon]
+    result["checks"]["background_threads"] = {
+        "license_cron": "license-cron" in active_threads,
+        "heartbeat_flush": "hb-flush" in active_threads,
+        "all_daemon_threads": active_threads,
+    }
+
+    # 6. Agent counts
+    try:
+        gm = agent_store.get_global_metrics()
+        result["checks"]["agents"] = {
+            "total": gm.get("total_agents", 0),
+            "running": gm.get("running_agents", 0),
+            "global_cost_usd": gm.get("global_cost", 0),
+        }
+    except Exception as e:
+        result["checks"]["agents"] = {"status": "error", "error": str(e)[:200]}
+
     return result
 
 
