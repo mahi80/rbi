@@ -1,0 +1,26 @@
+# Shell scripts and Dockerfiles must use LF — breaks at runtime on Linux otherwise.
+*.sh text eol=lf
+Dockerfile* text eol=lf
+docker-entrypoint.sh text eol=lf
+
+# Python, JS/TS, YAML, JSON — LF everywhere for cross-platform consistency.
+*.py text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+
+# Binary — never touch line endings.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
+*.zip binary
+*.tar binary
+*.tar.gz binary
+*.whl binary
+*.so binary
