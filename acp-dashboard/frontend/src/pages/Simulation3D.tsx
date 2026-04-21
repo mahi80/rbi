@@ -87,7 +87,9 @@ export default function Simulation3D() {
   const [showControls, setShowControls] = useState(false);
 
   const agentId = searchParams.get('agent_id');
-  const agentsQuery = useAgents('all');
+  // Simulation page is the ONE view that intentionally includes sandbox/test
+  // agents in its agent picker dropdown — everywhere else filters them out.
+  const agentsQuery = useAgents('all', { includeTest: true });
   const agents = agentsQuery.data?.agents ?? [];
   const selectedAgent = agentId ? agents.find((a) => a.id === agentId) : undefined;
   const sandboxRunsQuery = useSandboxRuns(agentId, { limit: 1 });

@@ -87,6 +87,10 @@ class AgentModel(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
+    # Sandbox isolation — test agents are hidden from production views by
+    # default. Simulation page opts in via ?include_test=true.
+    is_test_agent = Column(Boolean, default=False, nullable=False, index=True)
+
     @property
     def policies(self) -> list:
         try:
@@ -163,6 +167,7 @@ class AgentModel(Base):
             "pending_approvals": self.pending_approvals,
             "last_heartbeat": self.last_heartbeat.timestamp() if self.last_heartbeat else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
+            "is_test_agent": bool(self.is_test_agent),
         }
 
 
@@ -413,6 +418,10 @@ class AuditModel(Base):
     framework = Column(String(32), default="", index=True)
     duration_ms = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    # Sandbox isolation — when non-null, this audit row was written as a
+    # side-effect of the referenced sandbox_test_runs.id and is excluded
+    # from production Audit views by default.
+    sandbox_run_id = Column(String(64), nullable=True, index=True)
 
 
 class SandboxTestRunModel(Base):
@@ -1130,11 +1139,14 @@ class PersistentAgentStore:
                 agent = s.query(AgentModel).filter_by(agent_code=agent_id).first()
             return agent.to_dict() if agent else None
 
-    def get_all(self, bu: str = "all", page: int = 1, limit: int = 100) -> list[dict]:
+    def get_all(self, bu: str = "all", page: int = 1, limit: int = 100,
+                include_test: bool = False) -> list[dict]:
         with self._session() as s:
             q = s.query(AgentModel)
             if bu != "all":
                 q = q.filter(AgentModel.bu == bu)
+            if not include_test:
+                q = q.filter(AgentModel.is_test_agent == False)  # noqa: E712
             q = q.order_by(AgentModel.cost_usd.desc())
             agents = q.offset((page - 1) * limit).limit(limit).all()
             result = [a.to_dict() for a in agents]
@@ -1261,19 +1273,31 @@ class PersistentAgentStore:
                 return True
         return False
 
-    def get_global_metrics(self) -> dict:
+    def get_global_metrics(self, include_test: bool = False) -> dict:
         with self._session() as s:
-            total = s.query(func.count(AgentModel.id)).scalar() or 0
-            active = s.query(func.count(AgentModel.id)).filter(AgentModel.status == "active").scalar() or 0
-            degraded = s.query(func.count(AgentModel.id)).filter(AgentModel.status == "degraded").scalar() or 0
-            idle = s.query(func.count(AgentModel.id)).filter(AgentModel.status == "idle").scalar() or 0
+            def _q():
+                q = s.query(AgentModel)
+                if not include_test:
+                    q = q.filter(AgentModel.is_test_agent == False)  # noqa: E712
+                return q
+            total = _q().count()
+            active = _q().filter(AgentModel.status == "active").count()
+            degraded = _q().filter(AgentModel.status == "degraded").count()
+            idle = _q().filter(AgentModel.status == "idle").count()
             stopped = total - active - degraded - idle
-            global_cost = s.query(func.sum(AgentModel.cost_usd)).scalar() or 0
-            global_iters = s.query(func.sum(AgentModel.iterations)).scalar() or 0
-            global_calls = s.query(func.sum(AgentModel.tool_calls)).scalar() or 0
-            total_pending = s.query(func.sum(AgentModel.pending_approvals)).scalar() or 0
-            avg_override = s.query(func.avg(AgentModel.override_rate)).scalar() or 0
-            bus = [r[0] for r in s.query(AgentModel.bu).distinct().all()]
+            # Aggregates follow the same filter.
+            base = s.query(AgentModel)
+            if not include_test:
+                base = base.filter(AgentModel.is_test_agent == False)  # noqa: E712
+            global_cost = base.with_entities(func.sum(AgentModel.cost_usd)).scalar() or 0
+            global_iters = base.with_entities(func.sum(AgentModel.iterations)).scalar() or 0
+            global_calls = base.with_entities(func.sum(AgentModel.tool_calls)).scalar() or 0
+            total_pending = base.with_entities(func.sum(AgentModel.pending_approvals)).scalar() or 0
+            avg_override = base.with_entities(func.avg(AgentModel.override_rate)).scalar() or 0
+            bus_q = s.query(AgentModel.bu).distinct()
+            if not include_test:
+                bus_q = bus_q.filter(AgentModel.is_test_agent == False)  # noqa: E712
+            bus = [r[0] for r in bus_q.all()]
             return {
                 "total_agents": total, "active": active, "degraded": degraded,
                 "idle": idle, "stopped": stopped, "global_cost": round(global_cost, 2),
@@ -1297,13 +1321,21 @@ class PersistentAgentStore:
                 AgentModel.bu.in_(bus)
             ).scalar() or 0
 
-    def get_controls_status(self) -> list[dict]:
-        """Get latest control status for all agents (for dashboard /partials/controls)."""
+    def get_controls_status(self, include_test: bool = False) -> list[dict]:
+        """Get latest control status for all agents (for dashboard /partials/controls).
+
+        Excludes rows belonging to agents flagged `is_test_agent=true` by default;
+        opt in with include_test=True.
+        """
         with self._session() as s:
-            # Get latest status for each control per agent
+            q = s.query(ControlStatusModel)
+            if not include_test:
+                q = (
+                    q.join(AgentModel, AgentModel.id == ControlStatusModel.agent_id)
+                    .filter(AgentModel.is_test_agent == False)  # noqa: E712
+                )
             records = (
-                s.query(ControlStatusModel)
-                .order_by(ControlStatusModel.updated_at.desc())
+                q.order_by(ControlStatusModel.updated_at.desc())
                 .limit(200)
                 .all()
             )
@@ -1334,12 +1366,19 @@ class PersistentAgentStore:
                 q = q.filter(DriftSnapshotModel.agent_id == agent_id)
             return [r.to_dict() for r in q.limit(limit).all()]
 
-    def get_audit_log(self, bu: str = "all", page: int = 1, limit: int = 15) -> tuple[list[dict], int]:
-        """Get audit log entries from DB (replaces mock data)."""
+    def get_audit_log(self, bu: str = "all", page: int = 1, limit: int = 15,
+                      include_sandbox: bool = False) -> tuple[list[dict], int]:
+        """Get audit log entries from DB (replaces mock data).
+
+        Excludes rows tagged with a `sandbox_run_id` (sandbox-origin) by default;
+        opt in with include_sandbox=True.
+        """
         with self._session() as s:
             q = s.query(AuditModel)
             if bu != "all":
                 q = q.filter(AuditModel.bu == bu)
+            if not include_sandbox:
+                q = q.filter(AuditModel.sandbox_run_id.is_(None))
             total = q.count()
             logs = (
                 q.order_by(AuditModel.created_at.desc())

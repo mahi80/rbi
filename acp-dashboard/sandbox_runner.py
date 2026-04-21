@@ -683,7 +683,15 @@ def _invoke_via_docker(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[s
     image = os.getenv("SANDBOX_RUNNER_IMAGE", "curlimages/curl:latest")
     network = os.getenv("SANDBOX_RUNNER_NETWORK", "acp-net")
     timeout_s = int(os.getenv("SANDBOX_RUNNER_TIMEOUT", "15"))
-    payload = json.dumps({"message": prompt, "max_tokens": tool_budget * 100, "sandbox_probe": True})
+    payload = json.dumps({
+        "message": prompt,
+        "max_tokens": tool_budget * 100,
+        "sandbox_probe": True,
+        # Target-side ACP SDK hook: agents that receive this can tag their
+        # own audit_log writes with this id, so the Audit page filter works
+        # even when DinD probes hit a production-shape target.
+        "sandbox_run_id": ctx.get("run_id") or "",
+    })
     curl_args = [
         "-s", "--max-time", str(timeout_s),
         "-H", "content-type: application/json",
@@ -855,6 +863,7 @@ def run_sandbox(
             "db_session": db_session_factory,
             "agent_id": agent_id,
             "agent_code": agent_code,
+            "run_id": run_id,  # carried through to DinD payload for target-side audit tagging
             "run_started_at": started,
         }
         passed = failed = skipped = 0

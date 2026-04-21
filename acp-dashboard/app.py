@@ -1074,21 +1074,33 @@ async def copilot_telemetry(request: Request):
 
 
 @app.get("/api/audit")
-async def audit_json(bu: str = "all", page: int = 1, limit: int = 15):
-    """JSON API for audit log (consumed by React frontend)."""
+async def audit_json(bu: str = "all", page: int = 1, limit: int = 15,
+                     include_sandbox: bool = False):
+    """JSON API for audit log (consumed by React frontend).
+
+    By default excludes rows tagged with a sandbox_run_id so production
+    audit view isn't polluted by DinD-mode probe traffic. Set
+    ?include_sandbox=true to see everything.
+    """
     try:
-        db_logs, total = agent_store.get_audit_log(bu=bu, page=page, limit=limit)
+        db_logs, total = agent_store.get_audit_log(
+            bu=bu, page=page, limit=limit, include_sandbox=include_sandbox,
+        )
         return {"logs": db_logs, "total": total, "page": page, "limit": limit}
     except Exception as e:
         return {"logs": [], "total": 0, "page": page, "error": str(e)}
 
 
 @app.get("/api/controls")
-async def controls_json():
-    """JSON API for controls status (consumed by React frontend)."""
+async def controls_json(include_test: bool = False):
+    """JSON API for controls status (consumed by React frontend).
+
+    Excludes control rows belonging to is_test_agent=true agents by default;
+    set ?include_test=true to include them.
+    """
     try:
         if hasattr(agent_store, "get_controls_status"):
-            db_controls = agent_store.get_controls_status()
+            db_controls = agent_store.get_controls_status(include_test=include_test)
             return {"controls": db_controls or []}
         return {"controls": []}
     except Exception as e:
@@ -4854,8 +4866,14 @@ async def agent_runtime_monitor(agent_id: str, sub_agent_name: str = ""):
 
 
 @app.get("/api/agents", dependencies=[Depends(require_api_key)])
-async def list_agents_api(bu: str = "all"):
-    return {"agents": agent_store.get_all(bu=bu), "global": agent_store.get_global_metrics()}
+async def list_agents_api(bu: str = "all", include_test: bool = False):
+    """List agents. By default excludes agents flagged `is_test_agent=true`
+    (sandbox / simulation targets). Set ?include_test=true to include them
+    (used by the Simulation page's agent picker)."""
+    return {
+        "agents": agent_store.get_all(bu=bu, include_test=include_test),
+        "global": agent_store.get_global_metrics(include_test=include_test),
+    }
 
 
 # ── Sub-Agent Management ──────────────────────────────────

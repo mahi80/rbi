@@ -3,15 +3,29 @@ import api from '../client';
 import type { AgentsResponse } from '../types';
 import { useWebSocketStore } from '../../store/useWebSocket';
 
-export function useAgents(bu = 'all') {
+export interface UseAgentsOptions {
+  /**
+   * Opt in to include sandbox/test agents (default false). Only the
+   * Simulation page should set this — every other view intentionally
+   * wants the filtered, production-only set.
+   */
+  includeTest?: boolean;
+}
+
+export function useAgents(bu = 'all', opts?: UseAgentsOptions) {
   // When the WS is connected, invalidation-driven refetches are near-instant
   // so a long 30s poll is fine. When WS is down (flaky conference WiFi,
   // blocked upgrades, etc.) fall back to 5s polling so newly-registered
   // agents still appear within seconds on the governance map.
   const wsConnected = useWebSocketStore(s => s.connected);
+  const includeTest = !!opts?.includeTest;
+  const qs = new URLSearchParams();
+  if (bu !== 'all') qs.set('bu', bu);
+  if (includeTest) qs.set('include_test', 'true');
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return useQuery<AgentsResponse>({
-    queryKey: ['agents', bu],
-    queryFn: () => api.get(`/api/agents${bu !== 'all' ? `?bu=${bu}` : ''}`).then(r => r.data),
+    queryKey: ['agents', bu, includeTest],
+    queryFn: () => api.get(`/api/agents${suffix}`).then(r => r.data),
     refetchInterval: wsConnected ? 30000 : 5000,
   });
 }
