@@ -334,6 +334,31 @@ The script registers a mock credit-card-underwriting agent, executes 7 pipeline 
 | **License Server** | AWS EC2 t2.micro | US East |
 | **SSL** | Let's Encrypt (certbot, auto-renew) | All domains |
 
+### Restart after VM auto-shutdown (ops)
+
+`vm-mirofish` auto-shuts down at 9pm IST daily (test-mode cost savings). To bring everything back up:
+
+```bash
+# 1. Wake the VM
+az vm start -g RG-ACP-DASHBOARD -n vm-mirofish
+
+# 2. SSH in
+ssh azureuser@20.219.134.205
+
+# 3. Dashboard (acp-google) auto-restarts via Docker `unless-stopped`.
+#    If unhealthy, recreate on the acp-net user-defined network:
+docker ps --filter name=acp-google
+
+# 4. Start the loan-agent stack (no restart policy — must start manually)
+cd ~/loan-agent/Loan-origination-Agents && docker compose up -d
+
+# 5. Verify
+curl -I https://dashboard.acpgovernance.com   # expect 200/307
+curl -I https://loan.acpgovernance.com        # expect 200
+```
+
+To make the loan stack auto-recover on reboot, add `restart: unless-stopped` to each service in `~/loan-agent/Loan-origination-Agents/docker-compose.yml`.
+
 ---
 
 ## Deployment Options

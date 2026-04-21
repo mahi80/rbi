@@ -1,3 +1,11 @@
 __pycache__/
 *.pyc
 .claude/
+
+# Release/delivery artifacts (regenerated on each cut)
+acp-delivery/
+acp-delivery-*.tar.gz
+acp-delivery-*.zip
+
+# Python build output
+acp-sdk/dist/
