@@ -60,10 +60,17 @@ _PRICE_PER_MTOK = [
     ("o3", (2.00, 8.00)),
     ("o4-mini", (1.10, 4.40)),
     ("o4", (2.00, 8.00)),
-    # Google
+    # Google Gemini — 2.5 / 2.0 / 1.5
+    ("gemini-3-pro", (1.25, 10.00)),
+    ("gemini-2.5-pro", (1.25, 10.00)),
+    ("gemini-2.5-flash-lite", (0.075, 0.30)),
+    ("gemini-2.5-flash", (0.30, 2.50)),
+    ("gemini-2.0-flash-lite", (0.075, 0.30)),
+    ("gemini-2.0-flash", (0.10, 0.40)),
     ("gemini-1.5-pro", (1.25, 5.00)),
     ("gemini-1.5-flash", (0.075, 0.30)),
-    # xAI (Grok) — public list prices, 2026
+    # xAI (Grok)
+    ("grok-code-fast", (0.20, 1.50)),
     ("grok-4-fast", (0.20, 0.50)),
     ("grok-4", (3.00, 15.00)),
     ("grok-3-mini", (0.30, 0.50)),
@@ -71,6 +78,42 @@ _PRICE_PER_MTOK = [
     ("grok-2-vision", (2.00, 10.00)),
     ("grok-2", (2.00, 10.00)),
     ("grok-beta", (5.00, 15.00)),
+    # Mistral
+    ("mistral-large", (2.00, 6.00)),
+    ("mistral-medium", (0.40, 2.00)),
+    ("mistral-small", (0.10, 0.30)),
+    ("ministral-8b", (0.10, 0.10)),
+    ("ministral-3b", (0.04, 0.04)),
+    ("codestral", (0.30, 0.90)),
+    ("mixtral-8x22b", (2.00, 6.00)),
+    ("mixtral-8x7b", (0.70, 0.70)),
+    # Meta Llama (community-hosted pricing is a community avg — Groq, Together, Bedrock vary)
+    ("llama-4-maverick", (0.27, 0.85)),
+    ("llama-4-scout", (0.11, 0.34)),
+    ("llama-3.3-70b", (0.59, 0.79)),
+    ("llama-3.1-405b", (2.70, 2.70)),
+    ("llama-3.1-70b", (0.88, 0.88)),
+    ("llama-3.1-8b", (0.18, 0.18)),
+    ("llama-3-70b", (0.90, 0.90)),
+    ("llama-3-8b", (0.20, 0.20)),
+    # DeepSeek
+    ("deepseek-v3", (0.27, 1.10)),
+    ("deepseek-r1", (0.55, 2.19)),
+    ("deepseek-reasoner", (0.55, 2.19)),
+    ("deepseek-chat", (0.27, 1.10)),
+    # Alibaba Qwen
+    ("qwen3-max", (1.60, 6.40)),
+    ("qwen3-plus", (0.40, 1.20)),
+    ("qwen3-turbo", (0.20, 0.60)),
+    ("qwen-max", (1.60, 6.40)),
+    ("qwen-plus", (0.40, 1.20)),
+    ("qwen-turbo", (0.20, 0.60)),
+    ("qwq-32b", (0.15, 0.50)),
+    # Cohere
+    ("command-a", (2.50, 10.00)),
+    ("command-r-plus", (2.50, 10.00)),
+    ("command-r7b", (0.0375, 0.15)),
+    ("command-r", (0.15, 0.60)),
 ]
 
 
