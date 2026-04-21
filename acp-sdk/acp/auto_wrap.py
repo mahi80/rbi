@@ -201,7 +201,7 @@ def _wrap_langgraph(graph: Any, guard: Any) -> Any:
                             )
                             return result
                         except Exception as e:
-                            _guard.post_tool_call(tool_name=_name, success=False, error=str(e))
+                            _guard.post_tool_call(tool_name=_name, success=False, error=str(e), exception=e)
                             raise
                     return _wrapped_ainvoke
 
@@ -232,7 +232,7 @@ def _wrap_langgraph(graph: Any, guard: Any) -> Any:
                                 )
                                 return result
                             except Exception as e:
-                                _guard.post_tool_call(tool_name=_name, success=False, error=str(e))
+                                _guard.post_tool_call(tool_name=_name, success=False, error=str(e), exception=e)
                                 raise
                         return _wrapped_invoke
 
@@ -406,7 +406,7 @@ def _make_guarded(func: Callable, tool_name: str, guard: Any) -> Callable:
         except ACPViolation:
             raise
         except Exception as e:
-            guard.post_tool_call(tool_name=tool_name, success=False, error=str(e))
+            guard.post_tool_call(tool_name=tool_name, success=False, error=str(e), exception=e)
             raise
 
     wrapper._acp_wrapped = True
@@ -462,7 +462,7 @@ def _make_guarded_async(func: Callable, tool_name: str, guard: Any) -> Callable:
         except ACPViolation:
             raise
         except Exception as e:
-            guard.post_tool_call(tool_name=tool_name, success=False, error=str(e))
+            guard.post_tool_call(tool_name=tool_name, success=False, error=str(e), exception=e)
             raise
 
     wrapper._acp_wrapped = True

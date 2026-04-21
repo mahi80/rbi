@@ -241,6 +241,23 @@ def govern(
         except Exception as e:
             logger.debug(f"[ACP] License check skipped: {e}")
 
+    # Auto-instrument provider SDKs (OpenAI, Anthropic, Bedrock, Databricks,
+    # MCP, A2A, OpenAI Agents, MLflow/Mosaic) so every LLM call + tool call
+    # emits telemetry to the dashboard regardless of which framework the
+    # agent uses. Idempotent — each patcher checks if it's already applied.
+    # Disable with ACP_DISABLE_AUTO_INSTRUMENT=1 or per-provider env flags.
+    try:
+        from acp.observability.providers.auto_instrument import instrument as _acp_instrument
+        _instrument_results = _acp_instrument(guard=guard)
+        _patched = [k for k, v in _instrument_results.items() if v]
+        if _patched:
+            logger.info(
+                f"[ACP] Provider instrumentation active: {', '.join(_patched)}",
+                extra={"event": "auto_instrument", "acp_patched_providers": _patched},
+            )
+    except Exception as _e:
+        logger.debug(f"[ACP] auto_instrument failed (non-fatal): {_e}")
+
     # Auto-wrap the agent
     protected = acp_protect(agent, guard, framework=framework)
 

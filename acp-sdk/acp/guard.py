@@ -404,6 +404,7 @@ class ACPGuard:
         cost_usd: float = 0.0,
         success: bool = True,
         error: str | None = None,
+        exception: BaseException | None = None,
     ) -> None:
         """Run all post-tool-call checks. Updates state and metrics.
 
@@ -414,7 +415,39 @@ class ACPGuard:
             cost_usd: Cost in USD for this call
             success: Whether the tool call succeeded
             error: Error message if failed
+            exception: Original exception instance — if provided, the guard runs
+                HITL pause detection. Framework pauses (LangGraph Interrupt,
+                Bedrock ReturnControl, OpenAI Assistants RequiresAction,
+                MCP elicitation, CrewAI human_input) are recorded with
+                success=True and span_type="hitl_pause" instead of failing.
         """
+        # HITL pause classification — runs before state updates so pauses
+        # don't count against failure_count / retry counters / error budget.
+        span_type = "tool_call"
+        if exception is not None:
+            try:
+                from acp.hitl import is_hitl_pause
+                framework = getattr(self.config, "framework", "") or ""
+                is_pause, pause_reason = is_hitl_pause(exception, framework_hint=framework)
+                if is_pause:
+                    success = True
+                    error = pause_reason
+                    span_type = "hitl_pause"
+            except Exception:
+                pass  # Detector failure must not break the guard.
+        elif not success and isinstance(result, object):
+            # Also classify non-exception return-value pauses (CrewAI, OpenAI Assistants).
+            try:
+                from acp.hitl import is_hitl_pause
+                framework = getattr(self.config, "framework", "") or ""
+                is_pause, pause_reason = is_hitl_pause(result, framework_hint=framework)
+                if is_pause:
+                    success = True
+                    error = pause_reason
+                    span_type = "hitl_pause"
+            except Exception:
+                pass
+
         self.state.total_tokens_used += tokens_used
         self.state.total_cost_usd += cost_usd
         logger.info(
@@ -428,6 +461,9 @@ class ACPGuard:
             logger.warning(f"[ACP] Tool FAILED: {tool_name} error={error}")
             retries = self.state.tool_retry_counts.get(tool_name, 0)
             self.state.tool_retry_counts[tool_name] = retries + 1
+        elif span_type == "hitl_pause":
+            # Pause — log informationally, don't touch failure metrics.
+            logger.info(f"[ACP] Tool PAUSED for human input: {tool_name} ({error})")
 
         # Q20: Attach agent signature to audit event for non-repudiation
         signed_by = ""
@@ -442,6 +478,8 @@ class ACPGuard:
                 "tokens": tokens_used,
                 "cost_usd": cost_usd,
                 "error": error,
+                "reason": error if span_type == "hitl_pause" else None,
+                "span_type": span_type,
                 "total_iterations": self.state.iteration_count,
                 "total_cost": self.state.total_cost_usd,
                 "signed_by": signed_by,
