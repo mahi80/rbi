@@ -40,6 +40,11 @@ _PRICE_PER_MTOK = [
     ("claude-3-sonnet", (3.0, 15.0)),
     ("claude-3-haiku", (0.25, 1.25)),
     # OpenAI — longer names first
+    ("gpt-5-chat-latest", (1.25, 10.00)),
+    ("gpt-5-codex", (1.25, 10.00)),
+    ("gpt-5-mini", (0.25, 2.00)),
+    ("gpt-5-nano", (0.05, 0.40)),
+    ("gpt-5", (1.25, 10.00)),
     ("gpt-4o-mini", (0.15, 0.60)),
     ("gpt-4o", (2.50, 10.00)),
     ("gpt-4.1-mini", (0.40, 1.60)),
@@ -53,6 +58,8 @@ _PRICE_PER_MTOK = [
     ("o1", (15.0, 60.0)),
     ("o3-mini", (1.10, 4.40)),
     ("o3", (2.00, 8.00)),
+    ("o4-mini", (1.10, 4.40)),
+    ("o4", (2.00, 8.00)),
     # Google
     ("gemini-1.5-pro", (1.25, 5.00)),
     ("gemini-1.5-flash", (0.075, 0.30)),
@@ -84,11 +91,11 @@ def _estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> flo
 def _pick_tiktoken_encoding(model: str) -> str:
     """Return the correct tiktoken encoding name for an OpenAI model family.
 
-    o200k_base — gpt-4o, gpt-4.1, o1/o3 family
+    o200k_base — gpt-5, gpt-4o, gpt-4.1, o1/o3/o4 family
     cl100k_base — gpt-4, gpt-3.5, older
     """
     m = (model or "").lower()
-    if any(k in m for k in ("gpt-4o", "gpt-4.1", "o1", "o3", "o4")):
+    if any(k in m for k in ("gpt-5", "gpt-4o", "gpt-4.1", "o1", "o3", "o4")):
         return "o200k_base"
     return "cl100k_base"
 
@@ -107,7 +114,7 @@ def _count_tokens_local(text: str, model: str) -> int:
         return 0
     m = (model or "").lower()
 
-    is_openai = any(k in m for k in ("gpt-", "o1-", "o1", "o3-", "o3", "o4-", "text-davinci"))
+    is_openai = any(k in m for k in ("gpt-", "o1-", "o1", "o3-", "o3", "o4-", "o4", "text-davinci"))
     is_anthropic = "claude" in m
     is_grok = "grok" in m  # xAI — no public tokenizer; cl100k_base is closest
 
