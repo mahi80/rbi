@@ -32,7 +32,7 @@ import {
 } from '../components/pipeline/pipelineStore';
 import type { ScenarioKind } from '../components/pipeline/agentScenarioAdapter';
 import { useAgents } from '../api/hooks/useAgents';
-import { useSandboxRuns } from '../api/hooks/useSandboxRuns';
+import { useSandboxRuns, useSandboxRunDetail } from '../api/hooks/useSandboxRuns';
 import type { Agent } from '../api/types';
 
 function parseConfigFromURL(params: URLSearchParams): GovernanceConfig | null {
@@ -92,6 +92,10 @@ export default function Simulation3D() {
   const selectedAgent = agentId ? agents.find((a) => a.id === agentId) : undefined;
   const sandboxRunsQuery = useSandboxRuns(agentId, { limit: 1 });
   const latestRun = sandboxRunsQuery.data?.runs?.[0];
+  // Only fetch probe detail for a completed run — in-flight runs stream via WS
+  // and would cause needless query churn while the runner writes rows.
+  const latestRunId = latestRun && latestRun.status === 'completed' ? latestRun.id : null;
+  const latestRunDetail = useSandboxRunDetail(latestRunId);
 
   useEffect(() => {
     const urlConfig = parseConfigFromURL(searchParams);
@@ -114,12 +118,16 @@ export default function Simulation3D() {
   const runAgent = async (kind: ScenarioKind) => {
     if (!selectedAgent || isRunning) return;
     const enabledControls = extractEnabledControls(selectedAgent);
-    const trace = latestRun
-      ? [
-          // Synthetic derivation: we don't yet fetch per-run probes here; treat
-          // latest run summary as a coarse overlay — refined in a follow-up
-          // when Simulation reads GET /api/sandbox-tests/{run_id}.
-        ]
+    // Overlay real sandbox probe results onto the scripted scenario so
+    // fire_control steps colour/label by observed outcome instead of a
+    // synthetic default. Only used when a completed run is available.
+    const probes = latestRunDetail.data?.probes ?? [];
+    const trace = probes.length
+      ? probes.map((p) => ({
+          control_id: p.control_id,
+          status: p.status,
+          duration_ms: p.duration_ms,
+        }))
       : undefined;
     await runAgentScenario({
       subAgents: selectedAgent.sub_agents || [],
