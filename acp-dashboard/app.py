@@ -899,27 +899,42 @@ async def audit_batch(request: Request):
     entries = await request.json()
     if not isinstance(entries, list):
         entries = [entries]
-    try:
-        with _db_session() as s:
-            for e in entries:
+    def _safe_json(v):
+        try:
+            if isinstance(v, (dict, list)):
+                return json.dumps(v, default=str)
+            return json.dumps(str(v))
+        except Exception:
+            return "{}"
+
+    written = 0
+    errors: list[str] = []
+    for e in entries:
+        try:
+            with _db_session() as s:
                 record = AuditModel(
                     agent_id=e.get("agent_id", ""),
                     tool_name=e.get("tool_name", ""),
                     bu=e.get("bu", ""),
                     user_role=e.get("user_role", "default"),
                     allowed=e.get("allowed", True),
-                    reason=e.get("reason", ""),
+                    reason=str(e.get("reason", ""))[:2000],
                     query_text=str(e.get("args", e.get("query_text", "")))[:2000],
                     response_summary=str(e.get("result_summary", ""))[:2000],
-                    args_json=json.dumps(e.get("args", {})) if isinstance(e.get("args"), dict) else str(e.get("args", "{}")),
+                    args_json=_safe_json(e.get("args", {})),
                     cost_usd=float(e.get("cost_usd", 0) or 0),
                     tokens=int(e.get("tokens", 0) or 0),
                 )
                 s.add(record)
-            s.commit()
-        return {"status": "ok", "count": len(entries)}
-    except Exception as ex:
-        return {"status": "error", "detail": str(ex)}
+                s.commit()
+                written += 1
+        except Exception as ex:
+            tool = e.get("tool_name", "?")
+            errors.append(f"{tool}: {str(ex)[:200]}")
+            logger.warning(f"[audit_batch] skipped entry tool={tool}: {ex}")
+    if errors:
+        return {"status": "partial", "written": written, "errors": errors[:10]}
+    return {"status": "ok", "count": written}
 
 
 @app.get("/api/audit")

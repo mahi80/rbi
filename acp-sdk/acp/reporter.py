@@ -83,6 +83,7 @@ class ACPDashboardReporter:
         self._audit_lock = threading.Lock()
         self._pending_traces: list[dict] = []
         self._trace_lock = threading.Lock()
+        self._tool_starts: dict[str, float] = {}
 
     def start(self) -> str | None:
         """Register with dashboard and start background heartbeat.
@@ -167,6 +168,14 @@ class ACPDashboardReporter:
 
     def _on_acp_event(self, event: Any) -> None:
         """Capture tool call events for audit log with full context."""
+        _tool_key = event.data.get("tool", "")
+        _duration_ms = 0
+        if event.event_type == "tool_call_start":
+            self._tool_starts[_tool_key] = event.timestamp
+        elif event.event_type == "tool_call_end":
+            _start = self._tool_starts.pop(_tool_key, None)
+            if _start:
+                _duration_ms = max(0, int((event.timestamp - _start) * 1000))
         if event.event_type in ("tool_call_start", "tool_call_end"):
             entry = {
                 "agent_id": self.agent_id or "",
@@ -184,6 +193,7 @@ class ACPDashboardReporter:
                 "cost_usd": event.data.get("cost_usd", 0) or event.data.get("total_cost", 0) or 0,
                 "tokens": event.data.get("tokens", 0) or event.data.get("tokens_used", 0) or 0,
                 "iteration": event.data.get("iteration", 0),
+                "duration_ms": event.data.get("duration_ms", 0) or _duration_ms,
                 "tier": self.guard.config.autonomy.default_tier.value,
                 "timestamp": event.timestamp,
             }
@@ -214,7 +224,7 @@ class ACPDashboardReporter:
                 "status": "completed" if event.data.get("success", True) else "failed",
                 "error": event.data.get("error"),
                 "cost_usd": event.data.get("cost_usd", 0) or 0,
-                "duration_ms": event.data.get("duration_ms", 0) or 0,
+                "duration_ms": event.data.get("duration_ms", 0) or _duration_ms,
                 "metadata": {},
             }
             with self._trace_lock:
