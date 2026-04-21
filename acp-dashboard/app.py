@@ -4670,15 +4670,20 @@ async def agent_runtime_monitor(agent_id: str, sub_agent_name: str = ""):
         trace_rows = trace_q.order_by(TraceSpanModel.started_at.desc()).limit(50).all()
         recent_traces = [t.to_dict() for t in trace_rows]
 
-    # Compute aggregates
+    # Compute aggregates. HITL pauses (framework form-interrupts awaiting
+    # human input) have legitimately long wall-clock duration — they were
+    # skewing avg_duration and making Q22 SLA control flip agents to
+    # DEGRADED. Exclude them from duration/cost rollups; keep them in
+    # counts so the modal still shows total activity.
+    active_traces = [t for t in recent_traces if t.get("span_type") != "hitl_pause"]
     total_audit = len(recent_audit)
     blocked = sum(1 for a in recent_audit if not a.get("allowed", True))
     c_active = sum(1 for c in controls if c["status"] == "active")
     c_warn = sum(1 for c in controls if c["status"] == "warning")
     c_inactive = sum(1 for c in controls if c["status"] == "inactive")
-    total_cost = sum(t.get("cost_usd", 0) or 0 for t in recent_traces)
-    total_tokens = sum(t.get("total_tokens", 0) or 0 for t in recent_traces)
-    avg_duration = (sum(t.get("duration_ms", 0) or 0 for t in recent_traces) / max(len(recent_traces), 1))
+    total_cost = sum(t.get("cost_usd", 0) or 0 for t in active_traces)
+    total_tokens = sum(t.get("total_tokens", 0) or 0 for t in active_traces)
+    avg_duration = (sum(t.get("duration_ms", 0) or 0 for t in active_traces) / max(len(active_traces), 1))
 
     return {
         "agent": agent,

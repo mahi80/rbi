@@ -54,19 +54,27 @@ class SLAMonitor:
         self.config = config
         self.metrics = SLAMetrics()
 
-    def record_request(self, latency_ms: float, success: bool = True) -> None:
-        """Record a request outcome."""
+    def record_request(self, latency_ms: float, success: bool = True, span_type: str = "tool_call") -> None:
+        """Record a request outcome.
+
+        HITL pauses (span_type="hitl_pause") are counted as successful requests
+        but their latency is excluded from P95 — those durations reflect human
+        thinking time, not system performance, so rolling them into the SLA
+        metric makes the agent look DEGRADED when it's actually fine.
+        """
         self.metrics.total_requests += 1
-        self.metrics.latencies_ms.append(latency_ms)
+        if span_type != "hitl_pause":
+            self.metrics.latencies_ms.append(latency_ms)
         if success:
             self.metrics.successful_requests += 1
         else:
             self.metrics.errors += 1
         logger.debug(
-            "[Q22] Request recorded: latency=%.0fms success=%s (total=%d)",
-            latency_ms, success, self.metrics.total_requests,
+            "[Q22] Request recorded: latency=%.0fms success=%s span_type=%s (total=%d)",
+            latency_ms, success, span_type, self.metrics.total_requests,
             extra={"event": "control_action", "acp_control_q": "Q22",
                    "acp_latency_ms": latency_ms, "acp_success": bool(success),
+                   "acp_span_type": span_type,
                    "acp_total_requests": self.metrics.total_requests},
         )
 

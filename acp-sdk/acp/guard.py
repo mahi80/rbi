@@ -494,6 +494,7 @@ class ACPGuard:
                 control.post_check(
                     tool_name=tool_name, result=result, tokens_used=tokens_used,
                     cost_usd=cost_usd, success=success, error=error,
+                    span_type=span_type,
                 )
             except ACPViolation:
                 raise
@@ -1805,10 +1806,11 @@ class _SLAControl(_Control):
             return
         tool_name = kwargs.get("tool_name", "")
         success = kwargs.get("success", True)
+        span_type = kwargs.get("span_type", "tool_call")
         start = self._call_starts.pop(tool_name, time.time())
         latency_ms = (time.time() - start) * 1000
 
-        self._monitor.record_request(latency_ms=latency_ms, success=success)
+        self._monitor.record_request(latency_ms=latency_ms, success=success, span_type=span_type)
 
     def get_status(self) -> str:
         if not self._monitor:
