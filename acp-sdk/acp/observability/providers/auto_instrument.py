@@ -11,6 +11,10 @@ Per-provider opt-out via env:
     ACP_DISABLE_ANTHROPIC_PATCH=1
     ACP_DISABLE_BEDROCK_PATCH=1
     ACP_DISABLE_DATABRICKS_PATCH=1
+    ACP_DISABLE_MCP_PATCH=1
+    ACP_DISABLE_A2A_PATCH=1
+    ACP_DISABLE_OPENAI_AGENTS_PATCH=1
+    ACP_DISABLE_MLFLOW_PATCH=1
     ACP_DISABLE_AUTO_INSTRUMENT=1   (master switch)
 """
 from __future__ import annotations
@@ -25,8 +29,12 @@ def _enabled(env_var: str) -> bool:
     return os.environ.get(env_var, "").strip().lower() not in ("1", "true", "yes")
 
 
-def instrument() -> dict[str, bool]:
-    """Patch every provider SDK we detect. Returns a map of provider → patched."""
+def instrument(guard: object | None = None) -> dict[str, bool]:
+    """Patch every provider SDK we detect. Returns a map of provider → patched.
+
+    Pass `guard` to enable audit event emission from MLflow trace bridge
+    and any other adapter that needs a guard reference (Gap 2 coverage).
+    """
     if not _enabled("ACP_DISABLE_AUTO_INSTRUMENT"):
         logger.info("[auto_instrument] disabled via ACP_DISABLE_AUTO_INSTRUMENT")
         return {}
@@ -64,6 +72,38 @@ def instrument() -> dict[str, bool]:
         except Exception as e:
             logger.warning(f"[auto_instrument] databricks_patcher failed: {e}")
             results["databricks"] = False
+
+    if _enabled("ACP_DISABLE_MCP_PATCH"):
+        try:
+            from acp.observability.providers import mcp_wrapper
+            results["mcp"] = mcp_wrapper.patch()
+        except Exception as e:
+            logger.warning(f"[auto_instrument] mcp_wrapper failed: {e}")
+            results["mcp"] = False
+
+    if _enabled("ACP_DISABLE_A2A_PATCH"):
+        try:
+            from acp.observability.providers import a2a_wrapper
+            results["a2a"] = a2a_wrapper.patch()
+        except Exception as e:
+            logger.warning(f"[auto_instrument] a2a_wrapper failed: {e}")
+            results["a2a"] = False
+
+    if _enabled("ACP_DISABLE_OPENAI_AGENTS_PATCH"):
+        try:
+            from acp.observability.providers import openai_agents_wrapper
+            results["openai_agents"] = openai_agents_wrapper.patch()
+        except Exception as e:
+            logger.warning(f"[auto_instrument] openai_agents_wrapper failed: {e}")
+            results["openai_agents"] = False
+
+    if _enabled("ACP_DISABLE_MLFLOW_PATCH"):
+        try:
+            from acp.observability.providers import mlflow_trace_bridge
+            results["mlflow"] = mlflow_trace_bridge.patch(guard=guard)
+        except Exception as e:
+            logger.warning(f"[auto_instrument] mlflow_trace_bridge failed: {e}")
+            results["mlflow"] = False
 
     patched = [k for k, v in results.items() if v]
     if patched:

@@ -937,6 +937,131 @@ async def audit_batch(request: Request):
     return {"status": "ok", "count": written}
 
 
+@app.post("/api/copilot/telemetry", dependencies=[Depends(require_api_key)])
+async def copilot_telemetry(request: Request):
+    """Receive Copilot Studio turn events and translate into audit + trace rows.
+
+    Accepts a single event or a list. Each event can represent an LLM call,
+    a tool/skill invocation, or a user-input-requested HITL pause. The
+    handler routes each into `audit_log` and/or `trace_spans` with
+    `provider=copilot_studio`.
+
+    Typical wiring: a Power Automate HTTP action in Copilot Studio's bot
+    telemetry pipeline POSTs every turn here. See the SDK helper at
+    acp-sdk/acp/observability/providers/copilot_studio_webhook.py for the
+    connector JSON template.
+    """
+    body = await request.json()
+    events = body if isinstance(body, list) else [body]
+    audit_rows = 0
+    trace_rows = 0
+    errors: list[str] = []
+
+    def _is_llm_event(evt: dict) -> bool:
+        return bool(evt.get("model")) and (
+            evt.get("event_type") in ("bot_reply", "llm_call", "message_created")
+            or "input_tokens" in evt
+            or "output_tokens" in evt
+        )
+
+    def _is_hitl_pause(evt: dict) -> bool:
+        t = str(evt.get("event_type", "")).lower()
+        return t in ("user_input_requested", "adaptive_card_shown", "input_choice_requested")
+
+    import uuid
+    import time as _time
+    for evt in events:
+        if not isinstance(evt, dict):
+            continue
+
+        # LLM span
+        if _is_llm_event(evt):
+            try:
+                with _db_session() as s:
+                    span = TraceSpanModel(
+                        id=f"copilot_{int(_time.time()*1000)}_{uuid.uuid4().hex[:6]}",
+                        trace_id="",
+                        agent_id=evt.get("agent_id") or os.environ.get("ACP_AGENT_CODE", ""),
+                        agent_name=evt.get("agent_name", "copilot_studio"),
+                        bu=evt.get("bu", "") or os.environ.get("ACP_BU", ""),
+                        process_name=evt.get("process_name", "") or os.environ.get("ACP_PROCESS_NAME", ""),
+                        name=str(evt.get("model", "copilot"))[:64],
+                        span_type="llm_call",
+                        llm_model=str(evt.get("model", "")),
+                        llm_prompt=str(evt.get("user_message", ""))[:5000],
+                        llm_response=str(evt.get("bot_reply", ""))[:5000],
+                        prompt_tokens=int(evt.get("input_tokens", 0) or 0),
+                        completion_tokens=int(evt.get("output_tokens", 0) or 0),
+                        total_tokens=int(evt.get("input_tokens", 0) or 0) + int(evt.get("output_tokens", 0) or 0),
+                        input_json=json.dumps({"conversation_id": evt.get("conversation_id", "")}),
+                        output_json=json.dumps({"reply_preview": str(evt.get("bot_reply", ""))[:500]}),
+                        status="completed" if evt.get("success", True) else "failed",
+                        error=evt.get("error"),
+                        cost_usd=float(evt.get("cost_usd", 0) or 0),
+                        duration_ms=float(evt.get("latency_ms", 0) or 0),
+                        metadata_json=json.dumps({"provider": "copilot_studio", "conversation_id": evt.get("conversation_id", "")}),
+                    )
+                    s.merge(span)
+                    s.commit()
+                    trace_rows += 1
+            except Exception as ex:
+                errors.append(f"llm: {str(ex)[:150]}")
+
+        # HITL pause row → audit_log
+        if _is_hitl_pause(evt):
+            try:
+                with _db_session() as s:
+                    record = AuditModel(
+                        agent_id=evt.get("agent_id") or os.environ.get("ACP_AGENT_CODE", ""),
+                        tool_name="copilot.user_input_requested",
+                        bu=evt.get("bu", "") or os.environ.get("ACP_BU", ""),
+                        user_role=evt.get("user_role", "default"),
+                        allowed=True,
+                        reason=f"hitl_pause: copilot_{evt.get('event_type', 'input_requested')}",
+                        query_text=json.dumps(evt.get("adaptive_card") or evt.get("card") or {})[:2000],
+                        response_summary="",
+                        args_json=json.dumps({"conversation_id": evt.get("conversation_id", "")}),
+                        cost_usd=0,
+                        tokens=0,
+                    )
+                    s.add(record)
+                    s.commit()
+                    audit_rows += 1
+            except Exception as ex:
+                errors.append(f"hitl: {str(ex)[:150]}")
+
+        # Tool invocation row → audit_log
+        tool_name = evt.get("tool_name") or evt.get("tool")
+        if tool_name and evt.get("event_type") in ("tool_invoked", "action_executed", "skill_invoked"):
+            try:
+                with _db_session() as s:
+                    record = AuditModel(
+                        agent_id=evt.get("agent_id") or os.environ.get("ACP_AGENT_CODE", ""),
+                        tool_name=f"copilot.{tool_name}",
+                        bu=evt.get("bu", "") or os.environ.get("ACP_BU", ""),
+                        user_role=evt.get("user_role", "default"),
+                        allowed=bool(evt.get("success", True)),
+                        reason=str(evt.get("error", ""))[:2000],
+                        query_text=json.dumps(evt.get("tool_input") or evt.get("input") or {}, default=str)[:2000],
+                        response_summary=str(evt.get("tool_output") or evt.get("output") or "")[:2000],
+                        args_json=json.dumps(evt.get("tool_input") or {}, default=str),
+                        cost_usd=float(evt.get("cost_usd", 0) or 0),
+                        tokens=int(evt.get("tokens", 0) or 0),
+                    )
+                    s.add(record)
+                    s.commit()
+                    audit_rows += 1
+            except Exception as ex:
+                errors.append(f"tool: {str(ex)[:150]}")
+
+    return {
+        "status": "ok" if not errors else "partial",
+        "audit_rows": audit_rows,
+        "trace_rows": trace_rows,
+        "errors": errors[:10],
+    }
+
+
 @app.get("/api/audit")
 async def audit_json(bu: str = "all", page: int = 1, limit: int = 15):
     """JSON API for audit log (consumed by React frontend)."""
