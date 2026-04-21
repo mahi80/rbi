@@ -359,6 +359,32 @@ curl -I https://loan.acpgovernance.com        # expect 200
 
 To make the loan stack auto-recover on reboot, add `restart: unless-stopped` to each service in `~/loan-agent/Loan-origination-Agents/docker-compose.yml`.
 
+### Pre-flight deploy check
+
+Before bringing the dashboard up in a **new environment**, run:
+
+```bash
+python scripts/deploy_check.py                           # from repo root
+# or inside the running dashboard container:
+docker cp scripts/deploy_check.py <container>:/tmp/
+docker exec -w /app <container> python /tmp/deploy_check.py
+```
+
+What it verifies:
+
+| Check | Catches |
+|---|---|
+| python version ≥ 3.12 | host drift |
+| required packages | missing SQLAlchemy / alembic / psycopg2 / docker / redis |
+| alembic chain intact | **duplicate revision IDs** (bit us once with `005_placeholder`) and branches |
+| PostgreSQL reachable | bad `ACP_DATABASE_URL`, firewall, down DB |
+| `alembic_version` populated | schema seeded by `create_all` but never stamped — v9 crash-looped on this |
+| Redis reachable | bad `ACP_REDIS_URL`, down container |
+| Docker daemon reachable | `docker.sock` missing — blocks `SANDBOX_MODE=docker` |
+| Terraform CLI | IaC scanner dependency (WARN if missing) |
+
+Flags: `--strict` (WARN fails exit), `--json` (machine-readable), `--no-db` (skip PG/Redis when credentials aren't available locally).
+
 ---
 
 ## Deployment Options
