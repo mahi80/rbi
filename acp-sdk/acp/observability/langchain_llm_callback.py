@@ -49,6 +49,36 @@ def _estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> flo
     return round((input_tokens * 3.0 + output_tokens * 15.0) / 1_000_000, 6)
 
 
+def _count_tokens_local(text: str, model: str) -> int:
+    """Local token count fallback when response metadata is missing.
+
+    Priority:
+      1. tiktoken (works reasonably for Claude too — ~5% off)
+      2. anthropic.messages.count_tokens (round-trip, authoritative)
+      3. char/4 heuristic
+    """
+    if not text:
+        return 0
+    try:
+        import tiktoken
+        enc = tiktoken.get_encoding("cl100k_base")
+        return len(enc.encode(text))
+    except Exception:
+        pass
+    try:
+        if "claude" in (model or "").lower():
+            from anthropic import Anthropic  # type: ignore
+            client = Anthropic()
+            result = client.messages.count_tokens(
+                model=model,
+                messages=[{"role": "user", "content": text[:100_000]}],
+            )
+            return int(getattr(result, "input_tokens", 0) or 0)
+    except Exception:
+        pass
+    return max(1, len(text) // 4)
+
+
 class ACPLLMCallback(BaseCallbackHandler):
     """Captures LLM calls and flushes them to the ACP dashboard as llm_call spans."""
 
@@ -82,14 +112,35 @@ class ACPLLMCallback(BaseCallbackHandler):
         self._agent_id_cache = self.agent_code
         return self._agent_id_cache
 
-    def _record_start(self, run_id: Any, model: str, prompt_preview: str) -> None:
-        self._starts[run_id] = {"t0": time.time(), "model": model or "unknown", "prompt": prompt_preview[:1000]}
+    @staticmethod
+    def _extract_node_name(tags: Any, metadata: Any) -> str:
+        # LangGraph passes langgraph_node in metadata; also surfaces the node
+        # name as a tag like "graph:step:<n>:<node>" in some versions.
+        if isinstance(metadata, dict):
+            for key in ("langgraph_node", "node", "name"):
+                v = metadata.get(key)
+                if v:
+                    return str(v)
+        if isinstance(tags, (list, tuple)):
+            for t in tags:
+                if isinstance(t, str) and t.startswith("graph:"):
+                    return t.split(":")[-1]
+        return ""
 
-    def on_llm_start(self, serialized: dict, prompts: list, *, run_id: Any = None, **kwargs: Any) -> None:
+    def _record_start(self, run_id: Any, model: str, prompt_preview: str, node_name: str = "") -> None:
+        self._starts[run_id] = {
+            "t0": time.time(),
+            "model": model or "unknown",
+            "prompt": prompt_preview[:1000],
+            "node_name": node_name,
+        }
+
+    def on_llm_start(self, serialized: dict, prompts: list, *, run_id: Any = None, tags: Any = None, metadata: Any = None, **kwargs: Any) -> None:
         model = (serialized or {}).get("kwargs", {}).get("model") or (serialized or {}).get("name", "")
-        self._record_start(run_id, model, prompts[0] if prompts else "")
+        node_name = self._extract_node_name(tags, metadata)
+        self._record_start(run_id, model, prompts[0] if prompts else "", node_name)
 
-    def on_chat_model_start(self, serialized: dict, messages: list, *, run_id: Any = None, **kwargs: Any) -> None:
+    def on_chat_model_start(self, serialized: dict, messages: list, *, run_id: Any = None, tags: Any = None, metadata: Any = None, **kwargs: Any) -> None:
         # bind_tools routes through this hook instead of on_llm_start.
         model = (serialized or {}).get("kwargs", {}).get("model") or (serialized or {}).get("name", "")
         prompt_preview = ""
@@ -98,7 +149,8 @@ class ACPLLMCallback(BaseCallbackHandler):
                 prompt_preview = "\n".join(str(getattr(m, "content", m))[:200] for m in messages[0][-3:])
         except Exception:
             prompt_preview = ""
-        self._record_start(run_id, model, prompt_preview)
+        node_name = self._extract_node_name(tags, metadata)
+        self._record_start(run_id, model, prompt_preview, node_name)
 
     def on_llm_end(self, response: Any, *, run_id: Any = None, **kwargs: Any) -> None:
         start = self._starts.pop(run_id, None)
@@ -107,11 +159,14 @@ class ACPLLMCallback(BaseCallbackHandler):
         duration_ms = int((time.time() - start["t0"]) * 1000)
 
         input_tokens = output_tokens = 0
+        token_source = "none"
         try:
             llm_output = getattr(response, "llm_output", None) or {}
             usage = llm_output.get("usage") or llm_output.get("token_usage") or {}
             input_tokens = int(usage.get("input_tokens", usage.get("prompt_tokens", 0)) or 0)
             output_tokens = int(usage.get("output_tokens", usage.get("completion_tokens", 0)) or 0)
+            if input_tokens or output_tokens:
+                token_source = "llm_output"
             if (not input_tokens and not output_tokens) and getattr(response, "generations", None):
                 gen = response.generations[0][0] if response.generations[0] else None
                 msg = getattr(gen, "message", None) if gen else None
@@ -119,6 +174,8 @@ class ACPLLMCallback(BaseCallbackHandler):
                 if um:
                     input_tokens = int(um.get("input_tokens", 0) or 0)
                     output_tokens = int(um.get("output_tokens", 0) or 0)
+                    if input_tokens or output_tokens:
+                        token_source = "usage_metadata"
         except Exception as e:
             logger.debug(f"[ACPLLMCallback] token extract failed: {e}")
 
@@ -133,18 +190,34 @@ class ACPLLMCallback(BaseCallbackHandler):
             pass
 
         model = start["model"] or "unknown"
+
+        # Fallback: if API didn't return usage (streaming / error / provider quirk),
+        # compute locally so the span is still usable for cost + analytics.
+        if not input_tokens and not output_tokens:
+            input_tokens = _count_tokens_local(start["prompt"], model)
+            output_tokens = _count_tokens_local(response_preview, model)
+            token_source = "local_estimate"
+            logger.info(
+                f"[ACPLLMCallback] no API usage returned; local token estimate: "
+                f"in={input_tokens} out={output_tokens} model={model}"
+            )
+
         cost_usd = _estimate_cost_usd(model, input_tokens, output_tokens)
+        node_name = start.get("node_name") or ""
+        # Span name = LangGraph node if known (so Governance Map sub-agent
+        # filter catches it); fall back to the model short-name.
+        span_name = node_name or (model.split("/")[-1] if "/" in model else model)
 
         span = {
             "span_id": f"llm_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}",
             "trace_id": "",
             "parent_id": None,
             "agent_id": self._agent_id(),
-            "agent_name": self.agent_name,
+            "agent_name": node_name or self.agent_name,
             "session_id": "",
             "bu": self.bu,
             "process_name": self.process_name,
-            "name": (model.split("/")[-1] if "/" in model else model)[:64],
+            "name": span_name[:64],
             "span_type": "llm_call",
             "llm_model": model,
             "llm_prompt": start["prompt"],
@@ -158,7 +231,7 @@ class ACPLLMCallback(BaseCallbackHandler):
             "error": None,
             "cost_usd": cost_usd,
             "duration_ms": duration_ms,
-            "metadata": {},
+            "metadata": {"token_source": token_source},
         }
 
         if not self.dashboard_url:
