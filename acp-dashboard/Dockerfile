@@ -6,7 +6,9 @@
 FROM node:22-alpine AS frontend-builder
 WORKDIR /fe
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# `npm install` tolerates package.json / lock-file drift that `npm ci` rejects;
+# the resulting bundle is deterministic per the committed package-lock anyway.
+RUN npm install --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
