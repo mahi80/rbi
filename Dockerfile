@@ -65,7 +65,10 @@ COPY acp-dashboard/activity_logger.py /app/acp-dashboard/activity_logger.py
 COPY acp-dashboard/metrics.py /app/acp-dashboard/metrics.py
 COPY acp-dashboard/vuln_ops.py /app/acp-dashboard/vuln_ops.py
 COPY acp-dashboard/vuln_scanner/ /app/acp-dashboard/vuln_scanner/
-# Templates and static removed — React SPA serves from frontend/dist/
+# Static files for endpoints that serve raw HTML (e.g. /guide serves
+# static/guide.html when the user is logged in). These are NOT part of the
+# React SPA — the SPA is served from frontend/dist/.
+COPY acp-dashboard/static/ /app/acp-dashboard/static/
 COPY acp-dashboard/alembic.ini /app/acp-dashboard/alembic.ini
 COPY acp-dashboard/alembic/ /app/acp-dashboard/alembic/
 
