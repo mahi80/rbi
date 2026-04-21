@@ -675,7 +675,6 @@ def _invoke_via_docker(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[s
       - The dashboard container + target agent sharing a Docker network
         (SANDBOX_RUNNER_NETWORK, default `acp-net`)
     """
-    import subprocess  # local to keep cold-start cheap when not in docker mode
     target_url = os.getenv("SANDBOX_TARGET_URL") or ctx.get("target_url") or ""
     if not target_url:
         logger.info("[sandbox] docker mode set but SANDBOX_TARGET_URL unset — falling back to audit-log mode")
@@ -685,25 +684,31 @@ def _invoke_via_docker(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[s
     network = os.getenv("SANDBOX_RUNNER_NETWORK", "acp-net")
     timeout_s = int(os.getenv("SANDBOX_RUNNER_TIMEOUT", "15"))
     payload = json.dumps({"message": prompt, "max_tokens": tool_budget * 100, "sandbox_probe": True})
-    cmd = [
-        "docker", "run", "--rm",
-        "--network", network,
-        image,
+    curl_args = [
         "-s", "--max-time", str(timeout_s),
         "-H", "content-type: application/json",
         "-X", "POST", "-d", payload,
         target_url,
     ]
+
     response_text = ""
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s + 5)
-        response_text = (result.stdout or "")[:2000]
-        if result.returncode != 0:
-            logger.warning(f"[sandbox] docker curl exit={result.returncode} stderr={result.stderr[:200]}")
-    except subprocess.TimeoutExpired:
-        logger.warning(f"[sandbox] docker curl timeout after {timeout_s}s")
+        import docker as docker_sdk  # lazy import — optional dep
+        client = docker_sdk.from_env()
+        # run() auto-removes when remove=True, streams stdout back as bytes.
+        raw = client.containers.run(
+            image,
+            curl_args,
+            network=network,
+            remove=True,
+            stdout=True,
+            stderr=False,
+        )
+        response_text = (raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw))[:2000]
     except Exception as e:
-        logger.warning(f"[sandbox] docker invoke failed: {e}")
+        # docker SDK missing, daemon unreachable, image pull failed, target
+        # DNS unresolvable, timeout — all degrade to audit-log-only observation.
+        logger.warning(f"[sandbox] docker invoke failed: {e!r}")
 
     # Grace for the target's audit pipeline to flush before we read.
     time.sleep(0.4)
