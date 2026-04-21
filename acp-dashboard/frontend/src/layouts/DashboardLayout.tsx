@@ -35,7 +35,10 @@ const menuItems = [
   ]},
   { type: 'group' as const, label: 'AGENT MANAGEMENT', children: [
     { key: '/agents', icon: <TeamOutlined />, label: 'All Agents' },
-    { key: '/processes', icon: <ApartmentOutlined />, label: 'Processes' },
+    // Processes page hidden from sidebar — process rows are now auto-created
+    // on agent register (see app.py:3049 auto-create block), so operators never
+    // need to pre-populate the taxonomy. The route at /processes still works
+    // for any legacy bookmarks / deep links.
   ]},
   { type: 'group' as const, label: 'GOVERNANCE', children: [
     { key: '/approvals', icon: <CheckCircleOutlined />, label: 'Approvals' },
