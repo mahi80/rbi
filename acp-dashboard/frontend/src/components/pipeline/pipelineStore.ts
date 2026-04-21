@@ -8,12 +8,22 @@
  * Drives scenario playback + real-time config-linked risk scoring.
  */
 import { create } from 'zustand';
+import {
+  buildScenarioScript,
+  overlaySandboxTrace,
+  type ScenarioKind,
+  type Step,
+  type SandboxProbeSummary,
+  type WorkflowEdge,
+} from './agentScenarioAdapter';
+import type { SubAgent } from '../../api/types';
 
 /* ── Types ── */
 
 export type StageStatus = 'pending' | 'processing' | 'passed' | 'blocked' | 'warning';
 export type ControlHeat = 'idle' | 'active' | 'firing' | 'blocking';
 export type ScenarioName = 'none' | 'approved' | 'kyc_fail' | 'risk_block' | 'compliance_hold';
+export type PipelineMode = 'canned' | 'agent';
 
 export interface PipelineStage {
   id: string;
@@ -54,7 +64,7 @@ export const DEFAULT_GOV: GovernanceConfig = {
   default_classification: 'INTERNAL', criticality: 'STANDARD',
 };
 
-export const STAGES: PipelineStage[] = [
+export const CANNED_STAGES: PipelineStage[] = [
   { id: 'application', name: 'Application',     icon: '\u{1F4DD}', controls: ['Q3','Q19','Q34','Q29'], desc: 'Form intake, consent & classification' },
   { id: 'kyc',         name: 'KYC',             icon: '\u{1FAAA}', controls: ['Q8','Q31','Q18','Q32'], desc: 'Identity verification & data security' },
   { id: 'bureau',      name: 'Bureau Check',    icon: '\u{1F4CA}', controls: ['Q16','Q22','Q35','Q17'], desc: 'Credit bureau pull & SLA monitoring' },
@@ -63,6 +73,10 @@ export const STAGES: PipelineStage[] = [
   { id: 'decision',    name: 'Decision',        icon: '\u2705',    controls: ['Q2','Q1','Q9','Q24'],  desc: 'Underwriting policy decision' },
   { id: 'issuance',    name: 'Card Issuance',   icon: '\u{1F4B3}', controls: ['Q11','Q33','Q5','Q21','Q10','Q23'], desc: 'Card generation & dispatch' },
 ];
+
+// Legacy alias so CreditCardPipeline + OnboardAgent continue to work unchanged.
+// When the Simulation page runs in agent mode, it uses agentStages instead.
+export const STAGES = CANNED_STAGES;
 
 export const CTRL: Record<string, string> = {
   Q1:'Loop Guard', Q2:'Policy Engine', Q3:'Prompt Registry', Q4:'Tracing',
@@ -117,24 +131,40 @@ export function monthlyCost(c: GovernanceConfig): { compute: number; platform: n
 
 /* ── Store ── */
 
+export interface AgentScenarioArgs {
+  subAgents: SubAgent[];
+  edges: WorkflowEdge[];
+  enabledControls: string[];
+  kind: ScenarioKind;
+  sandboxTrace?: SandboxProbeSummary[];
+  controlsPerStage?: number;
+}
+
 export interface PipelineState {
   stages: Record<string, StageStatus>;
   controls: Record<string, ControlHeat>;
-  activeIdx: number;         // -1 = none, 0-6 = current stage
+  activeIdx: number;         // -1 = none, 0..N = current stage
   packetIdx: number;         // for animation tracking
   scenario: ScenarioName;
   message: string;
   isRunning: boolean;
   config: GovernanceConfig;
 
+  // Agent-aware mode: when `mode === 'agent'`, `dynamicStages` is what the
+  // renderer should show instead of the canned 7-stage CANNED_STAGES.
+  mode: PipelineMode;
+  dynamicStages: PipelineStage[];
+  activeNodeName: string | null;
+
   setConfig: (c: Partial<GovernanceConfig>) => void;
   runScenario: (name: ScenarioName) => void;
+  runAgentScenario: (args: AgentScenarioArgs) => Promise<void>;
   reset: () => void;
 }
 
-const initStages = (): Record<string, StageStatus> => {
+const initStages = (stages: PipelineStage[] = CANNED_STAGES): Record<string, StageStatus> => {
   const m: Record<string, StageStatus> = {};
-  STAGES.forEach(s => { m[s.id] = 'pending'; });
+  stages.forEach(s => { m[s.id] = 'pending'; });
   return m;
 };
 
@@ -146,6 +176,19 @@ const initControls = (): Record<string, ControlHeat> => {
 
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 
+const CONTROL_HEAT_RESET = (): Record<string, ControlHeat> => initControls();
+
+function buildStagesFromAgent(nodes: string[], enabledControls: string[], controlsPerStage = 2): PipelineStage[] {
+  const pool = enabledControls.length ? enabledControls : Object.keys(CTRL);
+  return nodes.map((name, i) => ({
+    id: name,
+    name,
+    icon: '\u{1F9E9}',
+    desc: name.replace(/_/g, ' '),
+    controls: Array.from({ length: controlsPerStage }, (_, k) => pool[(i * controlsPerStage + k) % pool.length]),
+  }));
+}
+
 export const usePipelineStore = create<PipelineState>((set, get) => ({
   stages: initStages(),
   controls: initControls(),
@@ -155,6 +198,9 @@ export const usePipelineStore = create<PipelineState>((set, get) => ({
   message: 'Select a scenario to simulate the credit card underwriting pipeline',
   isRunning: false,
   config: { ...DEFAULT_GOV },
+  mode: 'canned',
+  dynamicStages: [],
+  activeNodeName: null,
 
   setConfig: (c) => set(prev => ({ config: { ...prev.config, ...c } })),
 
@@ -166,6 +212,9 @@ export const usePipelineStore = create<PipelineState>((set, get) => ({
     scenario: 'none',
     message: 'Select a scenario to simulate the credit card underwriting pipeline',
     isRunning: false,
+    mode: 'canned',
+    dynamicStages: [],
+    activeNodeName: null,
   }),
 
   runScenario: async (name) => {
@@ -307,5 +356,84 @@ export const usePipelineStore = create<PipelineState>((set, get) => ({
       await wait(4000);
       get().reset();
     }
+  },
+
+  runAgentScenario: async ({ subAgents, edges, enabledControls, kind, sandboxTrace, controlsPerStage = 2 }) => {
+    const { nodes, steps } = buildScenarioScript({
+      subAgents, edges, enabledControls, kind, controlsPerStage,
+    });
+    const finalSteps: Step[] = sandboxTrace ? overlaySandboxTrace(steps, sandboxTrace) : steps;
+    const stages = buildStagesFromAgent(nodes, enabledControls, controlsPerStage);
+
+    // Legacy ScenarioName the top-bar Tag uses — pick the closest canned
+    // label so the UI's existing labelling still renders something.
+    const legacy: ScenarioName = kind === 'approved' ? 'approved'
+      : kind === 'data_blocked' ? 'kyc_fail'
+      : kind === 'risk_blocked' ? 'risk_block'
+      : 'compliance_hold';
+
+    set({
+      isRunning: true,
+      mode: 'agent',
+      dynamicStages: stages,
+      stages: initStages(stages),
+      controls: CONTROL_HEAT_RESET(),
+      activeIdx: -1,
+      activeNodeName: null,
+      scenario: legacy,
+      message: `Replaying ${kind.replace('_', ' ')} scenario on agent graph…`,
+    });
+
+    const up = (p: Partial<PipelineState>) => set(p);
+
+    for (const step of finalSteps) {
+      const idx = step.nodeIdx ?? (step.nodeName ? nodes.indexOf(step.nodeName) : -1);
+      const stageId = idx >= 0 && stages[idx] ? stages[idx].id : null;
+      switch (step.action) {
+        case 'activate':
+          if (stageId !== null && idx >= 0) {
+            const ctrls = { ...get().controls };
+            stages[idx].controls.forEach(q => { if (q) ctrls[q] = 'active'; });
+            up({
+              activeIdx: idx,
+              packetIdx: idx,
+              activeNodeName: step.nodeName ?? null,
+              stages: { ...get().stages, [stageId]: 'processing' },
+              controls: ctrls,
+            });
+          }
+          break;
+        case 'pass':
+          if (stageId !== null) {
+            up({ stages: { ...get().stages, [stageId]: 'passed' } });
+          }
+          break;
+        case 'fire_control':
+          if (step.control) {
+            up({ controls: { ...get().controls, [step.control]: 'firing' } });
+          }
+          if (step.message) up({ message: step.message });
+          break;
+        case 'block':
+          if (stageId !== null) {
+            const ctrls = { ...get().controls };
+            if (step.control) ctrls[step.control] = 'blocking';
+            up({
+              stages: { ...get().stages, [stageId]: 'blocked' },
+              controls: ctrls,
+              message: step.message ?? `BLOCKED at ${step.nodeName}`,
+            });
+          }
+          break;
+        case 'message':
+          if (step.message) up({ message: step.message });
+          break;
+      }
+      await wait(step.delayMs);
+    }
+
+    // Final rest message retention for a moment so user sees outcome
+    await wait(2500);
+    set({ isRunning: false });
   },
 }));

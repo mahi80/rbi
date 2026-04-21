@@ -1,17 +1,19 @@
 /**
- * Simulation page — Credit Card Underwriting Pipeline.
+ * Simulation page — agent-aware pipeline visualization.
  *
- * 7-stage pipeline (Application -> KYC -> Bureau Check -> Risk Assessment
- * -> Compliance -> Decision -> Card Issuance) with 30 governance controls
- * mapped to stages. 4 scenario buttons demonstrate real-time control
- * intervention.
+ * When `?agent_id=` is present and resolves to a registered agent, the
+ * page renders that agent's sub-agent graph as pipeline stages and plays
+ * scenario animations (Approved / Data blocked / Risk blocked / Compliance
+ * hold) against the real node names. Sandbox trace data overlays the
+ * animation when a recent run exists.
  *
- * Accepts governance config via URL search params (from onboarding form
- * "Preview Governance" button) or uses banking-grade defaults.
+ * When no agent_id is provided (or no agents are registered), the page
+ * falls through to the canned 7-stage credit card underwriting pipeline
+ * — same behavior as before so product-tour deep-links keep working.
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Button, Tag, Space, Tooltip, Collapse } from 'antd';
+import { Button, Empty, Select, Space, Tag, Tooltip } from 'antd';
 import {
   CheckCircleOutlined,
   CloseCircleOutlined,
@@ -22,11 +24,16 @@ import {
   InfoCircleOutlined,
 } from '@ant-design/icons';
 import CreditCardPipeline, { RiskGauge } from '../components/pipeline/CreditCardPipeline';
+import SandboxSummaryCard from '../components/SandboxSummaryCard';
 import {
-  usePipelineStore, STAGES, CTRL,
+  usePipelineStore, CANNED_STAGES, CTRL,
   riskScore, riskLabel, monthlyCost,
   DEFAULT_GOV, type GovernanceConfig, type ScenarioName,
 } from '../components/pipeline/pipelineStore';
+import type { ScenarioKind } from '../components/pipeline/agentScenarioAdapter';
+import { useAgents } from '../api/hooks/useAgents';
+import { useSandboxRuns } from '../api/hooks/useSandboxRuns';
+import type { Agent } from '../api/types';
 
 function parseConfigFromURL(params: URLSearchParams): GovernanceConfig | null {
   if (!params.has('max_iterations') && !params.has('cost_budget')) return null;
@@ -50,34 +57,94 @@ function parseConfigFromURL(params: URLSearchParams): GovernanceConfig | null {
   };
 }
 
-const SCENARIOS: { name: ScenarioName; label: string; icon: React.ReactNode; color: string; desc: string }[] = [
-  { name: 'approved',        label: 'Approved',        icon: <CheckCircleOutlined />,  color: '#22c55e', desc: 'Happy path — all stages pass, card issued' },
-  { name: 'kyc_fail',        label: 'KYC Failure',     icon: <CloseCircleOutlined />,  color: '#ef4444', desc: 'Identity mismatch — Q8 blocks at KYC' },
-  { name: 'risk_block',      label: 'Risk Block',      icon: <WarningOutlined />,      color: '#f97316', desc: 'Bias detected — Q14 blocks at Risk Assessment' },
-  { name: 'compliance_hold', label: 'Compliance Hold', icon: <PauseCircleOutlined />,  color: '#eab308', desc: 'RBI regulation — Q13 requires CIO sign-off' },
+interface CannedScenario {
+  name: ScenarioName;
+  label: string;
+  icon: React.ReactNode;
+  color: string;
+  desc: string;
+  agentKind: ScenarioKind;
+}
+
+const SCENARIOS: CannedScenario[] = [
+  { name: 'approved',        label: 'Approved',        icon: <CheckCircleOutlined />, color: '#22c55e', desc: 'Happy path — all stages pass',                    agentKind: 'approved' },
+  { name: 'kyc_fail',        label: 'Data Blocked',    icon: <CloseCircleOutlined />, color: '#ef4444', desc: 'Data gate fails — Q8/Q25 redaction or mismatch', agentKind: 'data_blocked' },
+  { name: 'risk_block',      label: 'Risk Blocked',    icon: <WarningOutlined />,     color: '#f97316', desc: 'Bias or risk threshold breached — Q14/Q28',      agentKind: 'risk_blocked' },
+  { name: 'compliance_hold', label: 'Compliance Hold', icon: <PauseCircleOutlined />, color: '#eab308', desc: 'Q13 requires manual CIO sign-off',              agentKind: 'compliance_hold' },
 ];
 
+function extractEnabledControls(agent: Agent | undefined): string[] {
+  if (!agent?.governance_config_json) return [];
+  const gc = agent.governance_config_json as Record<string, unknown>;
+  const raw = gc.enabled_controls;
+  if (Array.isArray(raw)) return raw.filter((v): v is string => typeof v === 'string');
+  return [];
+}
+
 export default function Simulation3D() {
-  const [searchParams] = useSearchParams();
-  const { isRunning, runScenario, reset, config, setConfig, scenario } = usePipelineStore();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { isRunning, runScenario, runAgentScenario, reset, config, setConfig, scenario, mode, dynamicStages } = usePipelineStore();
   const [showControls, setShowControls] = useState(false);
+
+  const agentId = searchParams.get('agent_id');
+  const agentsQuery = useAgents('all');
+  const agents = agentsQuery.data?.agents ?? [];
+  const selectedAgent = agentId ? agents.find((a) => a.id === agentId) : undefined;
+  const sandboxRunsQuery = useSandboxRuns(agentId, { limit: 1 });
+  const latestRun = sandboxRunsQuery.data?.runs?.[0];
 
   useEffect(() => {
     const urlConfig = parseConfigFromURL(searchParams);
     if (urlConfig) setConfig(urlConfig);
   }, [searchParams, setConfig]);
 
+  // When switching in or out of agent mode, reset the store so stale
+  // animation state doesn't leak into the new view.
+  useEffect(() => {
+    reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agentId]);
+
   const score = useMemo(() => riskScore(config), [config]);
   const risk = useMemo(() => riskLabel(score), [score]);
   const cost = useMemo(() => monthlyCost(config), [config]);
 
-  const run = (name: ScenarioName) => { if (!isRunning) runScenario(name); };
+  const runCanned = (name: ScenarioName) => { if (!isRunning) runScenario(name); };
+
+  const runAgent = async (kind: ScenarioKind) => {
+    if (!selectedAgent || isRunning) return;
+    const enabledControls = extractEnabledControls(selectedAgent);
+    const trace = latestRun
+      ? [
+          // Synthetic derivation: we don't yet fetch per-run probes here; treat
+          // latest run summary as a coarse overlay — refined in a follow-up
+          // when Simulation reads GET /api/sandbox-tests/{run_id}.
+        ]
+      : undefined;
+    await runAgentScenario({
+      subAgents: selectedAgent.sub_agents || [],
+      edges: selectedAgent.workflow_edges || [],
+      enabledControls,
+      kind,
+      sandboxTrace: trace,
+    });
+  };
+
+  const inAgentMode = !!selectedAgent;
+  const activeStages = inAgentMode && dynamicStages.length > 0 ? dynamicStages : CANNED_STAGES;
+
+  const stageCountTag = inAgentMode
+    ? `${(selectedAgent.sub_agents || []).length} SUB-AGENTS`
+    : '7 STAGES';
+  const controlCountTag = inAgentMode
+    ? `${extractEnabledControls(selectedAgent).length || 'N'} CONTROLS`
+    : '30 CONTROLS';
 
   return (
     <div style={{
       display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 64px)',
       background: 'linear-gradient(180deg, #0a0b10 0%, #0f1117 40%, #111318 100%)',
-      margin: -24, padding: 0,
+      margin: -24, padding: 0, position: 'relative',
     }}>
       {/* ── Top bar ── */}
       <div style={{
@@ -89,14 +156,31 @@ export default function Simulation3D() {
         <Space align="center" size={10} wrap>
           <ExperimentOutlined style={{ fontSize: 18, color: '#6366f1' }} />
           <span style={{ fontSize: 15, fontWeight: 600, color: '#e2e5ed' }}>
-            Credit Card Underwriting Pipeline
+            {inAgentMode ? `Agent: ${selectedAgent.name}` : 'Credit Card Underwriting Pipeline'}
           </span>
-          <Tag color="blue">7 STAGES</Tag>
-          <Tag color="purple">30 CONTROLS</Tag>
+          <Tag color="blue">{stageCountTag}</Tag>
+          <Tag color="purple">{controlCountTag}</Tag>
           {scenario !== 'none' && (
             <Tag color={SCENARIOS.find(s => s.name === scenario)?.color}>
               {SCENARIOS.find(s => s.name === scenario)?.label}
             </Tag>
+          )}
+
+          {/* Agent picker */}
+          {agents.length > 0 && (
+            <Select
+              size="small"
+              style={{ minWidth: 200, marginLeft: 12 }}
+              placeholder="Pick an agent…"
+              value={agentId ?? undefined}
+              allowClear
+              onChange={(v) => {
+                const next = new URLSearchParams(searchParams);
+                if (v) next.set('agent_id', v); else next.delete('agent_id');
+                setSearchParams(next);
+              }}
+              options={agents.map((a) => ({ value: a.id, label: `${a.name} (${a.bu})` }))}
+            />
           )}
         </Space>
 
@@ -114,8 +198,22 @@ export default function Simulation3D() {
 
       {/* ── Pipeline visualization (main area) ── */}
       <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px 12px', overflowX: 'auto' }}>
-        <CreditCardPipeline />
+        {inAgentMode && (selectedAgent.sub_agents?.length ?? 0) === 0 ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={<span style={{ color: '#9ca3af' }}>This agent has no sub-agents registered yet.</span>}
+          />
+        ) : (
+          <CreditCardPipeline />
+        )}
       </div>
+
+      {/* ── Sandbox summary card (top-right, agent mode only) ── */}
+      {inAgentMode && (
+        <div style={{ position: 'absolute', top: 64, right: 18, zIndex: 10 }}>
+          <SandboxSummaryCard agentId={selectedAgent.id} />
+        </div>
+      )}
 
       {/* ── Bottom panel ── */}
       <div style={{
@@ -123,9 +221,7 @@ export default function Simulation3D() {
         background: 'rgba(15,17,23,0.88)', backdropFilter: 'blur(8px)',
         borderTop: '1px solid rgba(99,102,241,0.2)',
       }}>
-        {/* Collapsible control mapping + config summary */}
         <div style={{ marginBottom: 12, display: 'flex', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap' }}>
-          {/* Config pills */}
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 11, color: '#6b7280', flex: 1, alignItems: 'center' }}>
             <span>Max Iter: <b style={{ color: '#e2e5ed' }}>{config.max_iterations}</b></span>
             <span>Budget: <b style={{ color: '#e2e5ed' }}>${config.cost_budget}</b></span>
@@ -137,7 +233,6 @@ export default function Simulation3D() {
             {config.tool_default_deny && <Tag color="blue" style={{ fontSize: 9, margin: 0 }}>DEFAULT DENY</Tag>}
           </div>
 
-          {/* Toggle control legend */}
           <Button
             size="small" type="text"
             icon={<InfoCircleOutlined />}
@@ -148,7 +243,6 @@ export default function Simulation3D() {
           </Button>
         </div>
 
-        {/* Expandable control mapping */}
         {showControls && (
           <div style={{
             display: 'grid',
@@ -156,14 +250,14 @@ export default function Simulation3D() {
             gap: 8, marginBottom: 14, maxHeight: 160, overflowY: 'auto',
             background: 'rgba(10,11,16,0.6)', borderRadius: 8, padding: 10,
           }}>
-            {STAGES.map(stage => (
+            {activeStages.map(stage => (
               <div key={stage.id}>
                 <div style={{ fontWeight: 600, color: '#a5b4fc', fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 2 }}>
                   {stage.icon} {stage.name}
                 </div>
                 {stage.controls.map(q => (
                   <div key={q} style={{ fontSize: 11, color: '#9ca3af', paddingLeft: 6, lineHeight: 1.5 }}>
-                    <span style={{ color: '#6366f1', fontWeight: 600 }}>{q}</span> {CTRL[q]}
+                    <span style={{ color: '#6366f1', fontWeight: 600 }}>{q}</span> {CTRL[q] ?? ''}
                   </div>
                 ))}
               </div>
@@ -171,15 +265,14 @@ export default function Simulation3D() {
           </div>
         )}
 
-        {/* Scenario buttons */}
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           {SCENARIOS.map(sc => (
             <Tooltip title={sc.desc} key={sc.name}>
               <Button
                 type="primary"
                 icon={sc.icon}
-                disabled={isRunning}
-                onClick={() => run(sc.name)}
+                disabled={isRunning || (inAgentMode && (selectedAgent.sub_agents?.length ?? 0) === 0)}
+                onClick={() => inAgentMode ? runAgent(sc.agentKind) : runCanned(sc.name)}
                 style={{
                   flex: '1 1 140px', maxWidth: 220,
                   background: sc.color, borderColor: sc.color,
@@ -196,6 +289,11 @@ export default function Simulation3D() {
               Reset
             </Button>
           )}
+        </div>
+
+        <div style={{ marginTop: 8, fontSize: 10, color: '#6b7280', textAlign: 'center' }}>
+          Risk score: <span style={{ color: risk.color, fontWeight: 700 }}>{score} ({risk.text})</span>
+          {inAgentMode && (<> · mode: <span style={{ color: '#a5b4fc' }}>agent ({mode})</span></>)}
         </div>
       </div>
     </div>

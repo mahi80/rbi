@@ -7,8 +7,9 @@
 import { useMemo, useEffect } from 'react';
 import { Tag, Tooltip } from 'antd';
 import {
-  STAGES, CTRL, usePipelineStore,
+  CANNED_STAGES, CTRL, usePipelineStore,
   riskScore, riskLabel, type GovernanceConfig, type StageStatus, type ControlHeat,
+  type PipelineStage,
 } from './pipelineStore';
 
 /* ── CSS keyframes (injected once) ── */
@@ -61,8 +62,8 @@ const HEAT_COLOR: Record<ControlHeat, string> = {
 };
 
 /* ── Helper: render a single stage card ── */
-function StageCard({ idx, compact }: { idx: number; compact?: boolean }) {
-  const stage = STAGES[idx];
+function StageCard({ idx, compact, stages }: { idx: number; compact?: boolean; stages: PipelineStage[] }) {
+  const stage = stages[idx];
   const status = usePipelineStore(s => s.stages[stage.id]);
   const controls = usePipelineStore(s => s.controls);
   const activeIdx = usePipelineStore(s => s.activeIdx);
@@ -160,9 +161,9 @@ function StageCard({ idx, compact }: { idx: number; compact?: boolean }) {
 }
 
 /* ── Connector arrow between stages ── */
-function Connector({ fromIdx, compact }: { fromIdx: number; compact?: boolean }) {
-  const fromStage = STAGES[fromIdx];
-  const toStage = STAGES[fromIdx + 1];
+function Connector({ fromIdx, compact, stages }: { fromIdx: number; compact?: boolean; stages: PipelineStage[] }) {
+  const fromStage = stages[fromIdx];
+  const toStage = stages[fromIdx + 1];
   const fromStatus = usePipelineStore(s => s.stages[fromStage.id]);
   const toStatus = usePipelineStore(s => s.stages[toStage.id]);
   const activeIdx = usePipelineStore(s => s.activeIdx);
@@ -250,14 +251,20 @@ export function RiskGauge({ config, size = 80 }: { config: GovernanceConfig; siz
 interface PipelineProps {
   compact?: boolean;
   configOverride?: GovernanceConfig;
+  stagesOverride?: PipelineStage[];
 }
 
-export default function CreditCardPipeline({ compact, configOverride }: PipelineProps) {
+export default function CreditCardPipeline({ compact, configOverride, stagesOverride }: PipelineProps) {
   useEffect(() => { ensureStyles(); }, []);
 
   const storeConfig = usePipelineStore(s => s.config);
   const setConfig = usePipelineStore(s => s.setConfig);
   const message = usePipelineStore(s => s.message);
+  const mode = usePipelineStore(s => s.mode);
+  const dynamicStages = usePipelineStore(s => s.dynamicStages);
+  const stages: PipelineStage[] =
+    stagesOverride ??
+    (mode === 'agent' && dynamicStages.length > 0 ? dynamicStages : CANNED_STAGES);
 
   // Sync external config into store
   useEffect(() => {
@@ -300,10 +307,10 @@ export default function CreditCardPipeline({ compact, configOverride }: Pipeline
         overflowX: 'auto',
         padding: compact ? '8px 0 20px' : '16px 0 28px',
       }}>
-        {STAGES.map((_, i) => (
-          <div key={STAGES[i].id} style={{ display: 'flex', alignItems: 'center' }}>
-            <StageCard idx={i} compact={compact} />
-            {i < STAGES.length - 1 && <Connector fromIdx={i} compact={compact} />}
+        {stages.map((_, i) => (
+          <div key={stages[i].id} style={{ display: 'flex', alignItems: 'center' }}>
+            <StageCard idx={i} compact={compact} stages={stages} />
+            {i < stages.length - 1 && <Connector fromIdx={i} compact={compact} stages={stages} />}
           </div>
         ))}
       </div>
