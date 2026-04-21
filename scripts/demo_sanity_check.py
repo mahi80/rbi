@@ -62,17 +62,27 @@ def check_dashboard(base: str) -> tuple[bool, str]:
 
 
 def check_health(base: str) -> tuple[bool, str]:
+    """Parse /health/detailed → {status, checks: {postgresql, redis, ...}}."""
     try:
         r = httpx.get(f"{base}/health/detailed", timeout=10)
         if r.status_code != 200:
             return False, f"HTTP {r.status_code}"
         d = r.json()
+        checks = d.get("checks", {}) or {}
+        pg = checks.get("postgresql", {}) or {}
+        redis = checks.get("redis", {}) or {}
         parts: list[str] = []
-        if not (d.get("db") or {}).get("ok"):
-            parts.append("db down")
-        if not (d.get("redis") or {}).get("ok"):
+        if pg.get("status") not in ("ok",):
+            parts.append(f"postgres {pg.get('status', 'missing')}")
+        # Redis can legitimately be "disabled" on deployments without ACP_REDIS_URL;
+        # don't flag that as a failure, only truly "down".
+        if redis.get("status") == "down":
             parts.append("redis down")
-        return (not parts), (", ".join(parts) if parts else "db + redis up")
+        overall = d.get("status", "unknown")
+        detail = f"overall={overall} · pg={pg.get('status','?')}·{pg.get('latency_ms','?')}ms · redis={redis.get('status','?')}"
+        if parts:
+            return False, f"{detail} — {', '.join(parts)}"
+        return True, detail
     except Exception as e:
         return False, f"{type(e).__name__}: {e}"
 
