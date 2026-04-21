@@ -27,46 +27,115 @@ except Exception:  # pragma: no cover
 
 logger = logging.getLogger("acp.llm_callback")
 
-# Rough public pricing per 1M tokens (input, output). Good enough for demo-level cost tracking.
-_PRICE_PER_MTOK = {
-    "claude-opus-4": (15.0, 75.0),
-    "claude-sonnet-4": (3.0, 15.0),
-    "claude-haiku-4": (0.8, 4.0),
-    "claude-3-5-sonnet": (3.0, 15.0),
-    "claude-3-5-haiku": (0.8, 4.0),
-    "claude-3-opus": (15.0, 75.0),
-    "gpt-4o": (2.5, 10.0),
-    "gpt-4o-mini": (0.15, 0.6),
-    "gpt-4-turbo": (10.0, 30.0),
-}
+# Public pricing per 1M tokens (input, output). Ordered longest-prefix-first so
+# "gpt-4o-mini" matches before "gpt-4o". Extend as needed.
+_PRICE_PER_MTOK = [
+    # Anthropic
+    ("claude-opus-4", (15.0, 75.0)),
+    ("claude-sonnet-4", (3.0, 15.0)),
+    ("claude-haiku-4", (0.8, 4.0)),
+    ("claude-3-5-sonnet", (3.0, 15.0)),
+    ("claude-3-5-haiku", (0.8, 4.0)),
+    ("claude-3-opus", (15.0, 75.0)),
+    ("claude-3-sonnet", (3.0, 15.0)),
+    ("claude-3-haiku", (0.25, 1.25)),
+    # OpenAI — longer names first
+    ("gpt-4o-mini", (0.15, 0.60)),
+    ("gpt-4o", (2.50, 10.00)),
+    ("gpt-4.1-mini", (0.40, 1.60)),
+    ("gpt-4.1-nano", (0.10, 0.40)),
+    ("gpt-4.1", (2.00, 8.00)),
+    ("gpt-4-turbo", (10.0, 30.0)),
+    ("gpt-4", (30.0, 60.0)),
+    ("gpt-3.5-turbo", (0.50, 1.50)),
+    ("o1-mini", (1.10, 4.40)),
+    ("o1-preview", (15.0, 60.0)),
+    ("o1", (15.0, 60.0)),
+    ("o3-mini", (1.10, 4.40)),
+    ("o3", (2.00, 8.00)),
+    # Google
+    ("gemini-1.5-pro", (1.25, 5.00)),
+    ("gemini-1.5-flash", (0.075, 0.30)),
+    # xAI (Grok) — public list prices, 2026
+    ("grok-4-fast", (0.20, 0.50)),
+    ("grok-4", (3.00, 15.00)),
+    ("grok-3-mini", (0.30, 0.50)),
+    ("grok-3", (3.00, 15.00)),
+    ("grok-2-vision", (2.00, 10.00)),
+    ("grok-2", (2.00, 10.00)),
+    ("grok-beta", (5.00, 15.00)),
+]
+
+
+def _price_for(model: str) -> tuple[float, float]:
+    m = (model or "").lower()
+    for key, price in _PRICE_PER_MTOK:
+        if key in m:
+            return price
+    # Unknown model — use a conservative mid-range default.
+    return (3.0, 15.0)
 
 
 def _estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
+    in_p, out_p = _price_for(model)
+    return round((input_tokens * in_p + output_tokens * out_p) / 1_000_000, 6)
+
+
+def _pick_tiktoken_encoding(model: str) -> str:
+    """Return the correct tiktoken encoding name for an OpenAI model family.
+
+    o200k_base — gpt-4o, gpt-4.1, o1/o3 family
+    cl100k_base — gpt-4, gpt-3.5, older
+    """
     m = (model or "").lower()
-    for key, (in_p, out_p) in _PRICE_PER_MTOK.items():
-        if key in m:
-            return round((input_tokens * in_p + output_tokens * out_p) / 1_000_000, 6)
-    return round((input_tokens * 3.0 + output_tokens * 15.0) / 1_000_000, 6)
+    if any(k in m for k in ("gpt-4o", "gpt-4.1", "o1", "o3", "o4")):
+        return "o200k_base"
+    return "cl100k_base"
 
 
 def _count_tokens_local(text: str, model: str) -> int:
     """Local token count fallback when response metadata is missing.
 
-    Priority:
-      1. tiktoken (works reasonably for Claude too — ~5% off)
-      2. anthropic.messages.count_tokens (round-trip, authoritative)
-      3. char/4 heuristic
+    Model-aware:
+      - OpenAI (gpt-*/o1/o3): tiktoken with the encoding matching the model.
+      - Anthropic (claude-*): tiktoken cl100k_base first (fast, ~5% off),
+        then anthropic.messages.count_tokens (authoritative but makes a
+        round-trip — worth it only if we have no other signal).
+      - Other / unknown: tiktoken cl100k_base → char/4 heuristic.
     """
     if not text:
         return 0
+    m = (model or "").lower()
+
+    is_openai = any(k in m for k in ("gpt-", "o1-", "o1", "o3-", "o3", "o4-", "text-davinci"))
+    is_anthropic = "claude" in m
+    is_grok = "grok" in m  # xAI — no public tokenizer; cl100k_base is closest
+
+    # OpenAI path — tiktoken with the model-appropriate encoding.
+    if is_openai:
+        try:
+            import tiktoken
+            try:
+                enc = tiktoken.encoding_for_model(model)
+            except Exception:
+                enc = tiktoken.get_encoding(_pick_tiktoken_encoding(model))
+            return len(enc.encode(text))
+        except Exception:
+            pass
+
+    # Generic/Anthropic/Grok path — tiktoken cl100k_base is a decent approximation.
+    # (xAI doesn't ship a public client-side tokenizer; this stays within
+    # ~5-10% of the true Grok token count based on community benchmarks.)
     try:
         import tiktoken
         enc = tiktoken.get_encoding("cl100k_base")
         return len(enc.encode(text))
     except Exception:
         pass
-    try:
-        if "claude" in (model or "").lower():
+
+    # Anthropic authoritative (last resort — costs a round-trip).
+    if is_anthropic:
+        try:
             from anthropic import Anthropic  # type: ignore
             client = Anthropic()
             result = client.messages.count_tokens(
@@ -74,8 +143,9 @@ def _count_tokens_local(text: str, model: str) -> int:
                 messages=[{"role": "user", "content": text[:100_000]}],
             )
             return int(getattr(result, "input_tokens", 0) or 0)
-    except Exception:
-        pass
+        except Exception:
+            pass
+
     return max(1, len(text) // 4)
 
 
