@@ -1,10 +1,11 @@
-import { Drawer, Descriptions, Tag, Table, Statistic, Row, Col, Button, Empty, Alert, Space, Tooltip } from 'antd';
+import { Drawer, Descriptions, Tag, Table, Statistic, Row, Col, Button, Empty, Alert, Space, Tooltip, Tabs } from 'antd';
 import {
   MonitorOutlined, CheckCircleOutlined, WarningOutlined, MinusCircleOutlined,
   PlayCircleOutlined, PauseCircleOutlined, StopOutlined, CloseCircleOutlined, SafetyOutlined,
 } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { Agent, ControlStatus } from '../../api/types';
+import IntegrationTestsPanel from '../IntegrationTestsPanel';
 
 const tierColor: Record<string, string> = { TIER_1: 'green', TIER_2: 'blue', TIER_3: 'purple' };
 const statusColor: Record<string, string> = { active: 'green', warning: 'orange', inactive: 'default' };
@@ -21,6 +22,8 @@ interface GovernanceDetailPanelProps {
 
 export default function GovernanceDetailPanel({ agent, controls, open, onClose }: GovernanceDetailPanelProps) {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab') === 'integration-tests' ? 'integration-tests' : 'overview';
 
   if (!agent) return null;
 
@@ -41,26 +44,8 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
     window.dispatchEvent(new CustomEvent('agent-action', { detail: { agentId: agent.id, action } }));
   };
 
-  return (
-    <Drawer
-      title={agent.name}
-      open={open}
-      onClose={onClose}
-      width={520}
-      extra={
-        <Space>
-          <Button
-            type="primary"
-            icon={<MonitorOutlined />}
-            size="small"
-            onClick={() => navigate(`/agents/${agent.id}/monitor`)}
-          >
-            Monitor
-          </Button>
-        </Space>
-      }
-    >
-      {/* Alerts */}
+  const overviewTab = (
+    <>
       {hasCostWarning && (
         <Alert
           type={costPct > 100 ? 'error' : 'warning'}
@@ -100,7 +85,6 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
         />
       )}
 
-      {/* Action buttons */}
       <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
         {isEscalated && (
           <Tooltip title="CIO reviewed — clear escalation, set back to running">
@@ -140,7 +124,6 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
         {isStopped && <Tag color="default" style={{ lineHeight: '30px' }}>{agent.status === 'killed' ? 'KILLED' : 'STOPPED'}</Tag>}
       </div>
 
-      {/* Identity */}
       <Descriptions column={2} size="small" bordered style={{ marginBottom: 16 }}>
         <Descriptions.Item label="Agent Code">{agent.agent_code || '-'}</Descriptions.Item>
         <Descriptions.Item label="Business Unit">{agent.bu}</Descriptions.Item>
@@ -167,7 +150,6 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
         )}
       </Descriptions>
 
-      {/* Metrics */}
       <Row gutter={16} style={{ marginBottom: 16 }}>
         <Col span={6}>
           <Statistic title="Cost" value={agent.cost_usd || 0} prefix="$" precision={2} styles={{ content: { fontSize: 16 } }} />
@@ -183,7 +165,6 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
         </Col>
       </Row>
 
-      {/* Controls Table */}
       <h4 id="controls-table" style={{ marginBottom: 8 }}>Governance Controls ({activeCount} active, {warnCount} warning)</h4>
       {agentControls.length === 0 ? (
         <Empty description="No control data reported yet" image={Empty.PRESENTED_IMAGE_SIMPLE} />
@@ -221,6 +202,40 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
           ]}
         />
       )}
+    </>
+  );
+
+  return (
+    <Drawer
+      title={agent.name}
+      open={open}
+      onClose={onClose}
+      width={560}
+      extra={
+        <Space>
+          <Button
+            type="primary"
+            icon={<MonitorOutlined />}
+            size="small"
+            onClick={() => navigate(`/agents/${agent.id}/monitor`)}
+          >
+            Monitor
+          </Button>
+        </Space>
+      }
+    >
+      <Tabs
+        defaultActiveKey={initialTab}
+        destroyOnHidden
+        items={[
+          { key: 'overview', label: 'Overview', children: overviewTab },
+          {
+            key: 'integration-tests',
+            label: 'Integration Tests',
+            children: <IntegrationTestsPanel agentId={agent.id} />,
+          },
+        ]}
+      />
     </Drawer>
   );
 }

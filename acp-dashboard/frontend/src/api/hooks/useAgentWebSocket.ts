@@ -20,6 +20,9 @@ type WSEvent = {
     | 'agent_registered'
     | 'agent_alert'
     | 'pipeline_progress'
+    | 'sandbox_run_started'
+    | 'sandbox_probe_completed'
+    | 'sandbox_run_completed'
     | 'pong';
   data: Record<string, unknown>;
   timestamp: number;
@@ -113,6 +116,18 @@ export function useAgentWebSocket() {
               });
               return next;
             });
+            break;
+          }
+          case 'sandbox_run_started':
+          case 'sandbox_probe_completed':
+          case 'sandbox_run_completed': {
+            const d = msg.data as { agent_id?: string; run_id?: string };
+            if (d.agent_id) {
+              qc.invalidateQueries({ queryKey: ['sandbox-runs', d.agent_id] });
+            }
+            if (d.run_id) {
+              qc.invalidateQueries({ queryKey: ['sandbox-run', d.run_id] });
+            }
             break;
           }
           case 'pong':

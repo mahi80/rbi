@@ -10,6 +10,7 @@ Open http://localhost:3000
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -800,6 +801,7 @@ try:
         RBIComplianceItemModel, TraceSpanModel, GovernanceTemplateModel, AgentModel,
         OnboardingRequestModel, OnboardingAuditTrailModel, ActivityLogModel,
         IncidentModel, ComplaintModel,
+        SandboxTestRunModel, SandboxProbeResultModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -2304,6 +2306,115 @@ async def get_pre_deploy_review(agent_id: str):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
+# ── Sandbox Integration Tests ───────────────────────────
+
+
+def _sandbox_run_to_dict(r: "SandboxTestRunModel") -> dict:
+    return {
+        "id": r.id,
+        "agent_id": r.agent_id,
+        "agent_code": r.agent_code,
+        "branch": r.branch or "",
+        "commit_sha": r.commit_sha or "",
+        "image_tag": r.image_tag or "",
+        "status": r.status,
+        "trigger_reason": r.trigger_reason,
+        "total_probes": r.total_probes or 0,
+        "passed_probes": r.passed_probes or 0,
+        "failed_probes": r.failed_probes or 0,
+        "skipped_probes": r.skipped_probes or 0,
+        "error": r.error or "",
+        "log_excerpt": r.log_excerpt or "",
+        "started_at": r.started_at.isoformat() if r.started_at else None,
+        "completed_at": r.completed_at.isoformat() if r.completed_at else None,
+    }
+
+
+def _sandbox_probe_to_dict(p: "SandboxProbeResultModel") -> dict:
+    return {
+        "id": p.id,
+        "run_id": p.run_id,
+        "control_id": p.control_id,
+        "probe_name": p.probe_name,
+        "status": p.status,
+        "expected": p.expected or "",
+        "observed": p.observed or "",
+        "evidence_json": p.evidence_json or "{}",
+        "duration_ms": p.duration_ms or 0,
+        "started_at": p.started_at.isoformat() if p.started_at else None,
+        "completed_at": p.completed_at.isoformat() if p.completed_at else None,
+    }
+
+
+@app.post("/api/agents/{agent_id}/run-sandbox-tests")
+async def run_sandbox_tests(agent_id: str, request: Request):
+    """Trigger a manual sandbox integration-test run for an agent.
+
+    Fire-and-forget — returns run_id immediately; the runner writes
+    results to sandbox_test_runs / sandbox_probe_results asynchronously
+    and broadcasts sandbox_run_started / sandbox_probe_completed /
+    sandbox_run_completed WS events as it progresses.
+    """
+    agent = agent_store.get(agent_id)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    branch = str(body.get("branch") or "")
+    trigger_reason = str(body.get("trigger_reason") or "manual")
+    try:
+        from sandbox_runner import run_sandbox
+        run_id = run_sandbox(
+            db_session_factory=agent_store._Session,
+            agent_id=agent_id,
+            agent_code=agent.get("agent_code") or agent_id,
+            branch=branch,
+            trigger_reason=trigger_reason,
+        )
+        return {"run_id": run_id, "agent_id": agent_id}
+    except Exception as e:
+        logger.exception("[sandbox] run_sandbox failed")
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/sandbox-tests/{run_id}")
+async def get_sandbox_run(run_id: str):
+    """Get a sandbox run's status + all probe results."""
+    try:
+        with _db_session() as s:
+            run = s.get(SandboxTestRunModel, run_id)
+            if not run:
+                return JSONResponse({"error": "Run not found"}, 404)
+            probes = s.query(SandboxProbeResultModel).filter_by(run_id=run_id).order_by(
+                SandboxProbeResultModel.started_at.asc()
+            ).all()
+            return {
+                "run": _sandbox_run_to_dict(run),
+                "probes": [_sandbox_probe_to_dict(p) for p in probes],
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/agents/{agent_id}/sandbox-runs")
+async def list_sandbox_runs(agent_id: str, limit: int = 20):
+    """List recent sandbox runs for an agent, newest first."""
+    limit = max(1, min(int(limit), 100))
+    try:
+        with _db_session() as s:
+            runs = s.query(SandboxTestRunModel).filter_by(agent_id=agent_id).order_by(
+                SandboxTestRunModel.started_at.desc()
+            ).limit(limit).all()
+            return {
+                "agent_id": agent_id,
+                "runs": [_sandbox_run_to_dict(r) for r in runs],
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
 # ── Trace Spans — Deep Execution Logging ────────────────
 
 
@@ -2475,6 +2586,29 @@ async def websocket_endpoint(websocket: WebSocket):
 async def _broadcast_event(event_type: str, data: dict):
     """Helper to broadcast events. Called from heartbeat/approval routes."""
     await ws_manager.broadcast({"type": event_type, "data": data, "timestamp": time.time()})
+
+
+# Main event loop captured at startup so sync threads (sandbox runner, etc.)
+# can schedule WS broadcasts via asyncio.run_coroutine_threadsafe.
+_main_loop: asyncio.AbstractEventLoop | None = None
+
+
+@app.on_event("startup")
+async def _capture_main_loop():
+    global _main_loop
+    _main_loop = asyncio.get_running_loop()
+
+
+def _broadcast_event_threadsafe(event_type: str, data: dict) -> None:
+    """Broadcast a WS event from a sync (non-async) context such as a
+    background daemon thread. No-op if the loop isn't running yet."""
+    loop = _main_loop
+    if loop is None or not loop.is_running():
+        return
+    try:
+        asyncio.run_coroutine_threadsafe(_broadcast_event(event_type, data), loop)
+    except Exception as e:
+        logger.warning(f"[ws] threadsafe broadcast failed: {e}")
 
 
 def _get_redteam_summary() -> dict:
@@ -4266,6 +4400,21 @@ async def cio_approve_onboarding(req_id: str, request: Request):
                     logger.warning(f"[ACP_APPLY] Post-CIO apply error: {e}")
 
             onb.status = "ACTIVE"
+
+            # Fire-and-forget: sandbox integration-test runner.
+            # Non-fatal on failure — must never block onboarding finalization.
+            try:
+                from sandbox_runner import run_sandbox
+                sb_run_id = run_sandbox(
+                    db_session_factory=agent_store._Session,
+                    agent_id=agent_id,
+                    agent_code=onb.agent_code,
+                    branch=applied_branch or "",
+                    trigger_reason="cio_approve",
+                )
+                logger.info(f"[sandbox] triggered run {sb_run_id} for agent {agent_id}")
+            except Exception as _sb_e:
+                logger.warning(f"[sandbox] trigger failed (non-fatal): {_sb_e}")
         else:
             onb.status = "AWAITING_SETUP"
         final_status = onb.status

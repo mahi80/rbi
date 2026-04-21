@@ -42,6 +42,16 @@ from typing import Any, Callable
 logger = logging.getLogger("acp.sandbox_runner")
 
 
+def _broadcast(event_type: str, data: dict) -> None:
+    """Best-effort WS broadcast from this sync context. Lazy imports
+    app.py to avoid a circular dependency at module load."""
+    try:
+        from app import _broadcast_event_threadsafe
+        _broadcast_event_threadsafe(event_type, data)
+    except Exception as e:
+        logger.debug(f"[sandbox] ws broadcast skipped: {e}")
+
+
 # ---------- probe library ---------------------------------------------------
 
 # A probe: (control_id, name, synthetic_input, expected_observation_fn).
@@ -238,6 +248,14 @@ def run_sandbox(
         logger.error(f"[sandbox] could not create run row: {e}")
         return ""
 
+    _broadcast("sandbox_run_started", {
+        "run_id": run_id,
+        "agent_id": agent_id,
+        "agent_code": agent_code,
+        "total_probes": len(PROBES),
+        "trigger_reason": trigger_reason,
+    })
+
     def _worker() -> None:
         _write_run_status(db_session_factory, run_id, status="running")
         ctx = {
@@ -264,6 +282,14 @@ def run_sandbox(
                 evidence=evidence,
                 duration_ms=elapsed,
             )
+            _broadcast("sandbox_probe_completed", {
+                "run_id": run_id,
+                "agent_id": agent_id,
+                "control_id": control_id,
+                "probe_name": probe_name,
+                "status": status,
+                "duration_ms": elapsed,
+            })
             if status == "pass":
                 passed += 1
             elif status == "skipped":
@@ -281,6 +307,14 @@ def run_sandbox(
             error="\n".join(errors)[:2000] if errors else "",
             completed_at=datetime.utcnow(),
         )
+        _broadcast("sandbox_run_completed", {
+            "run_id": run_id,
+            "agent_id": agent_id,
+            "status": overall_status,
+            "passed_probes": passed,
+            "failed_probes": failed,
+            "skipped_probes": skipped,
+        })
         logger.info(
             f"[sandbox] run {run_id} finished: {passed} passed, {failed} failed, {skipped} skipped"
         )
