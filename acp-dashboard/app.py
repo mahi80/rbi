@@ -2378,12 +2378,15 @@ async def run_sandbox_tests(agent_id: str, request: Request):
     trigger_reason = str(body.get("trigger_reason") or "manual")
     try:
         from sandbox_runner import run_sandbox
+        # target_url override: body can pass one, else runner derives from
+        # the agent row's `endpoint` column at run time (per-agent DinD).
         run_id = run_sandbox(
             db_session_factory=agent_store._Session,
             agent_id=agent_id,
             agent_code=agent.get("agent_code") or agent_id,
             branch=branch,
             trigger_reason=trigger_reason,
+            target_url=str(body.get("target_url") or ""),
         )
         return {"run_id": run_id, "agent_id": agent_id}
     except Exception as e:

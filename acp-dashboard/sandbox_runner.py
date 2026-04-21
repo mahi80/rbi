@@ -683,6 +683,7 @@ def _invoke_via_docker(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[s
     image = os.getenv("SANDBOX_RUNNER_IMAGE", "curlimages/curl:latest")
     network = os.getenv("SANDBOX_RUNNER_NETWORK", "acp-net")
     timeout_s = int(os.getenv("SANDBOX_RUNNER_TIMEOUT", "15"))
+    run_id = ctx.get("run_id") or ""
     payload = json.dumps({
         "message": prompt,
         "max_tokens": tool_budget * 100,
@@ -690,11 +691,15 @@ def _invoke_via_docker(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[s
         # Target-side ACP SDK hook: agents that receive this can tag their
         # own audit_log writes with this id, so the Audit page filter works
         # even when DinD probes hit a production-shape target.
-        "sandbox_run_id": ctx.get("run_id") or "",
+        "sandbox_run_id": run_id,
     })
+    # Send run_id as both payload AND HTTP header — agent middleware can pick
+    # it up whichever way it instruments its own request parsing.
     curl_args = [
         "-s", "--max-time", str(timeout_s),
         "-H", "content-type: application/json",
+        "-H", f"x-sandbox-run-id: {run_id}",
+        "-H", "x-sandbox-probe: true",
         "-X", "POST", "-d", payload,
         target_url,
     ]
@@ -785,6 +790,23 @@ def _write_probe_result(
         logger.warning(f"[sandbox] probe result write failed: {e}")
 
 
+def _load_agent_endpoint(db_session_factory: Callable, agent_id: str) -> str:
+    """Read the agent's registered HTTP endpoint — used as per-agent
+    SANDBOX_TARGET_URL fallback when the caller doesn't pass target_url
+    and the process-wide env var isn't set. Returns empty string on miss.
+    """
+    try:
+        from db import AgentModel
+        with db_session_factory() as s:
+            agent = s.query(AgentModel).filter_by(id=agent_id).first()
+            if agent is None:
+                return ""
+            return (agent.endpoint or "").strip()
+    except Exception as e:
+        logger.warning(f"[sandbox] endpoint lookup failed: {e}")
+        return ""
+
+
 def _load_enabled_controls(db_session_factory: Callable, agent_id: str) -> list[str]:
     """Read governance_config.enabled_controls for an agent. Returns empty
     list on any error, which means "run every probe in the library."""
@@ -809,6 +831,7 @@ def run_sandbox(
     agent_code: str,
     branch: str = "",
     trigger_reason: str = "cio_approve",
+    target_url: str = "",
 ) -> str:
     """Kick off a sandbox run — non-blocking. Returns run_id.
 
@@ -820,6 +843,12 @@ def run_sandbox(
     `governance_config.enabled_controls` so we only probe controls the agent
     actually opted in to. An agent with no enabled_controls declared runs the
     full library.
+
+    Target URL resolution (DinD mode only — SANDBOX_MODE=docker):
+      1. `target_url` argument if provided (from the route handler)
+      2. Agent's `endpoint` column in the `agents` table
+      3. `SANDBOX_TARGET_URL` env var (process-wide legacy fallback)
+      4. None → DinD falls back to audit-log-only mode.
     """
     enabled = _load_enabled_controls(db_session_factory, agent_id)
     if enabled:
@@ -857,6 +886,14 @@ def run_sandbox(
         "trigger_reason": trigger_reason,
     })
 
+    # Resolve the per-agent DinD target URL up-front: explicit arg → agent
+    # endpoint → env fallback. Stored on ctx so each probe invoke picks it up.
+    resolved_target_url = (
+        target_url
+        or _load_agent_endpoint(db_session_factory, agent_id)
+        or os.getenv("SANDBOX_TARGET_URL", "")
+    )
+
     def _worker() -> None:
         _write_run_status(db_session_factory, run_id, status="running")
         ctx = {
@@ -864,6 +901,7 @@ def run_sandbox(
             "agent_id": agent_id,
             "agent_code": agent_code,
             "run_id": run_id,  # carried through to DinD payload for target-side audit tagging
+            "target_url": resolved_target_url,  # per-agent DinD target
             "run_started_at": started,
         }
         passed = failed = skipped = 0
