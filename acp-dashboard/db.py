@@ -415,6 +415,53 @@ class AuditModel(Base):
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
 
 
+class SandboxTestRunModel(Base):
+    """One row per sandbox run — fires on CIO approve + wires into _apply_and_push.
+    Each run clones the agent's acp/govern-{code} branch, builds a container,
+    executes the probe library, and reports pass/fail per control.
+    """
+    __tablename__ = "sandbox_test_runs"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:16])
+    agent_id = Column(String(64), index=True)
+    agent_code = Column(String(32), index=True)
+    branch = Column(String(128), default="")
+    commit_sha = Column(String(64), default="")
+    image_tag = Column(String(128), default="")
+    status = Column(String(16), default="pending", index=True)  # pending/running/completed/failed
+    trigger_reason = Column(String(64), default="cio_approve")
+    total_probes = Column(Integer, default=0)
+    passed_probes = Column(Integer, default=0)
+    failed_probes = Column(Integer, default=0)
+    skipped_probes = Column(Integer, default=0)
+    error = Column(Text, default="")
+    log_excerpt = Column(Text, default="")
+    started_at = Column(DateTime, default=datetime.utcnow)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class SandboxProbeResultModel(Base):
+    """One row per probe within a sandbox run.
+
+    control_id: e.g. Q1, Q29. probe_name: the specific probe (e.g. "loop_guard_blow").
+    expected/observed are free-text for quick dashboard display.
+    evidence_json holds the structured event trace captured during the probe.
+    """
+    __tablename__ = "sandbox_probe_results"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:16])
+    run_id = Column(String(64), index=True)
+    control_id = Column(String(8), index=True)
+    probe_name = Column(String(128))
+    status = Column(String(16), default="pending")  # pending/running/pass/fail/skipped/timeout
+    expected = Column(Text, default="")
+    observed = Column(Text, default="")
+    evidence_json = Column(Text, default="{}")
+    duration_ms = Column(Integer, default=0)
+    started_at = Column(DateTime, default=datetime.utcnow)
+    completed_at = Column(DateTime, nullable=True)
+
+
 class ApiAccessModel(Base):
     """API key access log for compliance auditing."""
 
