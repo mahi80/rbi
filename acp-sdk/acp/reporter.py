@@ -194,6 +194,8 @@ class ACPDashboardReporter:
                 "tokens": event.data.get("tokens", 0) or event.data.get("tokens_used", 0) or 0,
                 "iteration": event.data.get("iteration", 0),
                 "duration_ms": event.data.get("duration_ms", 0) or _duration_ms,
+                "span_type": event.data.get("span_type", "tool_call"),
+                "framework": event.data.get("framework", "") or self.framework or "",
                 "tier": self.guard.config.autonomy.default_tier.value,
                 "timestamp": event.timestamp,
             }
