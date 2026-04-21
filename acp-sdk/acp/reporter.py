@@ -94,6 +94,15 @@ class ACPDashboardReporter:
             logger.warning("[Reporter] ACP_DASHBOARD_URL not set — heartbeat disabled")
             return None
 
+        # Loud warning if API key missing — without it the first call to
+        # /api/agents/register returns 401 and the SDK gives up silently.
+        # Developers waste time wondering why their agent doesn't appear.
+        if not self._api_key:
+            logger.warning(
+                "[Reporter] ACP_API_KEY not set — dashboard will reject register/heartbeat "
+                "with 401. Get the key from the onboarding Setup Instructions panel."
+            )
+
         # Register if no agent_id
         if not self.agent_id:
             self.agent_id = self._register()
@@ -322,10 +331,15 @@ class ACPDashboardReporter:
                         agent_id = data.get("agent_id")
                         if agent_id:
                             self._registration_error = ""
+                            # Dashboard dedupes by (name, bu) — surface whether
+                            # this is a fresh register or a re-register so
+                            # demo operators can tell which happened.
+                            is_dedup = bool(data.get("deduplicated", False))
                             logger.info(
-                                "[Reporter] Registered",
+                                f"[Reporter] Registered ({'deduplicated — reusing existing' if is_dedup else 'new'})",
                                 extra={"agent": config.agent_name, "agent_id": agent_id,
-                                       "attempts": self._registration_attempts},
+                                       "attempts": self._registration_attempts,
+                                       "deduplicated": is_dedup},
                             )
                             return agent_id
                         last_err = f"response missing agent_id: {data}"

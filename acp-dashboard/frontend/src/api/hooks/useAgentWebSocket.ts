@@ -140,7 +140,9 @@ export function useAgentWebSocket() {
       if (cancelled) return;
       if (reconnectTimer.current !== null) return;
       const delay = backoffMs;
-      backoffMs = Math.min(backoffMs * 2, 30000);
+      // Cap reconnect at 15s (was 30s) so a flaky WS recovers faster during
+      // live demos. Backoff doubles as before: 0.5s, 1s, 2s, 4s, 8s, 15s max.
+      backoffMs = Math.min(backoffMs * 2, 15000);
       reconnectTimer.current = window.setTimeout(() => {
         reconnectTimer.current = null;
         connect();

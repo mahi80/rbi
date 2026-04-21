@@ -5003,6 +5003,41 @@ async def health():
     return result
 
 
+@app.get("/api/license/check")
+async def license_check():
+    """Lightweight license-headroom check for the onboarding Review step.
+
+    Returns capacity info that the OnboardAgent wizard displays as a chip
+    before the operator hits Submit — prevents submissions that would bounce
+    at runtime with a silent license_limit_exceeded in the heartbeat path.
+
+    Intentionally unauthenticated (read-only, no sensitive data) so the
+    onboarding form can call it without surfacing an API key to the browser.
+    """
+    try:
+        with _license_cache_lock:
+            lic = dict(_license_cache)
+        valid = bool(lic.get("valid"))
+        max_agents = int(lic.get("max_agents", 0) or 0)
+        current = agent_store.count() if agent_store else 0
+        remaining = max(0, max_agents - current)
+        return {
+            "valid": valid,
+            "tier": lic.get("tier", ""),
+            "customer": lic.get("customer", ""),
+            "max_agents": max_agents,
+            "agents_used": current,
+            "agents_remaining": remaining,
+            "can_onboard": valid and remaining > 0,
+            "headroom_pct": round((remaining / max_agents) * 100, 1) if max_agents else 0,
+        }
+    except Exception as e:
+        return JSONResponse(
+            {"valid": False, "error": str(e)[:200], "can_onboard": False},
+            status_code=200,
+        )
+
+
 @app.get("/health/detailed")
 async def health_detailed():
     """Detailed health check — DB, Redis, heartbeat buffer, license cron status.

@@ -1,12 +1,18 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../client';
 import type { AgentsResponse } from '../types';
+import { useWebSocketStore } from '../../store/useWebSocket';
 
 export function useAgents(bu = 'all') {
+  // When the WS is connected, invalidation-driven refetches are near-instant
+  // so a long 30s poll is fine. When WS is down (flaky conference WiFi,
+  // blocked upgrades, etc.) fall back to 5s polling so newly-registered
+  // agents still appear within seconds on the governance map.
+  const wsConnected = useWebSocketStore(s => s.connected);
   return useQuery<AgentsResponse>({
     queryKey: ['agents', bu],
     queryFn: () => api.get(`/api/agents${bu !== 'all' ? `?bu=${bu}` : ''}`).then(r => r.data),
-    refetchInterval: 30000,
+    refetchInterval: wsConnected ? 30000 : 5000,
   });
 }
 
