@@ -38,8 +38,11 @@ export function useUpdateAgentConfig() {
 export function useAgentAction() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ agentId, action }: { agentId: string; action: 'pause' | 'stop' | 'resume' | 'deescalate' }) =>
-      api.post(`/api/agents/${agentId}/${action}`),
+    mutationFn: ({ agentId, action, body }: {
+      agentId: string;
+      action: 'pause' | 'stop' | 'resume' | 'deescalate';
+      body?: Record<string, unknown>;
+    }) => api.post(`/api/agents/${agentId}/${action}`, body),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['agents'] }),
   });
 }
@@ -47,7 +50,11 @@ export function useAgentAction() {
 export function useKillAgent() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (agentId: string) => api.post(`/api/agents/${agentId}/kill`),
+    mutationFn: (arg: string | { id: string; body?: Record<string, unknown> }) => {
+      const id = typeof arg === 'string' ? arg : arg.id;
+      const body = typeof arg === 'string' ? undefined : arg.body;
+      return api.post(`/api/agents/${id}/kill`, body);
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['agents'] }),
   });
 }

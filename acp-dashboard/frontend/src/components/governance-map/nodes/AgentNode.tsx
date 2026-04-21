@@ -6,7 +6,7 @@ import {
   ClusterOutlined, ExpandOutlined, CompressOutlined,
   WarningOutlined, PauseCircleOutlined, StopOutlined,
   ExclamationCircleOutlined, CloseCircleOutlined,
-  PlayCircleOutlined, SafetyOutlined,
+  PlayCircleOutlined, SafetyOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import type { AgentNodeData } from '../../../hooks/useGovernanceGraph';
 
@@ -57,6 +57,13 @@ function AgentNode({ data }: NodeProps) {
   const handleAction = (action: string) => (e: MouseEvent) => {
     e.stopPropagation();
     window.dispatchEvent(new CustomEvent('agent-action', { detail: { agentId: a.id, action } }));
+  };
+
+  // Opens the dedicated Agent Actions drawer with reason field + recent-action
+  // history. Tiny icon shortcuts still work for power users.
+  const handleOpenActionsDrawer = (e: MouseEvent) => {
+    e.stopPropagation();
+    window.dispatchEvent(new CustomEvent('open-actions-drawer', { detail: { agentId: a.id } }));
   };
 
   const isActive = a.status === 'running' || a.status === 'active' || a.status === 'escalated' || a.status === 'degraded';
@@ -162,6 +169,11 @@ function AgentNode({ data }: NodeProps) {
           })}
         </div>
         <div className="agent-actions" style={{ display: 'flex', gap: 3 }}>
+          <Tooltip title="Open actions drawer (with confirmations + reason + history)">
+            <span onClick={handleOpenActionsDrawer} className="action-btn action-open-drawer">
+              <ThunderboltOutlined />
+            </span>
+          </Tooltip>
           {isFailed && (
             <Tooltip title="Clear escalation">
               <span onClick={handleAction('deescalate')} className="action-btn action-deescalate">

@@ -10,6 +10,7 @@ import GovernanceCanvas from '../components/governance-map/GovernanceCanvas';
 import GovernanceDetailPanel from '../components/governance-map/GovernanceDetailPanel';
 import SubAgentPopup from '../components/governance-map/SubAgentPopup';
 import KillConfirmModal from '../components/KillConfirmModal';
+import AgentActionsDrawer from '../components/governance-map/AgentActionsDrawer';
 import { useGovernanceGraph, type FilterState } from '../hooks/useGovernanceGraph';
 import type { Agent } from '../api/types';
 
@@ -48,6 +49,10 @@ export default function GovernanceMap() {
 
   // Kill confirm
   const [killTarget, setKillTarget] = useState<Agent | null>(null);
+
+  // Agent Actions drawer (reason + confirmation + recent history)
+  const [actionsAgent, setActionsAgent] = useState<Agent | null>(null);
+  const [actionsDrawerOpen, setActionsDrawerOpen] = useState(false);
 
   // Action mutations
   const agentAction = useAgentAction();
@@ -95,6 +100,21 @@ export default function GovernanceMap() {
     window.addEventListener('agent-action', handler);
     return () => window.removeEventListener('agent-action', handler);
   }, [agents, agentAction]);
+
+  // Listen for open-actions-drawer events (from the lightning-bolt icon on
+  // each agent card). Opens the full drawer with reason field + history.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { agentId } = (e as CustomEvent).detail;
+      const agent = agents.find(a => a.id === agentId);
+      if (agent) {
+        setActionsAgent(agent);
+        setActionsDrawerOpen(true);
+      }
+    };
+    window.addEventListener('open-actions-drawer', handler);
+    return () => window.removeEventListener('open-actions-drawer', handler);
+  }, [agents]);
 
   const handleKill = () => {
     if (!killTarget) return;
@@ -249,6 +269,13 @@ export default function GovernanceMap() {
         onCancel={() => setKillTarget(null)}
         onConfirm={handleKill}
         loading={killAgent.isPending}
+      />
+
+      {/* Agent Actions drawer — opens via the lightning-bolt icon on each card */}
+      <AgentActionsDrawer
+        agent={actionsAgent}
+        open={actionsDrawerOpen}
+        onClose={() => setActionsDrawerOpen(false)}
       />
     </div>
   );
