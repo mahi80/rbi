@@ -409,6 +409,9 @@ class AuditModel(Base):
     args_json = Column(Text, default="{}")
     cost_usd = Column(Float, default=0)
     tokens = Column(Integer, default=0)
+    span_type = Column(String(32), default="tool_call", index=True)
+    framework = Column(String(32), default="", index=True)
+    duration_ms = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
 
 

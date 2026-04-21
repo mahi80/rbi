@@ -924,6 +924,9 @@ async def audit_batch(request: Request):
                     args_json=_safe_json(e.get("args", {})),
                     cost_usd=float(e.get("cost_usd", 0) or 0),
                     tokens=int(e.get("tokens", 0) or 0),
+                    span_type=str(e.get("span_type", "tool_call"))[:32],
+                    framework=str(e.get("framework", ""))[:32],
+                    duration_ms=int(e.get("duration_ms", 0) or 0),
                 )
                 s.add(record)
                 s.commit()
@@ -1023,6 +1026,9 @@ async def copilot_telemetry(request: Request):
                         args_json=json.dumps({"conversation_id": evt.get("conversation_id", "")}),
                         cost_usd=0,
                         tokens=0,
+                        span_type="hitl_pause",
+                        framework="copilot_studio",
+                        duration_ms=int(evt.get("latency_ms", 0) or 0),
                     )
                     s.add(record)
                     s.commit()
@@ -1047,6 +1053,9 @@ async def copilot_telemetry(request: Request):
                         args_json=json.dumps(evt.get("tool_input") or {}, default=str),
                         cost_usd=float(evt.get("cost_usd", 0) or 0),
                         tokens=int(evt.get("tokens", 0) or 0),
+                        span_type="tool_call",
+                        framework="copilot_studio",
+                        duration_ms=int(evt.get("latency_ms", 0) or 0),
                     )
                     s.add(record)
                     s.commit()
