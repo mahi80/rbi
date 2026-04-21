@@ -1,13 +1,18 @@
 /**
  * FloatingMascot — Warden-style friendly character in bottom-right corner.
- * Subscribes to WebSocket event stream and reacts to governance events:
- *   - Idle (cyan)      — all systems healthy, gentle breathing
- *   - Active (blue)    — normal agent activity
- *   - Alert (yellow)   — approval needed or budget soft-limit
- *   - Critical (red)   — agent blocked / killed / paused
- *   - Celebrating (purple) — approval granted
+ * Acts as an at-a-glance traffic-light for system health:
+ *   - OK (green, idle)      — all systems healthy, gentle breathing
+ *   - Running (green, active) — normal agent activity, same green family
+ *   - Warning (amber, alert) — pending approval, late heartbeat, soft limits
+ *   - NOK (red, critical)   — agent killed/paused/blocked, license exceeded
+ *   - Celebrating (purple)  — approval granted (transient, 3s)
  *
- * Click navigates to the relevant page for the last significant event.
+ * Signals combined with OR-priority (NOK > Warning > Celebrating > Running > OK):
+ *   - Recent WebSocket events (last 30s)
+ *   - pendingApprovals count from the WS store
+ *   - WS connection status (disconnected → warning chip in tooltip)
+ *
+ * Click navigates to the relevant page for the last significant signal.
  */
 import { useMemo, useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -23,11 +28,15 @@ interface StateVisual {
   eyes: EyeExpression;
 }
 
+// Traffic-light palette: green / amber / red with matching eye expressions.
+// Idle and active both use green so the user sees one consistent "OK" signal
+// whether the system is quiescent or actively working — what matters is whether
+// something is off, not whether something is happening.
 const STATE_VISUALS: Record<MascotState, StateVisual> = {
-  idle:        { color: '#0ea5e9', highlight: '#67e8f9', tooltip: 'All systems healthy', eyes: 'normal' },
-  active:      { color: '#6366f1', highlight: '#a5b4fc', tooltip: 'Agents running', eyes: 'normal' },
-  alert:       { color: '#eab308', highlight: '#fde047', tooltip: 'Approval needed', eyes: 'wide' },
-  critical:    { color: '#ef4444', highlight: '#fca5a5', tooltip: 'Agent blocked!', eyes: 'dead' },
+  idle:        { color: '#16a34a', highlight: '#86efac', tooltip: 'All systems healthy', eyes: 'happy' },
+  active:      { color: '#16a34a', highlight: '#4ade80', tooltip: 'Agents running — all healthy', eyes: 'normal' },
+  alert:       { color: '#f59e0b', highlight: '#fcd34d', tooltip: 'Needs attention', eyes: 'wide' },
+  critical:    { color: '#dc2626', highlight: '#fca5a5', tooltip: 'Something is off', eyes: 'dead' },
   celebrating: { color: '#a855f7', highlight: '#d8b4fe', tooltip: 'Approval granted!', eyes: 'happy' },
 };
 
@@ -116,8 +125,28 @@ export default function FloatingMascot() {
 
   useEffect(() => { ensureStyles(); }, []);
 
-  const { state, lastSignificant } = useMemo(() => computeState(events), [events]);
+  const { state: wsState, lastSignificant } = useMemo(() => computeState(events), [events]);
+
+  // Fold in non-event signals the traffic-light should also react to.
+  const effectiveState: MascotState = useMemo(() => {
+    // Disconnected WebSocket is a warning, but only if we haven't seen a
+    // critical event recently — critical wins.
+    if (wsState === 'critical') return 'critical';
+    if (pendingApprovals > 0) return 'alert';
+    if (!connected && wsState === 'idle') return 'alert';
+    return wsState;
+  }, [wsState, pendingApprovals, connected]);
+
+  const state = effectiveState;
   const visual = STATE_VISUALS[state];
+
+  // Richer tooltip that says why we're in this state.
+  const tooltipDetail = useMemo(() => {
+    const parts: string[] = [visual.tooltip];
+    if (pendingApprovals > 0) parts.push(`${pendingApprovals} approval${pendingApprovals === 1 ? '' : 's'} pending`);
+    if (!connected) parts.push('WS disconnected');
+    return parts.join(' · ');
+  }, [visual.tooltip, pendingApprovals, connected]);
 
   const onClick = () => {
     if (!lastSignificant) { navigate('/governance-map'); return; }
