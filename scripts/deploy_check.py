@@ -145,15 +145,33 @@ def check_required_packages(rep: Report) -> None:
         )
 
 
+def _find_versions_dir(repo_root: Path) -> Path | None:
+    """Locate alembic/versions/ whether the script is being run from the
+    repo root, inside the dashboard container (WORKDIR=/app), or from
+    acp-dashboard itself."""
+    candidates = [
+        repo_root / "acp-dashboard" / "alembic" / "versions",
+        repo_root / "alembic" / "versions",
+        Path("/app/acp-dashboard/alembic/versions"),
+        Path("/app/alembic/versions"),
+        Path.cwd() / "acp-dashboard" / "alembic" / "versions",
+        Path.cwd() / "alembic" / "versions",
+    ]
+    for p in candidates:
+        if p.is_dir():
+            return p
+    return None
+
+
 def check_alembic_chain(rep: Report, repo_root: Path) -> None:
     """Scan alembic/versions/ for duplicate revision IDs and missing links.
     This catches the 'Multiple head revisions' error *before* container startup."""
-    versions_dir = repo_root / "acp-dashboard" / "alembic" / "versions"
-    if not versions_dir.is_dir():
+    versions_dir = _find_versions_dir(repo_root)
+    if versions_dir is None:
         rep.add(
             "alembic versions directory", "fail",
-            str(versions_dir),
-            hint="Run from the project root. Expected acp-dashboard/alembic/versions/.",
+            "not found on any expected path",
+            hint="Run from the project root, inside the dashboard container, or from acp-dashboard/.",
         )
         return
 
