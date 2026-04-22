@@ -8,6 +8,11 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import ControlOrb from './ControlOrb';
 import { CONTROLS, useSimStore } from './ScenarioController';
+import type { ControlState } from './ScenarioController';
+
+interface Props {
+  onControlClick?: (qNumber: string, state: ControlState) => void;
+}
 
 const RING_CONFIG = {
   safety:     { radius: 3.0, speed: 0.08, color: '#22c55e', y: 0 },
@@ -15,7 +20,7 @@ const RING_CONFIG = {
   monitor:    { radius: 6.0, speed: 0.03, color: '#06b6d4', y: -0.3 },
 };
 
-export default function ControlRings() {
+export default function ControlRings({ onControlClick }: Props = {}) {
   const safetyRef = useRef<THREE.Group>(null!);
   const complianceRef = useRef<THREE.Group>(null!);
   const monitorRef = useRef<THREE.Group>(null!);
@@ -55,6 +60,7 @@ export default function ControlRings() {
               state={controlStates[ctrl.q] || 'idle'}
               position={[x, cfg.y, z]}
               ringColor={cfg.color}
+              onClick={onControlClick}
             />
           );
         })}

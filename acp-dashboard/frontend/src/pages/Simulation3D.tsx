@@ -23,8 +23,10 @@ import {
   ReloadOutlined,
   InfoCircleOutlined,
 } from '@ant-design/icons';
+import { message } from 'antd';
 import CreditCardPipeline, { RiskGauge } from '../components/pipeline/CreditCardPipeline';
 import SandboxSummaryCard from '../components/SandboxSummaryCard';
+import api from '../api/client';
 import {
   usePipelineStore, CANNED_STAGES, CTRL,
   riskScore, riskLabel, monthlyCost,
@@ -103,6 +105,34 @@ export default function Simulation3D() {
     const urlConfig = parseConfigFromURL(searchParams);
     if (urlConfig) setConfig(urlConfig);
   }, [searchParams, setConfig]);
+
+  // Click-to-reprobe wiring — CreditCardPipeline's Q-dots look up this
+  // global handler (no prop drilling through StageCard/Connector chain).
+  // We only install it when an agent_id is selected; without one there's
+  // nothing to re-probe.
+  useEffect(() => {
+    if (!agentId) {
+      delete (window as any).__acpReprobeHandler;
+      return;
+    }
+    (window as any).__acpReprobeHandler = async (stageId: string, q: string) => {
+      try {
+        const { data } = await api.post(
+          `/api/agents/${agentId}/sub-agents/${encodeURIComponent(stageId)}/reprobe`,
+          { control: q },
+        );
+        if (data?.run_id) {
+          message.success(`Re-probe queued: ${q} on ${stageId} (run ${data.run_id})`);
+          sandboxRunsQuery.refetch();
+        } else {
+          message.warning(`Re-probe failed: ${data?.error || 'unknown'}`);
+        }
+      } catch (e) {
+        message.error('Re-probe call failed');
+      }
+    };
+    return () => { delete (window as any).__acpReprobeHandler; };
+  }, [agentId, sandboxRunsQuery]);
 
   // When switching in or out of agent mode, reset the store so stale
   // animation state doesn't leak into the new view.

@@ -7,8 +7,13 @@ import { OrbitControls, Stars } from '@react-three/drei';
 import AgentOrb from './AgentOrb';
 import ControlRings from './ControlRings';
 import ParticleStream from './ParticleStream';
+import type { ControlState } from './ScenarioController';
 
-export default function SimulationScene() {
+interface Props {
+  onControlClick?: (qNumber: string, state: ControlState) => void;
+}
+
+export default function SimulationScene({ onControlClick }: Props = {}) {
   return (
     <Canvas
       camera={{ position: [0, 5, 12], fov: 55 }}
@@ -25,7 +30,7 @@ export default function SimulationScene() {
 
       {/* Scene content */}
       <AgentOrb />
-      <ControlRings />
+      <ControlRings onControlClick={onControlClick} />
       <ParticleStream />
 
       {/* Ground plane hint */}

@@ -5408,6 +5408,50 @@ async def remove_sub_agent(agent_id: str, sub_name: str):
     return {"status": "removed", "name": sub_name, "remaining": len(subs)}
 
 
+@app.post("/api/agents/{agent_id}/sub-agents/{sub_name}/reprobe", dependencies=[Depends(require_api_key)])
+async def reprobe_sub_agent(agent_id: str, sub_name: str, request: Request):
+    """Re-run a single sandbox probe against one sub-agent.
+
+    Triggered from the Simulation 3D view when an operator clicks a control
+    orb. Registers a scoped sandbox run so the result joins the existing
+    Integration Tests history, then returns the new run_id.
+
+    Optional query param `control=<Q-number>` narrows the probe to a single
+    control; omit it to re-exercise the whole sub-agent entry point.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    control = str(body.get("control", "")).strip().upper()
+
+    agent = agent_store.get(agent_id)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+
+    # Narrow the agent's governance_config.enabled_controls just for this
+    # run so sandbox_runner only fires the matching probes. We don't
+    # persist the narrowing — it's overridden via a ctx override that
+    # run_sandbox accepts on the trigger path.
+    try:
+        from sandbox_runner import run_sandbox
+        trigger = f"reprobe_{control}" if control else f"reprobe_subagent:{sub_name}"
+        run_id = run_sandbox(
+            db_session_factory=_db_session,
+            agent_id=agent_id,
+            agent_code=agent.get("agent_code", ""),
+            trigger_reason=trigger,
+        )
+        return {
+            "status": "started",
+            "run_id": run_id,
+            "sub_agent": sub_name,
+            "control": control or None,
+        }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
 @app.patch("/api/agents/{agent_id}/sub-agents/{sub_name}", dependencies=[Depends(require_api_key)])
 async def update_sub_agent(agent_id: str, sub_name: str, request: Request):
     """Update a sub-agent's config."""

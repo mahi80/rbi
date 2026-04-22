@@ -131,13 +131,34 @@ function StageCard({ idx, compact, stages }: { idx: number; compact?: boolean; s
           {stage.controls.map(q => {
             const heat = controls[q] || 'idle';
             return (
-              <Tooltip key={q} title={`${q}: ${CTRL[q]}`} placement="bottom">
-                <div style={{
-                  width: 8, height: 8, borderRadius: '50%',
-                  background: HEAT_COLOR[heat],
-                  transition: 'all 0.3s',
-                  boxShadow: heat !== 'idle' ? `0 0 6px ${HEAT_COLOR[heat]}` : 'none',
-                }} />
+              <Tooltip
+                key={q}
+                title={
+                  <span>
+                    <b>{q}</b>: {CTRL[q]}
+                    {(window as any).__acpReprobeHandler && (
+                      <div style={{ fontSize: 10, opacity: 0.7, marginTop: 2 }}>click to re-probe</div>
+                    )}
+                  </span>
+                }
+                placement="bottom"
+              >
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const handler = (window as any).__acpReprobeHandler as
+                      | ((stageId: string, q: string) => void)
+                      | undefined;
+                    if (handler) handler(stage.id, q);
+                  }}
+                  style={{
+                    width: 8, height: 8, borderRadius: '50%',
+                    background: HEAT_COLOR[heat],
+                    transition: 'all 0.3s',
+                    boxShadow: heat !== 'idle' ? `0 0 6px ${HEAT_COLOR[heat]}` : 'none',
+                    cursor: (window as any).__acpReprobeHandler ? 'pointer' : 'default',
+                  }}
+                />
               </Tooltip>
             );
           })}

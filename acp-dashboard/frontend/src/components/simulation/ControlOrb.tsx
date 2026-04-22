@@ -14,6 +14,7 @@ interface ControlOrbProps {
   state: ControlState;
   position: [number, number, number];
   ringColor: string;
+  onClick?: (qNumber: string, state: ControlState) => void;
 }
 
 const STATE_COLORS: Record<ControlState, string> = {
@@ -23,7 +24,7 @@ const STATE_COLORS: Record<ControlState, string> = {
   idle: '#374151',
 };
 
-export default function ControlOrb({ qNumber, name, state, position, ringColor }: ControlOrbProps) {
+export default function ControlOrb({ qNumber, name, state, position, ringColor, onClick }: ControlOrbProps) {
   const meshRef = useRef<THREE.Mesh>(null!);
   const [hovered, setHovered] = useState(false);
 
@@ -58,8 +59,9 @@ export default function ControlOrb({ qNumber, name, state, position, ringColor }
       <Sphere
         ref={meshRef}
         args={[0.2, 16, 16]}
-        onPointerOver={() => setHovered(true)}
-        onPointerOut={() => setHovered(false)}
+        onPointerOver={(e) => { e.stopPropagation(); setHovered(true); document.body.style.cursor = onClick ? 'pointer' : 'auto'; }}
+        onPointerOut={() => { setHovered(false); document.body.style.cursor = 'auto'; }}
+        onClick={onClick ? (e) => { e.stopPropagation(); onClick(qNumber, state); } : undefined}
       >
         <meshStandardMaterial
           color="#374151"
@@ -86,6 +88,9 @@ export default function ControlOrb({ qNumber, name, state, position, ringColor }
             }}
           >
             <b style={{ color: ringColor }}>{qNumber}</b> {name}
+            {onClick && (
+              <div style={{ color: '#9096ab', fontSize: 9, marginTop: 2 }}>click to re-probe</div>
+            )}
           </div>
         </Html>
       )}
