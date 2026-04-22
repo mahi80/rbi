@@ -480,6 +480,30 @@ class SandboxProbeResultModel(Base):
     completed_at = Column(DateTime, nullable=True)
 
 
+class ReportLogModel(Base):
+    """Chain-of-custody ledger for every signed report + DPIA PDF.
+
+    Paired with acp-dashboard/report_signer.py which signs content with
+    RSA-PSS-SHA512 using the license-server key. A regulator can upload
+    a report to POST /api/reports/verify which cross-checks the uploaded
+    sha256 against this table + re-verifies the embedded signature.
+    """
+    __tablename__ = "report_log"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:16])
+    report_type = Column(String(64), nullable=False, index=True)
+    agent_ids_json = Column(Text, default="[]")
+    bu = Column(String(128), default="")
+    period = Column(String(64), default="")
+    generated_at = Column(DateTime, default=datetime.utcnow)
+    generated_by = Column(String(255), default="")
+    sha256 = Column(String(128), nullable=False, index=True)
+    signature_b64 = Column(Text, default="")
+    key_fingerprint = Column(String(32), default="")
+    algorithm = Column(String(64), default="")
+    signed = Column(Boolean, default=False, nullable=False)
+
+
 class CanaryRunModel(Base):
     """One row per canary invocation — proves framework govern() is still healthy.
 

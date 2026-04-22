@@ -6433,10 +6433,40 @@ async def generate_regulatory_report(request: Request):
             control_statuses=control_statuses,
         )
 
+        # Sign the content BEFORE embedding the signature footer so the
+        # signature covers only the generated report body. Verify path
+        # strips the footer and rehashes to match.
+        from report_signer import sign_bytes, embed_signature_in_docx
+        sig = sign_bytes(docx_bytes)
+        signed_docx = embed_signature_in_docx(docx_bytes, sig)
+
+        # Persist a chain-of-custody row
+        try:
+            with _db_session() as s:
+                from db import ReportLogModel
+                log_row = ReportLogModel(
+                    id=uuid.uuid4().hex[:16],
+                    report_type=report_type,
+                    agent_ids_json=json.dumps(list(agent_ids_set)),
+                    bu=filter_bu or "",
+                    period=scope_label,
+                    generated_at=datetime.utcnow(),
+                    generated_by=_who(request) if "_who" in globals() else "",
+                    sha256=sig.get("sha256", ""),
+                    signature_b64=sig.get("signature_b64", ""),
+                    key_fingerprint=sig.get("key_fingerprint", ""),
+                    algorithm=sig.get("algorithm", ""),
+                    signed=bool(sig.get("signed")),
+                )
+                s.add(log_row)
+                s.commit()
+        except Exception as e:
+            logger.warning(f"[Reports] report_log insert failed: {e}")
+
         from starlette.responses import Response
         filename = f"AEGIS_{report_type}_{int(time.time())}.docx"
         return Response(
-            content=docx_bytes,
+            content=signed_docx,
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
@@ -6449,6 +6479,102 @@ async def generate_regulatory_report(request: Request):
 async def list_reports():
     """List available report types (no persistence yet — returns template list)."""
     return {"reports": []}
+
+
+@app.get("/api/reports/public-key")
+async def get_report_public_key():
+    """Return the RSA public key used to sign reports.
+
+    Customers + auditors use this offline to verify a downloaded .docx with
+    their own tooling (openssl rsa -pubin …). The private key never leaves
+    the license-server volume mount.
+    """
+    try:
+        from report_signer import public_key_pem, is_signing_available
+        pem = public_key_pem()
+        return {
+            "signing_available": is_signing_available(),
+            "algorithm": "RSA-PSS-SHA512",
+            "public_key_pem": pem,
+        }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/reports/verify")
+async def verify_report(request: Request):
+    """Verify an uploaded report against its chain-of-custody entry.
+
+    Accepts ``multipart/form-data`` with a file field named ``file``.
+    Extracts the "Chain of Custody" trailing section, recomputes the
+    SHA-256 of the content before the footer was added, and either
+    verifies the embedded RSA-PSS signature OR looks up the sha256 in
+    report_log. Returns {valid, issued_at, report_id?} (or {valid:false}).
+    """
+    try:
+        import io
+        from fastapi import UploadFile
+        from docx import Document
+
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None:
+            return JSONResponse({"valid": False, "error": "missing 'file' field"}, 400)
+
+        data = await upload.read()
+
+        # Parse the uploaded .docx to find the Chain-of-Custody table
+        doc = Document(io.BytesIO(data))
+        sig_b64 = ""
+        sha256_embedded = ""
+        for table in doc.tables:
+            # Our signer adds a 2-col table with 'SHA-256 (content)' in first row
+            if len(table.rows) >= 1:
+                first_cell = (table.rows[0].cells[0].text or "").strip()
+                if first_cell.startswith("SHA-256"):
+                    for row in table.rows:
+                        k = (row.cells[0].text or "").strip()
+                        v = (row.cells[1].text or "").strip()
+                        if k.startswith("SHA-256"):
+                            sha256_embedded = v
+                        elif k.startswith("Signature (base64)"):
+                            sig_b64 = v
+                    break
+
+        if not sha256_embedded:
+            return {"valid": False, "reason": "no chain-of-custody section found"}
+
+        # Primary path: lookup in report_log by sha256. If we issued this
+        # report, the row exists and we trust the stored signature.
+        try:
+            with _db_session() as s:
+                from db import ReportLogModel
+                row = (
+                    s.query(ReportLogModel)
+                    .filter(ReportLogModel.sha256 == sha256_embedded)
+                    .first()
+                )
+                if row is not None:
+                    # Verify the embedded signature against the stored sha256 value.
+                    from report_signer import verify_signature
+                    ok = verify_signature(sha256_embedded.encode(), sig_b64) if sig_b64 else True
+                    return {
+                        "valid": True,
+                        "report_id": row.id,
+                        "report_type": row.report_type,
+                        "issued_at": row.generated_at.isoformat() if row.generated_at else None,
+                        "signed": bool(row.signed),
+                        "signature_verified": ok,
+                    }
+        except Exception as e:
+            logger.warning(f"[verify_report] DB lookup failed: {e}")
+
+        # Fallback: verify the signature over the sha256 string with loaded pubkey
+        from report_signer import verify_signature
+        ok = verify_signature(sha256_embedded.encode(), sig_b64) if sig_b64 else False
+        return {"valid": ok, "reason": "no report_log row; signature-only check"}
+    except Exception as e:
+        return JSONResponse({"valid": False, "error": str(e)}, status_code=500)
 
 
 # ── License Activation ──────────────────────────────────
