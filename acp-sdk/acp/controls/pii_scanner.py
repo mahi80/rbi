@@ -243,6 +243,19 @@ class PIIScanner:
 
         if self.mode == "block":
             self._emit("block", result, context)
+            # Q27 auto-wire: P1 PII_LEAK incident so CISO/DPO are paged
+            # within 5 minutes even if the customer hasn't manually
+            # instantiated their own IncidentManager.
+            try:
+                if self.guard is not None and getattr(self.guard, "_incident_manager", None):
+                    self.guard._incident_manager.report(
+                        "PII_LEAK",
+                        agent_id=getattr(getattr(self.guard, "config", None), "agent_name", "") or "",
+                        bu=getattr(getattr(getattr(self.guard, "config", None), "tenant", None), "business_unit", "") or "",
+                        details=f"{count} {types_found} in {context}; risk={result.risk_score:.2f}",
+                    )
+            except Exception:
+                pass
             raise PIIViolation(
                 f"[ACP-Q25] PII_DLP: {count} PII item(s) detected in {context}: {types_found}. "
                 f"Risk score: {result.risk_score:.2f}. Output blocked.",

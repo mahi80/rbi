@@ -1061,16 +1061,28 @@ def run_sandbox(
     """
     enabled = _load_enabled_controls(db_session_factory, agent_id)
     disabled = _load_disabled_controls(db_session_factory, agent_id)
-    disabled_set = set(disabled)
-    if enabled:
-        active_probes = [p for p in PROBES if p[0] in enabled]
+    # Normalise both sides to canonical Q-numbers before comparing. The UI
+    # toggles by class name ("_LoopGuardControl") or short name, the probe
+    # library keys by Q-number ("Q1") — without this, toggling Q1 off in
+    # the UI wouldn't actually skip the Q1 probe. See v23 control_names.
+    try:
+        from control_names import canonicalise_set, canonical_q_number
+        disabled_set = canonicalise_set(disabled)
+        enabled_set = canonicalise_set(enabled) if enabled else set()
+    except Exception:
+        disabled_set = set(disabled)
+        enabled_set = set(enabled) if enabled else set()
+        canonical_q_number = lambda s: s  # noqa: E731
+
+    if enabled_set:
+        active_probes = [p for p in PROBES if canonical_q_number(p[0]) in enabled_set]
     else:
         active_probes = list(PROBES)
     # Runtime blacklist — remove probes whose control_id was toggled off via
     # the /controls/{name}/toggle endpoint. Applied after the enabled whitelist
     # so operators can still reach every control before narrowing down.
     if disabled_set:
-        active_probes = [p for p in active_probes if p[0] not in disabled_set]
+        active_probes = [p for p in active_probes if canonical_q_number(p[0]) not in disabled_set]
     if not active_probes:
         # Agent has enabled_controls but none match our probe library — still
         # record an empty run so the UI shows something happened.

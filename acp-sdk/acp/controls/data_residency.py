@@ -166,6 +166,18 @@ class DataResidencyGuard:
         ``check_endpoint`` so both allows and blocks land in audit_log."""
         violation = self.check_endpoint(endpoint, context=context)
         if violation:
+            # Q27 auto-wire: P1 DATA_RESIDENCY_VIOLATION incident so
+            # CISO/DPO are notified of any cross-border egress attempt.
+            try:
+                if self.guard is not None and getattr(self.guard, "_incident_manager", None):
+                    self.guard._incident_manager.report(
+                        "DATA_RESIDENCY_VIOLATION",
+                        agent_id=getattr(getattr(self.guard, "config", None), "agent_name", "") or "",
+                        bu=getattr(getattr(getattr(self.guard, "config", None), "tenant", None), "business_unit", "") or "",
+                        details=f"{self.region} -> {endpoint}: {violation.violated_rule}",
+                    )
+            except Exception:
+                pass
             raise DataResidencyException(
                 f"[ACP-Q26] DATA_RESIDENCY: {context} blocked. "
                 f"Agent region {self.region} ({self.rules.get('name', '')}) "

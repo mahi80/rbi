@@ -95,9 +95,12 @@ class InjectionFirewall:
         sensitivity: float = 0.7,
         block_on_detection: bool = True,
         custom_patterns: list[tuple[str, str, float, str]] | None = None,
+        *,
+        guard: object | None = None,
     ):
         self.sensitivity = sensitivity
         self.block_on_detection = block_on_detection
+        self.guard = guard
         patterns = INJECTION_PATTERNS + (custom_patterns or [])
         self._compiled = [
             (re.compile(pat, re.IGNORECASE | re.DOTALL), cat, conf, desc)
@@ -157,9 +160,30 @@ class InjectionFirewall:
         return result
 
     def enforce(self, text: str, source: str = "user_input") -> str:
-        """Scan and raise if injection detected."""
+        """Scan and raise if injection detected.
+
+        v23: auto-reports a P2 UNAUTHORIZED_ACCESS incident via the guard's
+        attached IncidentManager when available — operators get paged on
+        prompt injection without manual wiring.
+        """
         result = self._scan(text, source)
         if result.is_injection and self.block_on_detection:
+            try:
+                if self.guard is not None and getattr(self.guard, "_incident_manager", None):
+                    # Use UNAUTHORIZED_ACCESS (P2) — closest match in
+                    # INCIDENT_RULES; full taxonomy update is Phase D work.
+                    self.guard._incident_manager.report(
+                        "UNAUTHORIZED_ACCESS",
+                        agent_id=getattr(getattr(self.guard, "config", None), "agent_name", "") or "",
+                        bu=getattr(getattr(getattr(self.guard, "config", None), "tenant", None), "business_unit", "") or "",
+                        details=(
+                            f"injection_type={result.injection_type} "
+                            f"confidence={result.confidence} source={source} "
+                            f"patterns={result.matched_patterns[:3]}"
+                        ),
+                    )
+            except Exception:
+                pass
             raise InjectionBlocked(
                 f"[ACP-Q29] INJECTION_BLOCKED: {result.injection_type} detected "
                 f"(confidence={result.confidence}) in {source}. "

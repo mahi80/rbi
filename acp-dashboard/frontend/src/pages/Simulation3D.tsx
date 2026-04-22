@@ -25,6 +25,7 @@ import {
 } from '@ant-design/icons';
 import { message } from 'antd';
 import CreditCardPipeline, { RiskGauge } from '../components/pipeline/CreditCardPipeline';
+import { ReprobeProvider, type ReprobeHandler } from '../components/pipeline/ReprobeContext';
 import SandboxSummaryCard from '../components/SandboxSummaryCard';
 import api from '../api/client';
 import {
@@ -106,16 +107,12 @@ export default function Simulation3D() {
     if (urlConfig) setConfig(urlConfig);
   }, [searchParams, setConfig]);
 
-  // Click-to-reprobe wiring — CreditCardPipeline's Q-dots look up this
-  // global handler (no prop drilling through StageCard/Connector chain).
-  // We only install it when an agent_id is selected; without one there's
-  // nothing to re-probe.
-  useEffect(() => {
-    if (!agentId) {
-      delete (window as any).__acpReprobeHandler;
-      return;
-    }
-    (window as any).__acpReprobeHandler = async (stageId: string, q: string) => {
+  // Click-to-reprobe handler — exposed via ReprobeProvider so any Q-dot
+  // nested under CreditCardPipeline (see components/pipeline/ReprobeContext.tsx)
+  // can call it without prop-drilling. null when no agent is selected.
+  const reprobeHandler: ReprobeHandler | null = useMemo(() => {
+    if (!agentId) return null;
+    return async (stageId: string, q: string) => {
       try {
         const { data } = await api.post(
           `/api/agents/${agentId}/sub-agents/${encodeURIComponent(stageId)}/reprobe`,
@@ -131,7 +128,6 @@ export default function Simulation3D() {
         message.error('Re-probe call failed');
       }
     };
-    return () => { delete (window as any).__acpReprobeHandler; };
   }, [agentId, sandboxRunsQuery]);
 
   // When switching in or out of agent mode, reset the store so stale
@@ -244,7 +240,9 @@ export default function Simulation3D() {
             description={<span style={{ color: '#9ca3af' }}>This agent has no sub-agents registered yet.</span>}
           />
         ) : (
-          <CreditCardPipeline />
+          <ReprobeProvider handler={reprobeHandler}>
+            <CreditCardPipeline />
+          </ReprobeProvider>
         )}
       </div>
 

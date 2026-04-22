@@ -109,6 +109,21 @@ class ACPGuard:
         self._authenticator = None
         self._agent_identity = None
 
+        # Q27 Incident Manager — attached by default so controls that raise
+        # blocking exceptions (Q14 Fairness, Q25 PII, Q26 Data Residency,
+        # Q29 Injection, Q1 Loop) can auto-report via
+        # ``guard._incident_manager.report_from_exception(exc)``. Customer
+        # opts into webhooks + email by calling
+        # ``guard._incident_manager.slack_webhook = "..."`` after init.
+        try:
+            from .controls.incident_manager import IncidentManager
+            self._incident_manager = IncidentManager(guard=self)
+        except Exception as e:
+            # Never let an incident-manager init failure break the guard —
+            # the incident pipeline is best-effort, not a hard dep.
+            self._incident_manager = None
+            logger.debug(f"[ACP Q27] IncidentManager init skipped: {e}")
+
         # Production readiness: control circuit breaker + health
         self._control_errors: dict[str, int] = {}
         self._control_degraded: set[str] = set()

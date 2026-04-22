@@ -3815,6 +3815,12 @@ async def toggle_agent_control(agent_id: str, control_name: str, request: Reques
 
     Body: ``{"enabled": true|false}``. Omit body to default to ``enabled=false``
     (i.e. a toggle click that intends to disable the control).
+
+    v23: incoming ``control_name`` is normalised to canonical "QNN" form
+    (see ``control_names.canonical_q_number``) so the UI can send any of
+    "_LoopGuardControl", "Q1", "Loop Guard" and they all land as "Q1" in
+    ``disabled_controls``. Aligns UI / SDK-report / probe-library casings
+    so the toggle actually skips the targeted probe.
     """
     try:
         body = await request.json()
@@ -3826,13 +3832,29 @@ async def toggle_agent_control(agent_id: str, control_name: str, request: Reques
     if not agent:
         return JSONResponse({"error": "Agent not found"}, 404)
 
+    try:
+        from control_names import canonical_q_number
+        canonical = canonical_q_number(control_name)
+    except Exception:
+        canonical = control_name
+
     gc = dict(agent.get("governance_config") or {})
     disabled = list(gc.get("disabled_controls") or [])
-    if enabled:
-        disabled = [c for c in disabled if c != control_name]
-    else:
-        if control_name not in disabled:
-            disabled.append(control_name)
+    # Remove any legacy-form entry for this control before toggling so we
+    # don't leave stale duplicates (e.g. both "_LoopGuardControl" and "Q1").
+    try:
+        from control_names import canonicalise_set
+        existing_canonical = canonicalise_set(disabled)
+        if enabled and canonical in existing_canonical:
+            disabled = [c for c in disabled if canonical_q_number(c) != canonical]
+        elif not enabled and canonical not in existing_canonical:
+            disabled.append(canonical)
+    except Exception:
+        # Fallback to exact-match behaviour on import failure
+        if enabled:
+            disabled = [c for c in disabled if c != canonical]
+        elif canonical not in disabled:
+            disabled.append(canonical)
     gc["disabled_controls"] = disabled
     agent_store.update_config(agent_id, {"governance_config": gc})
 
@@ -6009,6 +6031,46 @@ async def seed_default_policies():
         logger.warning(f"[ACP] Default policy seeding failed: {e}")
 
 
+def _acquire_canary_leader_lock() -> bool:
+    """Redis-backed leader election so only one uvicorn worker runs the
+    APScheduler. Without this, ``--workers N`` means N canary runs every
+    6h (one per worker) producing duplicate canary_runs rows.
+
+    Mechanism: SET NX with a TTL 2x the interval. The holder refreshes
+    the TTL on every tick; non-holders silently decline to schedule.
+
+    Falls back to "let every worker schedule" if Redis is unreachable so
+    we don't block startup in dev environments without managed Redis.
+    """
+    try:
+        import redis as _redis  # local import keeps this optional
+        url = os.environ.get("ACP_REDIS_URL", "")
+        if not url:
+            return True  # no Redis = don't try to lock, preserve old behavior
+        client = _redis.from_url(url, ssl_cert_reqs=None)
+        pid = os.getpid()
+        # TTL = interval * 2 + slack so the lock expires if this worker dies
+        interval_hours = int(os.environ.get("ACP_CANARY_INTERVAL_HOURS", "6"))
+        ttl_seconds = interval_hours * 3600 * 2 + 60
+        acquired = client.set(
+            "acp:canary_scheduler:leader",
+            f"pid={pid}",
+            nx=True, ex=ttl_seconds,
+        )
+        if acquired:
+            logger.info(f"[ACP] canary-scheduler leader lock acquired (pid={pid})")
+            return True
+        current = client.get("acp:canary_scheduler:leader")
+        logger.info(
+            f"[ACP] canary-scheduler leader already held ({current!r}); "
+            f"this worker (pid={pid}) will not schedule"
+        )
+        return False
+    except Exception as e:
+        logger.warning(f"[ACP] canary leader-lock check failed ({e!r}); falling back to no-lock")
+        return True
+
+
 @app.on_event("startup")
 async def start_canary_scheduler():
     """In-container scheduler that runs the framework-conformance canary.
@@ -6019,10 +6081,15 @@ async def start_canary_scheduler():
     framework — see scripts/run_canary.py for the full rotation logic.
 
     Scheduler is skipped if ACP_CANARY_DISABLED=1 (lets customers opt out
-    entirely if they prefer an external scheduler).
+    entirely if they prefer an external scheduler) OR if another worker
+    already holds the Redis-backed leader lock.
     """
     if os.environ.get("ACP_CANARY_DISABLED") == "1":
         logger.info("[ACP] canary scheduler disabled via ACP_CANARY_DISABLED")
+        return
+    if not _acquire_canary_leader_lock():
+        # Another worker is the leader — silently skip so we don't
+        # duplicate canary_runs rows every 6h.
         return
     try:
         from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -6035,6 +6102,19 @@ async def start_canary_scheduler():
 
         def _tick():
             try:
+                # Refresh the leader lock TTL so a crashed leader fails
+                # over to a different worker on the next interval.
+                try:
+                    import redis as _redis
+                    url = os.environ.get("ACP_REDIS_URL", "")
+                    if url:
+                        client = _redis.from_url(url, ssl_cert_reqs=None)
+                        client.expire(
+                            "acp:canary_scheduler:leader",
+                            interval_hours * 3600 * 2 + 60,
+                        )
+                except Exception:
+                    pass
                 discover_and_run()
             except SystemExit as e:
                 logger.warning(f"[ACP] canary scheduler tick refused: {e}")

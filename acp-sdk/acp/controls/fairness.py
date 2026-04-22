@@ -271,6 +271,22 @@ class FairnessChecker:
                        "acp_violation_type": "disparate_impact",
                        "acp_disparate_impact_ratio": round(ratio, 4)},
             )
+            # Q27 auto-wire: raise a P3 BIAS_DETECTED incident so the
+            # dashboard Incidents page + Slack/Teams notify operators
+            # without the customer having to plumb it manually.
+            try:
+                if guard is not None and getattr(guard, "_incident_manager", None):
+                    viol = FairnessViolation(
+                        f"Q14 4/5ths violation on {decision_type}/{group}: {reason}",
+                        decision=decision,
+                    )
+                    guard._incident_manager.report_from_exception(
+                        viol,
+                        agent_id=getattr(getattr(guard, "config", None), "agent_name", "") or "",
+                        bu=getattr(getattr(getattr(guard, "config", None), "tenant", None), "business_unit", "") or "",
+                    )
+            except Exception:
+                pass  # telemetry-best-effort; never block the enforcement path
             if raise_on_violation:
                 raise FairnessViolation(
                     f"[ACP-Q14] FAIRNESS: decision {decision_type} for group '{group}' "

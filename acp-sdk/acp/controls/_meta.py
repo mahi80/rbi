@@ -1,0 +1,263 @@
+"""Canonical control metadata + registry.
+
+Single source of truth for:
+
+- Q-number ↔ class-name ↔ short-name mappings (consumed by the dashboard
+  for casing normalisation across SDK / probes / UI — v23).
+- Cross-framework compliance mapping (RBI FREE-AI recommendation number,
+  EU AI Act article, OWASP LLM Top 10 slot, NIST AI RMF function, UK AI
+  Framework principle). Previously maintained as a separate table inside
+  ``acp-dashboard/report_generator.py`` — now owned by the SDK so the
+  control files themselves stay the source of truth.
+
+Every ``_FooControl`` class attaches its entry as a class-level
+``_meta: ControlMeta`` attribute so runtime code can introspect without
+an import cycle back to this module.
+
+The auto-generated doc at ``docs/controls/matrix-auto.md`` is rebuilt
+from this registry by ``scripts/build_control_matrix.py``; do not hand-
+edit that file.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class ControlMeta:
+    """Compliance-mapping metadata for one ACP control.
+
+    All fields are optional strings so a control can declare partial
+    coverage (e.g. a pure observability control with no RBI mapping
+    leaves ``rbi_recommendation`` empty).
+    """
+
+    q_number: str                # canonical "Q14"
+    class_name: str              # canonical Python class name — e.g. "FairnessChecker"
+    short_name: str              # human-readable — "Fairness", "Loop Guard"
+    category: str                # Safety / Security / Compliance / Observability / Access / Operations / Reliability / Metrics
+    description: str             # one-line summary
+
+    rbi_recommendation: str = ""  # "Rec 16", "Rec 18", etc.
+    eu_ai_act_article: str = ""   # "Article 14", "Article 50", etc.
+    owasp_llm: str = ""           # "LLM01 Prompt Injection"
+    nist_function: str = ""       # GOVERN | MAP | MEASURE | MANAGE
+    uk_principle: str = ""        # "Safety, security, robustness"
+
+    aliases: tuple[str, ...] = field(default_factory=tuple)  # alternate class names / legacy names
+
+
+# ── Canonical registry — Q1 through Q35 ────────────────────────────────
+#
+# 5 slots are intentionally reserved empty per CLAUDE.md ("32 active
+# controls, 5 reserved slots: Q6 is Autonomy which IS filled, so the
+# reserved set today is Q6 isn't reserved — count is 32 active, 3 reserved
+# based on real file count"). This registry reflects what actually ships.
+
+CONTROL_REGISTRY: dict[str, ControlMeta] = {
+    "Q1":  ControlMeta("Q1",  "LoopGuard",               "Loop Guard",            "Safety",
+        "Iteration caps, circuit breakers, dead-man switch.",
+        rbi_recommendation="Rec 22", eu_ai_act_article="Article 14",
+        owasp_llm="LLM04 Model DoS", nist_function="MANAGE", uk_principle="Safety, security, robustness",
+        aliases=("_LoopGuardControl",)),
+    "Q2":  ControlMeta("Q2",  "PolicyEngine",            "Policy Engine",         "Safety",
+        "Business rules enforced in code.",
+        rbi_recommendation="Rec 16", eu_ai_act_article="Article 9",
+        owasp_llm="LLM01 Prompt Injection", nist_function="GOVERN",
+        aliases=("_PolicyEngineControl",)),
+    "Q3":  ControlMeta("Q3",  "PromptRegistry",          "Versioning",            "Operations",
+        "Prompt registry, shadow deploy, rollback.",
+        rbi_recommendation="Rec 16", eu_ai_act_article="Article 11",
+        aliases=("_VersioningControl", "_PromptRegistryControl")),
+    "Q4":  ControlMeta("Q4",  "Tracer",                  "Tracing",               "Observability",
+        "Full trace capture, deterministic replay.",
+        rbi_recommendation="Rec 23", eu_ai_act_article="Article 12",
+        nist_function="MEASURE", uk_principle="Appropriate transparency",
+        aliases=("_TracingControl", "tracing")),
+    "Q5":  ControlMeta("Q5",  "Saga",                    "Saga Pattern",          "Reliability",
+        "Partial failure handling, compensating transactions.",
+        aliases=("_SagaControl",)),
+    "Q6":  ControlMeta("Q6",  "AutonomyGate",            "Autonomy Tiers",        "Access",
+        "Read-only / Supervised / Autonomous tiers with approval gates.",
+        rbi_recommendation="Rec 17", eu_ai_act_article="Article 14",
+        owasp_llm="LLM08 Excessive Agency", nist_function="MAP",
+        uk_principle="Contestability & redress",
+        aliases=("_AutonomyControl",)),
+    "Q7":  ControlMeta("Q7",  "QualityTracker",          "Decision Quality",      "Metrics",
+        "Business-impact scoring, override rate tracking.",
+        rbi_recommendation="Rec 24", eu_ai_act_article="Article 9",
+        nist_function="MAP",
+        aliases=("_QualityControl",)),
+    "Q8":  ControlMeta("Q8",  "SecurityGuard",           "Data Security",         "Security",
+        "Zero credential injection, PII detection, BU isolation.",
+        rbi_recommendation="Rec 20", eu_ai_act_article="Article 10",
+        owasp_llm="LLM06 Sensitive Info",
+        aliases=("_SecurityControl",)),
+    "Q9":  ControlMeta("Q9",  "DeterminismGuard",        "Determinism",           "Safety",
+        "Rules for safety decisions, LLM for analytics.",
+        eu_ai_act_article="Article 15", owasp_llm="LLM02 Insecure Output",
+        aliases=("_DeterminismControl",)),
+    "Q10": ControlMeta("Q10", "DriftDetector",           "Drift Detection",       "Observability",
+        "Model-mismatch detection, output distribution monitoring.",
+        rbi_recommendation="Rec 22", eu_ai_act_article="Article 15",
+        owasp_llm="LLM03 Training Data Poisoning", nist_function="MEASURE",
+        aliases=("_DriftControl",)),
+    "Q11": ControlMeta("Q11", "CostGate",                "Cost Optimization",     "Operations",
+        "Per-request and per-agent budget enforcement.",
+        owasp_llm="LLM04 Model DoS",
+        aliases=("_CostControl",)),
+    "Q12": ControlMeta("Q12", "FeedbackCollector",       "Human Feedback",        "Metrics",
+        "User feedback aggregation, override review loop.",
+        rbi_recommendation="Rec 17", eu_ai_act_article="Article 14",
+        owasp_llm="LLM09 Overreliance", uk_principle="Contestability & redress",
+        aliases=("_FeedbackControl",)),
+    "Q13": ControlMeta("Q13", "ComplianceTracker",       "Compliance",            "Compliance",
+        "Framework mapping + audit-ready evidence export.",
+        rbi_recommendation="Rec 16", eu_ai_act_article="Article 12",
+        nist_function="GOVERN", uk_principle="Accountability & governance",
+        aliases=("_ComplianceControl",)),
+    "Q14": ControlMeta("Q14", "FairnessChecker",         "Fairness",              "Compliance",
+        "Bias detection + 4/5ths-rule disparate-impact enforcement.",
+        rbi_recommendation="Rec 17", eu_ai_act_article="Article 9",
+        owasp_llm="LLM03 Training Data Poisoning", nist_function="MEASURE",
+        uk_principle="Fairness",
+        aliases=("_FairnessControl",)),
+    "Q15": ControlMeta("Q15", "ExplainabilityEngine",    "Explainability",        "Compliance",
+        "Decision rationale, counterfactual generation.",
+        rbi_recommendation="Rec 19", eu_ai_act_article="Article 13",
+        owasp_llm="LLM09 Overreliance", uk_principle="Appropriate transparency",
+        aliases=("_ExplainabilityControl",)),
+    "Q16": ControlMeta("Q16", "DependencyManager",       "Dependencies",          "Operations",
+        "SBOM, vulnerability scanning of agent deps.",
+        rbi_recommendation="Rec 16", owasp_llm="LLM05 Supply Chain",
+        aliases=("_DependencyControl",)),
+    "Q17": ControlMeta("Q17", "Experiment",              "A/B Experiment",        "Operations",
+        "Shadow-mode rollout, experiment tracking.",
+        rbi_recommendation="Rec 17",
+        aliases=("_ExperimentControl",)),
+    "Q18": ControlMeta("Q18", "TenantIsolator",          "Multi-Tenancy",         "Security",
+        "Per-BU / per-customer data isolation.",
+        rbi_recommendation="Rec 20", eu_ai_act_article="Article 10",
+        aliases=("_TenantControl",)),
+    "Q19": ControlMeta("Q19", "ConsentManager",          "User Consent",          "Compliance",
+        "Consent capture, purpose-limitation enforcement.",
+        rbi_recommendation="Rec 18", eu_ai_act_article="Article 13",
+        uk_principle="Fairness",
+        aliases=("_ConsentControl",)),
+    "Q20": ControlMeta("Q20", "AgentAuthenticator",      "Agent Auth",            "Security",
+        "Agent identity + MTLS + per-agent API-key rotation.",
+        rbi_recommendation="Rec 21", owasp_llm="LLM07 Insecure Plugin",
+        aliases=("_AgentAuthControl",)),
+    "Q21": ControlMeta("Q21", "StateManager",            "Disaster Recovery",     "Reliability",
+        "Checkpoints, failover, RTO/RPO tracking.",
+        rbi_recommendation="Rec 21",
+        aliases=("_DisasterRecoveryControl",)),
+    "Q22": ControlMeta("Q22", "SLAMonitor",              "SLA Monitor",           "Metrics",
+        "Latency, error budgets, paging on SLA breach.",
+        rbi_recommendation="Rec 24", nist_function="MEASURE",
+        aliases=("_SLAControl",)),
+    "Q23": ControlMeta("Q23", "RedTeamRunner",           "Red Team",              "Security",
+        "Adversarial probe suite + regression tracking.",
+        rbi_recommendation="Rec 21", eu_ai_act_article="Article 15",
+        owasp_llm="LLM05 Supply Chain", nist_function="MANAGE",
+        uk_principle="Safety, security, robustness",
+        aliases=("_RedTeamControl",)),
+    "Q24": ControlMeta("Q24", "Orchestrator",            "Orchestration",         "Operations",
+        "Multi-agent coordination, planner hand-off.",
+        rbi_recommendation="Rec 24",
+        aliases=("_OrchestratorControl",)),
+    "Q25": ControlMeta("Q25", "PIIScanner",              "PII / DLP",             "Security",
+        "Multi-jurisdiction PII detection + redaction + block.",
+        rbi_recommendation="Rec 20", eu_ai_act_article="Article 10",
+        owasp_llm="LLM06 Sensitive Info", uk_principle="Fairness",
+        aliases=("_PIIDLPControl",)),
+    "Q26": ControlMeta("Q26", "DataResidencyGuard",      "Data Residency",        "Compliance",
+        "Jurisdictional boundary enforcement (RBI, GDPR, UK, US).",
+        rbi_recommendation="Rec 20", eu_ai_act_article="Article 10",
+        aliases=("_DataResidencyControl",)),
+    "Q27": ControlMeta("Q27", "IncidentManager",         "Incident Escalation",   "Operations",
+        "Severity-based paging (Slack/Teams/SMTP) + SLA re-escalation.",
+        rbi_recommendation="Rec 22", nist_function="MANAGE",
+        uk_principle="Accountability & governance",
+        aliases=("_IncidentEscalationControl",)),
+    "Q28": ControlMeta("Q28", "HallucinationGuard",      "Hallucination Guard",   "Safety",
+        "Grounded-output verification against sources.",
+        rbi_recommendation="Rec 24", eu_ai_act_article="Article 13",
+        owasp_llm="LLM09 Overreliance",
+        aliases=("_HallucinationGuardControl",)),
+    "Q29": ControlMeta("Q29", "InjectionFirewall",       "Injection Firewall",    "Security",
+        "Prompt + secondary-injection detection in inputs + tool outputs.",
+        rbi_recommendation="Rec 21", eu_ai_act_article="Article 15",
+        owasp_llm="LLM01 Prompt Injection",
+        aliases=("_InjectionFirewallControl",)),
+    "Q30": ControlMeta("Q30", "ToolPermissionMatrix",    "Tool Permissions",      "Access",
+        "Per-agent allow/deny + MCP destructiveHint approvals.",
+        rbi_recommendation="Rec 16", eu_ai_act_article="Article 14",
+        owasp_llm="LLM08 Excessive Agency",
+        aliases=("_ToolPermissionsControl",)),
+    "Q31": ControlMeta("Q31", "MemoryGovernor",          "Memory Governance",     "Compliance",
+        "Memory retention policy + GDPR right-to-erasure + BU isolation.",
+        rbi_recommendation="Rec 18", eu_ai_act_article="Article 10",
+        owasp_llm="LLM06 Sensitive Info",
+        aliases=("_MemoryGovernanceControl",)),
+    "Q32": ControlMeta("Q32", "ProvenanceMarker",        "AI Provenance",         "Compliance",
+        "AI-content watermarking + chain-of-custody (EU AI Act Art. 50).",
+        rbi_recommendation="Rec 19", eu_ai_act_article="Article 50",
+        aliases=("_AIProvenanceControl",)),
+    "Q33": ControlMeta("Q33", "SemanticRateLimiter",     "Rate Limiter",          "Operations",
+        "Per-agent per-tool request rate limiting with burst detection.",
+        rbi_recommendation="Rec 21", owasp_llm="LLM04 Model DoS",
+        aliases=("_RateLimiterControl",)),
+    "Q34": ControlMeta("Q34", "ConfidentialityClassifier","Confidentiality",     "Security",
+        "Data classification + classified-to-external flow blocking.",
+        rbi_recommendation="Rec 16", owasp_llm="LLM06 Sensitive Info",
+        nist_function="GOVERN", uk_principle="Accountability & governance",
+        aliases=("_ConfidentialityControl",)),
+    "Q35": ControlMeta("Q35", "DataFlowController",      "Data Flow",             "Compliance",
+        "Cross-BU / cross-border data flow tracking + consent enforcement.",
+        rbi_recommendation="Rec 20", eu_ai_act_article="Article 10",
+        aliases=("_DataFlowControl",)),
+}
+
+
+# ── Lookup helpers ──────────────────────────────────────────────────────
+
+
+def get_meta(control_key: str) -> ControlMeta | None:
+    """Resolve a control identifier to its metadata.
+
+    Accepts any of: Q-number ("Q14"), canonical class name
+    ("FairnessChecker"), alias ("_FairnessControl"), or human short name
+    ("Fairness"). Case-insensitive on aliases only; Q-number must match
+    exactly (they're already uppercase-by-convention).
+    """
+    if not control_key:
+        return None
+    if control_key in CONTROL_REGISTRY:
+        return CONTROL_REGISTRY[control_key]
+
+    lowered = control_key.lower()
+    for meta in CONTROL_REGISTRY.values():
+        if meta.class_name.lower() == lowered:
+            return meta
+        if meta.short_name.lower() == lowered:
+            return meta
+        if any(a.lower() == lowered for a in meta.aliases):
+            return meta
+    return None
+
+
+def canonical_q_number(control_key: str) -> str:
+    """Normalise ANY identifier (class name, alias, short name) to "QNN".
+
+    Returns the input unchanged if unresolvable, so legacy/unknown control
+    names don't silently disappear — they just don't get compliance
+    mapping benefits.
+    """
+    meta = get_meta(control_key)
+    return meta.q_number if meta else control_key
+
+
+def all_q_numbers() -> list[str]:
+    """Ordered list of every registered Q-number."""
+    return sorted(CONTROL_REGISTRY.keys(), key=lambda q: int(q[1:]))
