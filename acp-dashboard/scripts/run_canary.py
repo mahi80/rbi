@@ -19,8 +19,7 @@ import json
 import os
 import sys
 import time
-import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
@@ -77,13 +76,13 @@ def poke_loan_agent(agent_id: str) -> dict:
     # fans out to intake_collect_info first — that's the sub-agent the canary
     # asserts on. We don't wait for the whole workflow (it pauses on an
     # interrupt); we just need the first audit rows to land.
+    # Loan-app /chat/stream accepts `{message: str}` (Vercel AI SDK shape).
+    # If conversation_id is supplied it must be a valid UUID matching an
+    # existing conversation — we omit it so the server creates a fresh one.
     chat_status, chat_resp = _http_json(
         "POST",
         f"{LOAN_TARGET_URL}/api/v1/chat/stream",
-        {
-            "messages": [{"role": "user", "content": "Canary: apply for a small home renovation loan."}],
-            "thread_id": f"canary-{uuid.uuid4().hex[:8]}",
-        },
+        {"message": "Canary: apply for a small home renovation loan."},
         headers={"authorization": f"Bearer {token}"},
         timeout=30.0,
     )
