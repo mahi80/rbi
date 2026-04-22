@@ -39,6 +39,10 @@ export interface Agent {
   created_at: string;
   agent_code?: string;
   governance_config_json?: Record<string, unknown>;
+  // Parsed governance config returned by the backend's AgentModel.to_dict().
+  // Includes optional `disabled_controls: string[]` (runtime-toggle blacklist)
+  // and `enabled_controls: string[]` (whitelist for sandbox probe filtering).
+  governance_config?: Record<string, unknown>;
   linked_template_id?: string;
 }
 
