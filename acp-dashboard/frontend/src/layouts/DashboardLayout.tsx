@@ -45,6 +45,7 @@ const menuItems = [
     { key: '/review', icon: <MessageOutlined />, label: 'Review Queue' },
     { key: '/governance-map', icon: <ApartmentOutlined />, label: 'Governance Map' },
     { key: '/simulation', icon: <ExperimentOutlined />, label: 'Simulation' },
+    { key: '/framework-conformance', icon: <SafetyCertificateOutlined />, label: 'Framework Conformance' },
   ]},
   { type: 'group' as const, label: 'ONBOARDING', children: [
     { key: '/onboard', icon: <FormOutlined />, label: 'Onboard Agent' },

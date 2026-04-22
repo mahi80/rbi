@@ -471,6 +471,29 @@ class SandboxProbeResultModel(Base):
     completed_at = Column(DateTime, nullable=True)
 
 
+class CanaryRunModel(Base):
+    """One row per canary invocation — proves framework govern() is still healthy.
+
+    Orchestrator pokes a known agent on a known framework, reads back audit/
+    control rows produced during the window, and diffs against the expected
+    event shape. Status is 'pass' only if every expected check is observed.
+    """
+
+    __tablename__ = "canary_runs"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:16])
+    framework = Column(String(32), index=True)
+    agent_id = Column(String(64), index=True)
+    started_at = Column(DateTime, default=datetime.utcnow, index=True)
+    completed_at = Column(DateTime, nullable=True)
+    status = Column(String(16), default="running")  # running/pass/fail
+    expected_events_json = Column(Text, default="{}")
+    observed_events_json = Column(Text, default="{}")
+    expected_controls_json = Column(Text, default="[]")
+    observed_controls_json = Column(Text, default="[]")
+    error_text = Column(Text, default="")
+
+
 class ApiAccessModel(Base):
     """API key access log for compliance auditing."""
 

@@ -801,7 +801,7 @@ try:
         RBIComplianceItemModel, TraceSpanModel, GovernanceTemplateModel, AgentModel,
         OnboardingRequestModel, OnboardingAuditTrailModel, ActivityLogModel,
         IncidentModel, ComplaintModel,
-        SandboxTestRunModel, SandboxProbeResultModel,
+        SandboxTestRunModel, SandboxProbeResultModel, CanaryRunModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -2597,6 +2597,100 @@ async def agent_declared_vs_observed(agent_id: str, hours: int = 24):
                 "delta": declared_count - observed_count,
                 "declared": declared_ips,
                 "observed": observed,
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── Framework Conformance Canaries ───────────────────────
+
+def _canary_run_to_dict(r: "CanaryRunModel") -> dict:
+    def _loads(raw: str, fallback):
+        try:
+            return json.loads(raw) if raw else fallback
+        except Exception:
+            return fallback
+    return {
+        "id": r.id,
+        "framework": r.framework,
+        "agent_id": r.agent_id,
+        "status": r.status,
+        "started_at": r.started_at.isoformat() if r.started_at else None,
+        "completed_at": r.completed_at.isoformat() if r.completed_at else None,
+        "expected_events": _loads(r.expected_events_json, {}),
+        "observed_events": _loads(r.observed_events_json, {}),
+        "expected_controls": _loads(r.expected_controls_json, []),
+        "observed_controls": _loads(r.observed_controls_json, []),
+        "error_text": r.error_text or "",
+    }
+
+
+@app.post("/api/canaries/runs")
+async def create_canary_run(request: Request):
+    """Persist a canary result from the orchestrator.
+
+    The orchestrator (scripts/run_canary.py) pokes the target agent, reads
+    back audit/control state, evaluates pass/fail, then POSTs here so the
+    Framework Conformance dashboard page can render history.
+    """
+    body = await request.json()
+    framework = str(body.get("framework", "")).strip().lower()
+    agent_id = str(body.get("agent_id", "")).strip()
+    status = str(body.get("status", "fail")).strip().lower()
+    if status not in ("pass", "fail", "running"):
+        status = "fail"
+    if not framework or not agent_id:
+        return JSONResponse({"error": "framework and agent_id are required"}, 400)
+
+    expected = body.get("expected_events") or {}
+    observed = body.get("observed_events") or {}
+    error_text = str(body.get("error_text") or "")
+    expected_controls = expected.get("required_controls", []) if isinstance(expected, dict) else []
+    observed_controls = observed.get("controls_active", []) if isinstance(observed, dict) else []
+
+    try:
+        with _db_session() as s:
+            run = CanaryRunModel(
+                framework=framework,
+                agent_id=agent_id,
+                status=status,
+                started_at=datetime.utcnow(),
+                completed_at=datetime.utcnow(),
+                expected_events_json=json.dumps(expected),
+                observed_events_json=json.dumps(observed),
+                expected_controls_json=json.dumps(expected_controls),
+                observed_controls_json=json.dumps(observed_controls),
+                error_text=error_text,
+            )
+            s.add(run)
+            s.commit()
+            s.refresh(run)
+            return {"run_id": run.id}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/canaries/runs")
+async def list_canary_runs(framework: str = "", limit: int = 50):
+    """Recent canary runs, newest first, optionally filtered by framework."""
+    limit = max(1, min(int(limit), 200))
+    try:
+        with _db_session() as s:
+            q = s.query(CanaryRunModel)
+            if framework:
+                q = q.filter(CanaryRunModel.framework == framework.lower())
+            rows = q.order_by(CanaryRunModel.started_at.desc()).limit(limit).all()
+
+            # Also summarize last run per framework so the Conformance page can
+            # render one card per framework without a second query.
+            latest_per_fw: dict[str, dict] = {}
+            for r in rows:
+                if r.framework not in latest_per_fw:
+                    latest_per_fw[r.framework] = _canary_run_to_dict(r)
+
+            return {
+                "runs": [_canary_run_to_dict(r) for r in rows],
+                "latest_per_framework": latest_per_fw,
             }
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
