@@ -480,6 +480,57 @@ class SandboxProbeResultModel(Base):
     completed_at = Column(DateTime, nullable=True)
 
 
+class DpiaReportModel(Base):
+    """Data Protection Impact Assessment — GDPR Article 35.
+
+    One row per DPIA. `form_json` is the full wizard state (sections 1-5
+    from frontend/src/pages/DPIA.tsx). Once finalised + exported, the
+    generated PDF is signed by report_signer and its sha256 stored here
+    so a regulator can cross-verify via /api/reports/verify.
+    """
+    __tablename__ = "dpia_reports"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:16])
+    agent_id = Column(String(64), nullable=True, index=True)
+    bu = Column(String(128), default="")
+    system_name = Column(String(255), default="")
+    status = Column(String(32), default="draft", index=True)  # draft|final
+    form_json = Column(Text, default="{}")
+    dpo_decision = Column(String(32), default="")
+    dpo_name = Column(String(255), default="")
+    risk_score = Column(String(32), default="")
+    pdf_sha256 = Column(String(128), default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    @property
+    def form(self) -> dict:
+        try:
+            return json.loads(self.form_json) if self.form_json else {}
+        except Exception:
+            return {}
+
+    @form.setter
+    def form(self, val: dict):
+        self.form_json = json.dumps(val, default=str)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "agent_id": self.agent_id,
+            "bu": self.bu,
+            "system_name": self.system_name,
+            "status": self.status,
+            "form": self.form,
+            "dpo_decision": self.dpo_decision,
+            "dpo_name": self.dpo_name,
+            "risk_score": self.risk_score,
+            "pdf_sha256": self.pdf_sha256,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
 class ReportLogModel(Base):
     """Chain-of-custody ledger for every signed report + DPIA PDF.
 

@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { Typography, Card, Steps, Form, Input, Select, Radio, Rate, Button, Space, Tag, Descriptions, Alert, message } from 'antd';
-import { FileProtectOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import { Typography, Card, Steps, Form, Input, Select, Radio, Button, Space, Descriptions, Alert, message, Table, Tag } from 'antd';
+import { FileProtectOutlined, SafetyCertificateOutlined, SaveOutlined } from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import api from '../api/client';
 
-const { Title, Text, Paragraph } = Typography;
+const { Title, Paragraph } = Typography;
 
 const DPIA_SECTIONS = [
   { title: 'Processing Description' },
@@ -24,13 +26,89 @@ const RISK_MATRIX = [
   { likelihood: 'High', impact: 'High', score: 'Critical', color: '#7f1d1d' },
 ];
 
+interface DpiaRow {
+  id: string;
+  system_name: string;
+  bu: string;
+  status: string;
+  risk_score: string;
+  dpo_decision: string;
+  dpo_name: string;
+  created_at: string;
+  updated_at: string;
+  pdf_sha256: string;
+}
+
 export default function DPIA() {
   const [step, setStep] = useState(0);
   const [form] = Form.useForm();
+  const [dpiaId, setDpiaId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const qc = useQueryClient();
 
-  const handleExport = () => {
-    message.success('DPIA PDF export — connect to /api/dpia/export endpoint');
+  const { data: listData } = useQuery<{ dpia: DpiaRow[] }>({
+    queryKey: ['dpia'],
+    queryFn: () => api.get('/api/dpia').then((r) => r.data),
+  });
+
+  const saveDraft = async (status: 'draft' | 'final' = 'draft') => {
+    setSaving(true);
+    try {
+      const values = form.getFieldsValue();
+      const { data } = await api.post('/api/dpia', {
+        id: dpiaId,
+        status,
+        bu: '',
+        system_name: values.system_name || '',
+        form: values,
+      });
+      if (data?.dpia?.id) setDpiaId(data.dpia.id);
+      message.success(`DPIA ${status === 'final' ? 'finalised' : 'draft saved'}`);
+      qc.invalidateQueries({ queryKey: ['dpia'] });
+      return data?.dpia?.id as string | undefined;
+    } catch (e) {
+      message.error('Save failed');
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      const id = dpiaId || (await saveDraft('final'));
+      if (!id) return;
+      const resp = await api.post(`/api/dpia/${id}/export`, {}, { responseType: 'blob' });
+      const blob = new Blob([resp.data], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `AEGIS_DPIA_${id}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+      message.success('Signed DPIA PDF downloaded');
+      qc.invalidateQueries({ queryKey: ['dpia'] });
+    } catch (e) {
+      message.error('Export failed');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const openExisting = async (row: DpiaRow) => {
+    try {
+      const { data } = await api.get(`/api/dpia/${row.id}`);
+      setDpiaId(row.id);
+      form.setFieldsValue(data?.dpia?.form || {});
+      setStep(0);
+      message.info(`Loaded ${row.system_name}`);
+    } catch {
+      message.error('Load failed');
+    }
+  };
+
+  const existing = listData?.dpia || [];
 
   return (
     <>
@@ -41,6 +119,25 @@ export default function DPIA() {
       <Paragraph type="secondary">
         GDPR Article 35 — Required before deploying AI systems that process personal data at scale.
       </Paragraph>
+
+      {existing.length > 0 && (
+        <Card size="small" style={{ marginBottom: 16 }} title={`Existing DPIAs (${existing.length})`}>
+          <Table<DpiaRow>
+            size="small"
+            dataSource={existing}
+            rowKey="id"
+            pagination={{ pageSize: 5, size: 'small' }}
+            columns={[
+              { title: 'System', dataIndex: 'system_name', render: (v, r) => <a onClick={() => openExisting(r)}>{v || r.id}</a> },
+              { title: 'Status', dataIndex: 'status', render: (s: string) => <Tag color={s === 'final' ? 'green' : 'blue'}>{s}</Tag> },
+              { title: 'Risk', dataIndex: 'risk_score' },
+              { title: 'DPO', dataIndex: 'dpo_decision' },
+              { title: 'Updated', dataIndex: 'updated_at', render: (v: string) => (v ? new Date(v).toLocaleString() : '—') },
+              { title: 'PDF hash', dataIndex: 'pdf_sha256', render: (v: string) => v ? <code style={{ fontSize: 10 }}>{v.slice(0, 10)}…</code> : <span style={{ color: '#9096AB' }}>not exported</span> },
+            ]}
+          />
+        </Card>
+      )}
 
       <Steps current={step} items={DPIA_SECTIONS} style={{ marginBottom: 24 }} />
 
@@ -211,10 +308,18 @@ export default function DPIA() {
         <Space style={{ marginTop: 24 }}>
           {step > 0 && <Button onClick={() => setStep(s => s - 1)}>Previous</Button>}
           {step < 4 && <Button type="primary" onClick={() => setStep(s => s + 1)}>Next</Button>}
+          <Button icon={<SaveOutlined />} loading={saving} onClick={() => saveDraft('draft')}>
+            {dpiaId ? 'Save draft' : 'Save new draft'}
+          </Button>
           {step === 4 && (
-            <Button type="primary" size="large" icon={<SafetyCertificateOutlined />} onClick={handleExport}>
-              Complete & Export PDF
+            <Button type="primary" size="large" icon={<SafetyCertificateOutlined />} loading={exporting} onClick={handleExport}>
+              Complete &amp; Export signed PDF
             </Button>
+          )}
+          {dpiaId && (
+            <Paragraph type="secondary" style={{ margin: 0, fontSize: 12 }}>
+              DPIA id: <code>{dpiaId}</code>
+            </Paragraph>
           )}
         </Space>
       </Form>

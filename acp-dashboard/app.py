@@ -802,6 +802,7 @@ try:
         OnboardingRequestModel, OnboardingAuditTrailModel, ActivityLogModel,
         IncidentModel, ComplaintModel,
         SandboxTestRunModel, SandboxProbeResultModel, CanaryRunModel,
+        ReportLogModel, DpiaReportModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -6575,6 +6576,145 @@ async def verify_report(request: Request):
         return {"valid": ok, "reason": "no report_log row; signature-only check"}
     except Exception as e:
         return JSONResponse({"valid": False, "error": str(e)}, status_code=500)
+
+
+# ── DPIA (GDPR Article 35) ──────────────────────────────
+
+def _compute_risk_score(likelihood: str, impact: str) -> str:
+    """Risk matrix derivation — matches the frontend RISK_MATRIX block."""
+    l = (likelihood or "").lower()
+    i = (impact or "").lower()
+    if l == "high" and i == "high":
+        return "Critical"
+    if (l == "high" and i == "medium") or (l == "medium" and i == "high"):
+        return "High"
+    if l == "medium" and i == "medium":
+        return "Medium"
+    if (l == "low" and i == "high") or (l == "high" and i == "low"):
+        return "Medium"
+    if (l == "low" and i == "medium") or (l == "medium" and i == "low"):
+        return "Low-Medium"
+    return "Low"
+
+
+@app.post("/api/dpia")
+async def save_dpia(request: Request):
+    """Save a DPIA wizard state — draft or final."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, 400)
+
+    dpia_id = str(body.get("id") or "").strip() or uuid.uuid4().hex[:16]
+    status = str(body.get("status", "draft")).strip().lower()
+    if status not in ("draft", "final"):
+        status = "draft"
+    form = body.get("form", {}) or {}
+    system_name = str(form.get("system_name", "")).strip() or str(body.get("system_name", "")).strip()
+
+    try:
+        with _db_session() as s:
+            existing = s.get(DpiaReportModel, dpia_id)
+            if existing is None:
+                row = DpiaReportModel(
+                    id=dpia_id,
+                    agent_id=str(body.get("agent_id", "")) or None,
+                    bu=str(body.get("bu", "")),
+                    system_name=system_name,
+                    status=status,
+                    form_json=json.dumps(form, default=str),
+                    dpo_decision=str(form.get("dpo_approval", "")),
+                    dpo_name=str(form.get("dpo_name", "")),
+                    risk_score=_compute_risk_score(form.get("risk_likelihood", ""), form.get("risk_impact", "")),
+                )
+                s.add(row)
+            else:
+                row = existing
+                row.system_name = system_name or row.system_name
+                row.status = status
+                row.form_json = json.dumps(form, default=str)
+                row.dpo_decision = str(form.get("dpo_approval", "")) or row.dpo_decision
+                row.dpo_name = str(form.get("dpo_name", "")) or row.dpo_name
+                row.risk_score = _compute_risk_score(form.get("risk_likelihood", ""), form.get("risk_impact", "")) or row.risk_score
+            s.commit()
+            s.refresh(row)
+            return {"status": "saved", "dpia": row.to_dict()}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/dpia")
+async def list_dpia(limit: int = 50):
+    limit = max(1, min(int(limit), 200))
+    try:
+        with _db_session() as s:
+            rows = s.query(DpiaReportModel).order_by(DpiaReportModel.created_at.desc()).limit(limit).all()
+            return {"dpia": [r.to_dict() for r in rows]}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/dpia/{dpia_id}")
+async def get_dpia(dpia_id: str):
+    try:
+        with _db_session() as s:
+            row = s.get(DpiaReportModel, dpia_id)
+            if not row:
+                return JSONResponse({"error": "DPIA not found"}, 404)
+            return {"dpia": row.to_dict()}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/dpia/{dpia_id}/export")
+async def export_dpia_pdf(dpia_id: str, request: Request):
+    """Generate the DPIA PDF, sign it, log to report_log, return PDF bytes."""
+    import hashlib as _hashlib
+    try:
+        with _db_session() as s:
+            row = s.get(DpiaReportModel, dpia_id)
+            if not row:
+                return JSONResponse({"error": "DPIA not found"}, 404)
+            data = row.to_dict()
+
+            from dpia_generator import generate_dpia_pdf
+            from report_signer import sign_bytes
+            pdf_bytes = generate_dpia_pdf(data)
+            sig = sign_bytes(pdf_bytes)
+
+            # Persist pdf_sha256 onto the DPIA row
+            row.pdf_sha256 = sig.get("sha256", "")
+            row.status = "final"
+            s.add(row)
+
+            # Also log into report_log for the /api/reports/verify pathway
+            log_row = ReportLogModel(
+                id=uuid.uuid4().hex[:16],
+                report_type=f"dpia_gdpr_art35",
+                agent_ids_json=json.dumps([row.agent_id] if row.agent_id else []),
+                bu=row.bu or "",
+                period="",
+                generated_at=datetime.utcnow(),
+                generated_by="",
+                sha256=sig.get("sha256", ""),
+                signature_b64=sig.get("signature_b64", ""),
+                key_fingerprint=sig.get("key_fingerprint", ""),
+                algorithm=sig.get("algorithm", ""),
+                signed=bool(sig.get("signed")),
+            )
+            s.add(log_row)
+            s.commit()
+
+        from starlette.responses import Response
+        filename = f"AEGIS_DPIA_{dpia_id}_{int(time.time())}.pdf"
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except Exception as e:
+        logger.error(f"[DPIA] export failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
 
 
 # ── License Activation ──────────────────────────────────
