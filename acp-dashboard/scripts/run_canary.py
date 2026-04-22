@@ -16,12 +16,27 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 import time
 from datetime import datetime, timezone
 from urllib import error as urlerror
 from urllib import request as urlrequest
+
+
+# Use the acp.dashboard logger so canary ticks fired by APScheduler inside
+# the acp-google container surface in `docker logs acp-google` via uvicorn's
+# stdout capture, alongside all other dashboard logs. CLI invocations still
+# see output because logging defaults to stderr.
+logger = logging.getLogger("acp.canary")
+if not logger.handlers and __name__ == "__main__":
+    # When run as a CLI (not imported by app.py), wire a basic handler so
+    # output still reaches the terminal.
+    _h = logging.StreamHandler(sys.stdout)
+    _h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [canary] %(message)s"))
+    logger.addHandler(_h)
+    logger.setLevel(logging.INFO)
 
 
 DASHBOARD_URL = os.environ.get("ACP_DASHBOARD_URL", "http://acp-google:3000")
@@ -275,7 +290,7 @@ def persist(framework: str, agent_id: str, status: str, expected: dict, observed
         headers={"X-API-Key": ACP_API_KEY},
     )
     if code != 200:
-        print(f"[canary] persist failed: {code} {resp}", file=sys.stderr)
+        logger.warning(f"persist failed: {code} {resp}")
         return None
     return resp.get("run_id")
 
@@ -328,7 +343,7 @@ def discover_and_run() -> int:
     except ImportError:
         # When invoked from within the acp-google container at /app, db.py is
         # importable; from the host CLI it may not be.
-        print("[canary] db.py not importable — discover_and_run requires container runtime", file=sys.stderr)
+        logger.error("db.py not importable — discover_and_run requires container runtime")
         return 2
 
     store = PersistentAgentStore()
@@ -367,7 +382,7 @@ def discover_and_run() -> int:
                 continue
 
             exp = FRAMEWORK_EXPECTATIONS[fw]
-            print(f"[canary] {fw} → {picked.id} (endpoint={picked.endpoint})")
+            logger.info(f"{fw} → {picked.id} (endpoint={picked.endpoint})")
             poke_fn_name = exp["poke_fn"]
             if poke_fn_name == "poke_agent":
                 poke_result = poke_agent(picked.endpoint or "", fw, exp)
@@ -408,18 +423,18 @@ def discover_and_run() -> int:
             picked.last_canary_at = _dt.utcnow()
             s.commit()
 
-    print(f"[canary] tick summary: {tick_summary}")
+    logger.info(f"tick summary: {tick_summary}")
     return 0 if not any_failed else 1
 
 
 def _run_one(framework: str, agent_id: str) -> int:
     if framework not in FRAMEWORK_EXPECTATIONS:
-        print(f"[canary] unknown framework {framework}", file=sys.stderr)
+        logger.error(f"unknown framework {framework}")
         return 1
 
     exp = FRAMEWORK_EXPECTATIONS[framework]
     started = datetime.now(timezone.utc)
-    print(f"[canary] {framework} poke start at {started.isoformat()}")
+    logger.info(f"{framework} poke start at {started.isoformat()}")
 
     poke_fn_name = exp["poke_fn"]
     # CLI path: pokes take the agent_id directly or an endpoint. For poke_agent
@@ -434,7 +449,7 @@ def _run_one(framework: str, agent_id: str) -> int:
         poke_result = poke_registered_target(agent_id, framework, exp)
     else:
         poke_result = {"ok": False, "stage": "unknown_poke_fn", "status": 0}
-    print(f"[canary] poke={json.dumps(poke_result)}")
+    logger.info(f"poke={json.dumps(poke_result)}")
 
     # Short-circuit: unregistered/no-endpoint target → skip without evaluating audit state.
     if poke_result.get("stage") in ("not_registered", "no_endpoint", "unknown_poke_fn"):
@@ -447,7 +462,7 @@ def _run_one(framework: str, agent_id: str) -> int:
             error=f"not_registered: {poke_result.get('hint', '')}",
         )
         duration = (datetime.now(timezone.utc) - started).total_seconds()
-        print(f"[canary] result=skip duration={duration:.1f}s run_id={run_id}")
+        logger.info(f"result=skip duration={duration:.1f}s run_id={run_id}")
         return 0
 
     # Give audit rows + heartbeat-pushed control status time to land.
@@ -469,7 +484,7 @@ def _run_one(framework: str, agent_id: str) -> int:
     )
 
     duration = (datetime.now(timezone.utc) - started).total_seconds()
-    print(f"[canary] result={status} duration={duration:.1f}s run_id={run_id} reasons={reasons}")
+    logger.info(f"result={status} duration={duration:.1f}s run_id={run_id} reasons={reasons}")
     return 0 if ok else 1
 
 
@@ -489,7 +504,7 @@ def main() -> int:
         return 0 if not any_failed else 1
 
     if not args.framework:
-        print("[canary] --framework required unless --all-frameworks is set", file=sys.stderr)
+        logger.error("--framework required unless --all-frameworks is set")
         return 2
     return _run_one(args.framework, args.agent_id)
 

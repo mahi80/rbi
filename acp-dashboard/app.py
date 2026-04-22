@@ -6526,6 +6526,59 @@ async def list_reports():
     return {"reports": []}
 
 
+@app.get("/api/reports/log")
+async def list_report_log(limit: int = 50, signed_only: bool = False, unsigned_only: bool = False):
+    """Chain-of-custody ledger — recent signed reports + DPIA PDFs.
+
+    Source of truth for the Reports → Signature Diagnostics panel on the
+    dashboard. Each row corresponds to one generation event:
+      - signed=True → RSA-PSS signature was produced + embedded
+      - signed=False → key wasn't available (dev env, usually), report went
+        out as an unsigned .docx with a placeholder footer
+
+    Query params:
+      - limit: max rows (1..500, default 50)
+      - signed_only=true: only rows where signed=true
+      - unsigned_only=true: only rows where signed=false (the diagnostic case)
+    """
+    limit = max(1, min(int(limit), 500))
+    try:
+        with _db_session() as s:
+            q = s.query(ReportLogModel).order_by(ReportLogModel.generated_at.desc())
+            if signed_only and not unsigned_only:
+                q = q.filter(ReportLogModel.signed.is_(True))
+            elif unsigned_only and not signed_only:
+                q = q.filter(ReportLogModel.signed.is_(False))
+            rows = q.limit(limit).all()
+
+            total_signed = s.query(ReportLogModel).filter(ReportLogModel.signed.is_(True)).count()
+            total_unsigned = s.query(ReportLogModel).filter(ReportLogModel.signed.is_(False)).count()
+
+            return {
+                "total_signed": total_signed,
+                "total_unsigned": total_unsigned,
+                "rows": [
+                    {
+                        "id": r.id,
+                        "report_type": r.report_type,
+                        "bu": r.bu or "",
+                        "period": r.period or "",
+                        "generated_at": r.generated_at.isoformat() if r.generated_at else None,
+                        "generated_by": r.generated_by or "",
+                        "sha256": r.sha256 or "",
+                        "signature_b64_len": len(r.signature_b64 or ""),
+                        "key_fingerprint": r.key_fingerprint or "",
+                        "algorithm": r.algorithm or "",
+                        "signed": bool(r.signed),
+                        "agent_ids": json.loads(r.agent_ids_json) if r.agent_ids_json else [],
+                    }
+                    for r in rows
+                ],
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
 @app.get("/api/reports/public-key")
 async def get_report_public_key():
     """Return the RSA public key used to sign reports.

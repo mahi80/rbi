@@ -1,8 +1,29 @@
 import { useState } from 'react';
-import { Typography, Card, Row, Col, Statistic, Button, Table, Tag, Space, Select, Modal, message, Spin } from 'antd';
-import { FileTextOutlined, DownloadOutlined, ClockCircleOutlined, CheckCircleOutlined, SendOutlined } from '@ant-design/icons';
+import { Typography, Card, Row, Col, Statistic, Button, Table, Tag, Space, Select, Modal, message, Spin, Alert, Segmented, Tooltip } from 'antd';
+import { FileTextOutlined, DownloadOutlined, ClockCircleOutlined, CheckCircleOutlined, SendOutlined, SafetyCertificateOutlined, WarningOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import api from '../api/client';
+
+interface ReportLogRow {
+  id: string;
+  report_type: string;
+  bu: string;
+  period: string;
+  generated_at: string | null;
+  generated_by: string;
+  sha256: string;
+  signature_b64_len: number;
+  key_fingerprint: string;
+  algorithm: string;
+  signed: boolean;
+  agent_ids: string[];
+}
+
+interface ReportLogResponse {
+  total_signed: number;
+  total_unsigned: number;
+  rows: ReportLogRow[];
+}
 
 interface Report {
   id: string;
@@ -41,6 +62,18 @@ export default function RegulatoryReports() {
     queryKey: ['reports'],
     queryFn: () => api.get('/api/reports').then(r => r.data?.reports || []).catch(() => []),
     retry: false,
+  });
+
+  const [logFilter, setLogFilter] = useState<'all' | 'signed' | 'unsigned'>('all');
+  const { data: logData } = useQuery<ReportLogResponse>({
+    queryKey: ['report-log', logFilter],
+    queryFn: () => {
+      const params = logFilter === 'signed' ? '?signed_only=true'
+                   : logFilter === 'unsigned' ? '?unsigned_only=true'
+                   : '';
+      return api.get(`/api/reports/log${params}`).then(r => r.data);
+    },
+    refetchInterval: 60_000,
   });
 
   // Fetch agents for filter
@@ -154,6 +187,131 @@ export default function RegulatoryReports() {
       <Card>
         <Table dataSource={reports} columns={columns} rowKey="id" size="small"
           pagination={{ pageSize: 20 }} locale={{ emptyText: 'No reports generated yet. Click "Generate Report" to create your first one.' }} />
+      </Card>
+
+      {/* ── Signature diagnostics ──────────────────────────── */}
+      <Card
+        title={
+          <Space>
+            <SafetyCertificateOutlined />
+            <span>Signature diagnostics</span>
+            <Tag color="green">{logData?.total_signed ?? 0} signed</Tag>
+            <Tag color={logData?.total_unsigned ? 'red' : 'default'}>{logData?.total_unsigned ?? 0} unsigned</Tag>
+          </Space>
+        }
+        style={{ marginTop: 16 }}
+        extra={
+          <Segmented
+            size="small"
+            value={logFilter}
+            onChange={v => setLogFilter(v as 'all' | 'signed' | 'unsigned')}
+            options={[
+              { label: 'All', value: 'all' },
+              { label: 'Signed only', value: 'signed' },
+              { label: 'Unsigned only', value: 'unsigned' },
+            ]}
+          />
+        }
+      >
+        {logData && logData.total_unsigned > 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            icon={<WarningOutlined />}
+            style={{ marginBottom: 12 }}
+            message={`${logData.total_unsigned} report(s) emitted unsigned`}
+            description={
+              <span>
+                These were generated when the RSA private key at
+                <code style={{ margin: '0 4px' }}>/app/acp-license-server/keys/private.pem</code>
+                was unreachable (typically a dev container without the license-server volume mounted).
+                Such reports cannot be cryptographically verified — treat as draft attestation only.
+                Re-generate from a production container to replace with signed equivalents.
+              </span>
+            }
+          />
+        )}
+        <Table<ReportLogRow>
+          dataSource={logData?.rows || []}
+          rowKey="id"
+          size="small"
+          pagination={{ pageSize: 10, size: 'small' }}
+          columns={[
+            {
+              title: 'When',
+              dataIndex: 'generated_at',
+              width: 170,
+              render: (v: string | null) => v ? new Date(v).toLocaleString() : '—',
+            },
+            {
+              title: 'Type',
+              dataIndex: 'report_type',
+              width: 180,
+              render: (v: string) => {
+                const rt = REPORT_TYPES.find(t => t.value === v);
+                return <Tag color={rt?.color}>{rt?.label?.replace(/ Report$/, '') || v}</Tag>;
+              },
+            },
+            {
+              title: 'BU / Period',
+              width: 140,
+              render: (_: unknown, r: ReportLogRow) => (
+                <span style={{ fontSize: 12 }}>
+                  {r.bu || '—'} {r.period ? `· ${r.period}` : ''}
+                </span>
+              ),
+            },
+            {
+              title: 'Signed',
+              dataIndex: 'signed',
+              width: 90,
+              filters: [
+                { text: 'Signed', value: true },
+                { text: 'Unsigned', value: false },
+              ],
+              onFilter: (value, record) => record.signed === value,
+              render: (s: boolean, r: ReportLogRow) =>
+                s ? (
+                  <Tooltip title={`key ${r.key_fingerprint || '(unknown)'} · ${r.algorithm}`}>
+                    <Tag color="green" icon={<CheckCircleOutlined />}>signed</Tag>
+                  </Tooltip>
+                ) : (
+                  <Tag color="red" icon={<WarningOutlined />}>unsigned</Tag>
+                ),
+            },
+            {
+              title: 'SHA-256',
+              dataIndex: 'sha256',
+              render: (v: string) => (
+                <Tooltip title={v || '(missing)'}>
+                  <code style={{ fontSize: 10 }}>{v ? `${v.slice(0, 16)}…` : '—'}</code>
+                </Tooltip>
+              ),
+            },
+            {
+              title: 'Key fingerprint',
+              dataIndex: 'key_fingerprint',
+              width: 150,
+              render: (v: string) => (
+                <code style={{ fontSize: 10 }}>{v || <span style={{ color: '#9096ab' }}>—</span>}</code>
+              ),
+            },
+            {
+              title: 'Sig bytes',
+              dataIndex: 'signature_b64_len',
+              width: 90,
+              align: 'right',
+              render: (n: number) => n > 0 ? n : <span style={{ color: '#9096ab' }}>0</span>,
+            },
+            {
+              title: 'By',
+              dataIndex: 'generated_by',
+              width: 140,
+              render: (v: string) => v || <span style={{ color: '#9096ab' }}>(system)</span>,
+            },
+          ]}
+          locale={{ emptyText: 'No report_log entries yet. Generate a report above to populate the chain-of-custody ledger.' }}
+        />
       </Card>
 
       <Modal title="Generate Regulatory Report" open={genOpen} width={600}

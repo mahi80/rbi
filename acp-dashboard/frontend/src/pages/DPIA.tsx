@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { Typography, Card, Steps, Form, Input, Select, Radio, Button, Space, Descriptions, Alert, message, Table, Tag } from 'antd';
-import { FileProtectOutlined, SafetyCertificateOutlined, SaveOutlined } from '@ant-design/icons';
+import { useRef, useState } from 'react';
+import { Typography, Card, Steps, Form, Input, Select, Radio, Button, Space, Descriptions, Alert, message, Table, Tag, Modal } from 'antd';
+import { FileProtectOutlined, SafetyCertificateOutlined, SaveOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../api/client';
 
@@ -45,11 +45,17 @@ export default function DPIA() {
   const [dpiaId, setDpiaId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  // Snapshot of form values at last successful save; used to compute `dirty`
+  // even across field changes Ant Design doesn't surface natively.
+  const lastSavedRef = useRef<Record<string, unknown>>({});
   const qc = useQueryClient();
 
-  const { data: listData } = useQuery<{ dpia: DpiaRow[] }>({
+  const { data: listData, refetch: refetchList } = useQuery<{ dpia: DpiaRow[] }>({
     queryKey: ['dpia'],
     queryFn: () => api.get('/api/dpia').then((r) => r.data),
+    // Keep list fresh while user is on the page without hammering.
+    refetchInterval: 30_000,
   });
 
   const saveDraft = async (status: 'draft' | 'final' = 'draft') => {
@@ -64,8 +70,12 @@ export default function DPIA() {
         form: values,
       });
       if (data?.dpia?.id) setDpiaId(data.dpia.id);
+      lastSavedRef.current = { ...values };
+      setDirty(false);
       message.success(`DPIA ${status === 'final' ? 'finalised' : 'draft saved'}`);
-      qc.invalidateQueries({ queryKey: ['dpia'] });
+      // invalidateQueries is async — await ensures the list row's new
+      // updated_at / status land before the user sees stale data.
+      await qc.invalidateQueries({ queryKey: ['dpia'] });
       return data?.dpia?.id as string | undefined;
     } catch (e) {
       message.error('Save failed');
@@ -88,7 +98,15 @@ export default function DPIA() {
       a.click();
       URL.revokeObjectURL(url);
       message.success('Signed DPIA PDF downloaded');
-      qc.invalidateQueries({ queryKey: ['dpia'] });
+      // Refetch list AND the specific row so the pdf_sha256 column + the
+      // loaded-in-wizard snapshot both reflect the post-export state.
+      await refetchList();
+      try {
+        const fresh = await api.get(`/api/dpia/${id}`);
+        form.setFieldsValue(fresh.data?.dpia?.form || {});
+        lastSavedRef.current = { ...(fresh.data?.dpia?.form || {}) };
+        setDirty(false);
+      } catch { /* non-fatal */ }
     } catch (e) {
       message.error('Export failed');
     } finally {
@@ -96,29 +114,85 @@ export default function DPIA() {
     }
   };
 
-  const openExisting = async (row: DpiaRow) => {
+  const rehydrateFrom = async (id: string, niceName?: string) => {
     try {
-      const { data } = await api.get(`/api/dpia/${row.id}`);
-      setDpiaId(row.id);
-      form.setFieldsValue(data?.dpia?.form || {});
+      const { data } = await api.get(`/api/dpia/${id}`);
+      const values = data?.dpia?.form || {};
+      // resetFields clears every stale field, including the ones the new
+      // record doesn't touch — required because Ant Design's setFieldsValue
+      // is a merge, not a replace.
+      form.resetFields();
+      form.setFieldsValue(values);
+      lastSavedRef.current = { ...values };
+      setDpiaId(id);
       setStep(0);
-      message.info(`Loaded ${row.system_name}`);
+      setDirty(false);
+      message.info(`Loaded ${niceName || id}`);
     } catch {
       message.error('Load failed');
     }
+  };
+
+  const openExisting = async (row: DpiaRow) => {
+    // Guard unsaved changes — if the user has typed anything since the last
+    // save, confirm before we blow the form state away.
+    if (dirty) {
+      Modal.confirm({
+        title: 'Discard unsaved changes?',
+        content: `Loading ${row.system_name || row.id} will replace whatever is in the wizard now. You have unsaved edits.`,
+        okText: 'Discard + load',
+        cancelText: 'Stay here',
+        onOk: () => rehydrateFrom(row.id, row.system_name),
+      });
+      return;
+    }
+    await rehydrateFrom(row.id, row.system_name);
+  };
+
+  const startNew = () => {
+    const doIt = () => {
+      form.resetFields();
+      lastSavedRef.current = {};
+      setDpiaId(null);
+      setStep(0);
+      setDirty(false);
+      message.info('New DPIA — fill section 1 to begin');
+    };
+    if (dirty) {
+      Modal.confirm({
+        title: 'Discard unsaved changes?',
+        content: 'Starting a new DPIA will clear the form. You have unsaved edits.',
+        okText: 'Discard + start new',
+        cancelText: 'Stay here',
+        onOk: doIt,
+      });
+      return;
+    }
+    doIt();
   };
 
   const existing = listData?.dpia || [];
 
   return (
     <>
-      <Title level={3}>
-        <FileProtectOutlined style={{ marginRight: 8 }} />
-        Data Protection Impact Assessment (DPIA)
-      </Title>
-      <Paragraph type="secondary">
-        GDPR Article 35 — Required before deploying AI systems that process personal data at scale.
-      </Paragraph>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap' }}>
+        <div>
+          <Title level={3} style={{ marginBottom: 0 }}>
+            <FileProtectOutlined style={{ marginRight: 8 }} />
+            Data Protection Impact Assessment (DPIA)
+          </Title>
+          <Paragraph type="secondary" style={{ marginTop: 4 }}>
+            GDPR Article 35 — Required before deploying AI systems that process personal data at scale.
+          </Paragraph>
+        </div>
+        <Space>
+          {dpiaId && (
+            <Tag color="blue" style={{ fontFamily: 'monospace' }}>editing {dpiaId}</Tag>
+          )}
+          {dirty && <Tag color="orange">unsaved</Tag>}
+          <Button icon={<PlusOutlined />} onClick={startNew}>New DPIA</Button>
+        </Space>
+      </div>
 
       {existing.length > 0 && (
         <Card size="small" style={{ marginBottom: 16 }} title={`Existing DPIAs (${existing.length})`}>
@@ -141,7 +215,14 @@ export default function DPIA() {
 
       <Steps current={step} items={DPIA_SECTIONS} style={{ marginBottom: 24 }} />
 
-      <Form form={form} layout="vertical" style={{ maxWidth: 900 }}>
+      <Form
+        form={form}
+        layout="vertical"
+        style={{ maxWidth: 900 }}
+        onValuesChange={() => {
+          if (!dirty) setDirty(true);
+        }}
+      >
         {step === 0 && (
           <Card title="1. Description of Processing Operations">
             <Form.Item name="system_name" label="AI System Name" rules={[{ required: true }]}>
