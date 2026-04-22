@@ -975,6 +975,7 @@ async def audit_batch(request: Request):
     for e in entries:
         try:
             with _db_session() as s:
+                _sandbox_run_id = e.get("sandbox_run_id") or None
                 record = AuditModel(
                     agent_id=e.get("agent_id", ""),
                     tool_name=e.get("tool_name", ""),
@@ -990,6 +991,11 @@ async def audit_batch(request: Request):
                     span_type=str(e.get("span_type", "tool_call"))[:32],
                     framework=str(e.get("framework", ""))[:32],
                     duration_ms=int(e.get("duration_ms", 0) or 0),
+                    # Migration 017 added this — v20 is the first version
+                    # where the SDK actually populates it from request
+                    # context. NULL for all production traffic; set only
+                    # for canary probes that carry X-Sandbox-Run-Id.
+                    sandbox_run_id=str(_sandbox_run_id)[:64] if _sandbox_run_id else None,
                 )
                 s.add(record)
                 s.commit()

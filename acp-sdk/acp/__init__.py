@@ -58,6 +58,14 @@ from .reporter import ACPDashboardReporter
 from .auto_wrap import acp_protect
 from .cost_tracker import cost_tracker, estimate_cost
 from .govern import govern, governed, protect
+from .request_context import (
+    ACPSandboxMiddleware,
+    enter_request_context,
+    get_sandbox_run_id,
+    is_sandbox_probe,
+    reset_request_context,
+    sandbox_probe_stub_payload,
+)
 
 __all__ = [
     # 1-Line Integration
@@ -73,6 +81,13 @@ __all__ = [
     "ACPViolation",
     "ACPDashboardReporter",
     "acp_protect",
+    # Sandbox / request context
+    "ACPSandboxMiddleware",
+    "enter_request_context",
+    "get_sandbox_run_id",
+    "is_sandbox_probe",
+    "reset_request_context",
+    "sandbox_probe_stub_payload",
     # Enums
     "AutonomyTier",
     "DeterminismMode",

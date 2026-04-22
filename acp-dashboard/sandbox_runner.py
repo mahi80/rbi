@@ -741,6 +741,176 @@ def _invoke_via_docker(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[s
     return response_text or "(docker_probe_response)", _read_audit_rows(ctx, tool_budget)
 
 
+def _invoke_via_sse(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[str, list[dict]]:
+    """State-aware SSE mode (opt-in via SANDBOX_MODE=sse).
+
+    Streams the agent's /chat/stream endpoint, auto-resolves LangGraph
+    interrupts by POSTing synthetic form data, and drives the workflow
+    through multiple sub-agents in a single probe instead of halting at
+    the first ``interrupt()`` like docker mode.
+
+    Useful when the target is a multi-stage LangGraph pipeline that
+    pauses for user input (intake → KYC → bureau → decision …). Without
+    this mode, probes only ever exercise the first stage because the
+    graph halts on the first form.
+
+    Env config (all optional — sensible Vercel AI SDK defaults):
+      SANDBOX_TARGET_URL         — /chat/stream endpoint (required)
+      SANDBOX_SSE_AUTH_URL       — pre-flight JWT endpoint (optional)
+      SANDBOX_SSE_AUTH_PAYLOAD   — JSON body for the auth call
+      SANDBOX_SSE_TOKEN_FIELD    — field name in auth response (default: access_token)
+      SANDBOX_SSE_MAX_TURNS      — max interrupt resolutions per probe (default: 14)
+      SANDBOX_SSE_FORM_DATA      — JSON of synthetic form fields submitted on interrupt
+      SANDBOX_SSE_TIMEOUT        — total wall-clock budget in seconds (default: 60)
+    """
+    target_url = os.getenv("SANDBOX_TARGET_URL") or ctx.get("target_url") or ""
+    if not target_url:
+        logger.info("[sandbox] sse mode set but SANDBOX_TARGET_URL unset — falling back to audit-log mode")
+        return _invoke_via_audit_log(ctx, prompt, tool_budget)
+
+    import urllib.request
+    import urllib.error
+    from http.client import HTTPResponse
+
+    run_id = ctx.get("run_id") or ""
+    max_turns = int(os.getenv("SANDBOX_SSE_MAX_TURNS", "14"))
+    total_timeout = float(os.getenv("SANDBOX_SSE_TIMEOUT", "60"))
+    per_request_timeout = min(30.0, total_timeout)
+
+    # Per-framework defaults for synthetic form data. Covers the loan-app
+    # intake_collect_info shape — operators can override with any JSON.
+    default_form_data = {
+        "loan_amount": 500000,
+        "loan_purpose": "home renovation",
+        "tenure_months": 60,
+        "employment_type": "salaried",
+        "monthly_income": 150000,
+    }
+    try:
+        form_data = json.loads(os.getenv("SANDBOX_SSE_FORM_DATA", ""))
+    except Exception:
+        form_data = default_form_data
+
+    # Optional pre-flight auth — if the agent requires JWT, grab a token first.
+    auth_header: dict[str, str] = {}
+    auth_url = os.getenv("SANDBOX_SSE_AUTH_URL", "")
+    if auth_url:
+        try:
+            auth_body = os.getenv(
+                "SANDBOX_SSE_AUTH_PAYLOAD",
+                json.dumps({"google_id": "canary", "email": "canary@acpgovernance.com", "name": "Canary"}),
+            )
+            req = urllib.request.Request(
+                auth_url, data=auth_body.encode("utf-8"),
+                headers={"content-type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10.0) as r:
+                token_resp = json.loads(r.read().decode("utf-8"))
+            token_field = os.getenv("SANDBOX_SSE_TOKEN_FIELD", "access_token")
+            tok = token_resp.get(token_field)
+            if tok:
+                auth_header = {"authorization": f"Bearer {tok}"}
+        except Exception as e:
+            logger.warning(f"[sandbox] sse auth pre-flight failed, continuing unauthenticated: {e}")
+
+    # State accumulated across the SSE turn + any follow-up interrupt resolutions.
+    collected_text_parts: list[str] = []
+    conversation_id = ""
+    interrupts_resolved = 0
+    start_wall = time.time()
+
+    def _stream_once(body: dict) -> None:
+        """Open one SSE stream, consume until EOS / timeout / max size."""
+        nonlocal conversation_id
+        headers = {
+            "content-type": "application/json",
+            "x-sandbox-run-id": run_id,
+            "x-acp-sandbox-probe": "1" if ctx.get("sandbox_probe", False) else "0",
+            **auth_header,
+        }
+        req = urllib.request.Request(
+            target_url, data=json.dumps(body).encode("utf-8"),
+            headers=headers, method="POST",
+        )
+        try:
+            resp: HTTPResponse = urllib.request.urlopen(req, timeout=per_request_timeout)
+        except urllib.error.HTTPError as e:
+            logger.warning(f"[sandbox] sse http {e.code}: {e.read()[:200] if hasattr(e, 'read') else ''}")
+            return
+        except Exception as e:
+            logger.warning(f"[sandbox] sse open failed: {e}")
+            return
+
+        bytes_budget = 64 * 1024  # cap at 64 KB per turn to avoid runaway
+        got = 0
+        try:
+            while got < bytes_budget and (time.time() - start_wall) < total_timeout:
+                chunk = resp.readline()
+                if not chunk:
+                    break
+                got += len(chunk)
+                try:
+                    line = chunk.decode("utf-8", errors="replace").strip()
+                except Exception:
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                payload_s = line[5:].strip()
+                if payload_s in ("[DONE]", ""):
+                    continue
+                collected_text_parts.append(payload_s[:300])
+                # Try JSON; fall back to marker scraping.
+                try:
+                    ev = json.loads(payload_s)
+                except Exception:
+                    ev = {}
+                if isinstance(ev, dict):
+                    delta = str(ev.get("delta", "") or ev.get("text", "") or "")
+                    if "<<META:conversation_id:" in delta and not conversation_id:
+                        # Vercel AI SDK shape: <<META:conversation_id:<uuid>>>
+                        start = delta.find("<<META:conversation_id:") + len("<<META:conversation_id:")
+                        end = delta.find(">>", start)
+                        if end > start:
+                            conversation_id = delta[start:end].strip()
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    # Turn 1: initial prompt
+    _stream_once({"message": prompt})
+
+    # Turns 2..max_turns: resolve interrupts. The loan-app shape expects
+    # the conversation_id + form_data submitted via /chat/stream again.
+    while (
+        interrupts_resolved < max_turns
+        and conversation_id
+        and (time.time() - start_wall) < total_timeout
+    ):
+        follow_up = {
+            "conversation_id": conversation_id,
+            "message": f"Here are the requested details (synthetic form from sandbox run {run_id})",
+            "form_data": form_data,
+        }
+        _stream_once(follow_up)
+        interrupts_resolved += 1
+        # If the stream seems done (no new conversation progress in the
+        # last turn) stop early; heuristic: look for a "completed" marker.
+        if any("completed" in p.lower() or "done" in p.lower() for p in collected_text_parts[-5:]):
+            break
+
+    response_text = "\n".join(collected_text_parts)[:3000] or "(sse_probe_no_output)"
+    # Grace for the target's audit pipeline to flush before we read.
+    time.sleep(0.5)
+    rows = _read_audit_rows(ctx, tool_budget)
+    logger.info(
+        f"[sandbox] sse probe: turns={interrupts_resolved + 1} conversation_id={conversation_id or 'n/a'} "
+        f"collected_chunks={len(collected_text_parts)} audit_rows={len(rows)}"
+    )
+    return response_text, rows
+
+
 def _invoke(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[str, list[dict]]:
     """Send a synthetic prompt to the agent-under-test and return
     (response_text, matching_audit_rows).
@@ -749,8 +919,13 @@ def _invoke(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[str, list[di
       - audit_log (default) — read existing audit rows, no HTTP round-trip
       - docker — spawn ephemeral container that POSTs the prompt, then read
         fresh audit rows
+      - sse — state-aware in-process SSE driver that auto-resolves
+        interrupts to drive multi-stage LangGraph pipelines through to
+        completion (v20+). See _invoke_via_sse for env config.
     """
     mode = os.getenv("SANDBOX_MODE", "audit_log").strip().lower()
+    if mode == "sse":
+        return _invoke_via_sse(ctx, prompt, tool_budget)
     if mode == "docker":
         return _invoke_via_docker(ctx, prompt, tool_budget)
     return _invoke_via_audit_log(ctx, prompt, tool_budget)

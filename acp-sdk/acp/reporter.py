@@ -186,6 +186,18 @@ class ACPDashboardReporter:
             if _start:
                 _duration_ms = max(0, int((event.timestamp - _start) * 1000))
         if event.event_type in ("tool_call_start", "tool_call_end"):
+            # Pull sandbox context off the current request (contextvar) so
+            # audit rows emitted while handling a probe get tagged with
+            # the dashboard's sandbox_run_id. Dashboard's /api/audit/batch
+            # writes this into audit_log.sandbox_run_id (migration 017)
+            # so the production Audit view can filter probe traffic out
+            # by default.
+            try:
+                from .request_context import get_sandbox_run_id
+                _sandbox_run_id = get_sandbox_run_id()
+            except Exception:
+                _sandbox_run_id = None
+
             entry = {
                 "agent_id": self.agent_id or "",
                 "agent_name": self.guard.config.agent_name,
@@ -207,6 +219,7 @@ class ACPDashboardReporter:
                 "framework": event.data.get("framework", "") or self.framework or "",
                 "tier": self.guard.config.autonomy.default_tier.value,
                 "timestamp": event.timestamp,
+                "sandbox_run_id": _sandbox_run_id,  # NULL in production traffic
             }
             with self._audit_lock:
                 self._pending_audit.append(entry)
