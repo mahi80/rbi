@@ -87,7 +87,23 @@ class Incident:
 
 
 class IncidentManager:
-    """Centralized incident detection, classification, and escalation."""
+    """Centralized incident detection, classification, and escalation.
+
+    v2 (2026-04-22): promoted from observer to enforcer.
+
+    New behaviour:
+      - Every report() emits a guard-bus audit row so the dashboard Audit
+        page carries one entry per incident (previously only the
+        IncidentModel table had it).
+      - check_sla_and_reescalate() auto-pages a second time when a P1/P2
+        incident stays Open past its SLA. Call on a timer (e.g. once a
+        minute) from the host app or an APScheduler job.
+      - report_from_exception() helper auto-creates incidents for the
+        well-known control violations (PIIViolation, FairnessViolation,
+        DataResidencyException, LoopViolation) — lets Q14/Q25/Q26/Q29
+        create P1/P2 pages without every control knowing about
+        IncidentManager.
+    """
 
     def __init__(
         self,
@@ -95,12 +111,46 @@ class IncidentManager:
         slack_webhook: str = "",
         teams_webhook: str = "",
         email_recipients: dict[str, list[str]] | None = None,
+        *,
+        guard: object | None = None,
     ):
         self.dashboard_url = dashboard_url
         self.slack_webhook = slack_webhook
         self.teams_webhook = teams_webhook
         self.email_recipients = email_recipients or {}
+        self.guard = guard
         self._incidents: list[Incident] = []
+        # Tracks which incidents have been re-escalated so we don't re-page
+        # on every timer tick after the first breach.
+        self._reescalated: set[str] = set()
+
+    def _emit(self, incident: "Incident", action: str = "report") -> None:
+        """Fire a guard-bus audit row so every incident lands in audit_log."""
+        try:
+            from ..observability._audit_emit import emit_tool_audit
+            emit_tool_audit(
+                self.guard,
+                tool_name=f"q27_incident.{action}",
+                args={
+                    "incident_type": incident.incident_type,
+                    "severity": incident.severity,
+                    "agent_id": incident.agent_id,
+                    "bu": incident.bu,
+                    "sla_minutes": incident.sla_target_minutes,
+                },
+                result={
+                    "id": incident.id,
+                    "notify_channels": incident.notify_channels,
+                    "status": incident.status,
+                },
+                success=(incident.severity not in ("P1", "P2")),
+                span_type="control_decision",
+                framework="",
+                error=incident.details[:500] if incident.severity in ("P1", "P2") else None,
+                extra_metadata={"acp_control_q": "Q27"},
+            )
+        except Exception:
+            pass  # telemetry must never break the escalation path
 
     def report(
         self,
@@ -111,7 +161,7 @@ class IncidentManager:
         details: str = "",
         title: str = "",
     ) -> Incident:
-        """Report an incident. Auto-classifies severity and triggers notifications."""
+        """Report an incident. Auto-classifies severity, emits audit, pages P1/P2."""
         rule = INCIDENT_RULES.get(incident_type, {"severity": Severity.P4, "sla_minutes": 1440, "notify": []})
 
         incident = Incident(
@@ -131,17 +181,90 @@ class IncidentManager:
         self._incidents.append(incident)
         logger.warning(
             f"[INCIDENT] {incident.severity} | {incident.incident_type} | "
-            f"agent={agent_name or agent_id} | SLA={rule['sla_minutes']}min | {details[:100]}"
+            f"agent={agent_name or agent_id} | SLA={rule['sla_minutes']}min | {details[:100]}",
+            extra={"event": "control_fired", "acp_control_q": "Q27",
+                   "acp_incident_severity": incident.severity,
+                   "acp_incident_type": incident.incident_type},
         )
 
-        # Send to dashboard
+        # Standard event bus — gets the incident into audit_log via /api/audit/batch.
+        self._emit(incident, action="report")
+        # Dashboard's /api/incidents table for the Incidents page.
         self._notify_dashboard(incident)
-
-        # Escalate based on severity
+        # Escalate based on severity.
         if incident.severity in ("P1", "P2"):
             self._send_webhook(incident)
 
         return incident
+
+    # ── Auto-wiring helpers (new in v2) ────────────────────────
+
+    # Map well-known exception class names to incident_type keys. Matching by
+    # class-name string keeps this module decoupled from concrete exception
+    # imports (which live in other control modules).
+    _EXCEPTION_TO_INCIDENT = {
+        "PIIViolation": "PII_LEAK",
+        "FairnessViolation": "BIAS_DETECTED",
+        "DataResidencyException": "DATA_RESIDENCY_VIOLATION",
+        "LoopViolation": "LOOP_GUARD_TRIGGERED",
+        "DeadManSwitchTriggered": "LOOP_GUARD_TRIGGERED",
+        "ContentPolicyViolation": "CONTENT_POLICY_VIOLATION",
+    }
+
+    def report_from_exception(
+        self,
+        exc: BaseException,
+        agent_id: str = "",
+        agent_name: str = "",
+        bu: str = "",
+    ) -> Incident | None:
+        """Auto-create an incident from a known control-violation exception.
+
+        Returns None if the exception type isn't in the mapping — caller can
+        then decide whether to report it as a generic UNKNOWN_VIOLATION.
+        """
+        cls = type(exc).__name__
+        inc_type = self._EXCEPTION_TO_INCIDENT.get(cls)
+        if not inc_type:
+            return None
+        return self.report(
+            inc_type,
+            agent_id=agent_id,
+            agent_name=agent_name,
+            bu=bu,
+            details=str(exc)[:500],
+            title=f"{cls}: {str(exc)[:80]}",
+        )
+
+    def check_sla_and_reescalate(self) -> int:
+        """Scan open incidents, re-page any that have breached SLA.
+
+        Designed to be called on a timer (every 1-5 minutes). Returns the
+        number of re-escalations this tick. Prevents pager fatigue by only
+        re-paging ONCE per incident — if it's still open after that, it's
+        a human problem, not a notification problem.
+        """
+        reescalated = 0
+        for i in self.get_open_incidents():
+            if not i.sla_breached:
+                continue
+            if i.id in self._reescalated:
+                continue
+            if i.severity not in ("P1", "P2"):
+                continue
+            logger.error(
+                f"[INCIDENT] SLA BREACHED — re-escalating {i.id} ({i.incident_type}, "
+                f"{i.severity}, age={time.time() - i.created_at:.0f}s)",
+                extra={"event": "control_fired", "acp_control_q": "Q27",
+                       "acp_sla_breach": True,
+                       "acp_incident_id": i.id,
+                       "acp_incident_severity": i.severity},
+            )
+            self._send_webhook(i)
+            self._emit(i, action="sla_breach_reescalate")
+            self._reescalated.add(i.id)
+            reescalated += 1
+        return reescalated
 
     def get_open_incidents(self) -> list[Incident]:
         return [i for i in self._incidents if i.status in ("OPEN", "ACKNOWLEDGED", "INVESTIGATING")]
