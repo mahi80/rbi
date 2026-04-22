@@ -3621,6 +3621,35 @@ async def get_agent_governance_config(agent_id: str):
     return {"agent_id": agent_id, "governance_config": gc}
 
 
+@app.post("/api/agents/{agent_id}/canary-toggle", dependencies=[Depends(require_api_key)])
+async def toggle_agent_canary(agent_id: str, request: Request):
+    """Enable or disable the 6-hour framework canary for a single agent.
+
+    The in-container APScheduler auto-discovers agents where
+    ``canary_enabled=true``; flipping this to false excludes the agent from
+    the next scheduler tick without stopping the global canary pipeline.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    enabled = bool(body.get("enabled", True))
+    try:
+        with _db_session() as s:
+            agent = s.get(AgentModel, agent_id)
+            if not agent:
+                return JSONResponse({"error": "Agent not found"}, 404)
+            agent.canary_enabled = enabled
+            s.commit()
+            return {
+                "status": "updated",
+                "agent_id": agent_id,
+                "canary_enabled": enabled,
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
 @app.post("/api/agents/{agent_id}/controls/{control_name}/toggle", dependencies=[Depends(require_api_key)])
 async def toggle_agent_control(agent_id: str, control_name: str, request: Request):
     """Enable or disable one governance control at runtime.
@@ -5780,6 +5809,49 @@ async def seed_default_policies():
             logger.info(f"[ACP] Seeded {count} default policy patterns from {len(DEFAULT_POLICIES)} policies")
     except Exception as e:
         logger.warning(f"[ACP] Default policy seeding failed: {e}")
+
+
+@app.on_event("startup")
+async def start_canary_scheduler():
+    """In-container scheduler that runs the framework-conformance canary.
+
+    Replaces the host-side /etc/cron.d/acp-canaries entry that only worked on
+    vm-mirofish. Every ACP_CANARY_INTERVAL_HOURS (default 6) calls
+    `discover_and_run()` which rotates through one registered agent per
+    framework — see scripts/run_canary.py for the full rotation logic.
+
+    Scheduler is skipped if ACP_CANARY_DISABLED=1 (lets customers opt out
+    entirely if they prefer an external scheduler).
+    """
+    if os.environ.get("ACP_CANARY_DISABLED") == "1":
+        logger.info("[ACP] canary scheduler disabled via ACP_CANARY_DISABLED")
+        return
+    try:
+        from apscheduler.schedulers.asyncio import AsyncIOScheduler
+        import sys
+        # scripts/ is inside the acp-dashboard container at /app/scripts
+        sys.path.insert(0, "/app/scripts")
+        from run_canary import discover_and_run
+
+        interval_hours = int(os.environ.get("ACP_CANARY_INTERVAL_HOURS", "6"))
+
+        def _tick():
+            try:
+                discover_and_run()
+            except SystemExit as e:
+                logger.warning(f"[ACP] canary scheduler tick refused: {e}")
+            except Exception as e:
+                logger.warning(f"[ACP] canary scheduler tick failed: {e}")
+
+        sched = AsyncIOScheduler()
+        sched.add_job(_tick, "interval", hours=interval_hours, id="acp_canary")
+        sched.start()
+        app.state.canary_scheduler = sched
+        logger.info(
+            f"[ACP] APScheduler registered canary job, interval={interval_hours}h"
+        )
+    except Exception as e:
+        logger.warning(f"[ACP] canary scheduler setup failed: {e}")
 
 
 @app.on_event("startup")

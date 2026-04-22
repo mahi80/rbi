@@ -25,10 +25,21 @@ from urllib import request as urlrequest
 
 
 DASHBOARD_URL = os.environ.get("ACP_DASHBOARD_URL", "http://acp-google:3000")
-ACP_API_KEY = os.environ.get("ACP_API_KEY", "sk-sbi-acp-2026")
-LOAN_TARGET_URL = os.environ.get(
-    "LOAN_TARGET_URL", "http://loan-origination-agents-app-1:8000"
-)
+ACP_API_KEY = os.environ.get("ACP_API_KEY", "")
+
+# Safety: refuse to run with the legacy demo API key. Customers must set their
+# own ACP_API_KEY per the on-prem deploy guide. Called by both the CLI path
+# and the APScheduler entry point.
+_LEGACY_DEMO_KEY = "sk-sbi-acp-2026"
+
+
+def _require_api_key() -> None:
+    if not ACP_API_KEY or ACP_API_KEY == _LEGACY_DEMO_KEY:
+        raise SystemExit(
+            f"[canary] ACP_API_KEY is unset or equals the demo placeholder "
+            f"{_LEGACY_DEMO_KEY!r}. Set ACP_API_KEY in the acp-google env-file "
+            "before enabling the canary scheduler."
+        )
 
 
 # Per-framework expectations. Each entry declares which sub-agents + controls
@@ -49,9 +60,10 @@ _COMMON_CONTROLS = ["_LoopGuardControl", "_TracingControl"]
 FRAMEWORK_EXPECTATIONS = {
     "langgraph": {
         "min_audit_rows": 1,
-        "required_sub_agents": ["intake_collect_info"],
+        "required_sub_agents": [],
         "required_controls": _COMMON_CONTROLS + ["_OutputScanControl", "_SLAControl"],
-        "poke_fn": "poke_loan_agent",
+        "poke_fn": "poke_agent",
+        "target_payload": {"message": "Canary: deterministic probe for LangGraph govern() wrap."},
     },
     "crewai": {
         "min_audit_rows": 1,
@@ -136,39 +148,30 @@ def _http_json(method: str, url: str, body: dict | None = None, headers: dict | 
         return 0, {"error": str(e)}
 
 
-def poke_loan_agent(agent_id: str) -> dict:
-    """Drive one chat turn through the loan agent. Returns telemetry for the log."""
-    token_status, token_resp = _http_json(
-        "POST",
-        f"{LOAN_TARGET_URL}/api/v1/auth/token",
-        {"google_id": "canary", "email": "canary@acpgovernance.com", "name": "Canary"},
-    )
-    if token_status != 200 or "access_token" not in token_resp:
-        return {"ok": False, "stage": "auth", "status": token_status, "resp": token_resp}
+def poke_agent(endpoint: str, framework: str, expectations: dict) -> dict:
+    """Generic poke used by auto-discovery for every registered agent.
 
-    token = token_resp["access_token"]
-
-    # A chat turn on the loan agent triggers the LangGraph supervisor which
-    # fans out to intake_collect_info first — that's the sub-agent the canary
-    # asserts on. We don't wait for the whole workflow (it pauses on an
-    # interrupt); we just need the first audit rows to land.
-    # Loan-app /chat/stream accepts `{message: str}` (Vercel AI SDK shape).
-    # If conversation_id is supplied it must be a valid UUID matching an
-    # existing conversation — we omit it so the server creates a fresh one.
-    chat_status, chat_resp = _http_json(
-        "POST",
-        f"{LOAN_TARGET_URL}/api/v1/chat/stream",
-        {"message": "Canary: apply for a small home renovation loan."},
-        headers={"authorization": f"Bearer {token}"},
-        timeout=30.0,
-    )
-    # Stream endpoint likely returns immediately (SSE body); we just need it
-    # to have been accepted. Any 2xx is fine; the audit rows are what matter.
+    Posts the framework's declared `target_payload` to the agent's registered
+    `endpoint`. No framework-specific auth flow — customer agents are expected
+    to expose a govern()-wrapped HTTP endpoint that accepts a JSON body with
+    the per-framework payload shape. Return shape mirrors `poke_registered_target`
+    so the evaluator path stays unchanged.
+    """
+    if not endpoint:
+        return {
+            "ok": True,
+            "stage": "no_endpoint",
+            "status": 0,
+            "hint": "Agent has canary_enabled=true but no endpoint column set.",
+        }
+    payload = expectations.get("target_payload", {"message": "canary"})
+    status, resp = _http_json("POST", endpoint, payload, timeout=30.0)
     return {
-        "ok": chat_status < 500,
+        "ok": 200 <= status < 500,
         "stage": "chat",
-        "status": chat_status,
-        "resp_keys": list(chat_resp.keys()) if isinstance(chat_resp, dict) else [],
+        "status": status,
+        "framework": framework,
+        "resp_keys": list(resp.keys()) if isinstance(resp, dict) else [],
     }
 
 
@@ -277,6 +280,138 @@ def persist(framework: str, agent_id: str, status: str, expected: dict, observed
     return resp.get("run_id")
 
 
+def _normalize_framework(fw: str) -> str:
+    """Normalize agent.framework values (LangGraph, langgraph, LangGraphSupervisor)
+    to the lowercase short names used as FRAMEWORK_EXPECTATIONS keys."""
+    if not fw:
+        return ""
+    fw_lower = fw.lower().strip()
+    # Collapse common variants
+    if fw_lower.startswith("langgraph"):
+        return "langgraph"
+    if fw_lower.startswith("crewai"):
+        return "crewai"
+    if "openai" in fw_lower:
+        return "openai"
+    if fw_lower.startswith("mcp"):
+        return "mcp"
+    if fw_lower.startswith("a2a"):
+        return "a2a"
+    if "azure" in fw_lower:
+        return "azure"
+    if "bedrock" in fw_lower:
+        return "bedrock"
+    if "databricks" in fw_lower or "mosaic" in fw_lower:
+        return "databricks"
+    if "copilot" in fw_lower:
+        return "copilot"
+    return fw_lower
+
+
+def discover_and_run() -> int:
+    """Auto-discover one agent per framework and canary it.
+
+    Rotation: picks the agent with the oldest `last_canary_at` per framework
+    (NULLs first). This keeps canary traffic O(frameworks), not O(agents),
+    regardless of fleet size.
+
+    Called by the in-container APScheduler every ACP_CANARY_INTERVAL_HOURS.
+    Returns 0 if no run failed, non-zero if at least one framework failed.
+    """
+    _require_api_key()
+
+    # Import lazily so this module stays CLI-runnable without the whole
+    # dashboard stack loaded.
+    from datetime import datetime as _dt
+    try:
+        from db import AgentModel, PersistentAgentStore  # type: ignore
+    except ImportError:
+        # When invoked from within the acp-google container at /app, db.py is
+        # importable; from the host CLI it may not be.
+        print("[canary] db.py not importable — discover_and_run requires container runtime", file=sys.stderr)
+        return 2
+
+    store = PersistentAgentStore()
+    any_failed = False
+    tick_summary: list[tuple[str, str, str]] = []  # (framework, agent_id, status)
+
+    with store._Session() as s:
+        candidates = s.query(AgentModel).filter(
+            AgentModel.canary_enabled.is_(True),
+            AgentModel.is_test_agent.is_(False),
+            AgentModel.endpoint != "",
+        ).all()
+
+        by_framework: dict[str, list] = {}
+        for a in candidates:
+            fw = _normalize_framework(a.framework or "")
+            if not fw:
+                continue
+            by_framework.setdefault(fw, []).append(a)
+
+        for fw, agents in by_framework.items():
+            # Oldest last_canary_at first (NULL = never canaried, highest priority)
+            agents.sort(key=lambda a: (a.last_canary_at is not None, a.last_canary_at or _dt.min))
+            picked = agents[0]
+
+            if fw not in FRAMEWORK_EXPECTATIONS:
+                run_id = persist(
+                    framework=fw,
+                    agent_id=picked.id,
+                    status="skip",
+                    expected={},
+                    observed={"sub_agents_emitted": [], "controls_active": [], "audit_total": 0},
+                    error=f"no_expectations_for_framework:{fw}",
+                )
+                tick_summary.append((fw, picked.id, "skip:no_expectations"))
+                continue
+
+            exp = FRAMEWORK_EXPECTATIONS[fw]
+            print(f"[canary] {fw} → {picked.id} (endpoint={picked.endpoint})")
+            poke_fn_name = exp["poke_fn"]
+            if poke_fn_name == "poke_agent":
+                poke_result = poke_agent(picked.endpoint or "", fw, exp)
+            elif poke_fn_name == "poke_registered_target":
+                poke_result = poke_registered_target(picked.id, fw, exp)
+            else:
+                # Unknown poke fn — graceful skip
+                poke_result = {"ok": False, "stage": "unknown_poke_fn", "status": 0}
+
+            if poke_result.get("stage") in ("no_endpoint", "not_registered", "unknown_poke_fn"):
+                persist(
+                    framework=fw,
+                    agent_id=picked.id,
+                    status="skip",
+                    expected=exp,
+                    observed={"sub_agents_emitted": [], "controls_active": [], "audit_total": 0},
+                    error=f"{poke_result.get('stage')}: {poke_result.get('hint', '')}",
+                )
+                tick_summary.append((fw, picked.id, f"skip:{poke_result.get('stage')}"))
+            else:
+                time.sleep(20)
+                readback = read_back(picked.id)
+                ok, reasons, observed = evaluate(fw, exp, poke_result, readback)
+                status = "pass" if ok else "fail"
+                error_text = "; ".join(reasons) if reasons else ""
+                persist(
+                    framework=fw,
+                    agent_id=picked.id,
+                    status=status,
+                    expected=exp,
+                    observed=observed,
+                    error=error_text,
+                )
+                tick_summary.append((fw, picked.id, status))
+                if not ok:
+                    any_failed = True
+
+            picked.last_canary_at = _dt.utcnow()
+            s.commit()
+
+    print(f"[canary] tick summary: {tick_summary}")
+    return 0 if not any_failed else 1
+
+
 def _run_one(framework: str, agent_id: str) -> int:
     if framework not in FRAMEWORK_EXPECTATIONS:
         print(f"[canary] unknown framework {framework}", file=sys.stderr)
@@ -287,17 +422,22 @@ def _run_one(framework: str, agent_id: str) -> int:
     print(f"[canary] {framework} poke start at {started.isoformat()}")
 
     poke_fn_name = exp["poke_fn"]
-    poke_fn = globals()[poke_fn_name]
-    # poke_loan_agent has a different signature (agent_id only); the generic
-    # poke takes framework + expectations too.
-    if poke_fn_name == "poke_registered_target":
-        poke_result = poke_fn(agent_id, framework, exp)
+    # CLI path: pokes take the agent_id directly or an endpoint. For poke_agent
+    # we need the endpoint, which the CLI doesn't have; fall back to the env
+    # var shape (poke_registered_target) when a target_env is declared.
+    if poke_fn_name == "poke_agent":
+        # CLI mode — agent_id only; use env-registered target if present
+        target_env = exp.get("target_env", f"{framework.upper()}_CANARY_TARGET_URL")
+        endpoint = os.environ.get(target_env, "")
+        poke_result = poke_agent(endpoint, framework, exp)
+    elif poke_fn_name == "poke_registered_target":
+        poke_result = poke_registered_target(agent_id, framework, exp)
     else:
-        poke_result = poke_fn(agent_id)
+        poke_result = {"ok": False, "stage": "unknown_poke_fn", "status": 0}
     print(f"[canary] poke={json.dumps(poke_result)}")
 
-    # Short-circuit: unregistered target → skip without evaluating audit state.
-    if poke_result.get("stage") == "not_registered":
+    # Short-circuit: unregistered/no-endpoint target → skip without evaluating audit state.
+    if poke_result.get("stage") in ("not_registered", "no_endpoint", "unknown_poke_fn"):
         run_id = persist(
             framework=framework,
             agent_id=agent_id,

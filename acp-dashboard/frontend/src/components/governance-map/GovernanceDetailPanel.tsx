@@ -7,6 +7,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { Agent, ControlStatus } from '../../api/types';
 import IntegrationTestsPanel from '../IntegrationTestsPanel';
 import { useToggleControl } from '../../api/hooks/useToggleControl';
+import { useToggleCanary } from '../../api/hooks/useToggleCanary';
 
 const tierColor: Record<string, string> = { TIER_1: 'green', TIER_2: 'blue', TIER_3: 'purple' };
 const statusColor: Record<string, string> = { active: 'green', warning: 'orange', inactive: 'default' };
@@ -26,6 +27,7 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
   const [searchParams] = useSearchParams();
   const initialTab = searchParams.get('tab') === 'integration-tests' ? 'integration-tests' : 'overview';
   const toggleControl = useToggleControl();
+  const toggleCanary = useToggleCanary();
 
   if (!agent) return null;
 
@@ -149,6 +151,24 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
         <Descriptions.Item label="Risk">{agent.risk || '-'}</Descriptions.Item>
         <Descriptions.Item label="Max Iterations">{agent.max_iterations}</Descriptions.Item>
         <Descriptions.Item label="Approval Required">{agent.require_approval ? 'Yes' : 'No'}</Descriptions.Item>
+        <Descriptions.Item label="6h Canary">
+          <Tooltip
+            title={
+              agent.last_canary_at
+                ? `Last canary run: ${new Date(agent.last_canary_at).toLocaleString()}`
+                : 'Never canaried. Will be picked on the next scheduler tick.'
+            }
+          >
+            <Switch
+              size="small"
+              checked={agent.canary_enabled !== false}
+              loading={toggleCanary.isPending}
+              onChange={(checked) =>
+                toggleCanary.mutate({ agentId: agent.id, enabled: checked })
+              }
+            />
+          </Tooltip>
+        </Descriptions.Item>
         {agent.is_workflow && (
           <Descriptions.Item label="Sub-Agents" span={2}>
             {agent.sub_agents?.map(sa => (

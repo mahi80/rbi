@@ -44,6 +44,9 @@ export interface Agent {
   // and `enabled_controls: string[]` (whitelist for sandbox probe filtering).
   governance_config?: Record<string, unknown>;
   linked_template_id?: string;
+  canary_enabled?: boolean;
+  last_canary_at?: string | null;
+  is_test_agent?: boolean;
 }
 
 export interface AgentGlobal {

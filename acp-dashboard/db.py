@@ -91,6 +91,13 @@ class AgentModel(Base):
     # default. Simulation page opts in via ?include_test=true.
     is_test_agent = Column(Boolean, default=False, nullable=False, index=True)
 
+    # Canary scheduler — per-agent opt-in for the in-container APScheduler
+    # that auto-discovers registered agents and rotates through them per
+    # framework. `last_canary_at` is the rotation cursor; NULL means this
+    # agent has never been canaried and should be picked first.
+    canary_enabled = Column(Boolean, default=True, nullable=False, index=True)
+    last_canary_at = Column(DateTime, nullable=True)
+
     @property
     def policies(self) -> list:
         try:
@@ -168,6 +175,8 @@ class AgentModel(Base):
             "last_heartbeat": self.last_heartbeat.timestamp() if self.last_heartbeat else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "is_test_agent": bool(self.is_test_agent),
+            "canary_enabled": bool(self.canary_enabled),
+            "last_canary_at": self.last_canary_at.isoformat() if self.last_canary_at else None,
         }
 
 
