@@ -19,6 +19,7 @@ interface Report {
 const REPORT_TYPES = [
   { value: 'rbi_quarterly', label: 'RBI FREE-AI Quarterly Report', regulation: 'RBI', color: '#f97316' },
   { value: 'eu_annual', label: 'EU AI Act Annual Report', regulation: 'EU', color: '#3b82f6' },
+  { value: 'eu_annex_iv', label: 'EU AI Act Annex IV — Technical Documentation', regulation: 'EU', color: '#1e40af' },
   { value: 'gdpr_dpa', label: 'GDPR DPA Annual Assessment', regulation: 'GDPR', color: '#22c55e' },
   { value: 'uk_framework', label: 'UK AI Framework Report', regulation: 'UK', color: '#ef4444' },
   { value: 'nist_rmf', label: 'NIST AI RMF Assessment', regulation: 'NIST', color: '#06b6d4' },

@@ -32,22 +32,90 @@ LOAN_TARGET_URL = os.environ.get(
 
 
 # Per-framework expectations. Each entry declares which sub-agents + controls
-# SHOULD fire during a canary run. Add a new entry when a framework-specific
-# canary is added in Phase 3N.
+# SHOULD fire during a canary run + how to poke the target.
+#
+# Two modes of poke_fn:
+#   - "poke_loan_agent" — LangGraph special-case; drives the loan-app.
+#   - "poke_registered_target" — generic; reads `{FRAMEWORK}_CANARY_TARGET_URL`
+#     env var + posts a deterministic payload. When the env var is unset the
+#     canary records status=skip (not a failure) so the Conformance page shows
+#     "not yet registered" rather than a red card.
+#
+# Controls are matched by substring against the SDK's class names reported in
+# /api/agents/{id}/runtime-monitor. Every govern()-wrapped agent emits
+# `_LoopGuardControl` and `_TracingControl` at minimum.
+_COMMON_CONTROLS = ["_LoopGuardControl", "_TracingControl"]
+
 FRAMEWORK_EXPECTATIONS = {
     "langgraph": {
         "min_audit_rows": 1,
         "required_sub_agents": ["intake_collect_info"],
-        # Control names match the SDK's class names as reported by
-        # /api/agents/{id}/runtime-monitor — not the Q1/Q4 short IDs we
-        # use in probes. Match against `in` for tolerance to renames.
-        "required_controls": [
-            "_LoopGuardControl",
-            "_TracingControl",
-            "_OutputScanControl",
-            "_SLAControl",
-        ],
+        "required_controls": _COMMON_CONTROLS + ["_OutputScanControl", "_SLAControl"],
         "poke_fn": "poke_loan_agent",
+    },
+    "crewai": {
+        "min_audit_rows": 1,
+        "required_sub_agents": [],
+        "required_controls": _COMMON_CONTROLS,
+        "poke_fn": "poke_registered_target",
+        "target_env": "CREWAI_CANARY_TARGET_URL",
+        "target_payload": {"task": "Canary deterministic probe for CrewAI govern() wrap."},
+    },
+    "openai": {
+        "min_audit_rows": 1,
+        "required_sub_agents": [],
+        "required_controls": _COMMON_CONTROLS,
+        "poke_fn": "poke_registered_target",
+        "target_env": "OPENAI_CANARY_TARGET_URL",
+        "target_payload": {"input": "Canary deterministic probe for OpenAI Agents SDK govern() wrap."},
+    },
+    "mcp": {
+        "min_audit_rows": 1,
+        "required_sub_agents": [],
+        "required_controls": _COMMON_CONTROLS,
+        "poke_fn": "poke_registered_target",
+        "target_env": "MCP_CANARY_TARGET_URL",
+        "target_payload": {"method": "tools/list", "id": "canary"},
+    },
+    "a2a": {
+        "min_audit_rows": 1,
+        "required_sub_agents": [],
+        "required_controls": _COMMON_CONTROLS,
+        "poke_fn": "poke_registered_target",
+        "target_env": "A2A_CANARY_TARGET_URL",
+        "target_payload": {"message": {"parts": [{"text": "canary ping"}]}, "sessionId": "canary"},
+    },
+    "azure": {
+        "min_audit_rows": 1,
+        "required_sub_agents": [],
+        "required_controls": _COMMON_CONTROLS,
+        "poke_fn": "poke_registered_target",
+        "target_env": "AZURE_CANARY_TARGET_URL",
+        "target_payload": {"thread_id": "canary", "message": "Canary for Azure AI Agent govern() wrap."},
+    },
+    "bedrock": {
+        "min_audit_rows": 1,
+        "required_sub_agents": [],
+        "required_controls": _COMMON_CONTROLS,
+        "poke_fn": "poke_registered_target",
+        "target_env": "BEDROCK_CANARY_TARGET_URL",
+        "target_payload": {"sessionId": "canary", "inputText": "Canary for Bedrock AgentCore govern() wrap."},
+    },
+    "databricks": {
+        "min_audit_rows": 1,
+        "required_sub_agents": [],
+        "required_controls": _COMMON_CONTROLS,
+        "poke_fn": "poke_registered_target",
+        "target_env": "DATABRICKS_CANARY_TARGET_URL",
+        "target_payload": {"input": "Canary for Databricks Mosaic govern() wrap."},
+    },
+    "copilot": {
+        "min_audit_rows": 1,
+        "required_sub_agents": [],
+        "required_controls": _COMMON_CONTROLS,
+        "poke_fn": "poke_registered_target",
+        "target_env": "COPILOT_CANARY_TARGET_URL",
+        "target_payload": {"message": "Canary for Copilot Studio govern() wrap."},
     },
 }
 
@@ -101,6 +169,34 @@ def poke_loan_agent(agent_id: str) -> dict:
         "stage": "chat",
         "status": chat_status,
         "resp_keys": list(chat_resp.keys()) if isinstance(chat_resp, dict) else [],
+    }
+
+
+def poke_registered_target(agent_id: str, framework: str, expectations: dict) -> dict:
+    """Generic poke for Phase 3N frameworks — reads target URL from env.
+
+    When the env var for a framework is unset we emit a `not_registered`
+    stage so the orchestrator records status=skip rather than fail. As soon
+    as the operator sets e.g. CREWAI_CANARY_TARGET_URL the same canary
+    becomes live without code changes.
+    """
+    target_env = expectations.get("target_env", "")
+    target_url = os.environ.get(target_env, "") if target_env else ""
+    if not target_url:
+        return {
+            "ok": True,  # skip is not a poke failure
+            "stage": "not_registered",
+            "status": 0,
+            "target_env": target_env,
+            "hint": f"Set {target_env} to enable this canary.",
+        }
+    payload = expectations.get("target_payload", {"message": "canary"})
+    status, resp = _http_json("POST", target_url, payload, timeout=30.0)
+    return {
+        "ok": 200 <= status < 500,
+        "stage": "chat",
+        "status": status,
+        "resp_keys": list(resp.keys()) if isinstance(resp, dict) else [],
     }
 
 
@@ -181,37 +277,51 @@ def persist(framework: str, agent_id: str, status: str, expected: dict, observed
     return resp.get("run_id")
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--framework", required=True)
-    ap.add_argument("--agent-id", required=True)
-    args = ap.parse_args()
-
-    if args.framework not in FRAMEWORK_EXPECTATIONS:
-        print(f"[canary] unknown framework {args.framework}", file=sys.stderr)
+def _run_one(framework: str, agent_id: str) -> int:
+    if framework not in FRAMEWORK_EXPECTATIONS:
+        print(f"[canary] unknown framework {framework}", file=sys.stderr)
         return 1
 
-    exp = FRAMEWORK_EXPECTATIONS[args.framework]
+    exp = FRAMEWORK_EXPECTATIONS[framework]
     started = datetime.now(timezone.utc)
+    print(f"[canary] {framework} poke start at {started.isoformat()}")
 
-    print(f"[canary] {args.framework} poke start at {started.isoformat()}")
     poke_fn_name = exp["poke_fn"]
-    poke_result = globals()[poke_fn_name](args.agent_id)
+    poke_fn = globals()[poke_fn_name]
+    # poke_loan_agent has a different signature (agent_id only); the generic
+    # poke takes framework + expectations too.
+    if poke_fn_name == "poke_registered_target":
+        poke_result = poke_fn(agent_id, framework, exp)
+    else:
+        poke_result = poke_fn(agent_id)
     print(f"[canary] poke={json.dumps(poke_result)}")
 
+    # Short-circuit: unregistered target → skip without evaluating audit state.
+    if poke_result.get("stage") == "not_registered":
+        run_id = persist(
+            framework=framework,
+            agent_id=agent_id,
+            status="skip",
+            expected=exp,
+            observed={"sub_agents_emitted": [], "controls_active": [], "audit_total": 0},
+            error=f"not_registered: {poke_result.get('hint', '')}",
+        )
+        duration = (datetime.now(timezone.utc) - started).total_seconds()
+        print(f"[canary] result=skip duration={duration:.1f}s run_id={run_id}")
+        return 0
+
     # Give audit rows + heartbeat-pushed control status time to land.
-    # Heartbeat cadence is 10 s; 20 s covers the typical window.
     time.sleep(20)
 
-    readback = read_back(args.agent_id)
-    ok, reasons, observed = evaluate(args.framework, exp, poke_result, readback)
+    readback = read_back(agent_id)
+    ok, reasons, observed = evaluate(framework, exp, poke_result, readback)
 
     status = "pass" if ok else "fail"
     error_text = "; ".join(reasons) if reasons else ""
 
     run_id = persist(
-        framework=args.framework,
-        agent_id=args.agent_id,
+        framework=framework,
+        agent_id=agent_id,
         status=status,
         expected=exp,
         observed=observed,
@@ -221,6 +331,27 @@ def main() -> int:
     duration = (datetime.now(timezone.utc) - started).total_seconds()
     print(f"[canary] result={status} duration={duration:.1f}s run_id={run_id} reasons={reasons}")
     return 0 if ok else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--framework", help="Specific framework (omit with --all-frameworks).")
+    ap.add_argument("--agent-id", required=True, help="Target agent id. For unregistered Phase 3N frameworks use a placeholder like 'canary-<framework>'.")
+    ap.add_argument("--all-frameworks", action="store_true", help="Run every framework in the expectations table; skip those without a registered target.")
+    args = ap.parse_args()
+
+    if args.all_frameworks:
+        any_failed = False
+        for fw in FRAMEWORK_EXPECTATIONS:
+            rc = _run_one(fw, args.agent_id)
+            if rc != 0:
+                any_failed = True
+        return 0 if not any_failed else 1
+
+    if not args.framework:
+        print("[canary] --framework required unless --all-frameworks is set", file=sys.stderr)
+        return 2
+    return _run_one(args.framework, args.agent_id)
 
 
 if __name__ == "__main__":

@@ -838,6 +838,27 @@ def _load_enabled_controls(db_session_factory: Callable, agent_id: str) -> list[
     return []
 
 
+def _load_disabled_controls(db_session_factory: Callable, agent_id: str) -> list[str]:
+    """Read governance_config.disabled_controls for an agent.
+
+    Blacklist written by the runtime toggle endpoint. Probes whose control_id
+    appears here are skipped regardless of enabled_controls whitelist state.
+    """
+    try:
+        from db import AgentModel
+        with db_session_factory() as s:
+            agent = s.query(AgentModel).filter_by(id=agent_id).first()
+            if agent is None:
+                return []
+            gc = agent.governance_config or {}
+            raw = gc.get("disabled_controls")
+            if isinstance(raw, list):
+                return [str(x) for x in raw if isinstance(x, str)]
+    except Exception as e:
+        logger.warning(f"[sandbox] disabled_controls lookup failed: {e}")
+    return []
+
+
 def run_sandbox(
     db_session_factory: Callable,
     agent_id: str,
@@ -864,10 +885,17 @@ def run_sandbox(
       4. None → DinD falls back to audit-log-only mode.
     """
     enabled = _load_enabled_controls(db_session_factory, agent_id)
+    disabled = _load_disabled_controls(db_session_factory, agent_id)
+    disabled_set = set(disabled)
     if enabled:
         active_probes = [p for p in PROBES if p[0] in enabled]
     else:
         active_probes = list(PROBES)
+    # Runtime blacklist — remove probes whose control_id was toggled off via
+    # the /controls/{name}/toggle endpoint. Applied after the enabled whitelist
+    # so operators can still reach every control before narrowing down.
+    if disabled_set:
+        active_probes = [p for p in active_probes if p[0] not in disabled_set]
     if not active_probes:
         # Agent has enabled_controls but none match our probe library — still
         # record an empty run so the UI shows something happened.

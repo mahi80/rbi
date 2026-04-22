@@ -9,7 +9,7 @@ interface CanaryRun {
   id: string;
   framework: string;
   agent_id: string;
-  status: 'pass' | 'fail' | 'running';
+  status: 'pass' | 'fail' | 'running' | 'skip';
   started_at: string | null;
   completed_at: string | null;
   expected_events: Record<string, unknown>;
@@ -40,6 +40,7 @@ function statusColor(s: string) {
   if (s === 'pass') return 'green';
   if (s === 'fail') return 'red';
   if (s === 'running') return 'blue';
+  if (s === 'skip') return 'default';
   return 'default';
 }
 
@@ -47,6 +48,11 @@ function statusIcon(s: string) {
   if (s === 'pass') return <CheckCircleOutlined />;
   if (s === 'fail') return <CloseCircleOutlined />;
   return <MinusCircleOutlined />;
+}
+
+function statusLabel(s: string): string {
+  if (s === 'skip') return 'NOT REGISTERED';
+  return s.toUpperCase();
 }
 
 function FrameworkCard({ fw, latest }: { fw: string; latest?: CanaryRun }) {
@@ -67,7 +73,7 @@ function FrameworkCard({ fw, latest }: { fw: string; latest?: CanaryRun }) {
         <Space>
           <Text strong>{fw}</Text>
           <Tag icon={statusIcon(latest.status)} color={statusColor(latest.status)}>
-            {latest.status.toUpperCase()}
+            {statusLabel(latest.status)}
           </Tag>
         </Space>
       }
@@ -121,7 +127,8 @@ export default function FrameworkConformance() {
         <Space>
           <Tag color="blue">{totalRuns} total runs</Tag>
           <Tag color="green">{passRuns} pass</Tag>
-          <Tag color="red">{totalRuns - passRuns} fail/other</Tag>
+          <Tag color="red">{runs.filter((r) => r.status === 'fail').length} fail</Tag>
+          <Tag color="default">{runs.filter((r) => r.status === 'skip').length} skip</Tag>
         </Space>
       </div>
 
@@ -177,7 +184,7 @@ export default function FrameworkConformance() {
               dataIndex: 'status',
               width: 90,
               render: (s: string) => (
-                <Tag icon={statusIcon(s)} color={statusColor(s)}>{s.toUpperCase()}</Tag>
+                <Tag icon={statusIcon(s)} color={statusColor(s)}>{statusLabel(s)}</Tag>
               ),
             },
             {

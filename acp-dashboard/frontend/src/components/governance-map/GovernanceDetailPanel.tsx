@@ -1,4 +1,4 @@
-import { Drawer, Descriptions, Tag, Table, Statistic, Row, Col, Button, Empty, Alert, Space, Tooltip, Tabs } from 'antd';
+import { Drawer, Descriptions, Tag, Table, Statistic, Row, Col, Button, Empty, Alert, Space, Tooltip, Tabs, Switch } from 'antd';
 import {
   MonitorOutlined, CheckCircleOutlined, WarningOutlined, MinusCircleOutlined,
   PlayCircleOutlined, PauseCircleOutlined, StopOutlined, CloseCircleOutlined, SafetyOutlined,
@@ -6,6 +6,7 @@ import {
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { Agent, ControlStatus } from '../../api/types';
 import IntegrationTestsPanel from '../IntegrationTestsPanel';
+import { useToggleControl } from '../../api/hooks/useToggleControl';
 
 const tierColor: Record<string, string> = { TIER_1: 'green', TIER_2: 'blue', TIER_3: 'purple' };
 const statusColor: Record<string, string> = { active: 'green', warning: 'orange', inactive: 'default' };
@@ -24,8 +25,15 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const initialTab = searchParams.get('tab') === 'integration-tests' ? 'integration-tests' : 'overview';
+  const toggleControl = useToggleControl();
 
   if (!agent) return null;
+
+  const disabledControls: string[] = Array.isArray(
+    (agent.governance_config as Record<string, unknown> | undefined)?.disabled_controls,
+  )
+    ? ((agent.governance_config as Record<string, unknown>).disabled_controls as string[])
+    : [];
 
   const agentControls = controls.filter(c => c.agent_id === agent.id);
   const activeCount = agentControls.filter(c => c.status === 'active').length;
@@ -198,6 +206,28 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
               dataIndex: 'updated_at',
               width: 150,
               render: (v: string) => v ? new Date(v).toLocaleString() : '-',
+            },
+            {
+              title: 'Enabled',
+              width: 90,
+              render: (_: unknown, row: ControlStatus) => {
+                const controlName = row.control_name;
+                const isDisabled = disabledControls.includes(controlName);
+                return (
+                  <Switch
+                    size="small"
+                    checked={!isDisabled}
+                    loading={toggleControl.isPending}
+                    onChange={(checked) =>
+                      toggleControl.mutate({
+                        agentId: agent.id,
+                        controlName,
+                        enabled: checked,
+                      })
+                    }
+                  />
+                );
+              },
             },
           ]}
         />

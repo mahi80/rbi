@@ -2637,7 +2637,7 @@ async def create_canary_run(request: Request):
     framework = str(body.get("framework", "")).strip().lower()
     agent_id = str(body.get("agent_id", "")).strip()
     status = str(body.get("status", "fail")).strip().lower()
-    if status not in ("pass", "fail", "running"):
+    if status not in ("pass", "fail", "running", "skip"):
         status = "fail"
     if not framework or not agent_id:
         return JSONResponse({"error": "framework and agent_id are required"}, 400)
@@ -3619,6 +3619,59 @@ async def get_agent_governance_config(agent_id: str):
     gc.setdefault("cost", {}).update({"budget_per_task_usd": agent["cost_budget"]})
     gc.setdefault("autonomy", {}).update({"default_tier": agent["autonomy_tier"]})
     return {"agent_id": agent_id, "governance_config": gc}
+
+
+@app.post("/api/agents/{agent_id}/controls/{control_name}/toggle", dependencies=[Depends(require_api_key)])
+async def toggle_agent_control(agent_id: str, control_name: str, request: Request):
+    """Enable or disable one governance control at runtime.
+
+    Writes to ``governance_config.disabled_controls`` (a blacklist) so the
+    existing ``enabled_controls`` whitelist semantic stays intact. Sandbox
+    probes + SDK enforcement both skip any control that appears in the
+    blacklist.
+
+    Body: ``{"enabled": true|false}``. Omit body to default to ``enabled=false``
+    (i.e. a toggle click that intends to disable the control).
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    enabled = bool(body.get("enabled", False))
+
+    agent = agent_store.get(agent_id)
+    if not agent:
+        return JSONResponse({"error": "Agent not found"}, 404)
+
+    gc = dict(agent.get("governance_config") or {})
+    disabled = list(gc.get("disabled_controls") or [])
+    if enabled:
+        disabled = [c for c in disabled if c != control_name]
+    else:
+        if control_name not in disabled:
+            disabled.append(control_name)
+    gc["disabled_controls"] = disabled
+    agent_store.update_config(agent_id, {"governance_config": gc})
+
+    event = {
+        "event_type": "control_toggled",
+        "agent_id": agent_id,
+        "control_name": control_name,
+        "enabled": enabled,
+        "disabled_controls": disabled,
+    }
+    try:
+        await ws_manager.broadcast(event)
+    except Exception:
+        pass  # WS is best-effort; persistence is the source of truth
+
+    return {
+        "status": "updated",
+        "agent_id": agent_id,
+        "control_name": control_name,
+        "enabled": enabled,
+        "disabled_controls": disabled,
+    }
 
 
 @app.post("/api/agents/{agent_id}/governance-config", dependencies=[Depends(require_api_key)])
