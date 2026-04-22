@@ -6581,9 +6581,11 @@ async def verify_report(request: Request):
                         k = (row.cells[0].text or "").strip()
                         v = (row.cells[1].text or "").strip()
                         if k.startswith("SHA-256"):
-                            sha256_embedded = v
+                            sha256_embedded = v.replace(" ", "").replace("\n", "")
                         elif k.startswith("Signature (base64)"):
-                            sig_b64 = v
+                            # python-docx may join paragraphs with \n; base64
+                            # is whitespace-tolerant so strip everything.
+                            sig_b64 = "".join(v.split())
                     break
 
         if not sha256_embedded:

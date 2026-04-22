@@ -91,8 +91,15 @@ def sign_bytes(data: bytes) -> dict:
         }
 
     try:
+        # Sign the SHA-256 hex of the content rather than the bytes
+        # themselves. The docx-footer embed pipeline reformats whitespace,
+        # so we can't reliably reconstruct the original byte stream to
+        # verify a raw-content signature. Signing the canonical hex hash
+        # keeps the verify path simple: extract hash + signature from the
+        # footer, call verify_signature(hash.encode(), sig_b64).
+        to_sign = sha.encode("ascii")
         signature = _private_key.sign(
-            data,
+            to_sign,
             padding.PSS(
                 mgf=padding.MGF1(hashes.SHA512()),
                 salt_length=padding.PSS.MAX_LENGTH,
