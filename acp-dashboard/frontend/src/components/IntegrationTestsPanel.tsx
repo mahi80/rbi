@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Empty, Modal, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Divider, Empty, Modal, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import {
   CheckCircleOutlined,
   CloseCircleOutlined,
@@ -15,6 +15,10 @@ import {
   type SandboxProbe,
   type SandboxRun,
 } from '../api/hooks/useSandboxRuns';
+import {
+  useSubAgentCoverage,
+  useDeclaredVsObserved,
+} from '../api/hooks/useSubAgentCoverage';
 
 const { Text } = Typography;
 
@@ -137,6 +141,135 @@ function RunRow({ runId }: { runId: string }) {
   );
 }
 
+function SubAgentCoverageSection({ agentId }: { agentId: string }) {
+  const { data, isLoading } = useSubAgentCoverage(agentId, 24);
+
+  if (isLoading || !data) return null;
+  if (data.declared_total === 0) return null;
+
+  const silentPct = Math.round((data.silent_total / data.declared_total) * 100);
+
+  return (
+    <div style={{ marginBottom: 16, padding: 12, border: '1px solid #f0f0f0', borderRadius: 4 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+        <Text strong>Sub-agent coverage (last 24h)</Text>
+        <Space size={4}>
+          <Tag color="green">{data.emitted_total} emitted</Tag>
+          <Tag color={data.silent_total > 0 ? 'orange' : 'default'}>
+            {data.silent_total} silent ({silentPct}%)
+          </Tag>
+          <Tag>{data.declared_total} declared</Tag>
+        </Space>
+      </div>
+      <Space wrap size={[4, 4]}>
+        {data.coverage.map((c) => (
+          <Tooltip
+            key={c.name}
+            title={
+              c.silent
+                ? `${c.name} — declared but no audit traffic in last 24h`
+                : `${c.name} — ${c.emitted_count} audit row(s)`
+            }
+          >
+            <Tag
+              color={c.silent ? 'default' : 'green'}
+              icon={c.silent ? <MinusCircleOutlined /> : <CheckCircleOutlined />}
+            >
+              {c.name}
+              {!c.silent && <span style={{ marginLeft: 4, opacity: 0.7 }}>×{c.emitted_count}</span>}
+            </Tag>
+          </Tooltip>
+        ))}
+      </Space>
+      {data.unknown_emissions.length > 0 && (
+        <div style={{ marginTop: 8 }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {data.unknown_emissions.length} tool_name(s) observed but not matching any declared sub-agent:
+          </Text>
+          <div style={{ marginTop: 4 }}>
+            <Space wrap size={[4, 4]}>
+              {data.unknown_emissions.slice(0, 8).map((u) => (
+                <Tag key={u.tool_name} color="orange">
+                  {u.tool_name} ×{u.count}
+                </Tag>
+              ))}
+            </Space>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DeclaredVsObservedSection({ agentId }: { agentId: string }) {
+  const { data, isLoading } = useDeclaredVsObserved(agentId, 24);
+
+  if (isLoading || !data) return null;
+  if (data.declared_count === 0 && data.observed_count === 0) return null;
+
+  return (
+    <div style={{ marginBottom: 16, padding: 12, border: '1px solid #f0f0f0', borderRadius: 4 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+        <Text strong>AEGIS declared vs observed (last 24h)</Text>
+        <Space size={4}>
+          <Tag color="blue">{data.declared_count} declared</Tag>
+          <Tag color="green">{data.observed_count} observed</Tag>
+          {data.declared_count > 0 && (
+            <Tag color={data.declared_count > data.observed_count ? 'orange' : 'default'}>
+              delta {data.declared_count - data.observed_count}
+            </Tag>
+          )}
+        </Space>
+      </div>
+      {data.scanner_framework && (
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+          Scanner framework: <Tag style={{ marginLeft: 4 }}>{data.scanner_framework}</Tag>
+        </Text>
+      )}
+      {data.declared_count === 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginTop: 4 }}
+          message="No AEGIS integration points on record — onboarding scan report missing or empty."
+        />
+      )}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
+        <div>
+          <Text type="secondary" style={{ fontSize: 12 }}>Declared (govern() insertion sites)</Text>
+          <div style={{ marginTop: 4, maxHeight: 120, overflow: 'auto' }}>
+            {data.declared.length === 0 ? (
+              <Text type="secondary" style={{ fontSize: 12 }}>—</Text>
+            ) : (
+              data.declared.slice(0, 20).map((ip, i) => (
+                <div key={`${ip.file}:${ip.line}:${i}`} style={{ fontSize: 12, fontFamily: 'monospace' }}>
+                  {ip.file}:{ip.line} <Text type="secondary">({ip.framework})</Text>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+        <div>
+          <Text type="secondary" style={{ fontSize: 12 }}>Observed (distinct tool_name)</Text>
+          <div style={{ marginTop: 4, maxHeight: 120, overflow: 'auto' }}>
+            {data.observed.length === 0 ? (
+              <Text type="secondary" style={{ fontSize: 12 }}>No audit traffic in window</Text>
+            ) : (
+              <Space wrap size={[4, 4]}>
+                {data.observed.slice(0, 20).map((o) => (
+                  <Tag key={o.tool_name}>
+                    {o.tool_name} <span style={{ opacity: 0.7 }}>×{o.count}</span>
+                  </Tag>
+                ))}
+              </Space>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function IntegrationTestsPanel({ agentId }: Props) {
   const { data, isLoading, refetch } = useSandboxRuns(agentId);
   const runTests = useRunSandboxTests();
@@ -147,6 +280,9 @@ export default function IntegrationTestsPanel({ agentId }: Props) {
 
   return (
     <div>
+      <SubAgentCoverageSection agentId={agentId} />
+      <DeclaredVsObservedSection agentId={agentId} />
+      <Divider style={{ margin: '8px 0 16px' }} />
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12 }}>
         <Space>
           <Button

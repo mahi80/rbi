@@ -2430,6 +2430,178 @@ async def list_sandbox_runs(agent_id: str, limit: int = 20):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
+def _audit_rows_for_agent(s, agent: "AgentModel", since: datetime):
+    """Audit_log rows attributable to this agent since `since`.
+
+    Same identity-match pattern as sandbox_runner._read_audit_rows (v14):
+    exact agent_id OR substring of lowered agent_code — see gotcha note
+    in project_sandbox_runner_wip.md. Excludes sandbox-tagged rows so
+    coverage reflects real traffic, not probe-driven writes.
+    """
+    from sqlalchemy import and_, or_
+    code = (agent.agent_code or "").lower().replace("-", "_")
+    code_pattern = f"%{code}%" if code else "\x00"  # never-match sentinel when no code
+    q = s.query(AuditModel).filter(
+        and_(
+            or_(
+                AuditModel.agent_id == agent.id,
+                AuditModel.agent_id.like(code_pattern),
+            ),
+            AuditModel.created_at >= since,
+            AuditModel.sandbox_run_id.is_(None),
+        )
+    )
+    return q.all()
+
+
+@app.get("/api/agents/{agent_id}/sub-agent-coverage")
+async def agent_sub_agent_coverage(agent_id: str, hours: int = 24):
+    """Coverage matrix — which declared sub-agents actually emitted audit rows.
+
+    For each sub-agent declared on the agent row, report whether we saw any
+    audit_log tool_name containing the sub-agent's name (case-insensitive,
+    same substring heuristic as /runtime-monitor sub_agent_name filter) in
+    the last N hours. Sub-agents with zero matches are silent — a declared
+    but unregulated stage.
+    """
+    hours = max(1, min(int(hours), 24 * 30))
+    since = datetime.utcnow() - timedelta(hours=hours)
+    try:
+        with _db_session() as s:
+            agent = s.get(AgentModel, agent_id)
+            if not agent:
+                return JSONResponse({"error": "Agent not found"}, 404)
+            declared = agent.sub_agents or []
+            rows = _audit_rows_for_agent(s, agent, since)
+            tool_names = [(r.tool_name or "") for r in rows]
+            tool_names_lower = [t.lower() for t in tool_names]
+
+            coverage = []
+            for sub in declared:
+                if not isinstance(sub, dict):
+                    continue
+                name = str(sub.get("name", "")).strip()
+                if not name:
+                    continue
+                needle = name.lower()
+                hits = sum(1 for t in tool_names_lower if needle in t)
+                coverage.append({
+                    "name": name,
+                    "tier": sub.get("tier") or "",
+                    "role": sub.get("role") or "",
+                    "emitted_count": hits,
+                    "silent": hits == 0,
+                })
+
+            declared_names_lower = {c["name"].lower() for c in coverage}
+            unknown_emissions: dict[str, int] = {}
+            for t, tl in zip(tool_names, tool_names_lower):
+                if not t:
+                    continue
+                if any(n in tl for n in declared_names_lower):
+                    continue
+                unknown_emissions[t] = unknown_emissions.get(t, 0) + 1
+            unknown = [
+                {"tool_name": k, "count": v}
+                for k, v in sorted(unknown_emissions.items(), key=lambda kv: -kv[1])[:20]
+            ]
+
+            declared_total = len(coverage)
+            emitted_total = sum(1 for c in coverage if not c["silent"])
+            return {
+                "agent_id": agent_id,
+                "window_hours": hours,
+                "declared_total": declared_total,
+                "emitted_total": emitted_total,
+                "silent_total": declared_total - emitted_total,
+                "coverage": coverage,
+                "unknown_emissions": unknown,
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/agents/{agent_id}/declared-vs-observed")
+async def agent_declared_vs_observed(agent_id: str, hours: int = 24):
+    """AEGIS integration_points (declared) vs audit_log tool_names (observed).
+
+    AEGIS's scanner reports the file:line locations where govern() was wired
+    into the agent's repo. Each location is a declared stage. The dashboard
+    sees observed stages as distinct tool_name values on audit_log rows for
+    this agent. The delta surfaces stages that AEGIS found but no traffic
+    has flowed through — a candidate "unregulated stage" that was declared
+    but never exercised in the observation window.
+    """
+    hours = max(1, min(int(hours), 24 * 30))
+    since = datetime.utcnow() - timedelta(hours=hours)
+    try:
+        with _db_session() as s:
+            agent = s.get(AgentModel, agent_id)
+            if not agent:
+                return JSONResponse({"error": "Agent not found"}, 404)
+
+            # Find the onboarding request that produced this agent — match by
+            # agent_code (upper-cased on write) to keep this resilient to the
+            # agent_id → agent_code naming gap. Most recent wins.
+            declared_ips: list[dict] = []
+            scanner_framework = ""
+            if agent.agent_code:
+                onb = (
+                    s.query(OnboardingRequestModel)
+                    .filter(OnboardingRequestModel.agent_code == agent.agent_code)
+                    .order_by(OnboardingRequestModel.created_at.desc())
+                    .first()
+                )
+                if onb and onb.scan_report_json:
+                    try:
+                        sr = json.loads(onb.scan_report_json)
+                        scanner_framework = sr.get("primary_framework") or ""
+                        raw_ips = sr.get("integration_points") or []
+                        if isinstance(raw_ips, list):
+                            declared_ips = [
+                                {
+                                    "file": ip.get("file", ""),
+                                    "line": ip.get("line", 0),
+                                    "framework": ip.get("framework", ""),
+                                    "method": ip.get("method", "govern"),
+                                }
+                                for ip in raw_ips
+                                if isinstance(ip, dict)
+                            ]
+                    except Exception as e:
+                        logger.warning(f"[declared-vs-observed] scan_report parse failed: {e}")
+
+            rows = _audit_rows_for_agent(s, agent, since)
+            observed_counts: dict[str, int] = {}
+            for r in rows:
+                t = r.tool_name or ""
+                if t:
+                    observed_counts[t] = observed_counts.get(t, 0) + 1
+            observed = [
+                {"tool_name": k, "count": v}
+                for k, v in sorted(observed_counts.items(), key=lambda kv: -kv[1])
+            ]
+
+            declared_count = len(declared_ips)
+            observed_count = len(observed)
+            # No reliable file→tool_name mapping; the delta is the headline
+            # number and the UI surfaces both lists side-by-side. Dashboard
+            # operators read this as "scanner found N hooks, live traffic
+            # hit M distinct tools — investigate the gap."
+            return {
+                "agent_id": agent_id,
+                "window_hours": hours,
+                "scanner_framework": scanner_framework,
+                "declared_count": declared_count,
+                "observed_count": observed_count,
+                "delta": declared_count - observed_count,
+                "declared": declared_ips,
+                "observed": observed,
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
 # ── Trace Spans — Deep Execution Logging ────────────────
 
 
@@ -4807,8 +4979,19 @@ async def agent_runtime_monitor(agent_id: str, sub_agent_name: str = ""):
                 "updated_at": c.updated_at.isoformat() if c.updated_at else None,
             })
 
-        # Audit — filter by sub-agent if provided
-        audit_q = s.query(AuditModel).filter(AuditModel.agent_id == agent_id)
+        # Audit — same identity-match strategy as sandbox_runner (v14 gotcha):
+        # prefer exact agent_id, fall back to agent_code substring so legacy
+        # rows that report the code as agent_id still surface.
+        from sqlalchemy import or_
+        agent_row = s.get(AgentModel, agent_id)
+        code = ((agent_row.agent_code if agent_row else "") or "").lower().replace("-", "_")
+        code_pattern = f"%{code}%" if code else "\x00"
+        audit_q = s.query(AuditModel).filter(
+            or_(
+                AuditModel.agent_id == agent_id,
+                AuditModel.agent_id.like(code_pattern),
+            )
+        )
         if sub_agent_name:
             # Filter audit entries matching this sub-agent's tool calls
             audit_q = audit_q.filter(
@@ -5450,6 +5633,37 @@ async def seed_default_policies():
             logger.info(f"[ACP] Seeded {count} default policy patterns from {len(DEFAULT_POLICIES)} policies")
     except Exception as e:
         logger.warning(f"[ACP] Default policy seeding failed: {e}")
+
+
+@app.on_event("startup")
+async def warn_on_duplicate_agent_codes():
+    """Diagnostic — log a WARN if duplicate agent_code rows exist.
+
+    Migration 018 installs a partial UNIQUE index that prevents new
+    duplicates, but this catches any pre-018 duplicates that might have
+    slipped in before the index was added. Surfaces them in container
+    logs so the operator can merge or delete without waiting for a
+    downstream confusing query result.
+    """
+    try:
+        from sqlalchemy import func
+        with _db_session() as s:
+            dups = (
+                s.query(AgentModel.agent_code, func.count(AgentModel.id).label("n"))
+                .filter(AgentModel.agent_code.isnot(None))
+                .filter(AgentModel.agent_code != "")
+                .group_by(AgentModel.agent_code)
+                .having(func.count(AgentModel.id) > 1)
+                .all()
+            )
+            if dups:
+                pairs = ", ".join(f"{code}×{n}" for code, n in dups)
+                logger.warning(
+                    f"[ACP] {len(dups)} duplicate agent_code(s) detected: {pairs} — "
+                    "downstream queries may return mixed data. Merge or delete the older row."
+                )
+    except Exception as e:
+        logger.debug(f"[ACP] duplicate agent_code diagnostic skipped: {e}")
 
 
 @app.on_event("startup")
