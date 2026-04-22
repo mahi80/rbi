@@ -51,9 +51,13 @@ export default function ControlOrb({ qNumber, name, state, position, ringColor, 
       const pulse = 1.2 + Math.sin(t * 10) * 0.15;
       meshRef.current.scale.setScalar(pulse);
     } else {
-      // idle — always visible at tier color, faint breathing
-      mat.emissiveIntensity = 0.3 + Math.sin(t * 1.2 + position[0]) * 0.05;
-      meshRef.current.scale.setScalar(0.9);
+      // idle — tier-colored breathing; amplitude doubled in v26 so the
+      // pulse is unmistakably "alive" without the heartbeat flash.
+      // Position offset desynchronises neighbouring orbs so the ring
+      // reads as a living shimmer, not a synchronized strobe.
+      mat.emissiveIntensity = 0.35 + Math.sin(t * 1.5 + position[0] * 1.3) * 0.18;
+      const breathScale = 0.9 + Math.sin(t * 1.5 + position[0] * 1.3) * 0.04;
+      meshRef.current.scale.setScalar(breathScale);
     }
   });
 

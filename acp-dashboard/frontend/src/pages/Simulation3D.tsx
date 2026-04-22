@@ -28,7 +28,11 @@ import CreditCardPipeline, { RiskGauge } from '../components/pipeline/CreditCard
 import { ReprobeProvider, type ReprobeHandler } from '../components/pipeline/ReprobeContext';
 import SandboxSummaryCard from '../components/SandboxSummaryCard';
 import SimulationScene from '../components/simulation/SimulationScene';
-import type { ControlState } from '../components/simulation/ScenarioController';
+import {
+  useSimStore,
+  type ControlState,
+  type ScenarioName as Sim3DScenarioName,
+} from '../components/simulation/ScenarioController';
 import api from '../api/client';
 import {
   usePipelineStore, CANNED_STAGES, CTRL,
@@ -140,6 +144,32 @@ export default function Simulation3D() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId]);
 
+  // 3D idle heartbeat — every few seconds, briefly flash one random control
+  // to 'firing' then back to 'idle'. Gives the scene a "governance is live,
+  // eyes and ears are awake" feel when no scenario is running. Guards
+  // against stomping an active scenario's state.
+  useEffect(() => {
+    if (viewMode !== '3d') return;
+    const id = setInterval(() => {
+      const st = useSimStore.getState();
+      if (st.scenario !== 'none' || st.isRunning) return;
+      const qs = Object.keys(st.controlStates);
+      if (!qs.length) return;
+      const picked = qs[Math.floor(Math.random() * qs.length)];
+      useSimStore.setState({
+        controlStates: { ...st.controlStates, [picked]: 'firing' },
+      });
+      window.setTimeout(() => {
+        const cur = useSimStore.getState();
+        if (cur.scenario !== 'none' || cur.isRunning) return;
+        useSimStore.setState({
+          controlStates: { ...cur.controlStates, [picked]: 'idle' },
+        });
+      }, 900);
+    }, 3200);
+    return () => clearInterval(id);
+  }, [viewMode]);
+
   // 3D-scene adapter: the scene emits (qNumber, state); the reprobe
   // handler expects (stageId, q). 3D view has no per-stage concept so
   // we fire on a synthetic "3d-overview" stage — the backend treats
@@ -156,7 +186,29 @@ export default function Simulation3D() {
   const risk = useMemo(() => riskLabel(score), [score]);
   const cost = useMemo(() => monthlyCost(config), [config]);
 
-  const runCanned = (name: ScenarioName) => { if (!isRunning) runScenario(name); };
+  // Bridge scenario buttons to the 3D store so clicks animate BOTH views.
+  // Mapping the 4 canned scenario names → the 4 preset 3D scripts in
+  // ScenarioController.runScenario(). Agent-mode kind follows the same map.
+  const runSim3DScenario = useSimStore((s) => s.runScenario);
+  const SIM3D_FROM_CANNED: Partial<Record<ScenarioName, Sim3DScenarioName>> = {
+    approved: 'normal',
+    kyc_fail: 'pii',
+    risk_block: 'budget',
+    compliance_hold: 'kill',
+  };
+  const SIM3D_FROM_AGENT_KIND: Record<string, Sim3DScenarioName> = {
+    approved: 'normal',
+    data_blocked: 'pii',
+    risk_blocked: 'budget',
+    compliance_hold: 'kill',
+  };
+
+  const runCanned = (name: ScenarioName) => {
+    if (isRunning) return;
+    runScenario(name);
+    // Fire the 3D scene in parallel — cheap, isolated store, no conflict.
+    runSim3DScenario(SIM3D_FROM_CANNED[name] ?? 'normal');
+  };
 
   const runAgent = async (kind: ScenarioKind) => {
     if (!selectedAgent || isRunning) return;
@@ -172,6 +224,8 @@ export default function Simulation3D() {
           duration_ms: p.duration_ms,
         }))
       : undefined;
+    // Fire the 3D scene in parallel — same rationale as runCanned.
+    runSim3DScenario(SIM3D_FROM_AGENT_KIND[kind] ?? 'normal');
     await runAgentScenario({
       subAgents: selectedAgent.sub_agents || [],
       edges: selectedAgent.workflow_edges || [],
