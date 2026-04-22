@@ -16,10 +16,28 @@ import logging
 import math
 import os
 import re
+import sys
 import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
+
+# Install a root-level INFO handler so named loggers ("acp.dashboard",
+# "acp.canary", "acp.report_signer", etc.) reach stdout. Without this,
+# uvicorn only shows its own loggers; our named-logger .info() calls
+# (e.g. APScheduler canary tick summaries) get swallowed. force=True so
+# we override any prior handler uvicorn / alembic / pytest may have set.
+logging.basicConfig(
+    level=os.environ.get("ACP_LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    stream=sys.stdout,
+    force=True,
+)
+# Keep uvicorn access logs from drowning the real signal — ops can flip
+# via ACP_UVICORN_ACCESS_LEVEL=INFO when debugging.
+logging.getLogger("uvicorn.access").setLevel(
+    os.environ.get("ACP_UVICORN_ACCESS_LEVEL", "WARNING").upper()
+)
 
 logger = logging.getLogger("acp.dashboard")
 from typing import Any
