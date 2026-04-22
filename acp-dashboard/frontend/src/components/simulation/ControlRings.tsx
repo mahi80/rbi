@@ -5,6 +5,7 @@
  */
 import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import ControlOrb from './ControlOrb';
 import { CONTROLS, useSimStore } from './ScenarioController';
@@ -14,10 +15,13 @@ interface Props {
   onControlClick?: (qNumber: string, state: ControlState) => void;
 }
 
+// v25: tier colors remapped to follow danger/healthy semantics so the
+// ring color itself tells a story (red=danger zone, indigo=compliance,
+// green=healthy/monitoring). Opacity up from 0.2 so rings are legible.
 const RING_CONFIG = {
-  safety:     { radius: 3.0, speed: 0.08, color: '#22c55e', y: 0 },
-  compliance: { radius: 4.5, speed: -0.05, color: '#6366f1', y: 0.3 },
-  monitor:    { radius: 6.0, speed: 0.03, color: '#06b6d4', y: -0.3 },
+  safety:     { radius: 3.0, speed: 0.08,  color: '#ef4444', y: 0,    label: 'SAFETY' },
+  compliance: { radius: 4.5, speed: -0.05, color: '#6366f1', y: 0.3,  label: 'COMPLIANCE' },
+  monitor:    { radius: 6.0, speed: 0.03,  color: '#22c55e', y: -0.3, label: 'MONITOR' },
 };
 
 export default function ControlRings({ onControlClick }: Props = {}) {
@@ -41,10 +45,10 @@ export default function ControlRings({ onControlClick }: Props = {}) {
 
     return (
       <group ref={ref}>
-        {/* Ring line */}
+        {/* Ring line — v25: opacity 0.2 → 0.5 so the tier ring reads */}
         <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, cfg.y, 0]}>
-          <torusGeometry args={[cfg.radius, 0.008, 8, 128]} />
-          <meshBasicMaterial color={cfg.color} transparent opacity={0.2} />
+          <torusGeometry args={[cfg.radius, 0.012, 8, 128]} />
+          <meshBasicMaterial color={cfg.color} transparent opacity={0.5} />
         </mesh>
 
         {/* Control orbs */}
@@ -68,11 +72,43 @@ export default function ControlRings({ onControlClick }: Props = {}) {
     );
   };
 
+  // v25: static tier labels positioned at the "front" of each ring (−z so
+  // they face the default camera at [0, 5, 12]). They sit OUTSIDE the
+  // rotating ring groups so they don't spin — they're category titles, not
+  // orbital decoration.
+  const tierLabel = (ring: 'safety' | 'compliance' | 'monitor') => {
+    const cfg = RING_CONFIG[ring];
+    return (
+      <Html
+        key={ring}
+        position={[0, cfg.y + 0.5, -cfg.radius]}
+        center
+        distanceFactor={10}
+        style={{ pointerEvents: 'none' }}
+      >
+        <div style={{
+          color: cfg.color,
+          fontSize: 16,
+          fontWeight: 700,
+          letterSpacing: 3,
+          textShadow: `0 0 12px ${cfg.color}`,
+          fontFamily: '-apple-system, BlinkMacSystemFont, sans-serif',
+          userSelect: 'none',
+        }}>
+          {cfg.label}
+        </div>
+      </Html>
+    );
+  };
+
   return (
     <>
       {renderRing('safety', safetyRef)}
       {renderRing('compliance', complianceRef)}
       {renderRing('monitor', monitorRef)}
+      {tierLabel('safety')}
+      {tierLabel('compliance')}
+      {tierLabel('monitor')}
     </>
   );
 }

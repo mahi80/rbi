@@ -20,10 +20,10 @@ export default function SimulationScene({ onControlClick }: Props = {}) {
       style={{ background: '#0a0b10' }}
       gl={{ antialias: true, alpha: false }}
     >
-      {/* Lighting */}
-      <ambientLight intensity={0.3} />
-      <pointLight position={[10, 10, 10]} intensity={0.8} color="#ffffff" />
-      <pointLight position={[-10, -5, -10]} intensity={0.4} color="#6366f1" />
+      {/* Lighting — v25: boosted so emission-based orbs read without bloom */}
+      <ambientLight intensity={0.7} />
+      <pointLight position={[10, 10, 10]} intensity={1.2} color="#ffffff" />
+      <pointLight position={[-10, -5, -10]} intensity={0.7} color="#6366f1" />
 
       {/* Space background */}
       <Stars radius={50} depth={40} count={1500} factor={3} fade speed={0.5} />

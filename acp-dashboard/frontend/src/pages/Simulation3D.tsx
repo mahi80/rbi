@@ -187,8 +187,12 @@ export default function Simulation3D() {
   const stageCountTag = inAgentMode
     ? `${(selectedAgent.sub_agents || []).length} SUB-AGENTS`
     : '7 STAGES';
+  // When governance_config.enabled_controls is empty/absent, the SDK defaults
+  // to "all 32 active controls" — showing the literal string "N CONTROLS"
+  // reads as a typo to any viewer. Fall back to "ALL 32 CONTROLS" instead.
+  const enabledCount = inAgentMode ? extractEnabledControls(selectedAgent).length : 0;
   const controlCountTag = inAgentMode
-    ? `${extractEnabledControls(selectedAgent).length || 'N'} CONTROLS`
+    ? (enabledCount > 0 ? `${enabledCount} CONTROLS` : 'ALL 32 CONTROLS')
     : '30 CONTROLS';
 
   return (
