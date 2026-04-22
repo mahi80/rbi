@@ -181,9 +181,18 @@ def test_apply_idempotent_on_rerun(tmp_path):
     assert agent_after_second.count("govern(agent") == 1, (
         "re-apply must not add a second govern() call"
     )
-    # requirements.txt also idempotent — acp-sdk should appear exactly once
+    # requirements.txt also idempotent — the acp-sdk dependency line should
+    # appear exactly once. The package is installed from a git subdirectory
+    # so the full line is:
+    #   acp-sdk @ git+https://github.com/.../rbi.git#subdirectory=acp-sdk
+    # That line contains the substring "acp-sdk" twice (package name +
+    # subdirectory fragment), so we count requirement LINES, not substring
+    # occurrences, to detect dedup correctly.
     req = (repo / "requirements.txt").read_text()
-    assert req.count("acp-sdk") == 1
+    acp_lines = [line for line in req.splitlines() if line.strip().startswith("acp-sdk")]
+    assert len(acp_lines) == 1, (
+        f"re-apply must not add a duplicate acp-sdk line — found {len(acp_lines)}: {acp_lines}"
+    )
 
 
 # ═══════════════════════════════════════════════════════════
@@ -360,7 +369,13 @@ def test_apply_injects_pip_install_when_dockerfile_has_no_install_layer(tmp_path
     )
 
     dockerfile = (repo / "Dockerfile").read_text()
-    assert "RUN pip install --no-cache-dir acp-sdk" in dockerfile
+    # Pip install line uses the git+ dependency spec so the full line is:
+    #   RUN pip install --no-cache-dir 'acp-sdk @ git+https://.../#subdirectory=acp-sdk'
+    # Assert on the stable prefix + the package marker so refactors of the
+    # repo URL fragment don't break the test.
+    assert "RUN pip install --no-cache-dir" in dockerfile
+    assert "acp-sdk @ git+" in dockerfile
+    assert "subdirectory=acp-sdk" in dockerfile
     assert "ACP_ENABLE_ALL_CONTROLS=true" in dockerfile
     assert "ACP_BU=acme" in dockerfile
     # ENV block inserted before the CMD marker, not after
