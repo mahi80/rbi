@@ -57,16 +57,69 @@ class ResidencyViolation:
 
 
 class DataResidencyGuard:
-    """Enforce data residency rules per agent's configured region."""
+    """Enforce data residency rules per agent's configured region.
 
-    def __init__(self, agent_region: str = "IN", strict: bool = True):
+    v2 (2026-04-22): accepts an optional ``guard`` parameter so every
+    ``check_endpoint`` / ``enforce`` call emits an audit row. Before v2
+    this control enforced silently — regulators asking *"prove data
+    never left EU"* got no audit trail of allowed egresses, only
+    evidence of blocked ones (and even those were raised, not emitted).
+    """
+
+    def __init__(self, agent_region: str = "IN", strict: bool = True, *, guard: object | None = None):
         self.region = agent_region.upper()
         self.strict = strict
         self.rules = REGION_RULES.get(self.region, {})
+        self.guard = guard
 
-    def check_endpoint(self, endpoint: str) -> ResidencyViolation | None:
-        """Check if an endpoint URL violates data residency rules."""
+    def _emit(self, endpoint: str, context: str, violation: ResidencyViolation | None) -> None:
+        """Fire an audit row for every residency check, allow or block.
+
+        Regulator's question: *"show me the log of cross-border
+        calls this agent attempted this quarter"* — this emission
+        makes that log exist.
+        """
+        try:
+            from ..observability._audit_emit import emit_tool_audit
+            allowed = violation is None
+            emit_tool_audit(
+                self.guard,
+                tool_name=f"q26_residency.check_endpoint",
+                args={
+                    "agent_region": self.region,
+                    "endpoint": endpoint[:256],  # cap to keep audit row slim
+                    "context": context,
+                    "strict": self.strict,
+                },
+                result={
+                    "allowed": allowed,
+                    "violation_rule": violation.violated_rule if violation else None,
+                    "regulation": self.rules.get("regulation", ""),
+                },
+                success=allowed,
+                span_type="control_decision",
+                framework="",
+                error=f"residency_blocked: {violation.violated_rule}" if violation else None,
+                extra_metadata={
+                    "acp_control_q": "Q26",
+                    "agent_region": self.region,
+                    "region_name": self.rules.get("name", ""),
+                },
+            )
+        except Exception:
+            pass  # telemetry must never break the enforcement path
+
+    def check_endpoint(self, endpoint: str, context: str = "tool_call") -> ResidencyViolation | None:
+        """Check if an endpoint URL violates data residency rules.
+
+        Emits an audit row for every call — allow OR block — so the
+        operator has a paper trail of every egress attempt and its
+        verdict.
+        """
         if not endpoint or not self.rules:
+            # No rules configured or empty endpoint — treat as pass,
+            # but still emit so the regulator knows a check occurred.
+            self._emit(endpoint, context, None)
             return None
 
         url_lower = endpoint.lower()
@@ -74,12 +127,14 @@ class DataResidencyGuard:
         # Check blocked regions
         for blocked in self.rules.get("blocked_regions", []):
             if blocked in url_lower:
-                return ResidencyViolation(
+                v = ResidencyViolation(
                     agent_region=self.region,
                     target_endpoint=endpoint,
                     violated_rule=f"Endpoint contains blocked region pattern: '{blocked}'",
                     regulation=self.rules.get("regulation", ""),
                 )
+                self._emit(endpoint, context, v)
+                return v
 
         # In strict mode, endpoint must match at least one allowed pattern
         if self.strict:
@@ -87,13 +142,16 @@ class DataResidencyGuard:
             if allowed and not any(pat in url_lower for pat in allowed):
                 # Allow localhost and internal IPs
                 if not any(x in url_lower for x in ["localhost", "127.0.0.1", "10.", "172.", "192.168"]):
-                    return ResidencyViolation(
+                    v = ResidencyViolation(
                         agent_region=self.region,
                         target_endpoint=endpoint,
                         violated_rule=f"Endpoint not in allowed list for region {self.region}",
                         regulation=self.rules.get("regulation", ""),
                     )
+                    self._emit(endpoint, context, v)
+                    return v
 
+        self._emit(endpoint, context, None)  # explicit allow emission
         return None
 
     def check_bu_region(self, bu: str, bu_region_map: dict[str, str] | None = None) -> bool:
@@ -104,8 +162,9 @@ class DataResidencyGuard:
         return bu_region == self.region or not bu_region
 
     def enforce(self, endpoint: str, context: str = "tool_call") -> None:
-        """Check and raise if violation found."""
-        violation = self.check_endpoint(endpoint)
+        """Check and raise if violation found. Emission happens inside
+        ``check_endpoint`` so both allows and blocks land in audit_log."""
+        violation = self.check_endpoint(endpoint, context=context)
         if violation:
             raise DataResidencyException(
                 f"[ACP-Q26] DATA_RESIDENCY: {context} blocked. "

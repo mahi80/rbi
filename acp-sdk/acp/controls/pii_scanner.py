@@ -113,6 +113,11 @@ class PIIScanner:
         - "block": Raise exception if PII detected (default for banking)
         - "redact": Replace PII with masked values in output
         - "log": Log PII findings but allow output through
+
+    v2 (2026-04-22): accepts an optional ``guard`` so every scan emits an
+    audit row via the standard event bus — detection rate, block counts,
+    and redactions land in the dashboard Audit view + feed the Review
+    Queue auto-pop heuristic.
     """
 
     def __init__(
@@ -121,16 +126,44 @@ class PIIScanner:
         regions: list[str] | None = None,
         min_confidence: float = 0.5,
         custom_patterns: list[dict] | None = None,
+        *,
+        guard: object | None = None,
     ):
         self.mode = mode
         self.regions = set(regions or ["IN", "US", "UK", "EU", "GLOBAL"])
         self.min_confidence = min_confidence
         self.patterns = PII_PATTERNS + (custom_patterns or [])
+        self.guard = guard
         self._compiled = [
             {**p, "_re": re.compile(p["pattern"], re.IGNORECASE if p["name"] in ("EMAIL",) else 0)}
             for p in self.patterns
             if p["region"] in self.regions or p["region"] == "GLOBAL"
         ]
+
+    def _emit(self, action: str, result: "PIIScanResult", context: str) -> None:
+        """Fire an audit row per scan/enforce call. Swallows emission errors
+        so the PII pipeline can't be broken by a telemetry failure."""
+        try:
+            from ..observability._audit_emit import emit_tool_audit
+            types_found = sorted({f.pii_type for f in result.findings})
+            emit_tool_audit(
+                self.guard,
+                tool_name=f"q25_pii.{action}",
+                args={"context": context, "mode": self.mode, "regions": sorted(self.regions)},
+                result={
+                    "has_pii": result.has_pii,
+                    "finding_count": len(result.findings),
+                    "risk_score": round(result.risk_score, 3),
+                    "types": types_found,
+                },
+                success=(action != "block"),
+                span_type="control_decision",
+                framework="",
+                error=f"pii_blocked: {','.join(types_found)}" if action == "block" else None,
+                extra_metadata={"acp_control_q": "Q25", "action": action},
+            )
+        except Exception:
+            pass
 
     def scan(self, text: str) -> PIIScanResult:
         """Scan text for PII patterns."""
@@ -190,23 +223,36 @@ class PIIScanner:
         )
 
     def check_and_enforce(self, text: str, context: str = "output") -> str:
-        """Scan and enforce PII policy. Returns text (possibly redacted) or raises."""
+        """Scan and enforce PII policy. Returns text (possibly redacted) or raises.
+
+        Emits exactly one audit row per call (scan / redact / block / allow)
+        so the dashboard Audit page reflects every enforcement decision —
+        previously a silent pass-through that left no paper trail.
+        """
         result = self.scan(text)
         if not result.has_pii:
+            # Still emit a "clean" row at log level so the operator can
+            # prove the scanner ran on this text. Without this, a
+            # regulator asking "was PII scanning applied to output X?"
+            # gets a no-signal answer.
+            self._emit("clean", result, context)
             return text
 
         types_found = ", ".join(set(f.pii_type for f in result.findings))
         count = len(result.findings)
 
         if self.mode == "block":
+            self._emit("block", result, context)
             raise PIIViolation(
                 f"[ACP-Q25] PII_DLP: {count} PII item(s) detected in {context}: {types_found}. "
                 f"Risk score: {result.risk_score:.2f}. Output blocked.",
                 findings=result.findings,
             )
         elif self.mode == "redact":
+            self._emit("redact", result, context)
             return result.redacted_text
         else:  # log
+            self._emit("log", result, context)
             return text
 
 
