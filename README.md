@@ -563,6 +563,40 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 
 ---
 
+## Blocked / Deferred
+
+### Waiting on customer-provided agents
+
+Real canary runs for the 8 non-LangGraph frameworks skip gracefully today
+and auto-flip to live once a customer registers an agent on that framework
+and the corresponding `{FRAMEWORK}_CANARY_TARGET_URL` env var is set.
+
+| Framework | Status | Unblocks when |
+|---|---|---|
+| CrewAI | skip-only | Customer runs a CrewAI agent, sets `CREWAI_CANARY_TARGET_URL` |
+| Copilot | skip-only | Customer runs a Copilot agent, sets `COPILOT_CANARY_TARGET_URL` |
+| Databricks (incl. Mosaic AI) | skip-only | Customer runs a Databricks agent, sets `DATABRICKS_CANARY_TARGET_URL` |
+| Azure Agent | skip-only | Customer runs an Azure Agent, sets `AZURE_CANARY_TARGET_URL` |
+| Bedrock | skip-only | Customer runs a Bedrock agent, sets `BEDROCK_CANARY_TARGET_URL` |
+| MCP | skip-only | Customer runs an MCP server, sets `MCP_CANARY_TARGET_URL` |
+| A2A | skip-only | Customer runs an A2A agent, sets `A2A_CANARY_TARGET_URL` |
+| OpenAI | skip-only | Customer runs an OpenAI agent, sets `OPENAI_CANARY_TARGET_URL` |
+
+No code change needed when an agent arrives — set the env var in
+`/root/acp-google.env` on vm-mirofish and restart the `acp-google`
+container.
+
+### Deferred infra-dependent work
+
+- **Semantic-embedding policy classification** — the `PolicyLLM` regex path
+  in `acp-sdk/acp/controls/policy_llm.py` matches on substrings; intent-level
+  matching needs a vector DB. Path forward: enable the `pgvector` extension
+  on `acp-postgres-db` (Azure Flexible PG has 32 GB headroom) and add an
+  `embedding_classify()` method alongside the current regex. Effort ~1-2
+  days once pgvector is live.
+
+---
+
 ## Scalability Roadmap
 
 Current setup (PostgreSQL B1ms + single dashboard VM) handles **~1,000 agents**.

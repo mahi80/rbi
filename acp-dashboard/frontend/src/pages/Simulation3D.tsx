@@ -11,9 +11,9 @@
  * falls through to the canned 7-stage credit card underwriting pipeline
  * — same behavior as before so product-tour deep-links keep working.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Button, Empty, Select, Space, Tag, Tooltip } from 'antd';
+import { Button, Empty, Segmented, Select, Space, Tag, Tooltip } from 'antd';
 import {
   CheckCircleOutlined,
   CloseCircleOutlined,
@@ -27,6 +27,8 @@ import { message } from 'antd';
 import CreditCardPipeline, { RiskGauge } from '../components/pipeline/CreditCardPipeline';
 import { ReprobeProvider, type ReprobeHandler } from '../components/pipeline/ReprobeContext';
 import SandboxSummaryCard from '../components/SandboxSummaryCard';
+import SimulationScene from '../components/simulation/SimulationScene';
+import type { ControlState } from '../components/simulation/ScenarioController';
 import api from '../api/client';
 import {
   usePipelineStore, CANNED_STAGES, CTRL,
@@ -88,6 +90,7 @@ export default function Simulation3D() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { isRunning, runScenario, runAgentScenario, reset, config, setConfig, scenario, mode, dynamicStages } = usePipelineStore();
   const [showControls, setShowControls] = useState(false);
+  const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
 
   const agentId = searchParams.get('agent_id');
   // Simulation page is the ONE view that intentionally includes sandbox/test
@@ -136,6 +139,18 @@ export default function Simulation3D() {
     reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId]);
+
+  // 3D-scene adapter: the scene emits (qNumber, state); the reprobe
+  // handler expects (stageId, q). 3D view has no per-stage concept so
+  // we fire on a synthetic "3d-overview" stage — the backend treats
+  // this as "reprobe this control across all sub-agents".
+  const handle3DControlClick = useCallback((qNumber: string, _state: ControlState) => {
+    if (!reprobeHandler) {
+      message.info('Pick an agent to enable click-to-reprobe');
+      return;
+    }
+    reprobeHandler('3d-overview', qNumber);
+  }, [reprobeHandler]);
 
   const score = useMemo(() => riskScore(config), [config]);
   const risk = useMemo(() => riskLabel(score), [score]);
@@ -221,6 +236,12 @@ export default function Simulation3D() {
         </Space>
 
         <Space size={16} align="center" wrap>
+          <Segmented
+            size="small"
+            options={[{ label: '2D', value: '2d' }, { label: '3D', value: '3d' }]}
+            value={viewMode}
+            onChange={(v) => setViewMode(v as '2d' | '3d')}
+          />
           <RiskGauge config={config} size={56} />
           <div style={{ textAlign: 'center' }}>
             <div style={{ fontSize: 9, color: '#6b7280', textTransform: 'uppercase', letterSpacing: 0.5 }}>Monthly</div>
@@ -239,6 +260,12 @@ export default function Simulation3D() {
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={<span style={{ color: '#9ca3af' }}>This agent has no sub-agents registered yet.</span>}
           />
+        ) : viewMode === '3d' ? (
+          <ReprobeProvider handler={reprobeHandler}>
+            <div style={{ width: '100%', height: 'calc(100vh - 260px)', minHeight: 500 }}>
+              <SimulationScene onControlClick={handle3DControlClick} />
+            </div>
+          </ReprobeProvider>
         ) : (
           <ReprobeProvider handler={reprobeHandler}>
             <CreditCardPipeline />

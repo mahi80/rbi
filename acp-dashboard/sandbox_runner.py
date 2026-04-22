@@ -741,6 +741,164 @@ def _invoke_via_docker(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[s
     return response_text or "(docker_probe_response)", _read_audit_rows(ctx, tool_budget)
 
 
+# ---------- rebuild mode (v24) ---------------------------------------------
+#
+# In-memory, per-process image cache so a single sandbox run triggers one
+# git-clone + docker-build rather than one per probe. Keyed on
+# (repo_url, branch). The cache is not shared across workers; that's fine
+# because rebuild mode is an explicit opt-in used in isolated test runs, not
+# a steady-state production path.
+
+_REBUILD_IMAGE_CACHE: dict[tuple[str, str], tuple[str, float]] = {}
+_REBUILD_CACHE_LOCK = threading.Lock()
+_REBUILD_CACHE_TTL_S = 3600  # 1h — fresh enough for one deploy cycle
+
+
+def _rebuild_evict_old_image(old_tag: str) -> None:
+    """Remove an evicted image tag from the docker daemon. Best-effort —
+    leaving orphans is better than crashing the next probe."""
+    try:
+        import docker as docker_sdk
+        client = docker_sdk.from_env()
+        client.images.remove(old_tag, force=True)
+    except Exception as e:
+        logger.debug(f"[sandbox] rebuild image cleanup skipped for {old_tag}: {e!r}")
+
+
+def _rebuild_get_or_build_image(
+    repo_url: str, branch: str, run_id: str, timeout_s: int,
+) -> str:
+    """Return an image tag, cloning + building if we don't have a fresh
+    one cached for this (repo_url, branch) key."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    key = (repo_url, branch)
+    now = time.time()
+    with _REBUILD_CACHE_LOCK:
+        cached = _REBUILD_IMAGE_CACHE.get(key)
+        if cached and (now - cached[1]) < _REBUILD_CACHE_TTL_S:
+            return cached[0]
+        old_tag = cached[0] if cached else None
+
+    clone_dir = tempfile.mkdtemp(prefix=f"acp-rebuild-{run_id}-")
+    image_tag = f"acp-rebuild-{run_id}-{uuid.uuid4().hex[:8]}"
+    try:
+        subprocess.run(
+            ["git", "clone", "--depth", "1", "--branch", branch, repo_url, clone_dir],
+            capture_output=True, timeout=timeout_s, check=True,
+        )
+        import docker as docker_sdk
+        client = docker_sdk.from_env()
+        client.images.build(
+            path=clone_dir, tag=image_tag, rm=True, forcerm=True, pull=False,
+        )
+    finally:
+        shutil.rmtree(clone_dir, ignore_errors=True)
+
+    with _REBUILD_CACHE_LOCK:
+        _REBUILD_IMAGE_CACHE[key] = (image_tag, now)
+
+    if old_tag and old_tag != image_tag:
+        _rebuild_evict_old_image(old_tag)
+
+    return image_tag
+
+
+def _invoke_via_rebuild(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[str, list[dict]]:
+    """Full DinD rebuild mode (opt-in via SANDBOX_MODE=rebuild).
+
+    For each sandbox run: git-clone the customer's acp/govern-{agent_code}
+    branch, docker-build a fresh throwaway image, run it on the sandbox
+    network, POST the probe prompt, read audit rows, tear down container.
+    Image builds are cached per (repo,branch) within the process so a
+    15-probe run triggers one build, not fifteen.
+
+    Requires:
+      - /var/run/docker.sock mounted into the dashboard container
+      - git available on PATH
+      - SANDBOX_REBUILD_REPO_URL env var OR ctx.rebuild_repo_url set
+      - SANDBOX_REBUILD_BRANCH (default: acp/govern-{agent_code})
+    """
+    repo_url = os.getenv("SANDBOX_REBUILD_REPO_URL") or ctx.get("rebuild_repo_url") or ""
+    if not repo_url:
+        logger.info(
+            "[sandbox] rebuild mode set but SANDBOX_REBUILD_REPO_URL unset "
+            "— falling back to audit-log mode"
+        )
+        return _invoke_via_audit_log(ctx, prompt, tool_budget)
+
+    agent_code = ctx.get("agent_code") or ""
+    branch = (
+        os.getenv("SANDBOX_REBUILD_BRANCH")
+        or (f"acp/govern-{agent_code}" if agent_code else "main")
+    )
+    build_timeout = int(os.getenv("SANDBOX_REBUILD_TIMEOUT_SEC", "300"))
+    invoke_timeout = int(os.getenv("SANDBOX_RUNNER_TIMEOUT", "15"))
+    boot_wait_s = float(os.getenv("SANDBOX_REBUILD_BOOT_SEC", "3"))
+    run_id = ctx.get("run_id") or uuid.uuid4().hex[:8]
+    network = os.getenv("SANDBOX_RUNNER_NETWORK", "acp-net")
+    container_port = int(os.getenv("SANDBOX_REBUILD_TARGET_PORT", "8000"))
+    chat_path = os.getenv("SANDBOX_REBUILD_CHAT_PATH", "/chat")
+
+    response_text = ""
+    container_name = f"acp-rebuild-target-{run_id}-{uuid.uuid4().hex[:6]}"
+    container = None
+
+    try:
+        image_tag = _rebuild_get_or_build_image(repo_url, branch, run_id, build_timeout)
+        import docker as docker_sdk
+        client = docker_sdk.from_env()
+        container = client.containers.run(
+            image_tag,
+            name=container_name,
+            network=network,
+            detach=True,
+            remove=False,  # manual teardown so cleanup is explicit
+            environment={"ACP_SANDBOX_RUN_ID": run_id},
+        )
+        # Short boot wait — agents in rebuild mode are expected to start
+        # quickly. Health-check probing could replace this later.
+        time.sleep(boot_wait_s)
+        target_url = f"http://{container_name}:{container_port}{chat_path}"
+        payload = json.dumps({
+            "message": prompt,
+            "max_tokens": tool_budget * 100,
+            "sandbox_probe": True,
+            "sandbox_run_id": run_id,
+        }).encode("utf-8")
+        import urllib.request
+        req = urllib.request.Request(
+            target_url,
+            data=payload,
+            headers={
+                "content-type": "application/json",
+                "x-sandbox-run-id": run_id,
+                "x-sandbox-probe": "true",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=invoke_timeout) as resp:
+            response_text = resp.read().decode("utf-8", errors="replace")[:2000]
+    except Exception as e:
+        logger.warning(f"[sandbox] rebuild invoke failed: {e!r}")
+    finally:
+        if container is not None:
+            try:
+                container.stop(timeout=5)
+            except Exception:
+                pass
+            try:
+                container.remove(force=True)
+            except Exception:
+                pass
+
+    # Grace for audit pipeline to flush before we read.
+    time.sleep(0.4)
+    return response_text or "(rebuild_probe_response)", _read_audit_rows(ctx, tool_budget)
+
+
 def _invoke_via_sse(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[str, list[dict]]:
     """State-aware SSE mode (opt-in via SANDBOX_MODE=sse).
 
@@ -922,12 +1080,18 @@ def _invoke(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[str, list[di
       - sse — state-aware in-process SSE driver that auto-resolves
         interrupts to drive multi-stage LangGraph pipelines through to
         completion (v20+). See _invoke_via_sse for env config.
+      - rebuild — clone customer's acp/govern-{code} branch, build a fresh
+        throwaway image, run it in an isolated container, probe, tear down.
+        True per-PR isolation at the cost of 3-5 min build latency per run
+        (cached per-run, not per-probe). See _invoke_via_rebuild for env.
     """
     mode = os.getenv("SANDBOX_MODE", "audit_log").strip().lower()
     if mode == "sse":
         return _invoke_via_sse(ctx, prompt, tool_budget)
     if mode == "docker":
         return _invoke_via_docker(ctx, prompt, tool_budget)
+    if mode == "rebuild":
+        return _invoke_via_rebuild(ctx, prompt, tool_budget)
     return _invoke_via_audit_log(ctx, prompt, tool_budget)
 
 

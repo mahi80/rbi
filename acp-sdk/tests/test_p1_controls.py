@@ -29,30 +29,7 @@ from acp.controls.fairness import (
 )
 from acp.controls.pii_scanner import PIIScanner, PIIViolation
 
-
-# ── Helper: a dummy guard that captures emitted events ─────────────────
-
-
-class _Tenant:
-    business_unit = "test-bu"
-
-
-class _Config:
-    agent_name = "test-agent"
-    tenant = _Tenant()
-
-
-class _FakeGuard:
-    """Minimal guard substitute: exposes ``_emit`` + a config shim so
-    emit_tool_audit() can walk guard.config.agent_name and
-    guard.config.tenant.business_unit without crashing."""
-
-    def __init__(self) -> None:
-        self.events: list = []
-        self.config = _Config()
-
-    def _emit(self, event) -> None:
-        self.events.append(event)
+from ._fakeguard import _FakeGuard
 
 
 # ── Q14 Fairness ───────────────────────────────────────────────────────
