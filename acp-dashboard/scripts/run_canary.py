@@ -38,7 +38,15 @@ FRAMEWORK_EXPECTATIONS = {
     "langgraph": {
         "min_audit_rows": 1,
         "required_sub_agents": ["intake_collect_info"],
-        "required_controls": ["Q1", "Q4", "Q11", "Q22"],
+        # Control names match the SDK's class names as reported by
+        # /api/agents/{id}/runtime-monitor — not the Q1/Q4 short IDs we
+        # use in probes. Match against `in` for tolerance to renames.
+        "required_controls": [
+            "_LoopGuardControl",
+            "_TracingControl",
+            "_OutputScanControl",
+            "_SLAControl",
+        ],
         "poke_fn": "poke_loan_agent",
     },
 }
