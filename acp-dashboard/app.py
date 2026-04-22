@@ -887,6 +887,66 @@ async def export_activity_log(format: str = "csv"):
 
 # ── Dashboard Routes ─────────────────────────────────────
 
+def _maybe_open_review(session, audit_row) -> None:
+    """Auto-populate Review Queue from high-risk audit events.
+
+    Called opportunistically after every audit insert so blocked tool calls,
+    PII hits, bias flags, and confidentiality violations surface to a human
+    reviewer without operator intervention. Dedup window: 15 minutes on
+    (agent_id, tool_name) — prevents a burst of 50 identical blocks from
+    spawning 50 review cards.
+    """
+    try:
+        from db import ReviewModel
+        reason = (audit_row.reason or "").lower()
+        allowed = bool(audit_row.allowed)
+        tool = audit_row.tool_name or ""
+
+        risk_keywords = (
+            "pii", "bias", "fairness", "injection", "jailbreak", "leak",
+            "confidential", "hallucin", "policy_block", "blocked",
+        )
+        is_high_risk = (
+            (not allowed)
+            or any(k in reason for k in risk_keywords)
+        )
+        if not is_high_risk:
+            return
+
+        # Dedup: recent review for same (agent_id, tool_name) within 15 min
+        cutoff = datetime.utcnow() - timedelta(minutes=15)
+        existing = (
+            session.query(ReviewModel)
+            .filter(
+                ReviewModel.agent_id == audit_row.agent_id,
+                ReviewModel.reasoning.like(f"%tool={tool}%"),
+                ReviewModel.created_at >= cutoff,
+            )
+            .first()
+        )
+        if existing:
+            return
+
+        review = ReviewModel(
+            id=uuid.uuid4().hex[:16],
+            agent_id=audit_row.agent_id or "",
+            agent_name="",
+            bu=audit_row.bu or "",
+            input_text=str(audit_row.query_text or "")[:1000],
+            output_text=str(audit_row.response_summary or "")[:1000],
+            reasoning=(
+                f"auto_review: tool={tool} allowed={allowed} "
+                f"reason={(audit_row.reason or '')[:400]}"
+            ),
+            confidence=0.0,
+            feedback=None,
+        )
+        session.add(review)
+        session.commit()
+    except Exception as e:
+        logger.debug(f"[review] auto-open skipped: {e}")
+
+
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
     user = require_auth(request)
@@ -933,6 +993,7 @@ async def audit_batch(request: Request):
                 s.add(record)
                 s.commit()
                 written += 1
+                _maybe_open_review(s, record)
         except Exception as ex:
             tool = e.get("tool_name", "?")
             errors.append(f"{tool}: {str(ex)[:200]}")
@@ -1061,6 +1122,7 @@ async def copilot_telemetry(request: Request):
                     )
                     s.add(record)
                     s.commit()
+                    _maybe_open_review(s, record)
                     audit_rows += 1
             except Exception as ex:
                 errors.append(f"tool: {str(ex)[:150]}")
