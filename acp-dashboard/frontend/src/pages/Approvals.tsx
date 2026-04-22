@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
-  List, Card, Typography, Space, Button, Tag, Popconfirm, Input, message,
+  List, Card, Typography, Space, Button, Tag, Popconfirm, Input, message, Alert,
   Segmented, Collapse, Descriptions,
 } from 'antd';
 import {
@@ -88,11 +89,14 @@ export default function Approvals() {
   const reject = useRejectAction();
   const [rejectReason, setRejectReason] = useState('');
   const [filter, setFilter] = useState('all');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const agentIdFilter = searchParams.get('agent_id') || '';
 
   // Agent lookup for enrichment
   const agents = agentData?.agents || [];
   const agentMap = new Map<string, Agent>();
   agents.forEach(a => { agentMap.set(a.id, a); agentMap.set(a.name, a); });
+  const filterAgent = agentIdFilter ? agentMap.get(agentIdFilter) : undefined;
 
   const handleApprove = (id: string) => {
     approve.mutate(id, { onSuccess: () => message.success('Approval granted') });
@@ -106,6 +110,7 @@ export default function Approvals() {
   };
 
   const filtered = (approvals || []).filter(a => {
+    if (agentIdFilter && a.agent_id !== agentIdFilter && a.agent_name !== agentIdFilter) return false;
     if (filter === 'all') return true;
     return a.status === filter;
   });
@@ -266,6 +271,35 @@ export default function Approvals() {
   return (
     <>
       <Title level={3}>Approvals</Title>
+
+      {agentIdFilter && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={
+            <span>
+              Filtered to agent:{' '}
+              <Text strong>
+                {filterAgent?.name || agentIdFilter}
+                {filterAgent?.agent_code ? ` (${filterAgent.agent_code})` : ''}
+              </Text>
+            </span>
+          }
+          action={
+            <Button
+              size="small"
+              onClick={() => {
+                const next = new URLSearchParams(searchParams);
+                next.delete('agent_id');
+                setSearchParams(next);
+              }}
+            >
+              Clear
+            </Button>
+          }
+        />
+      )}
 
       <Segmented
         value={filter}

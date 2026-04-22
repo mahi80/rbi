@@ -70,9 +70,9 @@ export default function GovernanceDetailPanel({ agent, controls, open, onClose }
           message={
             <span>
               {agent.pending_approvals} approval(s) pending —{' '}
-              <a onClick={() => navigate('/approvals')} style={{ textDecoration: 'underline' }}>Go to Approvals</a>
+              <a onClick={() => navigate(`/approvals?agent_id=${encodeURIComponent(agent.id)}`)} style={{ textDecoration: 'underline' }}>Go to Approvals</a>
               {' | '}
-              <a onClick={() => navigate('/review')} style={{ textDecoration: 'underline' }}>Review Queue</a>
+              <a onClick={() => navigate(`/review?agent_id=${encodeURIComponent(agent.id)}`)} style={{ textDecoration: 'underline' }}>Review Queue</a>
             </span>
           }
           style={{ marginBottom: 12 }}

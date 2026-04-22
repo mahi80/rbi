@@ -2967,6 +2967,73 @@ async def _send_notification(title: str, message: str, severity: str = "warning"
                         )
                 except Exception:
                     pass
+
+            # Email (SMTP) — mirrors Slack/Teams pattern. Prefers aiosmtplib
+            # for non-blocking send; falls back to stdlib smtplib.SMTP_SSL.
+            if (
+                "email" in channels
+                and config.smtp_host
+                and config.admin_email
+            ):
+                try:
+                    subject = f"[ACP {severity.upper()}] {title}"
+                    body_text = (
+                        f"Severity: {severity.upper()}\n"
+                        f"Title: {title}\n\n"
+                        f"{message}\n\n"
+                        f"— ACP Governance Platform"
+                    )
+                    recipients = [config.admin_email]
+                    if config.cc_emails:
+                        recipients.extend(
+                            [e.strip() for e in str(config.cc_emails).split(",") if e.strip()]
+                        )
+                    try:
+                        import aiosmtplib
+                        from email.message import EmailMessage
+                        msg = EmailMessage()
+                        msg["Subject"] = subject
+                        msg["From"] = config.smtp_user or config.admin_email
+                        msg["To"] = config.admin_email
+                        if config.cc_emails:
+                            msg["Cc"] = config.cc_emails
+                        msg.set_content(body_text)
+                        smtp = aiosmtplib.SMTP(
+                            hostname=config.smtp_host,
+                            port=int(config.smtp_port or 587),
+                            use_tls=int(config.smtp_port or 587) == 465,
+                            start_tls=int(config.smtp_port or 587) == 587,
+                        )
+                        await smtp.connect()
+                        if config.smtp_user and config.smtp_pass:
+                            await smtp.login(config.smtp_user, config.smtp_pass)
+                        await smtp.send_message(msg, recipients=recipients)
+                        await smtp.quit()
+                    except ImportError:
+                        # aiosmtplib not available — fall back to blocking smtplib
+                        import smtplib
+                        from email.message import EmailMessage
+                        msg = EmailMessage()
+                        msg["Subject"] = subject
+                        msg["From"] = config.smtp_user or config.admin_email
+                        msg["To"] = config.admin_email
+                        if config.cc_emails:
+                            msg["Cc"] = config.cc_emails
+                        msg.set_content(body_text)
+                        port = int(config.smtp_port or 587)
+                        if port == 465:
+                            with smtplib.SMTP_SSL(config.smtp_host, port, timeout=5) as server:
+                                if config.smtp_user and config.smtp_pass:
+                                    server.login(config.smtp_user, config.smtp_pass)
+                                server.send_message(msg, to_addrs=recipients)
+                        else:
+                            with smtplib.SMTP(config.smtp_host, port, timeout=5) as server:
+                                server.starttls()
+                                if config.smtp_user and config.smtp_pass:
+                                    server.login(config.smtp_user, config.smtp_pass)
+                                server.send_message(msg, to_addrs=recipients)
+                except Exception as e:
+                    logger.debug(f"[notify] SMTP send failed: {e}")
     except Exception:
         pass
 
