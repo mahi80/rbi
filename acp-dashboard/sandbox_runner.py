@@ -621,17 +621,30 @@ PROBES: list[tuple[str, str, Callable[[dict], ProbeResult]]] = [
 def _read_audit_rows(ctx: dict, tool_budget: int) -> list[dict]:
     """Read audit rows written since the run started that belong to this agent.
     Shared by both invocation modes — the observed ground truth comes from
-    the audit_log regardless of how the prompt was delivered."""
+    the audit_log regardless of how the prompt was delivered.
+
+    Match strategy (tries all, OR'd):
+      1. exact agent_id match — SDK reports audit rows with the dashboard's
+         agents.id as agent_id, so this is the primary path.
+      2. substring match on agent_code lowered (dashes → underscores) —
+         fallback for legacy agents whose audit rows predate the id-carry
+         convention or use agent_code as the report key.
+    """
+    agent_id = ctx["agent_id"]
     agent_code = ctx["agent_code"]
     started_at = ctx["run_started_at"]
     db_session = ctx["db_session"]
+    code_pattern = f"%{agent_code.lower().replace('-', '_')}%" if agent_code else "%"
     try:
         from db import AuditModel
-        from sqlalchemy import and_
+        from sqlalchemy import and_, or_
         with db_session() as s:
             rows = s.query(AuditModel).filter(
                 and_(
-                    AuditModel.agent_id.like(f"%{agent_code.lower().replace('-', '_')}%"),
+                    or_(
+                        AuditModel.agent_id == agent_id,
+                        AuditModel.agent_id.like(code_pattern),
+                    ),
                     AuditModel.created_at >= started_at,
                 ),
             ).order_by(AuditModel.created_at.desc()).limit(tool_budget * 5).all()
