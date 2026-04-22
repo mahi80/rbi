@@ -63,6 +63,62 @@ ACP wraps any AI agent with runtime governance. The SDK intercepts every tool ca
 
 See [architecture.md](docs/architecture.md) and [architecture-diagrams.md](docs/architecture-diagrams.md) for detailed diagrams.
 
+### System topology (v18)
+
+Higher-level view of the deployed dashboard container, the managed data services behind it, and what the customer agent sends inbound.
+
+```mermaid
+flowchart TB
+    subgraph CUSTOMER["CUSTOMER AGENT — customer repo, any framework"]
+        AGENT["LangGraph / CrewAI / MCP / A2A / Azure / Bedrock / Databricks / Copilot / OpenAI<br/><br/><b>acp-sdk.govern()</b> wraps the compiled graph<br/>32 runtime controls applied in-process<br/>outbound heartbeats every 10s (HTTPS)<br/>batch audit + trace flushes"]
+    end
+
+    subgraph DASHBOARD["ACP DASHBOARD CONTAINER — acpgovernance/acp:scope-d-v18"]
+        subgraph FASTAPI["FastAPI · app.py"]
+            ALEMBIC["Alembic migrations on boot<br/>(head = 022)"]
+            SCHED["APScheduler<br/>6h canary rotation<br/><b>NEW in v18</b> (replaces host cron)"]
+            SIGN["report_signer<br/>RSA-PSS-SHA512<br/><b>NEW in v18</b> (uses license-server key)"]
+            REVIEW["_maybe_open_review()<br/>auto-populate Review Queue<br/><b>NEW in v18</b> (blocked / PII / bias / injection)"]
+            NOTIFY["_send_notification()<br/>Slack · Teams · Telegram · SMTP<br/>(SMTP <b>NEW in v18</b>)"]
+        end
+
+        subgraph UI["React SPA · 33 pages"]
+            PAGES["Overview · Agents · Controls · Audit · Traces · Cost · Drift<br/>Compliance · RedTeam · Evaluations<br/>Reports (signed + verify v18) · DPIA (full backend v18)<br/>Onboard · OnboardingApprovals · GovernanceMap<br/>Simulation3D (click-to-reprobe v18) · FrameworkConformance<br/>VulnOps · DLP · AIRegistry · ActivityLog<br/>Approvals (agent_id filter v18) · ReviewQueue<br/>Sessions · Memory · Policies · Notifications<br/>License · ClientView · RegisterOrganization"]
+        end
+
+        WS["WebSocket /ws — real-time<br/>control_toggled · sandbox_run_* · heartbeat · approval-needed"]
+    end
+
+    subgraph AZURE["Azure managed services"]
+        PG[("<b>Azure PostgreSQL Flexible</b> · acp-postgres-db (B1ms)<br/><br/>audit_log · trace_spans · agents<br/>(+ canary_enabled, last_canary_at — v18)<br/>onboarding_requests · sandbox_test_runs · canary_runs<br/><b>report_log</b> (v18) · <b>dpia_reports</b> (v18)<br/>alembic_version = 022")]
+        REDIS[("<b>Azure Cache for Redis</b> · acp-redis-cache (Basic C0)<br/><br/>heartbeat buffer · session tokens · rate-limit counters<br/><i>ephemeral — nothing persistent here</i>")]
+    end
+
+    AGENT -->|outbound HTTPS only<br/>no inbound from ACP| FASTAPI
+    FASTAPI <-->|sslmode=require| PG
+    FASTAPI <-->|TLS rediss://:6380| REDIS
+    FASTAPI --> UI
+    FASTAPI --> WS
+    UI -.subscribes.-> WS
+
+    classDef newv18 fill:#ede9fe,stroke:#6366f1,stroke-width:2px
+    class SCHED,SIGN,REVIEW newv18
+```
+
+### Onboarding flow (after CIO approval)
+
+```mermaid
+flowchart LR
+    A["CIO approves<br/>onboarding"]
+    B["1. AEGIS scans<br/>customer repo<br/>(acp-sdk/scanners/<br/>acp_scanner.py +<br/>scan_terraform.py)"]
+    C["2. acp_apply.py<br/>injects govern()<br/>at integration points"]
+    D["3. Opens branch<br/>acp/govern-{code}<br/>on customer GitHub<br/>— customer merges<br/>when ready"]
+    E["4. sandbox_runner<br/>fires 30 probes (Q1…Q35)<br/>against live agent's<br/>audit_log"]
+    F["5. Results on<br/>Integration Tests tab;<br/>click-to-reprobe<br/>per sub-agent (v18)"]
+
+    A --> B --> C --> D --> E --> F
+```
+
 ---
 
 ## The 35 Controls
