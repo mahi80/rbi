@@ -82,9 +82,14 @@ export default function AgentActionsDrawer({ agent, open, onClose }: AgentAction
       .finally(() => setLoadingRecent(false));
   }, [open, agent]);
 
+  // v38: split 'stopped' (soft, recoverable) from 'killed' (terminal) so the
+  // Resume button can surface for a stopped agent. Previously both were
+  // folded into isStopped which gated every action off — a stopped agent
+  // had an empty "Available actions" panel.
   const isActive = agent?.status === 'running' || agent?.status === 'active' || agent?.status === 'escalated' || agent?.status === 'degraded';
   const isPaused = agent?.status === 'paused';
-  const isStopped = agent?.status === 'stopped' || agent?.status === 'killed';
+  const isStopped = agent?.status === 'stopped';
+  const isKilled = agent?.status === 'killed';
   const isEscalated = agent?.status === 'failed' || agent?.status === 'degraded' || agent?.status === 'escalated';
 
   const canKillConfirm = useMemo(
@@ -148,8 +153,10 @@ export default function AgentActionsDrawer({ agent, open, onClose }: AgentAction
               </Button>
             </Tooltip>
           )}
-          {isPaused && (
-            <Tooltip title="Resume normal operation — next heartbeat will unblock tool calls.">
+          {(isPaused || isStopped) && !isKilled && (
+            <Tooltip title={isStopped
+              ? 'Resume from stopped state — status flips to running on the next heartbeat.'
+              : 'Resume normal operation — next heartbeat will unblock tool calls.'}>
               <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => openConfirm('resume')}>
                 Resume
               </Button>
@@ -162,14 +169,14 @@ export default function AgentActionsDrawer({ agent, open, onClose }: AgentAction
               </Button>
             </Tooltip>
           )}
-          {!isStopped && (
+          {!isStopped && !isKilled && (
             <Tooltip title="Stop the agent cleanly. Can be resumed later.">
               <Button danger icon={<StopOutlined />} onClick={() => openConfirm('stop')}>
                 Stop
               </Button>
             </Tooltip>
           )}
-          {!isStopped && (
+          {!isKilled && (
             <Tooltip title="Hard kill — terminates the agent and is not recoverable.">
               <Button danger type="primary" icon={<CloseCircleOutlined />} onClick={() => openConfirm('kill')}>
                 Kill

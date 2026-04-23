@@ -1285,8 +1285,13 @@ class PersistentAgentStore:
             s.commit()
         return True
 
-    # Statuses that require explicit CIO action to clear — heartbeats cannot override
-    STICKY_STATUSES = {"escalated", "killed", "stopped", "paused"}
+    # Statuses that require explicit CIO action to clear — heartbeats cannot override.
+    # v38: 'stopped' removed from the sticky set. A stopped agent whose SDK starts
+    # heartbeating again (e.g. after a VM restart or after an operator resumed it
+    # upstream) now auto-recovers to running. The product principle: if the bot
+    # is demonstrably alive, status should reflect that. Terminal states (killed),
+    # explicit user-pause, and CIO-level escalations stay sticky.
+    STICKY_STATUSES = {"escalated", "killed", "paused"}
 
     def heartbeat(self, agent_id: str, metrics: dict) -> bool:
         with self._session() as s:
