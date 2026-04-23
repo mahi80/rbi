@@ -6869,6 +6869,71 @@ async def get_dpia(dpia_id: str):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
+@app.post("/api/kfs/generate")
+async def generate_kfs(request: Request):
+    """Generate an RBI-compliant Key Fact Statement PDF for a digital-lending
+    decision. Mandatory per RBI Master Direction on Digital Lending (Sep 2022).
+
+    Expects JSON body with two objects: `loan` (borrower + amounts + EMI + charges)
+    and `lender` (regulated entity + LSP + grievance contacts). Returns the signed
+    PDF and logs the generation into report_log (tool_name=q13_compliance.kfs_issued)
+    so every KFS issued is part of the same audit-verifiable trail as DPIA + RBI
+    quarterly reports.
+
+    Usage: loan agent calls this at the offer_generation stage. PDF must be shown
+    to the borrower BEFORE they sign the loan agreement.
+    """
+    import hashlib as _hashlib
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, 400)
+    loan = body.get("loan") or {}
+    lender = body.get("lender") or {}
+    if not loan.get("principal_amount") or not loan.get("borrower_name"):
+        return JSONResponse(
+            {"error": "loan.principal_amount and loan.borrower_name are required"},
+            400,
+        )
+    try:
+        from kfs_generator import generate_kfs_pdf
+        from report_signer import sign_bytes
+        pdf_bytes = generate_kfs_pdf(loan, lender)
+        sig = sign_bytes(pdf_bytes)
+        with _db_session() as s:
+            log_row = ReportLogModel(
+                id=uuid.uuid4().hex[:16],
+                report_type="kfs_rbi_dla",
+                agent_ids_json=json.dumps([body.get("agent_id")] if body.get("agent_id") else []),
+                bu=body.get("bu", ""),
+                period=f"loan:{loan.get('loan_id', '')}",
+                generated_at=datetime.utcnow(),
+                generated_by=body.get("generated_by", ""),
+                sha256=sig.get("sha256", ""),
+                signature_b64=sig.get("signature_b64", ""),
+                key_fingerprint=sig.get("key_fingerprint", ""),
+                algorithm=sig.get("algorithm", ""),
+                signed=bool(sig.get("signed")),
+            )
+            s.add(log_row)
+            s.commit()
+        from starlette.responses import Response
+        borrower = loan.get("borrower_name", "borrower").replace(" ", "_")
+        filename = f"AEGIS_KFS_{borrower}_{loan.get('loan_id', int(time.time()))}.pdf"
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-KFS-SHA256": sig.get("sha256", ""),
+                "X-KFS-Signed": str(bool(sig.get("signed"))).lower(),
+            },
+        )
+    except Exception as e:
+        logger.error(f"[KFS] generate failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
 @app.post("/api/dpia/{dpia_id}/export")
 async def export_dpia_pdf(dpia_id: str, request: Request):
     """Generate the DPIA PDF, sign it, log to report_log, return PDF bytes."""
