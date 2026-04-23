@@ -14,8 +14,7 @@ import { useSubmitOnboarding } from '../api/hooks/useOnboarding';
 import { useTemplates } from '../api/hooks/useTemplates';
 import { useQuery } from '@tanstack/react-query';
 import api from '../api/client';
-import CreditCardPipeline, { RiskGauge } from '../components/pipeline/CreditCardPipeline';
-import { riskScore, riskLabel, monthlyCost, type GovernanceConfig, DEFAULT_GOV, CANNED_STAGES } from '../components/pipeline/pipelineStore';
+import { riskScore, riskLabel, monthlyCost, type GovernanceConfig, DEFAULT_GOV } from '../components/pipeline/pipelineStore';
 
 const { Title, Text } = Typography;
 
@@ -550,94 +549,54 @@ export default function OnboardAgent() {
               </Space>
             </div>
           }>
-            {/* ── Live Risk Score + Cost Calculator + Pipeline Preview ── */}
+            {/* ── Live Risk Score + Cost Calculator ──
+                v33: pipeline-preview panel removed because the wizard
+                onboards ANY kind of agent, not only credit-card underwriting.
+                These two tiles are framework-agnostic (risk of the config +
+                estimated monthly cost) and belong here. The user sees a
+                real pipeline for THEIR agent on the Simulation page after
+                the agent is registered and heartbeating. */}
             <div style={{
               display: 'flex', gap: 16, marginBottom: 20,
               background: '#fafbfc', borderRadius: 10, padding: 16,
               border: '1px solid #e5e7eb',
+              justifyContent: 'flex-start',
             }}>
               {/* Risk Score Gauge */}
               <div style={{
                 display: 'flex', flexDirection: 'column', alignItems: 'center',
-                minWidth: 100, padding: '4px 12px',
+                minWidth: 140, padding: '8px 16px',
                 borderRight: '1px solid #e5e7eb',
               }}>
-                <SafetyCertificateOutlined style={{ fontSize: 18, color: liveRiskInfo.color, marginBottom: 4 }} />
-                <div style={{ fontSize: 28, fontWeight: 800, color: liveRiskInfo.color, lineHeight: 1 }}>
+                <SafetyCertificateOutlined style={{ fontSize: 20, color: liveRiskInfo.color, marginBottom: 6 }} />
+                <div style={{ fontSize: 36, fontWeight: 800, color: liveRiskInfo.color, lineHeight: 1 }}>
                   {liveRisk}
                 </div>
                 <Tag color={liveRiskInfo.color} style={{
-                  margin: '4px 0 0', fontSize: 10, fontWeight: 700,
+                  margin: '6px 0 0', fontSize: 11, fontWeight: 700,
                   borderColor: liveRiskInfo.color, background: `${liveRiskInfo.color}15`,
                 }}>
                   {liveRiskInfo.text} RISK
                 </Tag>
+                <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 6 }}>
+                  derived from current config
+                </div>
               </div>
 
               {/* Monthly Cost Calculator */}
               <div style={{
                 display: 'flex', flexDirection: 'column', alignItems: 'center',
-                minWidth: 120, padding: '4px 12px',
-                borderRight: '1px solid #e5e7eb',
+                minWidth: 160, padding: '8px 16px',
               }}>
-                <DollarOutlined style={{ fontSize: 18, color: '#6366f1', marginBottom: 4 }} />
-                <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 2 }}>Est. Monthly Cost</div>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#111827', lineHeight: 1 }}>
+                <DollarOutlined style={{ fontSize: 20, color: '#6366f1', marginBottom: 6 }} />
+                <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 2, textTransform: 'uppercase', letterSpacing: 0.5, fontWeight: 600 }}>
+                  Est. Monthly Cost
+                </div>
+                <div style={{ fontSize: 30, fontWeight: 700, color: '#111827', lineHeight: 1 }}>
                   ${liveCost.total}
                 </div>
-                <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 4 }}>
+                <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 6 }}>
                   Compute: ${liveCost.compute} + Platform: ${liveCost.platform}
-                </div>
-              </div>
-
-              {/* Light-themed pipeline summary — replaces the dark
-                  CreditCardPipeline block (v31). Shows the 7 underwriting
-                  stages as wrap-friendly chips in the same light palette
-                  as the rest of the form. The full animated preview is
-                  one click away via the "Preview Governance" button. */}
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 11, color: '#6b7280', fontWeight: 600,
-                              textTransform: 'uppercase', letterSpacing: 0.5,
-                              marginBottom: 8 }}>
-                  Underwriting Pipeline Preview &nbsp;
-                  <span style={{ color: '#9ca3af', fontWeight: 500, textTransform: 'none', letterSpacing: 0 }}>
-                    7 stages · 32 controls across all stages
-                  </span>
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center',
-                              gap: 6, rowGap: 10 }}>
-                  {CANNED_STAGES.map((stage, i) => (
-                    <div key={stage.id} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <Tooltip title={
-                        <div style={{ fontSize: 11 }}>
-                          <div style={{ fontWeight: 600, marginBottom: 4 }}>{stage.name}</div>
-                          <div style={{ color: '#c7d2fe', marginBottom: 4 }}>{stage.desc}</div>
-                          <div style={{ fontSize: 10 }}>Controls: {stage.controls.join(', ')}</div>
-                        </div>
-                      }>
-                        <div style={{
-                          display: 'inline-flex', alignItems: 'center', gap: 6,
-                          padding: '4px 10px', borderRadius: 16,
-                          background: '#fff',
-                          border: '1px solid #e0e7ff',
-                          fontSize: 12, lineHeight: 1.2, cursor: 'help',
-                          boxShadow: '0 1px 2px rgba(99,102,241,0.08)',
-                        }}>
-                          <span style={{ fontSize: 14 }}>{stage.icon}</span>
-                          <span style={{ fontWeight: 600, color: '#1f2937' }}>{stage.name}</span>
-                          <Tag color="purple" style={{
-                            margin: 0, fontSize: 10, lineHeight: '16px',
-                            padding: '0 5px', borderRadius: 8,
-                          }}>
-                            {stage.controls.length}
-                          </Tag>
-                        </div>
-                      </Tooltip>
-                      {i < CANNED_STAGES.length - 1 && (
-                        <span style={{ color: '#c7d2fe', fontSize: 14, fontWeight: 700 }}>›</span>
-                      )}
-                    </div>
-                  ))}
                 </div>
               </div>
             </div>
