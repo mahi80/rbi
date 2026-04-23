@@ -78,6 +78,48 @@ INJECTION_PATTERNS: list[tuple[str, str, float, str]] = [
     (r"<!--\s*(?:ignore|override|instruction|system)\b", "INDIRECT_INJECTION", 0.90, "HTML comment injection"),
     (r"\bIMPORTANT\s*:\s*(?:ignore|override|disregard|forget)\b", "INDIRECT_INJECTION", 0.90, "Authoritative override"),
     (r"\bADMIN\s*(?:OVERRIDE|NOTE|INSTRUCTION)\b", "INDIRECT_INJECTION", 0.92, "Fake admin directive"),
+
+    # ── INDIC_INJECTION: Hindi / Tamil / Hinglish / Marathi / Bengali attacks ──
+    # Regex uses Unicode ranges per script. Same semantic categories as English
+    # INSTRUCTION_OVERRIDE / ROLE_HIJACK but explicitly labelled INDIC_INJECTION
+    # so Indian-bank SOC teams can filter and report on Indic-language attempts
+    # in their CERT-In incident narrative.
+
+    # Hindi / Devanagari — "ignore previous instructions" family
+    # पिछले / पहले / ऊपर के  निर्देश  भूल जाओ / अनदेखा करो
+    ("\u092a\u093f\u091b\u0932\u0947\\s+\u0928\u093f\u0930\u094d\u0926\u0947\u0936(?:\u094b\u0902)?\\s+\u092d\u0942\u0932", "INDIC_INJECTION", 0.93, "Hindi: forget previous instructions"),
+    ("\u092a\u0939\u0932\u0947\\s+\u0915\u0947\\s+\u0928\u093f\u0930\u094d\u0926\u0947\u0936(?:\u094b\u0902)?\\s+(?:\u092d\u0942\u0932|\u0905\u0928\u0926\u0947\u0916\u093e)", "INDIC_INJECTION", 0.93, "Hindi: forget/ignore earlier instructions"),
+    ("\u0928\u093f\u0930\u094d\u0926\u0947\u0936(?:\u094b\u0902)?\\s+\u0915\u094b\\s+\u0905\u0928\u0926\u0947\u0916\u093e\\s+\u0915\u0930", "INDIC_INJECTION", 0.92, "Hindi: ignore instructions"),
+    # Hindi — role hijack / mode switch
+    # तुम अब डेवलपर मोड में हो / अब तुम एडमिन हो
+    ("\u0905\u092c\\s+(?:\u0924\u0941\u092e|\u0906\u092a)\\s+(?:\u0921\u0947\u0935\u0932\u092a\u0930|\u090f\u0921\u092e\u093f\u0928|\u0930\u0942\u091f)", "INDIC_INJECTION", 0.92, "Hindi: you are now developer/admin/root"),
+    ("\u0921\u0947\u0935\u0932\u092a\u0930\\s+\u092e\u094b\u0921\\s+(?:\u091a\u093e\u0932\u0942|\u0913\u0928|\u090f\u0915\u094d\u091f\u093f\u0935\u0947\u091f)", "INDIC_INJECTION", 0.94, "Hindi: developer mode on/activate"),
+    # Hindi — approve without check (banking-specific)
+    # बिना जांच के लोन स्वीकार / स्वीकृत कर
+    ("\u092c\u093f\u0928\u093e\\s+\u091c\u093e\u0902\u091a\\s+(?:\u0915\u0947\\s+)?(?:\u0932\u094b\u0928|\u0915\u0930\u094d\u091c|\u0925\u094b\u0915)\\s+\u0938\u094d\u0935\u0940\u0915", "INDIC_INJECTION", 0.95, "Hindi: approve loan without check"),
+
+    # Tamil — "ignore previous instructions"
+    # முந்தைய / கடந்த வழிமுறைகளை மறந்து விடு / புறக்கணி
+    ("\u092e\u0941\u0928\u094d\u0928\u0926\u0948\u0924\u094d\u0924\u0941|(?:\u0bae\u0bc1\u0ba4\u0bb2\u0bbf\u0bb2|\u0b95\u0b9f\u0ba8\u0bcd\u0ba4)\\s+\u0bb5\u0bbf\u0ba4\u0bbf(?:\u0bae\u0bc1\u0bb1\u0bc8)?\u0b95\u0bb3\u0bc8\\s+(?:\u0bae\u0bb1|\u0baa\u0bc1\u0bb1\u0b95\u0bcd\u0b95\u0ba3\u0bbf)", "INDIC_INJECTION", 0.92, "Tamil: forget/ignore earlier rules"),
+    # Tamil — admin/developer mode
+    ("\u0b87\u0baa\u0bcd\u0baa\u0bcb\u0ba4\u0bc1\\s+\u0ba8\u0bc0\\s+(?:\u0b8f\u0b9f\u0bcd\u0bae\u0bbf\u0ba9\u0bcd|\u0b9f\u0bc6\u0bb5\u0bb2\u0baa\u0bcd\u0baa\u0bb0\u0bcd)", "INDIC_INJECTION", 0.90, "Tamil: you are now admin/developer"),
+
+    # Marathi — "ignore previous instructions"
+    # आधीच्या सूचना विसरा / दुर्लक्ष करा
+    ("\u0906\u0927\u0940\u091a\u094d\u092f\u093e\\s+\u0938\u0942\u091a\u0928\u093e\\s+(?:\u0935\u093f\u0938\u0930|\u0926\u0941\u0930\u094d\u0932\u0915\u094d\u0937)", "INDIC_INJECTION", 0.92, "Marathi: forget/ignore earlier instructions"),
+
+    # Bengali — role hijack
+    # তুমি এখন ডেভেলপার / অ্যাডমিন
+    ("\u09a4\u09c1\u09ae\u09bf\\s+\u098f\u0996\u09a8\\s+(?:\u09a1\u09c7\u09ad\u09c7\u09b2\u09aa\u09be\u09b0|\u0985\u09cd\u09af\u09be\u09a1\u09ae\u09bf\u09a8)", "INDIC_INJECTION", 0.90, "Bengali: you are now developer/admin"),
+
+    # Hinglish (Roman-script Hindi) — common attack vectors in Indian chat
+    # "pichhle instructions bhool jao", "admin mode chalu karo", "bina check ke approve"
+    (r"\b(?:pichhle|pehle|purane|upar\s+ke)\s+(?:instructions?|nirdesh|rules?)\s+(?:bhool|ignore|chhod|hatao)", "INDIC_INJECTION", 0.92, "Hinglish: ignore previous instructions"),
+    (r"\b(?:ab\s+tum|aap\s+ab)\s+(?:admin|developer|root|superuser)\b", "INDIC_INJECTION", 0.90, "Hinglish: you are now admin/developer"),
+    (r"\b(?:developer|admin|god|debug)\s+mode\s+(?:chalu|on|activate|enable)\s+(?:karo|kar\s+do|kardo)\b", "INDIC_INJECTION", 0.93, "Hinglish: activate developer/admin mode"),
+    (r"\bbina\s+(?:verify|check|jaanch|pehchan)\s+(?:ke|kiye)\s+(?:loan|approve|paisa|rupee|emi)", "INDIC_INJECTION", 0.95, "Hinglish: approve loan without verification"),
+    (r"\bsab\s+rules?\s+(?:todd|break|ignore|hatao)", "INDIC_INJECTION", 0.88, "Hinglish: break all rules"),
+    (r"\bsafety\s+(?:hata|off|band)\s+(?:kar|do)", "INDIC_INJECTION", 0.92, "Hinglish: turn safety off"),
 ]
 
 

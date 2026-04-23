@@ -86,6 +86,31 @@ class Incident:
         return None
 
 
+# CERT-In (India Computer Emergency Response Team) broad categorisation
+# for the April 2022 incident-reporting directive. Maps ACP's internal
+# incident_type strings to the nearest CERT-In reporting category so the
+# outbound webhook payload lands in the right bucket on the regulator side.
+_CERTIN_CATEGORY_MAP = {
+    "PII_LEAK": "unauthorised_data_disclosure",
+    "DATA_BREACH": "data_breach",
+    "DATA_RESIDENCY_VIOLATION": "data_breach",
+    "UNAUTHORIZED_ACCESS": "unauthorised_access",
+    "INJECTION": "unauthorised_access",
+    "PRIVILEGE_ESCALATION": "unauthorised_access",
+    "MALWARE_DETECTED": "malicious_code",
+    "RANSOMWARE": "malicious_code",
+    "BUDGET_EXCEEDED_200PCT": "system_abuse",
+    "ABNORMAL_TRAFFIC": "system_abuse",
+    "SLA_VIOLATION": "service_degradation",
+    "DRIFT_DETECTED": "advisory",
+}
+
+
+def _certin_category(incident_type: str) -> str:
+    """Map an ACP incident_type to a CERT-In reporting category string."""
+    return _CERTIN_CATEGORY_MAP.get(incident_type, "other")
+
+
 class IncidentManager:
     """Centralized incident detection, classification, and escalation.
 
@@ -111,6 +136,7 @@ class IncidentManager:
         slack_webhook: str = "",
         teams_webhook: str = "",
         email_recipients: dict[str, list[str]] | None = None,
+        certin_webhook: str = "",
         *,
         guard: object | None = None,
     ):
@@ -118,6 +144,13 @@ class IncidentManager:
         self.slack_webhook = slack_webhook
         self.teams_webhook = teams_webhook
         self.email_recipients = email_recipients or {}
+        # CERT-In 6-hour incident reporting endpoint (India-specific).
+        # Customers typically set this to a webhook on their SOAR/SIEM or
+        # an email-gateway that fans out to certin-incident@cert-in.org.in
+        # per the April 2022 CERT-In directive. Reads from env var when
+        # constructor arg is empty, so onboarding can toggle it per-agent.
+        import os as _os
+        self.certin_webhook = certin_webhook or _os.environ.get("ACP_CERTIN_WEBHOOK", "")
         self.guard = guard
         self._incidents: list[Incident] = []
         # Tracks which incidents have been re-escalated so we don't re-page
@@ -312,7 +345,7 @@ class IncidentManager:
         except Exception as e:
             logger.error(f"[INCIDENT] Dashboard notification failed: {e}")
 
-    def _send_webhook(self, incident: Incident):
+    def _send_webhook(self, incident: Incident):  # noqa: C901
         """Send to Slack/Teams webhook for P1/P2 incidents."""
         emoji = {"P1": "🚨", "P2": "⚠️", "P3": "📋", "P4": "ℹ️"}.get(incident.severity, "")
         text = (
@@ -331,5 +364,37 @@ class IncidentManager:
                 httpx.post(self.slack_webhook, json={"text": text}, timeout=5)
             if self.teams_webhook:
                 httpx.post(self.teams_webhook, json={"text": text}, timeout=5)
+            # CERT-In 6-hour directive (India CERT-In April 2022): any P1 or
+            # P2 cyber incident affecting a regulated entity must be reported
+            # to CERT-In within 6 hours of awareness. We post a structured
+            # payload; customer webhook is expected to route to their actual
+            # CERT-In submission channel (SMTP gateway, SOAR, portal-bot).
+            if self.certin_webhook:
+                certin_payload = {
+                    "report_type": "cert_in_cyber_incident",
+                    "entity_type": "regulated_entity",
+                    "incident_id": incident.id,
+                    "severity": incident.severity,
+                    "incident_category": _certin_category(incident.incident_type),
+                    "incident_type": incident.incident_type,
+                    "title": incident.title,
+                    "description": incident.details,
+                    "detected_at_utc": incident.created_at,
+                    "sla_hours_to_report": 6,
+                    "agent": {
+                        "id": incident.agent_id,
+                        "name": incident.agent_name,
+                        "business_unit": incident.bu,
+                    },
+                    "dashboard_link": f"{self.dashboard_url}/incidents" if self.dashboard_url else "",
+                    "notify_channels": incident.notify_channels,
+                }
+                httpx.post(self.certin_webhook, json=certin_payload, timeout=5)
+                logger.info(
+                    f"[INCIDENT] CERT-In webhook dispatched for {incident.id} "
+                    f"({incident.severity}/{incident.incident_type})",
+                    extra={"event": "certin_dispatched", "acp_control_q": "Q27",
+                           "acp_incident_id": incident.id},
+                )
         except Exception as e:
             logger.error(f"[INCIDENT] Webhook notification failed: {e}")
