@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect } from 'react';
 import {
   Typography, Steps, Card, Form, Input, Select, Radio, InputNumber, Switch,
   Button, Space, Checkbox, Descriptions, Tag, Alert, message, Divider, Tooltip,
-  Statistic, Badge, Row, Col,
+  Statistic, Badge, Row, Col, Collapse,
 } from 'antd';
 import {
   PlusOutlined, MinusCircleOutlined, QuestionCircleOutlined,
@@ -78,6 +78,9 @@ function HelpLabel({ label, field }: { label: string; field: string }) {
 export default function OnboardAgent() {
   const [step, setStep] = useState(0);
   const [form] = Form.useForm();
+  // Track enabled_controls reactively so the Step 3 panel headers re-render
+  // when the master-toggle or Enable-all buttons change the form value.
+  const watchedEnabledControls = Form.useWatch('enabled_controls', form);
   const [agentType, setAgentType] = useState('single');
   const [customFw, setCustomFw] = useState('');
   const navigate = useNavigate();
@@ -707,33 +710,117 @@ export default function OnboardAgent() {
               </Form.Item>
             </Space>
 
-            <Divider>Active Controls</Divider>
-            <Alert type="info" style={{ marginBottom: 16 }}
-              message="All 30 controls are enabled by default. Uncheck any controls you want to disable for this agent." />
-            <Form.Item name="enabled_controls" valuePropName="value">
-              <Checkbox.Group style={{ width: '100%' }}>
-                {CONTROL_GROUPS.map(group => (
-                  <div key={group.title} style={{ marginBottom: 16 }}>
-                    <div style={{
-                      fontWeight: 600, fontSize: 13, color: group.color,
-                      marginBottom: 6, borderLeft: `3px solid ${group.color}`,
-                      paddingLeft: 8,
-                    }}>
-                      {group.title}
+            <Divider style={{ fontWeight: 700, fontSize: 15 }}>
+              Active Controls
+            </Divider>
+
+            {/* v31: collapsible category cards. Default collapsed — 5 compact
+                group cards instead of 32 checkboxes spilling down the page.
+                Each header has a master toggle that sets/clears the whole
+                group at once via form.setFieldValue. */}
+            {(() => {
+              // useWatch subscribes to form changes so master-toggle clicks
+              // re-render panel headers with updated counts.
+              const selected: string[] = watchedEnabledControls || [];
+              const totalIds = CONTROL_GROUPS.flatMap(g => g.controls.map(c => c.id));
+              const enabledCount = selected.filter(id => totalIds.includes(id)).length;
+
+              const toggleGroup = (groupIds: string[], checked: boolean) => {
+                const current = new Set<string>(form.getFieldValue('enabled_controls') || []);
+                if (checked) groupIds.forEach(id => current.add(id));
+                else groupIds.forEach(id => current.delete(id));
+                form.setFieldValue('enabled_controls', Array.from(current));
+              };
+              const setAll = (checked: boolean) => {
+                form.setFieldValue('enabled_controls', checked ? [...totalIds] : []);
+              };
+
+              return (
+                <>
+                  <div style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    gap: 12, padding: '10px 14px', marginBottom: 12,
+                    background: 'linear-gradient(90deg, #eef2ff 0%, #f5f3ff 100%)',
+                    border: '1px solid #e0e7ff', borderRadius: 8,
+                  }}>
+                    <div>
+                      <Text strong style={{ fontSize: 14, color: '#4338ca' }}>
+                        {enabledCount} of {totalIds.length} controls enabled
+                      </Text>
+                      <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
+                        Click a category to fine-tune — or leave everything on (recommended for banking).
+                      </div>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '4px 16px', paddingLeft: 12 }}>
-                      {group.controls.map(ctrl => (
-                        <Checkbox key={ctrl.id} value={ctrl.id} style={{ fontSize: 12 }}>
-                          <span style={{ fontWeight: 600, color: '#6366f1' }}>{ctrl.id}</span>{' '}
-                          <span>{ctrl.name}</span>
-                          <span style={{ color: '#9ca3af', fontSize: 11 }}> — {ctrl.desc}</span>
-                        </Checkbox>
-                      ))}
-                    </div>
+                    <Space>
+                      <Button size="small" onClick={() => setAll(true)}>Enable all</Button>
+                      <Button size="small" onClick={() => setAll(false)}>Clear all</Button>
+                    </Space>
                   </div>
-                ))}
-              </Checkbox.Group>
-            </Form.Item>
+
+                  <Form.Item name="enabled_controls" valuePropName="value" style={{ marginBottom: 0 }}>
+                    <Checkbox.Group style={{ width: '100%' }}>
+                      <Collapse
+                        bordered={false}
+                        defaultActiveKey={[]}
+                        style={{ background: 'transparent' }}
+                        items={CONTROL_GROUPS.map(group => {
+                          const groupIds = group.controls.map(c => c.id);
+                          const pickedInGroup = groupIds.filter(id => selected.includes(id)).length;
+                          const allOn = pickedInGroup === groupIds.length;
+                          const someOn = pickedInGroup > 0 && !allOn;
+                          return {
+                            key: group.title,
+                            style: {
+                              marginBottom: 8,
+                              background: '#fff',
+                              border: `1px solid ${group.color}33`,
+                              borderLeft: `3px solid ${group.color}`,
+                              borderRadius: 8,
+                              overflow: 'hidden',
+                            },
+                            label: (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                                <Checkbox
+                                  indeterminate={someOn}
+                                  checked={allOn}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => toggleGroup(groupIds, e.target.checked)}
+                                />
+                                <span style={{ fontWeight: 700, fontSize: 14, color: group.color }}>
+                                  {group.title}
+                                </span>
+                                <Tag color={allOn ? 'success' : someOn ? 'warning' : 'default'}
+                                     style={{ marginLeft: 'auto', fontWeight: 600 }}>
+                                  {pickedInGroup}/{groupIds.length}
+                                </Tag>
+                              </div>
+                            ),
+                            children: (
+                              <div style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
+                                gap: '6px 16px',
+                                paddingLeft: 4,
+                              }}>
+                                {group.controls.map(ctrl => (
+                                  <Checkbox key={ctrl.id} value={ctrl.id} style={{ fontSize: 12, alignItems: 'flex-start' }}>
+                                    <div>
+                                      <span style={{ fontWeight: 600, color: '#6366f1' }}>{ctrl.id}</span>{' '}
+                                      <span style={{ fontWeight: 500 }}>{ctrl.name}</span>
+                                    </div>
+                                    <div style={{ color: '#9ca3af', fontSize: 11, marginLeft: 0 }}>{ctrl.desc}</div>
+                                  </Checkbox>
+                                ))}
+                              </div>
+                            ),
+                          };
+                        })}
+                      />
+                    </Checkbox.Group>
+                  </Form.Item>
+                </>
+              );
+            })()}
           </Card>
         )}
 
