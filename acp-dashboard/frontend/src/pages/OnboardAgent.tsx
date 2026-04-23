@@ -15,7 +15,7 @@ import { useTemplates } from '../api/hooks/useTemplates';
 import { useQuery } from '@tanstack/react-query';
 import api from '../api/client';
 import CreditCardPipeline, { RiskGauge } from '../components/pipeline/CreditCardPipeline';
-import { riskScore, riskLabel, monthlyCost, type GovernanceConfig, DEFAULT_GOV } from '../components/pipeline/pipelineStore';
+import { riskScore, riskLabel, monthlyCost, type GovernanceConfig, DEFAULT_GOV, CANNED_STAGES } from '../components/pipeline/pipelineStore';
 
 const { Title, Text } = Typography;
 
@@ -590,9 +590,55 @@ export default function OnboardAgent() {
                 </div>
               </div>
 
-              {/* Inline pipeline preview */}
+              {/* Light-themed pipeline summary — replaces the dark
+                  CreditCardPipeline block (v31). Shows the 7 underwriting
+                  stages as wrap-friendly chips in the same light palette
+                  as the rest of the form. The full animated preview is
+                  one click away via the "Preview Governance" button. */}
               <div style={{ flex: 1, minWidth: 0 }}>
-                <CreditCardPipeline compact configOverride={liveGovConfig} />
+                <div style={{ fontSize: 11, color: '#6b7280', fontWeight: 600,
+                              textTransform: 'uppercase', letterSpacing: 0.5,
+                              marginBottom: 8 }}>
+                  Underwriting Pipeline Preview &nbsp;
+                  <span style={{ color: '#9ca3af', fontWeight: 500, textTransform: 'none', letterSpacing: 0 }}>
+                    7 stages · 32 controls across all stages
+                  </span>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+                              gap: 6, rowGap: 10 }}>
+                  {CANNED_STAGES.map((stage, i) => (
+                    <div key={stage.id} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Tooltip title={
+                        <div style={{ fontSize: 11 }}>
+                          <div style={{ fontWeight: 600, marginBottom: 4 }}>{stage.name}</div>
+                          <div style={{ color: '#c7d2fe', marginBottom: 4 }}>{stage.desc}</div>
+                          <div style={{ fontSize: 10 }}>Controls: {stage.controls.join(', ')}</div>
+                        </div>
+                      }>
+                        <div style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 6,
+                          padding: '4px 10px', borderRadius: 16,
+                          background: '#fff',
+                          border: '1px solid #e0e7ff',
+                          fontSize: 12, lineHeight: 1.2, cursor: 'help',
+                          boxShadow: '0 1px 2px rgba(99,102,241,0.08)',
+                        }}>
+                          <span style={{ fontSize: 14 }}>{stage.icon}</span>
+                          <span style={{ fontWeight: 600, color: '#1f2937' }}>{stage.name}</span>
+                          <Tag color="purple" style={{
+                            margin: 0, fontSize: 10, lineHeight: '16px',
+                            padding: '0 5px', borderRadius: 8,
+                          }}>
+                            {stage.controls.length}
+                          </Tag>
+                        </div>
+                      </Tooltip>
+                      {i < CANNED_STAGES.length - 1 && (
+                        <span style={{ color: '#c7d2fe', fontSize: 14, fontWeight: 700 }}>›</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
 
