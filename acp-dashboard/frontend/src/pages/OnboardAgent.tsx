@@ -6,7 +6,7 @@ import {
 } from 'antd';
 import {
   PlusOutlined, MinusCircleOutlined, QuestionCircleOutlined,
-  EyeOutlined, DollarOutlined, RobotOutlined, SafetyCertificateOutlined,
+  DollarOutlined, RobotOutlined, SafetyCertificateOutlined,
   ThunderboltOutlined, ApiOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
@@ -192,13 +192,6 @@ export default function OnboardAgent() {
   const liveRisk = useMemo(() => riskScore(liveGovConfig), [liveGovConfig]);
   const liveRiskInfo = useMemo(() => riskLabel(liveRisk), [liveRisk]);
   const liveCost = useMemo(() => monthlyCost(liveGovConfig), [liveGovConfig]);
-
-  // Build URL for "Preview Governance" button
-  const previewUrl = useMemo(() => {
-    const p = new URLSearchParams();
-    Object.entries(liveGovConfig).forEach(([k, v]) => p.set(k, String(v)));
-    return `/simulation?${p.toString()}`;
-  }, [liveGovConfig]);
 
   // Framework auto-detection when repo is selected
   useEffect(() => {
@@ -532,23 +525,7 @@ export default function OnboardAgent() {
 
         {/* ── Step 3: Governance ── */}
         {step === 2 && (
-          <Card title={
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Governance Configuration</span>
-              <Space size={12}>
-                <Button
-                  type="primary"
-                  icon={<EyeOutlined />}
-                  size="small"
-                  href={previewUrl}
-                  target="_blank"
-                  style={{ background: '#6366f1', borderColor: '#6366f1' }}
-                >
-                  Preview Governance
-                </Button>
-              </Space>
-            </div>
-          }>
+          <Card title={<span>Governance Configuration</span>}>
             {/* ── Live Risk Score + Cost Calculator ──
                 v33: pipeline-preview panel removed because the wizard
                 onboards ANY kind of agent, not only credit-card underwriting.
