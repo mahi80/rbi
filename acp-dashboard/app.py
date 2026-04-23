@@ -7807,6 +7807,156 @@ async def third_party_audit_bundle(agent_id: str):
 
 # ── Rec 8: Incident recurrence + remediation ───────────────────────
 
+# ── Vuln DB refresh (replaces GitHub Actions; runs in-container) ────
+
+@app.get("/api/vuln/db.json")
+async def get_vuln_db():
+    """Serve the current vulnerability database.
+
+    Public read endpoint (no API key) so any external scanner that used to
+    pull from the aegis-vuln-db S3 bucket can now pull directly from the
+    dashboard. Zero GitHub Actions cost, zero S3 cost.
+    """
+    try:
+        from pathlib import Path
+        from starlette.responses import Response
+        db_path = Path(__file__).parent / "vuln_scanner" / "vuln_db.json"
+        if not db_path.exists():
+            return JSONResponse({"error": "vuln_db.json not yet generated"}, 503)
+        return Response(
+            content=db_path.read_bytes(),
+            media_type="application/json",
+            headers={
+                "Cache-Control": "public, max-age=300",
+                "X-Vuln-DB-Source": "acp-dashboard",
+            },
+        )
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/vuln/db/stats", dependencies=[Depends(require_api_key)])
+async def get_vuln_db_stats():
+    """Return DB meta (generated_at, total_entries, sources, freshness)."""
+    try:
+        from pathlib import Path
+        db_path = Path(__file__).parent / "vuln_scanner" / "vuln_db.json"
+        if not db_path.exists():
+            return {"error": "vuln_db.json missing", "exists": False}
+        data = json.loads(db_path.read_text(encoding="utf-8"))
+        meta = data.get("meta", {}) or {}
+        total_packages = meta.get("total_packages") or len(data.get("packages", {}))
+        total_entries = meta.get("total_entries") or sum(
+            len(v) if isinstance(v, list) else 1
+            for v in data.get("packages", {}).values()
+        )
+        # Compute age in hours
+        age_hours = None
+        gen = meta.get("generated_at")
+        if gen:
+            try:
+                gt = datetime.fromisoformat(gen.replace("Z", "+00:00"))
+                if gt.tzinfo is None:
+                    gt = gt.replace(tzinfo=__import__("datetime").timezone.utc)
+                from datetime import timezone
+                age_hours = (
+                    datetime.now(timezone.utc) - gt
+                ).total_seconds() / 3600
+            except Exception:
+                pass
+        return {
+            "exists": True,
+            "generated_at": meta.get("generated_at"),
+            "sources": meta.get("sources", []),
+            "total_packages": total_packages,
+            "total_entries": total_entries,
+            "schema_version": meta.get("schema_version"),
+            "age_hours": round(age_hours, 2) if age_hours is not None else None,
+            "fresh": (age_hours is not None and age_hours < 24),
+            "mcp_risk_patterns_count": len(data.get("mcp_risk_patterns", []) or []),
+            "typosquat_count": len(data.get("typosquats", {}) or {}),
+        }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/vuln/refresh", dependencies=[Depends(require_api_key)])
+async def refresh_vuln_db(request: Request):
+    """Manually trigger a vulnerability database refresh.
+
+    Pulls curated builtins + OSV.dev (always free) + optional GitHub
+    Advisory (if VULN_GH_TOKEN is set) + optional NVD (if NVD_API_KEY is
+    set). Writes atomically to acp-dashboard/vuln_scanner/vuln_db.json.
+    Body (optional):
+        {"upload_s3": true}  -- also sync to aegis-vuln-db bucket if AWS
+                                creds are present in env.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    upload_s3 = bool(body.get("upload_s3", False))
+    try:
+        from vuln_scanner.db_refresher import refresh_db
+        # Run the refresh in a worker thread so OSV/GitHub HTTP calls
+        # don't block the event loop for the duration.
+        import asyncio
+        stats = await asyncio.to_thread(refresh_db, upload_s3=upload_s3)
+        return {"ok": True, "stats": stats}
+    except Exception as e:
+        logger.error(f"[VulnDB] Refresh failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.on_event("startup")
+async def start_vuln_db_scheduler():
+    """In-container scheduler that refreshes vuln_db.json every 12h.
+
+    Replaces the mahi80/antivirus GitHub Actions workflow that was
+    exhausting free-tier minutes. Runs inside this container — zero
+    external CI cost.
+
+    Skipped if ACP_VULN_REFRESH_DISABLED=1.
+    """
+    if os.environ.get("ACP_VULN_REFRESH_DISABLED") == "1":
+        logger.info("[VulnDB] refresh scheduler disabled via env")
+        return
+    try:
+        from apscheduler.schedulers.asyncio import AsyncIOScheduler
+        from vuln_scanner.db_refresher import refresh_db
+
+        interval_hours = int(os.environ.get("ACP_VULN_REFRESH_HOURS", "12"))
+        upload_s3 = os.environ.get("ACP_VULN_UPLOAD_S3") == "1"
+
+        def _tick():
+            try:
+                stats = refresh_db(upload_s3=upload_s3)
+                logger.info(
+                    f"[VulnDB] refresh tick: {stats.get('total_packages')} packages, "
+                    f"{stats.get('total_entries')} entries, "
+                    f"sources={stats.get('sources')}, s3={stats.get('s3_uploaded')}"
+                )
+            except Exception as e:
+                logger.warning(f"[VulnDB] refresh tick failed: {e}")
+
+        sched = AsyncIOScheduler()
+        sched.add_job(_tick, "interval", hours=interval_hours, id="acp_vuln_refresh")
+        sched.start()
+        app.state.vuln_refresh_scheduler = sched
+        logger.info(
+            f"[VulnDB] APScheduler registered refresh job, interval={interval_hours}h, s3={upload_s3}"
+        )
+
+        # Fire once on startup in a background task so the first refresh
+        # happens without waiting for the first interval tick. Important
+        # after a fresh deploy — the container image can ship with a
+        # stale baked-in DB.
+        import asyncio
+        asyncio.create_task(asyncio.to_thread(_tick))
+    except Exception as e:
+        logger.warning(f"[VulnDB] scheduler setup failed: {e}")
+
+
 @app.patch("/api/incidents/{incident_id}/remediation", dependencies=[Depends(require_api_key)])
 async def update_incident_remediation(incident_id: str, request: Request):
     """Update an incident with remediation notes + recurrence linkage.

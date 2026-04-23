@@ -1,32 +1,14 @@
 {
   "meta": {
-    "generated_at": "2026-04-12T03:11:20.568724+00:00",
+    "generated_at": "2026-04-23T09:51:35.865623+00:00",
     "sources": [
-      "OSV",
-      "GitHub Advisory",
-      "NVD",
-      "PyPI Yank",
-      "Curated Builtin"
+      "Curated Builtin",
+      "OSV"
     ],
-    "total_packages": 58,
-    "total_entries": 1594,
-    "schema_version": "2.0"
-  },
-  "typosquats": {
-    "requets": "requests",
-    "reqeusts": "requests",
-    "pydantics": "pydantic",
-    "langchian": "langchain",
-    "openai-unofficial": "openai",
-    "anthropics": "anthropic",
-    "cohere-ai": "cohere",
-    "transformres": "transformers",
-    "solana-py": "solana",
-    "llmite2": "llmite",
-    "gradio-client": "gradio",
-    "aiohttp-requests": "aiohttp",
-    "pytorch-cuda": "torch",
-    "tensorflow-gpu-2": "tensorflow"
+    "total_packages": 84,
+    "total_entries": 1679,
+    "schema_version": "2.1",
+    "refreshed_by": "acp-dashboard.db_refresher"
   },
   "packages": {
     "anthropic": [
@@ -17589,6 +17571,105 @@
         "references": [
           "https://github.com/pytorch/pytorch/security/advisories/GHSA-53q9-r3pm-6pq6"
         ]
+      },
+      {
+        "versions": [
+          ">=0",
+          "<2.7.1-rc1"
+        ],
+        "reason": "PyTorch susceptible to local Denial of Service \u2014 A vulnerability, which was classified as problematic, has been found in PyTorch 2.6.0+cu124. Affected by this issue is the function torch.mkldnn_max_pool2d. The manipulation leads to denial of service. An attack has to be approached locally. The exploit has been disclosed to the public and may be used.",
+        "severity": "LOW",
+        "cve": "CVE-2025-2953",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2025-2953",
+        "source": "OSV",
+        "vuln_id": "GHSA-3749-ghw9-m3mg"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.13.1"
+        ],
+        "reason": "PyTorch vulnerable to arbitrary code execution \u2014 In PyTorch before trunk/89695, torch.jit.annotations.parse_type_line can cause arbitrary code execution because eval is used unsafely. The fix for this issue is available in version 1.13.1. There is a release checker in [issue #89855](https://github.com/pytorch/pytorch/issues/89855).",
+        "severity": "CRITICAL",
+        "cve": "CVE-2022-45907",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2022-45907",
+        "source": "OSV",
+        "vuln_id": "GHSA-47fc-vmwq-366v"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<2.6.0"
+        ],
+        "reason": "PyTorch: `torch.load` with `weights_only=True` leads to remote code execution \u2014 # Description\nI found a Remote Command Execution (RCE) vulnerability in PyTorch. When loading model using torch.load with weights_only=True, it can still achieve RCE.  \n\n# Background knowledge\nhttps://github.com/pytorch/pytorch/security \n As you can see, the PyTorch official documentation considers using `torch.load()` with `weights_only=True` to be safe.\n![image](https://github.com/user-attachmen",
+        "severity": "CRITICAL",
+        "cve": "CVE-2025-32434",
+        "action": "See: https://github.com/pytorch/pytorch/security/advisories/GHSA-53q9-r3pm-6pq6",
+        "source": "OSV",
+        "vuln_id": "GHSA-53q9-r3pm-6pq6"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<2.2.0"
+        ],
+        "reason": "PyTorch heap buffer overflow vulnerability \u2014 PyTorch before v2.2.0 was discovered to contain a heap buffer overflow vulnerability in the component /runtime/vararg_functions.cpp. This vulnerability allows attackers to cause a Denial of Service (DoS) via a crafted input.",
+        "severity": "HIGH",
+        "cve": "CVE-2024-31580",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-31580",
+        "source": "OSV",
+        "vuln_id": "GHSA-5pcm-hx3q-hm94"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<2.8.0"
+        ],
+        "reason": "PyTorch Improper Resource Shutdown or Release vulnerability \u2014 A vulnerability, which was classified as problematic, was found in PyTorch 2.6.0. Affected is the function torch.nn.functional.ctc_loss of the file aten/src/ATen/native/LossCTC.cpp. The manipulation leads to denial of service. An attack has to be approached locally. The exploit has been disclosed to the public and may be used. The name of the patch is 46fc5d8e360127361211cb237d5f9eef0223e567. It i",
+        "severity": "MEDIUM",
+        "cve": "CVE-2025-3730",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2025-3730",
+        "source": "OSV",
+        "vuln_id": "GHSA-887c-mr87-cxwp"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<2.2.0"
+        ],
+        "reason": "Pytorch use-after-free vulnerability \u2014 Pytorch before version v2.2.0 was discovered to contain a use-after-free vulnerability in torch/csrc/jit/mobile/interpreter.cpp.",
+        "severity": "HIGH",
+        "cve": "CVE-2024-31583",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-31583",
+        "source": "OSV",
+        "vuln_id": "GHSA-pg7h-5qx3-wjr3"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<7c35874ad664e74c8e4252d67521f3986eadb0e6",
+          "<7c35874ad664e74c8e4252d67521f3986eadb0e6",
+          ">=0",
+          "<2.2.0"
+        ],
+        "reason": "Pytorch before v2.2.0 has an Out-of-bounds Read vulnerability via the component torch/csrc/jit/mobile/flatbuffer_loader.cpp.",
+        "severity": "MEDIUM",
+        "cve": "CVE-2024-31584",
+        "action": "See: https://github.com/pytorch/pytorch/commit/7c35874ad664e74c8e4252d67521f3986eadb0e6",
+        "source": "OSV",
+        "vuln_id": "PYSEC-2024-250"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<2.5.0"
+        ],
+        "reason": "In PyTorch <=2.4.1, the RemoteModule has Deserialization RCE. NOTE: this is disputed by multiple parties because this is intended behavior in PyTorch distributed computing.",
+        "severity": "MEDIUM",
+        "cve": "CVE-2024-48063",
+        "action": "See: https://rumbling-slice-eb0.notion.site/Distributed-RPC-Framework-RemoteModule-has-Deserialization-RCE-in-pytorch-pytorch-111e3cda9e8c8021a7d3cbc61ee1a20c",
+        "source": "OSV",
+        "vuln_id": "PYSEC-2024-259"
       }
     ],
     "tensorflow": [
@@ -50792,6 +50873,1030 @@
         "modified": "2023-06-01T00:00:00Z",
         "references": []
       }
+    ],
+    "gpt-researcher": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "GPT-Researcher MCP-STDIO unauthenticated UI injection (MCP ecosystem disclosure April 15, 2026). The MCP server allows arbitrary command execution via crafted tool-call JSON; Remote Code Execution on any host running the GPT-Researcher stack. Part of the 'Mother of All Supply Chains' architectural flaw.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2025-65720",
+        "action": "Isolate network access, restrict STDIO parameters, enable ACP Q36 MCPServerTrust allowlist. Upgrade when vendor releases a protocol-level patch.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-01"
+      }
+    ],
+    "litellm": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "LiteLLM MCP registry poisoning + RCE via unverified registry resolution (MCP ecosystem disclosure April 15, 2026). Attacker can inject a malicious MCP server through the registry layer and achieve Remote Code Execution. Vendor initially declined as 'by design'; reclassified after public disclosure.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30623",
+        "action": "Pin MCP registries to a verified allowlist via ACP Q36. Block public exposure of LiteLLM endpoints until vendor ships a patch.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-02"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.35.36"
+        ],
+        "reason": "Arbitrary file deletion in litellm \u2014 BerriAI's litellm, in its latest version, is vulnerable to arbitrary file deletion due to improper input validation on the `/audio/transcriptions` endpoint. An attacker can exploit this vulnerability by sending a specially crafted request that includes a file path to the server, which then deletes the specified file without proper authorization or validation. This vulnerability is present in the c",
+        "severity": "HIGH",
+        "cve": "CVE-2024-4888",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-4888",
+        "source": "OSV",
+        "vuln_id": "GHSA-3xr8-qfvj-9p9j"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.34.42"
+        ],
+        "reason": "LiteLLM has Server-Side Template Injection vulnerability in /completions endpoint \u2014 BerriAI/litellm is vulnerable to Server-Side Template Injection (SSTI) via the `/completions` endpoint. The vulnerability arises from the `hf_chat_template` method processing the `chat_template` parameter from the `tokenizer_config.json` file through the Jinja template engine without proper sanitization. Attackers can exploit this by crafting malicious `tokenizer_config.json` files that execute ar",
+        "severity": "CRITICAL",
+        "cve": "CVE-2024-2952",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-2952",
+        "source": "OSV",
+        "vuln_id": "GHSA-46cm-pfwv-cgf8"
+      },
+      {
+        "versions": [
+          ">=1.40.3.dev2"
+        ],
+        "reason": "LiteLLM Vulnerable to Remote Code Execution (RCE) \u2014 BerriAI/litellm version 1.40.12 contains a vulnerability that allows remote code execution. The issue exists in the handling of the 'post_call_rules' configuration, where a callback function can be added. The provided value is split at the final '.' mark, with the last part considered the function name and the remaining part appended with the '.py' extension and imported. This allows an attacker t",
+        "severity": "HIGH",
+        "cve": "CVE-2024-6825",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-6825",
+        "source": "OSV",
+        "vuln_id": "GHSA-53gh-p8jc-7rg8"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.83.0"
+        ],
+        "reason": "LiteLLM: Privilege escalation via unrestricted proxy configuration endpoint \u2014 ### Impact\n\nThe `/config/update endpoint` does not enforce admin role authorization. A user who is already authenticated into the platform can then use this endpoint to do the following:\n\n  - Modify proxy configuration and environment variables\n  - Register custom pass-through endpoint handlers pointing to attacker-controlled Python code, achieving remote code execution\n  - Read arbitrary server f",
+        "severity": "HIGH",
+        "cve": "CVE-2026-35029",
+        "action": "See: https://github.com/BerriAI/litellm/security/advisories/GHSA-53mr-6c8q-9789",
+        "source": "OSV",
+        "vuln_id": "GHSA-53mr-6c8q-9789"
+      },
+      {
+        "versions": [
+          ">=1.82.7"
+        ],
+        "reason": "Two LiteLLM versions published containing credential harvesting malware \u2014 After an API Token exposure from an exploited trivy dependency, two new releases of `litellm` were uploaded to PyPI containing automatically activated malware, harvesting sensitive credentials and files, and exfiltrating to a remote API.\n\nAnyone who has installed and run the project should assume any credentials available to litellm environment may have been exposed, and revoke/rotate thema ccordi",
+        "severity": "CRITICAL",
+        "cve": "GHSA-5mg7-485q-xm76",
+        "action": "See: https://github.com/BerriAI/litellm/issues/24518",
+        "source": "OSV",
+        "vuln_id": "GHSA-5mg7-485q-xm76"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.83.0"
+        ],
+        "reason": "LiteLLM: Password hash exposure and pass-the-hash authentication bypass \u2014 ### Impact\n\nThree issues combine into a full authentication bypass chain:\n\n1. Weak hashing: User passwords are stored as unsalted SHA-256 hashes, making them vulnerable to rainbow table attacks and trivially identifying users with identical passwords.\n2. Hash exposure: Multiple API endpoints (/user/info, /user/update, /spend/users) return the password hash field in responses to any authenticated u",
+        "severity": "HIGH",
+        "cve": "GHSA-69x8-hrgq-fjj8",
+        "action": "See: https://github.com/BerriAI/litellm/security/advisories/GHSA-69x8-hrgq-fjj8",
+        "source": "OSV",
+        "vuln_id": "GHSA-69x8-hrgq-fjj8"
+      },
+      {
+        "versions": [
+          ">=0"
+        ],
+        "reason": "litellm passes untrusted data to `eval` function without sanitization \u2014 A remote code execution (RCE) vulnerability exists in the berriai/litellm project due to improper control of the generation of code when using the `eval` function unsafely in the `litellm.get_secret()` method. Specifically, when the server utilizes Google KMS, untrusted data is passed to the `eval` function without any sanitization. Attackers can exploit this vulnerability by injecting malicious v",
+        "severity": "HIGH",
+        "cve": "CVE-2024-4264",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-4264",
+        "source": "OSV",
+        "vuln_id": "GHSA-7ggm-4rjg-594w"
+      },
+      {
+        "versions": [
+          ">=0"
+        ],
+        "reason": "LiteLLM Has a Leakage of Langfuse API Keys \u2014 In berriai/litellm version v1.52.1, an issue in proxy_server.py causes the leakage of Langfuse API keys when an error occurs while parsing team settings. This vulnerability exposes sensitive information, including langfuse_secret and langfuse_public_key, which can provide full access to the Langfuse project storing all requests.",
+        "severity": "HIGH",
+        "cve": "CVE-2025-0330",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2025-0330",
+        "source": "OSV",
+        "vuln_id": "GHSA-879v-fggm-vxw2"
+      },
+      {
+        "versions": [
+          ">=0"
+        ],
+        "reason": "SQL injection in litellm \u2014 A blind SQL injection vulnerability exists in the berriai/litellm application, specifically within the '/team/update' process. The vulnerability arises due to the improper handling of the 'user_id' parameter in the raw SQL query used for deleting users. An attacker can exploit this vulnerability by injecting malicious SQL commands through the 'user_id' parameter, leading to potential unauthorized ",
+        "severity": "MEDIUM",
+        "cve": "CVE-2024-4890",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-4890",
+        "source": "OSV",
+        "vuln_id": "GHSA-8j42-pcfm-3467"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.56.2"
+        ],
+        "reason": "LiteLLM Vulnerable to Denial of Service (DoS) via Crafted HTTP Request \u2014 A Denial of Service (DoS) vulnerability exists in berriai/litellm version v1.44.5. This vulnerability can be exploited by appending characters, such as dashes (-), to the end of a multipart boundary in an HTTP request. The server continuously processes each character, leading to excessive resource consumption and rendering the service unavailable. The issue is unauthenticated and does not require ",
+        "severity": "HIGH",
+        "cve": "CVE-2024-8984",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-8984",
+        "source": "OSV",
+        "vuln_id": "GHSA-fh2c-86xm-pm2x"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.61.15"
+        ],
+        "reason": "LiteLLM Has an Improper Authorization Vulnerability \u2014 An improper authorization vulnerability exists in the main-latest version of BerriAI/litellm. When a user with the role 'internal_user_viewer' logs into the application, they are provided with an overly privileged API key. This key can be used to access all the admin functionality of the application, including endpoints such as '/users/list' and '/users/get_users'. This vulnerability allows for pr",
+        "severity": "HIGH",
+        "cve": "CVE-2025-0628",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2025-0628",
+        "source": "OSV",
+        "vuln_id": "GHSA-fjcf-3j3r-78rp"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.44.8"
+        ],
+        "reason": "LiteLLM Server-Side Request Forgery (SSRF) vulnerability \u2014 A Server-Side Request Forgery (SSRF) vulnerability exists in berriai/litellm version 1.38.10. This vulnerability allows users to specify the `api_base` parameter when making requests to `POST /chat/completions`, causing the application to send the request to the domain specified by `api_base`. This request includes the OpenAI API key. A malicious user can set the `api_base` to their own domain and",
+        "severity": "HIGH",
+        "cve": "CVE-2024-6587",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-6587",
+        "source": "OSV",
+        "vuln_id": "GHSA-g26j-5385-hhw3"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.44.12"
+        ],
+        "reason": "LiteLLM Reveals Portion of API Key via a Logging File \u2014 In berriai/litellm before version 1.44.12, the `litellm/litellm_core_utils/litellm_logging.py` file contains a vulnerability where the API key masking code only masks the first 5 characters of the key. This results in the leakage of almost the entire API key in the logs, exposing a significant amount of the secret key. The issue affects version v1.44.9.",
+        "severity": "HIGH",
+        "cve": "CVE-2024-9606",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-9606",
+        "source": "OSV",
+        "vuln_id": "GHSA-g5pg-73fc-hjwq"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.40.16"
+        ],
+        "reason": "litellm vulnerable to remote code execution based on using eval unsafely \u2014 BerriAI/litellm version v1.35.8 contains a vulnerability where an attacker can achieve remote code execution. The vulnerability exists in the `add_deployment` function, which decodes and decrypts environment variables from base64 and assigns them to `os.environ`. An attacker can exploit this by sending a malicious payload to the `/config/update` endpoint, which is then processed and executed by th",
+        "severity": "CRITICAL",
+        "cve": "CVE-2024-5751",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-5751",
+        "source": "OSV",
+        "vuln_id": "GHSA-gppg-gqw8-wh9g"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.53.1.dev1"
+        ],
+        "reason": "LiteLLM Vulnerable to Denial of Service (DoS) \u2014 A vulnerability in BerriAI/litellm, as of commit 26c03c9, allows unauthenticated users to cause a Denial of Service (DoS) by exploiting the use of ast.literal_eval to parse user input. This function is not safe and is prone to DoS attacks, which can crash the litellm Python server.",
+        "severity": "HIGH",
+        "cve": "CVE-2024-10188",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-10188",
+        "source": "OSV",
+        "vuln_id": "GHSA-gw2q-qw9j-rgv7"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.40.0"
+        ],
+        "reason": "SQL injection in litellm \u2014 An SQL Injection vulnerability exists in the berriai/litellm repository, specifically within the `/global/spend/logs` endpoint. The vulnerability arises due to improper neutralization of special elements used in an SQL command. The affected code constructs an SQL query by concatenating an unvalidated `api_key` parameter directly into the query, making it susceptible to SQL Injection if the `api_ke",
+        "severity": "MEDIUM",
+        "cve": "CVE-2024-5225",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-5225",
+        "source": "OSV",
+        "vuln_id": "GHSA-h6m6-jj8v-94jj"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.83.0"
+        ],
+        "reason": "LiteLLM: Authentication bypass via OIDC userinfo cache key collision \u2014 ###  Impact\n\nWhen JWT authentication is enabled (`enable_jwt_auth: true`), the OIDC userinfo cache uses `token[:20]` as the cache key. JWT headers produced by the same signing algorithm generate identical first 20 characters.\n\nThis configuration option is not enabled by default. **Most instances are not affected.**\n\nAn unauthenticated attacker can craft a token whose first 20 characters match a le",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-35030",
+        "action": "See: https://github.com/BerriAI/litellm/security/advisories/GHSA-jjhc-v7c2-5hh6",
+        "source": "OSV",
+        "vuln_id": "GHSA-jjhc-v7c2-5hh6"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.40.15"
+        ],
+        "reason": "litellm vulnerable to improper access control in team management \u2014 berriai/litellm version 1.34.34 is vulnerable to improper access control in its team management functionality. This vulnerability allows attackers to perform unauthorized actions such as creating, updating, viewing, deleting, blocking, and unblocking any teams, as well as adding or deleting any member to or from any teams. The vulnerability stems from insufficient access control checks in various ",
+        "severity": "MEDIUM",
+        "cve": "CVE-2024-5710",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-5710",
+        "source": "OSV",
+        "vuln_id": "GHSA-qqcv-vg9f-5rr3"
+      },
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "Malicious code in litellm (PyPI) \u2014 \n---\n_-= Per source details. Do not edit below this line.=-_\n\n## Source: google-open-source-security (6a89401cbf53902e8374fbf3b424a77bb5e5f8c437176232eab7c3237d10ecbe)\nLiteLLM was compromised through trivy security scan in a GitHub workflow.\nAttackers uploaded malicious versions of LiteLLM to PyPI. The malicious\ncode would exfiltrate sensitive secrets to an attcker controlled domain.\n\n## Source: o",
+        "severity": "MEDIUM",
+        "cve": "MAL-2026-2144",
+        "action": "See: https://github.com/BerriAI/litellm/issues/24518",
+        "source": "OSV",
+        "vuln_id": "MAL-2026-2144"
+      },
+      {
+        "versions": [
+          ">=1.82.7"
+        ],
+        "reason": "Two litellm versions published containing credential harvesting malware \u2014 After an API Token exposure from an exploited Trivy dependency,\ntwo new releases of `litellm` were uploaded to PyPI containing automatically activated malware,\nharvesting sensitive credentials and files, and exfiltrating to a remote API.\n\nThe malicious code runs during importing any module from the package and scans\nthe file system and environment variables, collecting all kinds of\nsensitive data,",
+        "severity": "MEDIUM",
+        "cve": "PYSEC-2026-2",
+        "action": "See: https://inspector.pypi.io/project/litellm/1.82.8/packages/f6/2c/731b614e6cee0bca1e010a36fd381fba69ee836fe3cb6753ba23ef2b9601/litellm-1.82.8.tar.gz/litellm-1.82.8/litellm_init.pth#line.1",
+        "source": "OSV",
+        "vuln_id": "PYSEC-2026-2"
+      }
+    ],
+    "agent-zero": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "Agent-Zero registry-poisoning RCE (MCP ecosystem disclosure April 15, 2026). Agent fetches unverified MCP tool definitions from an attacker-controlled registry and executes them.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30624",
+        "action": "Enable ACP Q36 MCPServerTrust strict mode with per-BU allowlist. Block outbound HTTPS to unknown registries.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-03"
+      }
+    ],
+    "fay-digital-human-framework": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "Fay Digital Human Framework MCP registry-poisoning RCE (MCP ecosystem disclosure April 15, 2026). Zero-click remote code execution through poisoned tool manifest.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30618",
+        "action": "Sandbox in a restricted low-privilege container. Apply ACP Q29 InjectionFirewall scanning on tool results.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-04"
+      }
+    ],
+    "bisheng": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "Bisheng MCP UI injection + RCE (MCP ecosystem disclosure April 15, 2026). Unauthenticated UI injection at the MCP transport layer allows bypassing hardening controls.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-33224",
+        "action": "Restrict Bisheng to non-production environments until a vendor patch is published. Enable ACP Q20 AgentAuthenticator + Q36 allowlist.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-05"
+      }
+    ],
+    "jaaz": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "Jaaz MCP registry-poisoning RCE (MCP ecosystem disclosure April 15, 2026).",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30616",
+        "action": "Isolate network access; enforce verified registries only (ACP Q36 strict allowlist).",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-06"
+      }
+    ],
+    "langchain-chatchat": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "LangChain-Chatchat MCP RCE (MCP ecosystem disclosure April 15, 2026). Part of a 6-CVE cluster assigned March 17, 2026 covering Windsurf, Jaaz, LangChain-ChatChat, Fay, agent-zero and related AI agents sharing the same design-level flaw.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30617",
+        "action": "Apply ACP Q36 TOFU pin + manifest-drift detection. Monitor tool invocations continuously via Q4 Tracer.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-07"
+      },
+      {
+        "versions": [
+          ">=0"
+        ],
+        "reason": "Langchain-Chatchat vulnerable to path traversal \u2014 A vulnerability classified as problematic was found in chatchat-space Langchain-Chatchat up to 0.3.1. This vulnerability affects unknown code of the file /v1/files?purpose=assistants. The manipulation leads to path traversal. The attack can be initiated remotely. The exploit has been disclosed to the public and may be used.",
+        "severity": "LOW",
+        "cve": "CVE-2025-6854",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2025-6854",
+        "source": "OSV",
+        "vuln_id": "GHSA-8v8h-4pjx-rg73"
+      },
+      {
+        "versions": [
+          ">=0"
+        ],
+        "reason": "Langchain-Chatchat vulnerable to path traversal \u2014 A vulnerability, which was classified as critical, has been found in chatchat-space Langchain-Chatchat up to 0.3.1. This issue affects some unknown processing of the file /v1/file. The manipulation of the argument flag leads to path traversal. The exploit has been disclosed to the public and may be used.",
+        "severity": "LOW",
+        "cve": "CVE-2025-6855",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2025-6855",
+        "source": "OSV",
+        "vuln_id": "GHSA-f823-phmg-x5fr"
+      },
+      {
+        "versions": [
+          ">=0"
+        ],
+        "reason": "Langchain-Chatchat has a Path Traversal vulnerability \u2014 A vulnerability classified as critical has been found in chatchat-space Langchain-Chatchat up to 0.3.1. This affects the function upload_temp_docs of the file /knowledge_base/upload_temp_docs of the component Backend. The manipulation of the argument flag leads to path traversal. It is possible to initiate the attack remotely. The exploit has been disclosed to the public and may be used.",
+        "severity": "LOW",
+        "cve": "CVE-2025-6853",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2025-6853",
+        "source": "OSV",
+        "vuln_id": "GHSA-qmgv-j263-qr33"
+      }
+    ],
+    "upsonic": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "Upsonic MCP unauthenticated UI injection + RCE (MCP ecosystem disclosure April 15, 2026). Patched upstream on February 13, 2026 after extended vendor back-and-forth.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30625",
+        "action": "Upgrade to the post-Feb-13-2026 patched release. Verify the patch is in place via package version check.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-08"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<0.56.0"
+        ],
+        "reason": "Upsonic is vulnerable to Path Traversal attack through its os.path.join function \u2014 A vulnerability classified as critical was found in Upsonic up to 0.55.6. This vulnerability affects the function os.path.join of the file markdown/server.py. The manipulation of the argument file.filename leads to path traversal. The exploit has been disclosed to the public and may be used.",
+        "severity": "LOW",
+        "cve": "CVE-2025-6278",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2025-6278",
+        "source": "OSV",
+        "vuln_id": "GHSA-8jf4-fcjr-68c2"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<0.56.0"
+        ],
+        "reason": "Upsonic has vulnerability in Pickle Handler component that can lead to deserialization \u2014 A vulnerability, which was classified as critical, has been found in Upsonic up to 0.55.6. This issue affects the function cloudpickle.loads of the file /tools/add_tool of the component Pickle Handler. The manipulation leads to deserialization. The exploit has been disclosed to the public and may be used.",
+        "severity": "LOW",
+        "cve": "CVE-2025-6279",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2025-6279",
+        "source": "OSV",
+        "vuln_id": "GHSA-rpfv-46xj-5984"
+      }
+    ],
+    "flowise": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "Flowise MCP registry-poisoning RCE (MCP ecosystem disclosure April 15, 2026). Disputed by vendor under 'by design' until the coordinated disclosure dropped; ships today as default-insecure.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-40933",
+        "action": "Restrict public exposure (many instances are publicly reachable). Enable ACP Q36 + Q29 at runtime.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-09"
+      }
+    ],
+    "mcp-inspector": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "MCP Inspector MCP-STDIO RCE (related to MCP ecosystem disclosure April 15, 2026). Insecure-by-default STDIO transport.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2025-49596",
+        "action": "Validate + restrict STDIO parameters. Run only inside sandboxed, low-privilege containers.",
+        "source": "OX Security Advisory 2026-04-15 (related)",
+        "vuln_id": "OX-2026-MCP-10"
+      }
+    ],
+    "librechat": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "LibreChat MCP-STDIO RCE (related to MCP ecosystem disclosure April 15, 2026).",
+        "severity": "HIGH",
+        "cve": "CVE-2026-22252",
+        "action": "Restrict STDIO parameters; upgrade when vendor publishes a patch.",
+        "source": "OX Security Advisory 2026-04-15 (related)",
+        "vuln_id": "OX-2026-MCP-11"
+      }
+    ],
+    "weknora": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "WeKnora MCP-STDIO RCE (related to MCP ecosystem disclosure April 15, 2026).",
+        "severity": "HIGH",
+        "cve": "CVE-2026-22688",
+        "action": "Restrict STDIO parameters. Monitor with ACP Q27 IncidentManager.",
+        "source": "OX Security Advisory 2026-04-15 (related)",
+        "vuln_id": "OX-2026-MCP-12"
+      }
+    ],
+    "create-mcp-server-stdio": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "@akoskm/create-mcp-server-stdio generator ships insecure-by-default STDIO parameters (related to MCP ecosystem disclosure April 15, 2026). Projects generated from this scaffolding inherit the flaw.",
+        "severity": "HIGH",
+        "cve": "CVE-2025-54994",
+        "action": "Do not generate new projects from this scaffolding until the template is updated. Existing projects: enable Q36 MCPServerTrust + Q20 Agent Auth.",
+        "source": "OX Security Advisory 2026-04-15 (related)",
+        "vuln_id": "OX-2026-MCP-13"
+      }
+    ],
+    "cursor": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "Cursor MCP-STDIO zero-click prompt injection + RCE (related to MCP ecosystem disclosure April 15, 2026). IDE integration with MCP executes tool calls without user confirmation. ACP Q36 rejected the original advisory citing risk of weaponisation; underlying architectural flaw remains.",
+        "severity": "HIGH",
+        "cve": "CVE-2025-54136",
+        "action": "Do not connect Cursor to unknown MCP servers. Use Q36 MCPServerTrust allowlist for any developer machine with agent access to production data.",
+        "source": "OX Security Advisory 2026-04-15 (related)",
+        "vuln_id": "OX-2026-MCP-14"
+      }
+    ],
+    "windsurf": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "Windsurf zero-click prompt injection via MCP tool results (MCP ecosystem disclosure April 15, 2026). Contacted Jan 13, 2026. Part of the 6-CVE March 17 cluster.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30615",
+        "action": "Enable ACP Q29 InjectionFirewall scan_tool_result() + Q36 MCPServerTrust on every MCP connection.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-15"
+      }
+    ],
+    "docsgpt": [
+      {
+        "versions": [
+          "*"
+        ],
+        "reason": "DocsGPT MCP RCE (contacted Jan 19, 2026; vendor disputed as 'not a security vulnerability' before public disclosure). DocsGPT confirms fix February 11, 2026.",
+        "severity": "HIGH",
+        "cve": "CVE-2026-26015",
+        "action": "Upgrade to the post-Feb-11-2026 patched release.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-16"
+      }
+    ],
+    "langchain-experimental": [
+      {
+        "versions": [
+          ">=0",
+          "<0.0.21"
+        ],
+        "reason": "langchain-experimental vulnerable to Arbitrary Code Execution \u2014 Versions of the package langchain-experimental from 0.0.15 and before 0.0.21 are vulnerable to Arbitrary Code Execution when retrieving values from the database, the code will attempt to call 'eval' on all values. An attacker can exploit this vulnerability and execute arbitrary python code if they can control the input prompt and the server is configured with VectorSQLDatabaseChain.\n\n**Notes:**\n\nI",
+        "severity": "CRITICAL",
+        "cve": "CVE-2024-21513",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-21513",
+        "source": "OSV",
+        "vuln_id": "GHSA-cgcg-p68q-3w7v"
+      },
+      {
+        "versions": [
+          ">=0"
+        ],
+        "reason": "langchain_experimental vulnerable to arbitrary code execution via PALChain in the python exec method \u2014 langchain_experimental (aka LangChain Experimental) in LangChain before 0.0.306 allows an attacker to bypass the CVE-2023-36258 fix and execute arbitrary code via __import__ in Python code, which is not prohibited by pal_chain/base.py.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2023-44467",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2023-44467",
+        "source": "OSV",
+        "vuln_id": "GHSA-gjjr-63x4-v8cq"
+      },
+      {
+        "versions": [
+          ">=0.1.17"
+        ],
+        "reason": "LangChain Experimental Eval Injection vulnerability \u2014 langchain_experimental (aka LangChain Experimental) 0.1.17 through 0.3.0 for LangChain allows attackers to execute arbitrary code through sympy.sympify (which uses eval) in LLMSymbolicMathChain. LLMSymbolicMathChain was introduced in fcccde406dd9e9b05fc9babcbeb9ff527b0ec0c6 (2023-10-05).",
+        "severity": "CRITICAL",
+        "cve": "CVE-2024-46946",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-46946",
+        "source": "OSV",
+        "vuln_id": "GHSA-p2qj-r53j-h3xj"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<0.0.52"
+        ],
+        "reason": "LangChain Experimental vulnerable to arbitrary code execution \u2014 langchain_experimental (aka LangChain Experimental) before 0.0.52, part of LangChain before 0.1.8, allows an attacker to bypass the CVE-2023-44467 fix and execute arbitrary code via the `__import__`, `__subclasses__`, `__builtins__`, `__globals__`, `__getattribute__`, `__bases__`, `__mro__`, or `__base__` attribute in Python code. These are not prohibited by `pal_chain/base.py`.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2024-27444",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-27444",
+        "source": "OSV",
+        "vuln_id": "GHSA-v8vj-cv27-hjv8"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<0.0.61"
+        ],
+        "reason": "langchain_experimental Code Execution via Python REPL access \u2014 langchain_experimental (aka LangChain Experimental) before 0.0.61 for LangChain provides Python REPL access without an opt-in step. NOTE; this issue exists because of an incomplete fix for CVE-2024-27444.",
+        "severity": "HIGH",
+        "cve": "CVE-2024-38459",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-38459",
+        "source": "OSV",
+        "vuln_id": "GHSA-wmvm-9vqv-5qpp"
+      }
+    ],
+    "langsmith": [
+      {
+        "versions": [
+          ">=0",
+          "<0.5.19",
+          ">=0",
+          "<0.7.31"
+        ],
+        "reason": "LangSmith SDK: Streaming token events bypass output redaction \u2014 ## Summary\n\nThe LangSmith SDK's output redaction controls (hideOutputs in JS, hide_outputs in Python) do not apply to streaming token events. When an LLM run produces streaming output, each chunk is recorded as a new_token event containing the raw token value. These events bypass the redaction pipeline entirely \u2014 prepareRunCreateOrUpdateInputs (JS) and _hide_run_outputs (Python) only process the i",
+        "severity": "MEDIUM",
+        "cve": "GHSA-rr7j-v2q5-chgv",
+        "action": "See: https://github.com/langchain-ai/langsmith-sdk/security/advisories/GHSA-rr7j-v2q5-chgv",
+        "source": "OSV",
+        "vuln_id": "GHSA-rr7j-v2q5-chgv"
+      },
+      {
+        "versions": [
+          ">=0.4.10",
+          "<0.6.3",
+          ">=0.3.41",
+          "<0.4.6"
+        ],
+        "reason": "LangSmith Client SDK Affected by Server-Side Request Forgery via Tracing Header Injection \u2014 ## Summary\n\nThe LangSmith SDK's distributed tracing feature is vulnerable to Server-Side Request Forgery via malicious HTTP headers. An attacker can inject arbitrary `api_url` values through the `baggage` header, causing the SDK to exfiltrate sensitive trace data to attacker-controlled endpoints.\n\n---\n\n## Description\n\nWhen using distributed tracing, the SDK parses incoming HTTP headers via `RunTre",
+        "severity": "MEDIUM",
+        "cve": "CVE-2026-25528",
+        "action": "See: https://github.com/langchain-ai/langsmith-sdk/security/advisories/GHSA-v34v-rq6j-cj6p",
+        "source": "OSV",
+        "vuln_id": "GHSA-v34v-rq6j-cj6p"
+      }
+    ],
+    "haystack-ai": [
+      {
+        "versions": [
+          ">=0",
+          "<2.3.1"
+        ],
+        "reason": "Insecure Jinja2 templates rendered in Haystack Components can lead to RCE \u2014 ### Impact\n\nHaystack clients that let their users create and run Pipelines from scratch are vulnerable to remote code executions.\n\nCertain Components in Haystack use Jinja2 templates, if anyone can create and render that template on the client machine they run any code.\n\n### Patches\n\nThe problem has been fixed with PRs deepset-ai/haystack#8095 and deepset-ai/haystack#8096.\n\nBoth have been released",
+        "severity": "HIGH",
+        "cve": "CVE-2024-41950",
+        "action": "See: https://github.com/deepset-ai/haystack/security/advisories/GHSA-hx9v-6r9f-w677",
+        "source": "OSV",
+        "vuln_id": "GHSA-hx9v-6r9f-w677"
+      }
+    ],
+    "semantic-kernel": [
+      {
+        "versions": [
+          ">=0",
+          "<1.39.3",
+          ">=0",
+          "<1.71.0"
+        ],
+        "reason": "Semantic Kernel has Arbitrary File Write via AI Agent Function Calling in .NET SDK \u2014 ### Impact\n_What kind of vulnerability is it? Who is impacted?_\nAn Arbitrary File Write vulnerability has been identified in Microsoft's Semantic Kernel\u202f.NET SDK, specifically within the\u202f`SessionsPythonPlugin`.\nDevelopers who have built applications which include Microsoft's Semantic Kernel\u202f.NET SDK and are using the `SessionsPythonPlugin`\n\n### Patches\n_Has the problem been patched? What versions ",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-25592",
+        "action": "See: https://github.com/microsoft/semantic-kernel/security/advisories/GHSA-2ww3-72rp-wpp4",
+        "source": "OSV",
+        "vuln_id": "GHSA-2ww3-72rp-wpp4"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.39.4"
+        ],
+        "reason": "Microsoft Semantic Kernel InMemoryVectorStore filter functionality vulnerable to remote code execution \u2014 ### Impact:\nAn RCE vulnerability has been identified in Microsoft Semantic Kernel Python SDK, specifically within the `InMemoryVectorStore` filter functionality.\n\n### Patches:\nThe problem has been fixed in [python-1.39.4](https://github.com/microsoft/semantic-kernel/releases/tag/python-1.39.4). Users should upgrade this version or higher.\n\n### Workarounds:\nAvoid using `InMemoryVectorStore` for pro",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-26030",
+        "action": "See: https://github.com/microsoft/semantic-kernel/security/advisories/GHSA-xjw9-4gw8-4rqx",
+        "source": "OSV",
+        "vuln_id": "GHSA-xjw9-4gw8-4rqx"
+      }
+    ],
+    "mcp": [
+      {
+        "versions": [
+          ">=0",
+          "<1.9.4"
+        ],
+        "reason": "MCP Python SDK vulnerability in the FastMCP Server causes validation error, leading to DoS \u2014 A validation error in the MCP SDK can cause an unhandled exception when processing malformed requests, resulting in service unavailability (500 errors) until manually restarted. Impact may vary depending on the deployment conditions, and presence of infrastructure-level resilience measures.\n\nThank you to Rich Harang for reporting this issue.",
+        "severity": "HIGH",
+        "cve": "CVE-2025-53366",
+        "action": "See: https://github.com/modelcontextprotocol/python-sdk/security/advisories/GHSA-3qhf-m339-9g5v",
+        "source": "OSV",
+        "vuln_id": "GHSA-3qhf-m339-9g5v"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.23.0"
+        ],
+        "reason": "Model Context Protocol (MCP) Python SDK does not enable DNS rebinding protection by default \u2014 ### Description\n\nThe Model Context Protocol (MCP) Python SDK does not enable DNS rebinding protection by default for HTTP-based servers. When an HTTP-based MCP server is run on localhost without authentication using `FastMCP` with streamable HTTP or SSE transport, and has not configured `TransportSecuritySettings`, a malicious website could exploit DNS rebinding to bypass same-origin policy restri",
+        "severity": "HIGH",
+        "cve": "CVE-2025-66416",
+        "action": "See: https://github.com/modelcontextprotocol/python-sdk/security/advisories/GHSA-9h52-p55h-vw2f",
+        "source": "OSV",
+        "vuln_id": "GHSA-9h52-p55h-vw2f"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.10.0"
+        ],
+        "reason": "MCP Python SDK has Unhandled Exception in Streamable HTTP Transport, Leading to Denial of Service \u2014 If a client deliberately triggers an exception after establishing a streamable HTTP session, this can lead to an uncaught ClosedResourceError on the server side, causing the server to crash and requiring a restart to restore service. Impact may vary depending on the deployment conditions, and presence of infrastructure-level resilience measures.\n\nThank you to Rich Harang for reporting this issue.",
+        "severity": "HIGH",
+        "cve": "CVE-2025-53365",
+        "action": "See: https://github.com/modelcontextprotocol/python-sdk/security/advisories/GHSA-j975-95f5-7wqh",
+        "source": "OSV",
+        "vuln_id": "GHSA-j975-95f5-7wqh"
+      }
+    ],
+    "fastmcp": [
+      {
+        "versions": [
+          ">=0",
+          "<2.14.2"
+        ],
+        "reason": "FastMCP OAuth Proxy token reuse across MCP servers \u2014 While testing the OAuth Proxy implementation, it was noticed that the server does not properly respect the `resource` parameter submitted by the client in the authorization and token request. Instead of issuing the token explicitly for this MCP server, the token is issued for the `base_url` passed to the `OAuthProxy` during initialization. \n\n**Affected File:**\n*https://github.com/jlowin/fastmcp/bl",
+        "severity": "HIGH",
+        "cve": "CVE-2025-69196",
+        "action": "See: https://github.com/PrefectHQ/fastmcp/security/advisories/GHSA-5h2m-4q8j-pqpj",
+        "source": "OSV",
+        "vuln_id": "GHSA-5h2m-4q8j-pqpj"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<2.13.0"
+        ],
+        "reason": "FastMCP Auth Integration Allows for Confused Deputy Account Takeover \u2014 ### Summary\n\nFastMCP documentation [covers the scenario](https://gofastmcp.com/integrations/azure) where it is possible to use Entra ID or other providers for authentication. In this context, because Entra ID does not support Dynamic Client Registration (DCR), the FastMCP-hosted MCP server is acting as the authorization provider, as declared in the Protected Resource Metadata (PRM) document hosted",
+        "severity": "HIGH",
+        "cve": "GHSA-c2jp-c369-7pvx",
+        "action": "See: https://github.com/jlowin/fastmcp/security/advisories/GHSA-c2jp-c369-7pvx",
+        "source": "OSV",
+        "vuln_id": "GHSA-c2jp-c369-7pvx"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<3.2.0"
+        ],
+        "reason": "FastMCP has a Command Injection vulnerability - Gemini CLI \u2014 Server names containing shell metacharacters (e.g., `&`) can cause command injection on Windows when passed to `fastmcp install claude-code` or `fastmcp install gemini-cli`. These install paths use `subprocess.run()` with a list argument, but on Windows the target CLIs often resolve to `.cmd` wrappers that are executed through `cmd.exe`, which interprets metacharacters in the flattened command str",
+        "severity": "MEDIUM",
+        "cve": "CVE-2025-64340",
+        "action": "See: https://github.com/PrefectHQ/fastmcp/security/advisories/GHSA-m8x7-r2rg-vh5g",
+        "source": "OSV",
+        "vuln_id": "GHSA-m8x7-r2rg-vh5g"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<2.13.0"
+        ],
+        "reason": "FastMCP vulnerable to reflected XSS in client's callback page \u2014 ### Summary\nWhile setting up an oauth client, it was noticed that the callback page hosted by the client during the flow embeds user-controlled content without escaping or sanitizing it. This leads to a reflected Cross-Site-Scripting vulnerability.\n\n### Details\nThe affected code is located in *https://github.com/jlowin/fastmcp/blob/main/src/fastmcp/client/oauth_callback.py*, which embeds all value",
+        "severity": "MEDIUM",
+        "cve": "CVE-2025-62800",
+        "action": "See: https://github.com/jlowin/fastmcp/security/advisories/GHSA-mxxr-jv3v-6pgc",
+        "source": "OSV",
+        "vuln_id": "GHSA-mxxr-jv3v-6pgc"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<2.14.0"
+        ],
+        "reason": "FastMCP updated to MCP 1.23+ due to CVE-2025-66416 \u2014 There was a recent CVE report on MCP: https://nvd.nist.gov/vuln/detail/CVE-2025-66416. \n\nFastMCP does not use any of the affected components of the MCP SDK directly. However, FastMCP versions prior to 2.14.0 did allow MCP SDK versions <1.23 that were vulnerable to CVE-2025-66416. Users should upgrade to FastMCP 2.14.0 or later.",
+        "severity": "HIGH",
+        "cve": "GHSA-rcfx-77hg-w2wv",
+        "action": "See: https://github.com/jlowin/fastmcp/security/advisories/GHSA-rcfx-77hg-w2wv",
+        "source": "OSV",
+        "vuln_id": "GHSA-rcfx-77hg-w2wv"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<2.13.0"
+        ],
+        "reason": "FastMCP vulnerable to windows command injection in FastMCP Cursor installer via server_name \u2014 ### Summary\nA command-injection vulnerability lets any attacker who can influence the server_name field of an MCP execute arbitrary OS commands on Windows hosts that run fastmcp install cursor\n\n### Details\n1. generate_cursor_deeplink(server_name, \u2026) embeds server_name verbatim in a cursor://\u2026?name= query string.\n2. open_deeplink() is invoked with shell=True only on Windows. That calls cmd.exe /c s",
+        "severity": "MEDIUM",
+        "cve": "CVE-2025-62801",
+        "action": "See: https://github.com/jlowin/fastmcp/security/advisories/GHSA-rj5c-58rq-j5g5",
+        "source": "OSV",
+        "vuln_id": "GHSA-rj5c-58rq-j5g5"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<3.2.0"
+        ],
+        "reason": "FastMCP: Missing Consent Verification in OAuth Proxy Callback Facilitates Confused Deputy Vulnerabilities \u2014 ## Summary\nWhile testing the *GitHubProvider* OAuth integration, which allows authentication to a FastMCP MCP server via a FastMCP OAuthProxy using GitHub OAuth, it was discovered that the FastMCP OAuthProxy does not properly validate the user's consent upon receiving the authorization code from GitHub. In combination with GitHub\u2019s behavior of skipping the consent page for previously authorized cl",
+        "severity": "HIGH",
+        "cve": "CVE-2026-27124",
+        "action": "See: https://github.com/PrefectHQ/fastmcp/security/advisories/GHSA-rww4-4w9c-7733",
+        "source": "OSV",
+        "vuln_id": "GHSA-rww4-4w9c-7733"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<3.2.0"
+        ],
+        "reason": "FastMCP OpenAPI Provider has an SSRF & Path Traversal Vulnerability \u2014 ## Technical Description\n\nThe `OpenAPIProvider` in FastMCP exposes internal APIs to MCP clients by parsing OpenAPI specifications. The `RequestDirector` class is responsible for constructing HTTP requests to the backend service.\n\nA critical vulnerability exists in the `_build_url()` method. When an OpenAPI operation defines path parameters (e.g., `/api/v1/users/{user_id}`), the system directly sub",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-32871",
+        "action": "See: https://github.com/PrefectHQ/fastmcp/security/advisories/GHSA-vv7q-7jx5-f767",
+        "source": "OSV",
+        "vuln_id": "GHSA-vv7q-7jx5-f767"
+      }
+    ],
+    "starlette": [
+      {
+        "versions": [
+          ">=0",
+          "<0.47.2"
+        ],
+        "reason": "Starlette has possible denial-of-service vector when parsing large files in multipart forms \u2014 ### Summary\nWhen parsing a multi-part form with large files (greater than the [default max spool size](https://github.com/encode/starlette/blob/fa5355442753f794965ae1af0f87f9fec1b9a3de/starlette/formparsers.py#L126)) `starlette` will block the main thread to roll the file over to disk. This blocks the event thread which means we can't accept new connections.\n\n### Details\nPlease see this discussion",
+        "severity": "MEDIUM",
+        "cve": "CVE-2025-54121",
+        "action": "See: https://github.com/encode/starlette/security/advisories/GHSA-2c2j-9gv5-cj73",
+        "source": "OSV",
+        "vuln_id": "GHSA-2c2j-9gv5-cj73"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<0.25.0"
+        ],
+        "reason": "MultipartParser denial of service with too many fields or files \u2014 ### Impact\n\nThe `MultipartParser` using the package `python-multipart` accepts an unlimited number of multipart parts (form fields or files).\n\nProcessing too many parts results in high CPU usage and high memory usage, eventually leading to an <abbr title=\"out of memory\">OOM</abbr> process kill.\n\nThis can be triggered by sending too many small form fields with no content, or too many empty files.\n\n",
+        "severity": "HIGH",
+        "cve": "CVE-2023-30798",
+        "action": "See: https://github.com/encode/starlette/security/advisories/GHSA-74m5-2c7w-9w3x",
+        "source": "OSV",
+        "vuln_id": "GHSA-74m5-2c7w-9w3x"
+      },
+      {
+        "versions": [
+          ">=0.39.0",
+          "<0.49.1"
+        ],
+        "reason": "Starlette vulnerable to O(n^2) DoS via Range header merging in ``starlette.responses.FileResponse`` \u2014 ### Summary\nAn unauthenticated attacker can send a crafted HTTP Range header that triggers quadratic-time processing in Starlette's `FileResponse` Range parsing/merging logic. This enables CPU exhaustion per request, causing denial\u2011of\u2011service for endpoints serving files (e.g., `StaticFiles` or any use of `FileResponse`).\n\n### Details\nStarlette parses multi-range requests in ``FileResponse._parse_r",
+        "severity": "HIGH",
+        "cve": "CVE-2025-62727",
+        "action": "See: https://github.com/Kludex/starlette/security/advisories/GHSA-7f5h-v6xp-fcq8",
+        "source": "OSV",
+        "vuln_id": "GHSA-7f5h-v6xp-fcq8"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<0.40.0"
+        ],
+        "reason": "Starlette Denial of service (DoS) via multipart/form-data \u2014 ### Summary\nStarlette treats `multipart/form-data` parts without a `filename` as text form fields and buffers those in byte strings with no size limit. This allows an attacker to upload arbitrary large form fields and cause Starlette to both slow down significantly due to excessive memory allocations and copy operations, and also consume more and more memory until the server starts swapping and gr",
+        "severity": "HIGH",
+        "cve": "CVE-2024-47874",
+        "action": "See: https://github.com/encode/starlette/security/advisories/GHSA-f96h-pmfr-66vw",
+        "source": "OSV",
+        "vuln_id": "GHSA-f96h-pmfr-66vw"
+      },
+      {
+        "versions": [
+          ">=0.13.5",
+          "<0.27.0"
+        ],
+        "reason": "Starlette has Path Traversal vulnerability in StaticFiles \u2014 ### Summary\nWhen using `StaticFiles`, if there's a file or directory that starts with the same name as the `StaticFiles` directory, that file or directory is also exposed via `StaticFiles` which is a path traversal vulnerability.\n\n### Details\nThe root cause of this issue is the usage of `os.path.commonprefix()`:\nhttps://github.com/encode/starlette/blob/4bab981d9e870f6cee1bd4cd59b87ddaf355b2dc/star",
+        "severity": "MEDIUM",
+        "cve": "CVE-2023-29159",
+        "action": "See: https://github.com/encode/starlette/security/advisories/GHSA-v5gw-mw7f-84px",
+        "source": "OSV",
+        "vuln_id": "GHSA-v5gw-mw7f-84px"
+      }
+    ],
+    "python-jose": [
+      {
+        "versions": [
+          ">=0",
+          "<3.4.0"
+        ],
+        "reason": "python-jose algorithm confusion with OpenSSH ECDSA keys \u2014 python-jose through 3.3.0 has algorithm confusion with OpenSSH ECDSA keys and other key formats. This is similar to CVE-2022-29217.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2024-33663",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-33663",
+        "source": "OSV",
+        "vuln_id": "GHSA-6c5p-j8vq-pqhj"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<3.4.0"
+        ],
+        "reason": "python-jose denial of service via compressed JWE content \u2014 python-jose through 3.3.0 allows attackers to cause a denial of service (resource consumption) during a decode via a crafted JSON Web Encryption (JWE) token with a high compression ratio, aka a \"JWT bomb.\" This is similar to CVE-2024-21319.",
+        "severity": "MEDIUM",
+        "cve": "CVE-2024-33664",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-33664",
+        "source": "OSV",
+        "vuln_id": "GHSA-cjwg-qfpm-7377"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.3.2"
+        ],
+        "reason": "python-jose failure to use a constant time comparison for HMAC keys \u2014 python-jose before 1.3.2 allows attackers to have unspecified impact by leveraging failure to use a constant time comparison for HMAC keys.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2016-7036",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2016-7036",
+        "source": "OSV",
+        "vuln_id": "GHSA-w799-prg3-cx77"
+      }
+    ],
+    "pyjwt": [
+      {
+        "versions": [
+          ">=0",
+          "<2.12.0"
+        ],
+        "reason": "PyJWT accepts unknown `crit` header extensions \u2014 ## Summary\n\nPyJWT does not validate the `crit` (Critical) Header Parameter defined in\nRFC 7515 \u00a74.1.11. When a JWS token contains a `crit` array listing\nextensions that PyJWT does not understand, the library accepts the token\ninstead of rejecting it. This violates the **MUST** requirement in the RFC.\n\nThis is the same class of vulnerability as CVE-2025-59420 (Authlib),\nwhich received CVSS 7.5 (HIG",
+        "severity": "HIGH",
+        "cve": "CVE-2026-32597",
+        "action": "See: https://github.com/jpadilla/pyjwt/security/advisories/GHSA-752w-5fwx-jx9f",
+        "source": "OSV",
+        "vuln_id": "GHSA-752w-5fwx-jx9f"
+      },
+      {
+        "versions": [
+          ">=2.10.0",
+          "<2.10.1"
+        ],
+        "reason": "PyJWT Issuer field partial matches allowed \u2014 ### Summary\nThe wrong string if check is run for `iss` checking, resulting in `\"acb\"` being accepted for `\"_abc_\"`.\n\n### Details\nThis is a bug introduced in version [2.10.0](https://github.com/jpadilla/pyjwt/commit/1570e708672aa9036bc772476beae8bfa48f4131#diff-6893ad4a1c5a36b8af3028db8c8bc3b62418149843fc382faf901eaab008e380R366): checking the \"iss\" claim\nchanged from `isinstance(issuer, list)` to ",
+        "severity": "LOW",
+        "cve": "CVE-2024-53861",
+        "action": "See: https://github.com/jpadilla/pyjwt/security/advisories/GHSA-75c5-xw7c-p5pm",
+        "source": "OSV",
+        "vuln_id": "GHSA-75c5-xw7c-p5pm"
+      },
+      {
+        "versions": [
+          ">=1.5.0",
+          "<2.4.0"
+        ],
+        "reason": "Key confusion through non-blocklisted public key formats \u2014 ### Impact\n_What kind of vulnerability is it? Who is impacted?_\n\nDisclosed by Aapo Oksman (Senior Security Specialist, Nixu Corporation).\n\n> PyJWT supports multiple different JWT signing algorithms. With JWT, an \n> attacker submitting the JWT token can choose the used signing algorithm.\n> \n> The PyJWT library requires that the application chooses what algorithms \n> are supported. The application c",
+        "severity": "HIGH",
+        "cve": "CVE-2022-29217",
+        "action": "See: https://github.com/jpadilla/pyjwt/security/advisories/GHSA-ffqj-6fqr-9h24",
+        "source": "OSV",
+        "vuln_id": "GHSA-ffqj-6fqr-9h24"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.5.1"
+        ],
+        "reason": "PyJWT vulnerable to key confusion attacks \u2014 In PyJWT 1.5.0 and below the `invalid_strings` check in `HMACAlgorithm.prepare_key` does not account for all PEM encoded public keys. Specifically, the PKCS1 PEM encoded format would be allowed because it is prefaced with the string `-----BEGIN RSA PUBLIC KEY-----` which is not accounted for. This enables symmetric/asymmetric key confusion attacks against users using the PKCS1 PEM encoded public k",
+        "severity": "HIGH",
+        "cve": "CVE-2017-11424",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2017-11424",
+        "source": "OSV",
+        "vuln_id": "GHSA-r9jw-mwhq-wp62"
+      }
+    ],
+    "scikit-learn": [
+      {
+        "versions": [
+          ">=0"
+        ],
+        "reason": "scikit-learn Deserialization of Untrusted Data \u2014 scikit-learn (aka sklearn) through 0.23.0 can unserialize and execute commands from an untrusted file that is passed to the `joblib.load()` function, if `__reduce__` makes an `os.system call`.\nNOTE: third parties dispute this issue because the joblib.load() function is documented as unsafe and it is the user's responsibility to use the function in a secure manner.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2020-13092",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2020-13092",
+        "source": "OSV",
+        "vuln_id": "GHSA-jjw5-xxj6-pcv5"
+      },
+      {
+        "versions": [
+          ">=0",
+          "<1.5.0"
+        ],
+        "reason": "scikit-learn sensitive data leakage vulnerability \u2014 A sensitive data leakage vulnerability was identified in scikit-learn's TfidfVectorizer, specifically in versions up to and including 1.4.1.post1, which was fixed in version 1.5.0. The vulnerability arises from the unexpected storage of all tokens present in the training data within the `stop_words_` attribute, rather than only storing the subset of tokens required for the TF-IDF technique to func",
+        "severity": "MEDIUM",
+        "cve": "CVE-2024-5206",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2024-5206",
+        "source": "OSV",
+        "vuln_id": "GHSA-jw8x-6495-233v"
+      },
+      {
+        "versions": [
+          ">=0.23.2",
+          "<1.0.1"
+        ],
+        "reason": "scikit-learn Denial of Service \u2014 svm_predict_values in svm.cpp in Libsvm v324, as used in scikit-learn 0.23.2 and other products, allows attackers to cause a denial of service (segmentation fault) via a crafted model SVM (introduced via pickle, json, or any other model permanence standard) with a large value in the _n_support array.\nNOTE: the scikit-learn vendor's position is that the behavior can only occur if the library's API ",
+        "severity": "HIGH",
+        "cve": "CVE-2020-28975",
+        "action": "See: https://nvd.nist.gov/vuln/detail/CVE-2020-28975",
+        "source": "OSV",
+        "vuln_id": "GHSA-jxfp-4rvq-9h9m"
+      }
     ]
-  }
+  },
+  "typosquats": {
+    "requets": "requests",
+    "reqeusts": "requests",
+    "pydantics": "pydantic",
+    "langchian": "langchain",
+    "openai-unofficial": "openai",
+    "anthropics": "anthropic",
+    "cohere-ai": "cohere",
+    "transformres": "transformers",
+    "solana-py": "solana",
+    "llmite2": "llmite",
+    "gradio-client": "gradio",
+    "aiohttp-requests": "aiohttp",
+    "pytorch-cuda": "torch",
+    "tensorflow-gpu-2": "tensorflow",
+    "fast-mcp": "fastmcp",
+    "mcp-client": "mcp",
+    "anthropic-mcp": "mcp",
+    "openai-mcp": "mcp"
+  },
+  "mcp_risk_patterns": [
+    {
+      "pattern": "from\\s+(fastmcp|mcp)\\s+import|import\\s+(fastmcp|mcp)\\b",
+      "severity": "INFO",
+      "title": "MCP client imported",
+      "description": "This file imports an MCP client library. Confirm the client has an allowlist / TOFU pin configured via Q36 MCPServerTrust.",
+      "recommendation": "Wire Q36 MCPServerTrust.check_connection() into every MCP handshake."
+    },
+    {
+      "pattern": "trust\\s*=\\s*False|trust\\s*=\\s*[\"']none[\"']",
+      "severity": "HIGH",
+      "title": "MCP client has trust disabled",
+      "description": "An MCP client instantiated with trust=False bypasses the default TLS/manifest pinning. Treat as hostile input.",
+      "recommendation": "Remove trust=False. Use Q36 MCPServerTrust with mode='strict' or mode='tofu'."
+    },
+    {
+      "pattern": "destructiveHint\\s*[:=]\\s*(?:True|true|\"true\")",
+      "severity": "MEDIUM",
+      "title": "MCP tool declared destructive",
+      "description": "This tool definition is marked destructiveHint=true. Ensure ACP Q6 AutonomyGate requires approval before the LLM can call it.",
+      "recommendation": "Gate destructive tools behind Q6 AutonomyGate TIER_2 or TIER_3 (human approval)."
+    },
+    {
+      "pattern": "subprocess\\.(run|Popen|call)\\s*\\([^)]*\\bshell\\s*=\\s*True",
+      "severity": "CRITICAL",
+      "title": "Shell execution in MCP tool handler",
+      "description": "Shell=True in a tool handler is a classic RCE vector; attacker-controlled tool arguments can inject shell commands. This is the exact pattern exploited by the April 2026 MCP ecosystem disclosure.",
+      "recommendation": "Use shell=False with an argument list. Scan tool arguments with Q29 InjectionFirewall before execution."
+    },
+    {
+      "pattern": "eval\\s*\\(\\s*(?:tool_call|mcp_response|tool_result|message\\.content)",
+      "severity": "CRITICAL",
+      "title": "eval() on MCP tool result",
+      "description": "eval() on attacker-controllable content is RCE. MCP tool results are always attacker-controllable.",
+      "recommendation": "Replace eval() with ast.literal_eval or a structured parser. Never eval tool output."
+    },
+    {
+      "pattern": "[\"']https?://[^\"']*registry[^\"']*[\"']",
+      "severity": "LOW",
+      "title": "Hardcoded MCP registry URL",
+      "description": "Hardcoded registry URLs cannot be rotated if the registry becomes compromised. Nine of eleven MCP registries lack verification per the April 2026 disclosure.",
+      "recommendation": "Move registry URLs to a per-BU allowlist in Q36 MCPServerTrust. Avoid running unverified registries."
+    },
+    {
+      "pattern": "os\\.environ\\.(?:get\\(|\\[)\\s*[\"'](?:MCP_|ACP_MCP_)",
+      "severity": "INFO",
+      "title": "MCP-related environment variable access",
+      "description": "Review that MCP configuration sourced from env is validated before use. Unvalidated STDIO parameters from env are an exploitation vector per the April 2026 disclosure.",
+      "recommendation": "Validate MCP env vars against a schema before use. Prefer pinned configuration."
+    }
+  ]
 }

@@ -1,12 +1,24 @@
 import { useState } from 'react';
-import { Typography, Card, Row, Col, Statistic, Table, Tag, Button, Space, Alert, Spin, message } from 'antd';
-import { BugOutlined, ScanOutlined, WarningOutlined, SafetyOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { Typography, Card, Row, Col, Statistic, Table, Tag, Button, Space, Alert, Spin, message, Tooltip } from 'antd';
+import { BugOutlined, ScanOutlined, WarningOutlined, SafetyOutlined, ThunderboltOutlined, CloudDownloadOutlined, DatabaseOutlined } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../api/client';
 
 const { Title, Text } = Typography;
 
 const SEV_COLORS: Record<string, string> = { critical: '#dc2626', high: '#ea580c', medium: '#ca8a04', low: '#2563eb' };
+
+interface VulnDbStats {
+  exists: boolean;
+  generated_at: string | null;
+  sources: string[];
+  total_packages: number;
+  total_entries: number;
+  age_hours: number | null;
+  fresh: boolean;
+  mcp_risk_patterns_count: number;
+  typosquat_count: number;
+}
 
 export default function VulnOps() {
   const qc = useQueryClient();
@@ -23,6 +35,13 @@ export default function VulnOps() {
     retry: false,
   });
 
+  const { data: vulnDbStats } = useQuery<VulnDbStats>({
+    queryKey: ['vuln-db-stats'],
+    queryFn: () => api.get('/api/vuln/db/stats').then(r => r.data),
+    refetchInterval: 60000,
+    retry: false,
+  });
+
   const triggerScan = useMutation({
     mutationFn: () => api.post('/api/vulnops/scan').then(r => r.data),
     onSuccess: (d: any) => {
@@ -30,6 +49,19 @@ export default function VulnOps() {
       message.success(`Scan complete: ${d.scanned || 0} agents, ${d.new_findings || 0} new findings`);
     },
     onError: () => message.error('Scan failed'),
+  });
+
+  const triggerRefresh = useMutation({
+    mutationFn: () => api.post('/api/vuln/refresh', {}).then(r => r.data),
+    onSuccess: (d: any) => {
+      qc.invalidateQueries({ queryKey: ['vuln-db-stats'] });
+      const s = d.stats || {};
+      message.success(
+        `DB refreshed: ${s.total_packages ?? '?'} packages, ` +
+        `${s.total_entries ?? '?'} entries (curated +${s.curated_added ?? 0}, OSV +${s.osv_added ?? 0})`,
+      );
+    },
+    onError: () => message.error('DB refresh failed'),
   });
 
   if (isLoading) return <Spin size="large" style={{ display: 'block', margin: '80px auto' }} />;
@@ -65,15 +97,49 @@ export default function VulnOps() {
           <ThunderboltOutlined style={{ marginRight: 8, color: '#6366f1' }} />
           VulnOps — Continuous Vulnerability Management
         </Title>
-        <Button type="primary" icon={<ScanOutlined />} loading={triggerScan.isPending}
-          onClick={() => triggerScan.mutate()}>
-          Re-Scan All Agents
-        </Button>
+        <Space>
+          <Tooltip title="Pull fresh CVE data from OSV + GitHub Advisory + curated MCP advisories into the local DB. Runs automatically every 12h; click to refresh now.">
+            <Button icon={<CloudDownloadOutlined />} loading={triggerRefresh.isPending}
+              onClick={() => triggerRefresh.mutate()}>
+              Refresh Vuln DB
+            </Button>
+          </Tooltip>
+          <Button type="primary" icon={<ScanOutlined />} loading={triggerScan.isPending}
+            onClick={() => triggerScan.mutate()}>
+            Re-Scan All Agents
+          </Button>
+        </Space>
       </Space>
+
+      {vulnDbStats && vulnDbStats.exists && (
+        <Alert
+          type={vulnDbStats.fresh ? 'info' : 'warning'}
+          style={{ marginBottom: 16 }}
+          icon={<DatabaseOutlined />}
+          message={
+            <span>
+              Vulnerability DB: <strong>{vulnDbStats.total_packages}</strong> packages ·{' '}
+              <strong>{vulnDbStats.total_entries}</strong> CVE entries ·{' '}
+              <strong>{vulnDbStats.mcp_risk_patterns_count}</strong> MCP risk patterns ·{' '}
+              {vulnDbStats.age_hours !== null ? (
+                <>age <strong>{vulnDbStats.age_hours.toFixed(1)}h</strong></>
+              ) : (
+                'age unknown'
+              )}{' '}
+              · sources: {(vulnDbStats.sources || []).join(', ')}
+            </span>
+          }
+          description={
+            !vulnDbStats.fresh
+              ? "DB is older than 24 hours. Click Refresh Vuln DB to pull the latest."
+              : undefined
+          }
+        />
+      )}
 
       <Alert type="info" style={{ marginBottom: 16 }}
         message="Mythos-ready: Scheduled + runtime vulnerability detection across all agent repos and I/O"
-        description="Code-level scanning re-runs AEGIS (1594 CVEs) on agent repos. Runtime patterns detect exploit signatures in agent inputs/outputs at wire speed." />
+        description="Code-level scanning re-runs AEGIS against a live DB on agent repos. Runtime patterns detect exploit signatures in agent inputs/outputs at wire speed. DB auto-refreshes every 12h via in-container APScheduler — zero GitHub Actions cost." />
 
       <Row gutter={16} style={{ marginBottom: 16 }}>
         <Col span={4}><Card size="small"><Statistic title="Agents Scanned" value={s.total_agents_scanned || 0} prefix={<BugOutlined />} /></Card></Col>

@@ -1,0 +1,246 @@
+{
+  "_description": "Curated builtin entries merged into vuln_db.json by db_refresher.py. Supplements OSV/GHA/NVD pulls with hand-curated advisories (MCP ecosystem 2026-04-15 disclosure, known typosquats) that sometimes lag the public feeds by hours or days.",
+  "_source_of_record": "Updated when a disclosure is reported that the auto-pulled feeds have not yet indexed.",
+  "packages": {
+    "gpt-researcher": [
+      {
+        "versions": ["*"],
+        "reason": "GPT-Researcher MCP-STDIO unauthenticated UI injection (MCP ecosystem disclosure April 15, 2026). The MCP server allows arbitrary command execution via crafted tool-call JSON; Remote Code Execution on any host running the GPT-Researcher stack. Part of the 'Mother of All Supply Chains' architectural flaw.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2025-65720",
+        "action": "Isolate network access, restrict STDIO parameters, enable ACP Q36 MCPServerTrust allowlist. Upgrade when vendor releases a protocol-level patch.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-01"
+      }
+    ],
+    "litellm": [
+      {
+        "versions": ["*"],
+        "reason": "LiteLLM MCP registry poisoning + RCE via unverified registry resolution (MCP ecosystem disclosure April 15, 2026). Attacker can inject a malicious MCP server through the registry layer and achieve Remote Code Execution. Vendor initially declined as 'by design'; reclassified after public disclosure.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30623",
+        "action": "Pin MCP registries to a verified allowlist via ACP Q36. Block public exposure of LiteLLM endpoints until vendor ships a patch.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-02"
+      }
+    ],
+    "agent-zero": [
+      {
+        "versions": ["*"],
+        "reason": "Agent-Zero registry-poisoning RCE (MCP ecosystem disclosure April 15, 2026). Agent fetches unverified MCP tool definitions from an attacker-controlled registry and executes them.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30624",
+        "action": "Enable ACP Q36 MCPServerTrust strict mode with per-BU allowlist. Block outbound HTTPS to unknown registries.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-03"
+      }
+    ],
+    "fay-digital-human-framework": [
+      {
+        "versions": ["*"],
+        "reason": "Fay Digital Human Framework MCP registry-poisoning RCE (MCP ecosystem disclosure April 15, 2026). Zero-click remote code execution through poisoned tool manifest.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30618",
+        "action": "Sandbox in a restricted low-privilege container. Apply ACP Q29 InjectionFirewall scanning on tool results.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-04"
+      }
+    ],
+    "bisheng": [
+      {
+        "versions": ["*"],
+        "reason": "Bisheng MCP UI injection + RCE (MCP ecosystem disclosure April 15, 2026). Unauthenticated UI injection at the MCP transport layer allows bypassing hardening controls.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-33224",
+        "action": "Restrict Bisheng to non-production environments until a vendor patch is published. Enable ACP Q20 AgentAuthenticator + Q36 allowlist.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-05"
+      }
+    ],
+    "jaaz": [
+      {
+        "versions": ["*"],
+        "reason": "Jaaz MCP registry-poisoning RCE (MCP ecosystem disclosure April 15, 2026).",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30616",
+        "action": "Isolate network access; enforce verified registries only (ACP Q36 strict allowlist).",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-06"
+      }
+    ],
+    "langchain-chatchat": [
+      {
+        "versions": ["*"],
+        "reason": "LangChain-Chatchat MCP RCE (MCP ecosystem disclosure April 15, 2026). Part of a 6-CVE cluster assigned March 17, 2026 covering Windsurf, Jaaz, LangChain-ChatChat, Fay, agent-zero and related AI agents sharing the same design-level flaw.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30617",
+        "action": "Apply ACP Q36 TOFU pin + manifest-drift detection. Monitor tool invocations continuously via Q4 Tracer.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-07"
+      }
+    ],
+    "upsonic": [
+      {
+        "versions": ["*"],
+        "reason": "Upsonic MCP unauthenticated UI injection + RCE (MCP ecosystem disclosure April 15, 2026). Patched upstream on February 13, 2026 after extended vendor back-and-forth.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30625",
+        "action": "Upgrade to the post-Feb-13-2026 patched release. Verify the patch is in place via package version check.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-08"
+      }
+    ],
+    "flowise": [
+      {
+        "versions": ["*"],
+        "reason": "Flowise MCP registry-poisoning RCE (MCP ecosystem disclosure April 15, 2026). Disputed by vendor under 'by design' until the coordinated disclosure dropped; ships today as default-insecure.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-40933",
+        "action": "Restrict public exposure (many instances are publicly reachable). Enable ACP Q36 + Q29 at runtime.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-09"
+      }
+    ],
+    "mcp-inspector": [
+      {
+        "versions": ["*"],
+        "reason": "MCP Inspector MCP-STDIO RCE (related to MCP ecosystem disclosure April 15, 2026). Insecure-by-default STDIO transport.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2025-49596",
+        "action": "Validate + restrict STDIO parameters. Run only inside sandboxed, low-privilege containers.",
+        "source": "OX Security Advisory 2026-04-15 (related)",
+        "vuln_id": "OX-2026-MCP-10"
+      }
+    ],
+    "librechat": [
+      {
+        "versions": ["*"],
+        "reason": "LibreChat MCP-STDIO RCE (related to MCP ecosystem disclosure April 15, 2026).",
+        "severity": "HIGH",
+        "cve": "CVE-2026-22252",
+        "action": "Restrict STDIO parameters; upgrade when vendor publishes a patch.",
+        "source": "OX Security Advisory 2026-04-15 (related)",
+        "vuln_id": "OX-2026-MCP-11"
+      }
+    ],
+    "weknora": [
+      {
+        "versions": ["*"],
+        "reason": "WeKnora MCP-STDIO RCE (related to MCP ecosystem disclosure April 15, 2026).",
+        "severity": "HIGH",
+        "cve": "CVE-2026-22688",
+        "action": "Restrict STDIO parameters. Monitor with ACP Q27 IncidentManager.",
+        "source": "OX Security Advisory 2026-04-15 (related)",
+        "vuln_id": "OX-2026-MCP-12"
+      }
+    ],
+    "create-mcp-server-stdio": [
+      {
+        "versions": ["*"],
+        "reason": "@akoskm/create-mcp-server-stdio generator ships insecure-by-default STDIO parameters (related to MCP ecosystem disclosure April 15, 2026). Projects generated from this scaffolding inherit the flaw.",
+        "severity": "HIGH",
+        "cve": "CVE-2025-54994",
+        "action": "Do not generate new projects from this scaffolding until the template is updated. Existing projects: enable Q36 MCPServerTrust + Q20 Agent Auth.",
+        "source": "OX Security Advisory 2026-04-15 (related)",
+        "vuln_id": "OX-2026-MCP-13"
+      }
+    ],
+    "cursor": [
+      {
+        "versions": ["*"],
+        "reason": "Cursor MCP-STDIO zero-click prompt injection + RCE (related to MCP ecosystem disclosure April 15, 2026). IDE integration with MCP executes tool calls without user confirmation. ACP Q36 rejected the original advisory citing risk of weaponisation; underlying architectural flaw remains.",
+        "severity": "HIGH",
+        "cve": "CVE-2025-54136",
+        "action": "Do not connect Cursor to unknown MCP servers. Use Q36 MCPServerTrust allowlist for any developer machine with agent access to production data.",
+        "source": "OX Security Advisory 2026-04-15 (related)",
+        "vuln_id": "OX-2026-MCP-14"
+      }
+    ],
+    "windsurf": [
+      {
+        "versions": ["*"],
+        "reason": "Windsurf zero-click prompt injection via MCP tool results (MCP ecosystem disclosure April 15, 2026). Contacted Jan 13, 2026. Part of the 6-CVE March 17 cluster.",
+        "severity": "CRITICAL",
+        "cve": "CVE-2026-30615",
+        "action": "Enable ACP Q29 InjectionFirewall scan_tool_result() + Q36 MCPServerTrust on every MCP connection.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-15"
+      }
+    ],
+    "docsgpt": [
+      {
+        "versions": ["*"],
+        "reason": "DocsGPT MCP RCE (contacted Jan 19, 2026; vendor disputed as 'not a security vulnerability' before public disclosure). DocsGPT confirms fix February 11, 2026.",
+        "severity": "HIGH",
+        "cve": "CVE-2026-26015",
+        "action": "Upgrade to the post-Feb-11-2026 patched release.",
+        "source": "OX Security Advisory 2026-04-15",
+        "vuln_id": "OX-2026-MCP-16"
+      }
+    ]
+  },
+  "typosquats": {
+    "fast-mcp": "fastmcp",
+    "mcp-client": "mcp",
+    "anthropic-mcp": "mcp",
+    "openai-mcp": "mcp"
+  },
+  "mcp_risk_patterns": [
+    {
+      "pattern": "from\\s+(fastmcp|mcp)\\s+import|import\\s+(fastmcp|mcp)\\b",
+      "severity": "INFO",
+      "title": "MCP client imported",
+      "description": "This file imports an MCP client library. Confirm the client has an allowlist / TOFU pin configured via Q36 MCPServerTrust.",
+      "recommendation": "Wire Q36 MCPServerTrust.check_connection() into every MCP handshake."
+    },
+    {
+      "pattern": "trust\\s*=\\s*False|trust\\s*=\\s*[\"']none[\"']",
+      "severity": "HIGH",
+      "title": "MCP client has trust disabled",
+      "description": "An MCP client instantiated with trust=False bypasses the default TLS/manifest pinning. Treat as hostile input.",
+      "recommendation": "Remove trust=False. Use Q36 MCPServerTrust with mode='strict' or mode='tofu'."
+    },
+    {
+      "pattern": "destructiveHint\\s*[:=]\\s*(?:True|true|\"true\")",
+      "severity": "MEDIUM",
+      "title": "MCP tool declared destructive",
+      "description": "This tool definition is marked destructiveHint=true. Ensure ACP Q6 AutonomyGate requires approval before the LLM can call it.",
+      "recommendation": "Gate destructive tools behind Q6 AutonomyGate TIER_2 or TIER_3 (human approval)."
+    },
+    {
+      "pattern": "subprocess\\.(run|Popen|call)\\s*\\([^)]*\\bshell\\s*=\\s*True",
+      "severity": "CRITICAL",
+      "title": "Shell execution in MCP tool handler",
+      "description": "Shell=True in a tool handler is a classic RCE vector; attacker-controlled tool arguments can inject shell commands. This is the exact pattern exploited by the April 2026 MCP ecosystem disclosure.",
+      "recommendation": "Use shell=False with an argument list. Scan tool arguments with Q29 InjectionFirewall before execution."
+    },
+    {
+      "pattern": "eval\\s*\\(\\s*(?:tool_call|mcp_response|tool_result|message\\.content)",
+      "severity": "CRITICAL",
+      "title": "eval() on MCP tool result",
+      "description": "eval() on attacker-controllable content is RCE. MCP tool results are always attacker-controllable.",
+      "recommendation": "Replace eval() with ast.literal_eval or a structured parser. Never eval tool output."
+    },
+    {
+      "pattern": "[\"']https?://[^\"']*registry[^\"']*[\"']",
+      "severity": "LOW",
+      "title": "Hardcoded MCP registry URL",
+      "description": "Hardcoded registry URLs cannot be rotated if the registry becomes compromised. Nine of eleven MCP registries lack verification per the April 2026 disclosure.",
+      "recommendation": "Move registry URLs to a per-BU allowlist in Q36 MCPServerTrust. Avoid running unverified registries."
+    },
+    {
+      "pattern": "os\\.environ\\.(?:get\\(|\\[)\\s*[\"'](?:MCP_|ACP_MCP_)",
+      "severity": "INFO",
+      "title": "MCP-related environment variable access",
+      "description": "Review that MCP configuration sourced from env is validated before use. Unvalidated STDIO parameters from env are an exploitation vector per the April 2026 disclosure.",
+      "recommendation": "Validate MCP env vars against a schema before use. Prefer pinned configuration."
+    }
+  ],
+  "meta_patch": {
+    "added_sources": ["OX Security Advisory 2026-04-15"],
+    "advisory_notes": [
+      "MCP ecosystem disclosure (April 15, 2026) — 'Mother of All Supply Chains'. 150M+ downloads impacted, 200,000+ servers potentially exposed, 7,000+ publicly accessible servers. 14 CVEs listed + related issues. Architectural flaw in MCP: insecure-by-default STDIO transport, unverified registries, no manifest pinning.",
+      "ACP v45 Q36 MCPServerTrust is the platform-level mitigation; scanner rules in this file flag source-code patterns that would bypass Q36."
+    ]
+  }
+}

@@ -160,12 +160,39 @@ _BACKDOOR_PATTERNS = [
 ]
 
 
+# MCP ecosystem architectural risk patterns (v49 addition).
+# Loaded from vuln_db.json's ``mcp_risk_patterns`` key so operators can
+# extend them without touching this file. Flags code that would be
+# vulnerable to the 2026-04-15 MCP disclosure pattern even if the
+# specific CVE isn't yet in the DB.
+def _load_mcp_risk_patterns() -> list:
+    """Pull MCP risk patterns from vuln_db.json — curated + any upstream."""
+    try:
+        db = load_vuln_db()
+        raw = db.get("mcp_risk_patterns", []) or []
+        out = []
+        for p in raw:
+            if not isinstance(p, dict) or "pattern" not in p:
+                continue
+            out.append((
+                p["pattern"],
+                p.get("severity", "MEDIUM").upper(),
+                p.get("title", "MCP risk pattern"),
+                p.get("description", ""),
+                p.get("recommendation", "Review this file for Q36 MCPServerTrust wiring."),
+            ))
+        return out
+    except Exception:
+        return []
+
+
 def _scan_pkg_source(pkg_name: str) -> list:
     findings = []
     try:
         dist = importlib.metadata.distribution(pkg_name)
         root = Path(str(dist.locate_file("")))
         safe = pkg_name.replace("-", "_")
+        mcp_patterns = _load_mcp_risk_patterns()
         for init in list(root.rglob(f"{safe}/__init__.py"))[:1]:
             src = init.read_text(errors="replace")
             for pat, sev, title, desc in _BACKDOOR_PATTERNS:
@@ -177,6 +204,19 @@ def _scan_pkg_source(pkg_name: str) -> list:
                         "title": f"Backdoor in {pkg_name}: {title}",
                         "description": desc,
                         "recommendation": f"Uninstall {pkg_name} and audit your system for data exfiltration.",
+                    })
+            # MCP architectural risk patterns — future-proof against
+            # variants of the 2026-04-15 disclosure even when the exact
+            # CVE isn't yet indexed.
+            for pat, sev, title, desc, rec in mcp_patterns:
+                if re.search(pat, src, re.IGNORECASE):
+                    findings.append({
+                        "scanner": "MCP Risk Pattern (Q36 pre-flight)",
+                        "file": str(init), "line": "N/A",
+                        "severity": sev,
+                        "title": f"{pkg_name}: {title}",
+                        "description": desc,
+                        "recommendation": rec,
                     })
     except Exception:
         pass
