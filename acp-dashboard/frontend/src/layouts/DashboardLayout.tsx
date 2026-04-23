@@ -33,6 +33,10 @@ const menuItems = [
     { key: '/license', icon: <KeyOutlined />, label: 'License' },
     { key: '/client-view', icon: <EyeOutlined />, label: 'Client View' },
   ]},
+  { type: 'group' as const, label: 'ONBOARDING', children: [
+    { key: '/onboard', icon: <FormOutlined />, label: 'Onboard Agent' },
+    { key: '/onboarding', icon: <SolutionOutlined />, label: 'Onboarding Approvals' },
+  ]},
   { type: 'group' as const, label: 'AGENT MANAGEMENT', children: [
     { key: '/agents', icon: <TeamOutlined />, label: 'All Agents' },
     // Processes page hidden from sidebar — process rows are now auto-created
@@ -46,10 +50,6 @@ const menuItems = [
     { key: '/governance-map', icon: <ApartmentOutlined />, label: 'Governance Map' },
     { key: '/simulation', icon: <ExperimentOutlined />, label: 'Simulation' },
     { key: '/framework-conformance', icon: <SafetyCertificateOutlined />, label: 'Framework Conformance' },
-  ]},
-  { type: 'group' as const, label: 'ONBOARDING', children: [
-    { key: '/onboard', icon: <FormOutlined />, label: 'Onboard Agent' },
-    { key: '/onboarding', icon: <SolutionOutlined />, label: 'Onboarding Approvals' },
   ]},
   { type: 'group' as const, label: 'MONITORING', children: [
     { key: '/controls', icon: <SafetyCertificateOutlined />, label: '32 Controls' },
