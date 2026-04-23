@@ -21,6 +21,43 @@ import FloatingMascot from '../components/FloatingMascot';
 const { Sider, Content } = Layout;
 const { Text } = Typography;
 
+// AEGIS sidebar logo — shield + wordmark. Lifted from Login.tsx so the
+// sidebar brand matches the sign-in page. Coloured indigo (#6366f1) to
+// match the rest of the dashboard palette.
+const AegisSidebarLogo = () => (
+  <svg viewBox="0 0 380 105" style={{ width: 172, height: 'auto', color: '#6366f1' }}>
+    <g transform="translate(5, 3)">
+      <line x1="10" y1="5" x2="95" y2="5" stroke="currentColor" strokeWidth="4" strokeLinecap="square"/>
+      <path d="M18 5 L18 55 C18 70, 30 82, 52 95 C74 82, 86 70, 86 55 L86 5"
+            fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round"/>
+      <polygon points="52,22 70,33 70,55 52,66 34,55 34,33"
+               fill="none" stroke="currentColor" strokeWidth="1.2" opacity="0.45"/>
+      <circle cx="52" cy="44" r="4.5" fill="currentColor"/>
+      {[[52,22],[70,33],[70,55],[52,66],[34,55],[34,33]].map(([cx,cy],i) => (
+        <g key={i}>
+          <circle cx={cx} cy={cy} r="3" fill="currentColor"/>
+          <line x1="52" y1="44" x2={cx} y2={cy} stroke="currentColor" strokeWidth="1.3"/>
+        </g>
+      ))}
+    </g>
+    <text x="120" y="55" fontFamily="system-ui" fontSize="46" fontWeight="900" letterSpacing="16" fill="currentColor">AEGIS</text>
+    <line x1="120" y1="66" x2="365" y2="66" stroke="currentColor" strokeWidth="2"/>
+    <text x="122" y="84" fontFamily="system-ui" fontSize="11" letterSpacing="5" fill="currentColor" opacity="0.45">AI GOVERNANCE · RUNTIME ENFORCEMENT</text>
+  </svg>
+);
+
+// Just the shield — for the collapsed-sidebar state where we have 48px.
+const AegisShieldIcon = () => (
+  <svg viewBox="0 0 100 100" style={{ width: 30, height: 30, color: '#6366f1' }}>
+    <line x1="10" y1="8" x2="94" y2="8" stroke="currentColor" strokeWidth="4" strokeLinecap="square"/>
+    <path d="M18 8 L18 58 C18 72, 30 84, 52 96 C74 84, 86 72, 86 58 L86 8"
+          fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round"/>
+    <polygon points="52,25 70,36 70,58 52,69 34,58 34,36"
+             fill="none" stroke="currentColor" strokeWidth="1.2" opacity="0.55"/>
+    <circle cx="52" cy="47" r="4.5" fill="currentColor"/>
+  </svg>
+);
+
 // v28: groups converted to collapsible submenus (click to expand). An
 // accordion behaviour is driven by openKeys state below — only the group
 // containing the current route is open on load; clicking a header toggles.
@@ -184,21 +221,30 @@ export default function DashboardLayout() {
           {collapsed ? (
             <Button type="text" size="small" onClick={() => setCollapsed(false)}
               style={{ padding: 0 }}>
-              {orgLogo ? <img src={orgLogo} alt="" style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'contain' }} /> :
-                <span style={{ color: '#6366f1', fontSize: 18, fontWeight: 800 }}>A</span>}
+              {orgLogo ? (
+                <img src={orgLogo} alt="" style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'contain' }} />
+              ) : (
+                <AegisShieldIcon />
+              )}
             </Button>
           ) : (
             <>
-              <Space size={10} align="center">
-                {orgLogo && <img src={orgLogo} alt="" style={{ width: 32, height: 32, borderRadius: 8, objectFit: 'contain' }} />}
-                <div>
-                  <Text strong style={{ fontSize: 16, color: '#6366f1', letterSpacing: 1 }}>
-                    {orgName || 'AEGIS'}
-                  </Text>
-                  <br />
-                  <Text style={{ fontSize: 10, color: '#9096ab', letterSpacing: 0.5 }}>AI Governance Platform</Text>
-                </div>
-              </Space>
+              {orgLogo || orgName ? (
+                /* Enterprise override: keep the custom-logo / custom-name path */
+                <Space size={10} align="center">
+                  {orgLogo && <img src={orgLogo} alt="" style={{ width: 32, height: 32, borderRadius: 8, objectFit: 'contain' }} />}
+                  <div>
+                    <Text strong style={{ fontSize: 16, color: '#6366f1', letterSpacing: 1 }}>
+                      {orgName || 'AEGIS'}
+                    </Text>
+                    <br />
+                    <Text style={{ fontSize: 10, color: '#9096ab', letterSpacing: 0.5 }}>AI Governance Platform</Text>
+                  </div>
+                </Space>
+              ) : (
+                /* Default: the AEGIS SVG wordmark from the login page */
+                <AegisSidebarLogo />
+              )}
               <Button type="text" size="small" onClick={() => setCollapsed(true)}
                 style={{ color: '#9096ab', marginRight: -8 }}>&lsaquo;</Button>
             </>
