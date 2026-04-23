@@ -41,6 +41,7 @@ const AgentRuntimeMonitor = lazy(() => import('./pages/AgentRuntimeMonitor'));
 const GovernanceMap = lazy(() => import('./pages/GovernanceMap'));
 const Simulation3D = lazy(() => import('./pages/Simulation3D'));
 const FrameworkConformance = lazy(() => import('./pages/FrameworkConformance'));
+const SandboxRuns = lazy(() => import('./pages/SandboxRuns'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -114,6 +115,7 @@ export default function App() {
               <Route path="organization" element={<Suspense fallback={<Loading />}><RegisterOrganization /></Suspense>} />
               <Route path="simulation" element={<Suspense fallback={<Loading />}><Simulation3D /></Suspense>} />
               <Route path="framework-conformance" element={<Suspense fallback={<Loading />}><FrameworkConformance /></Suspense>} />
+              <Route path="integration-tests" element={<Suspense fallback={<Loading />}><SandboxRuns /></Suspense>} />
             </Route>
           </Routes>
         </BrowserRouter>

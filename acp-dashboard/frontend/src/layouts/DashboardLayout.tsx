@@ -52,6 +52,7 @@ const menuItems = [
     { key: '/review', icon: <MessageOutlined />, label: 'Review Queue' },
     { key: '/governance-map', icon: <ApartmentOutlined />, label: 'Governance Map' },
     { key: '/simulation', icon: <ExperimentOutlined />, label: 'Simulation' },
+    { key: '/integration-tests', icon: <ExperimentOutlined />, label: 'Integration Tests' },
     { key: '/framework-conformance', icon: <SafetyCertificateOutlined />, label: 'Framework Conformance' },
   ]},
   { key: 'grp-monitoring', icon: <LineChartOutlined />, label: 'MONITORING', children: [
@@ -91,6 +92,7 @@ const GROUP_BY_PATH: Record<string, string> = {
   '/agents': 'grp-agent-mgmt',
   '/approvals': 'grp-governance', '/review': 'grp-governance',
   '/governance-map': 'grp-governance', '/simulation': 'grp-governance',
+  '/integration-tests': 'grp-governance',
   '/framework-conformance': 'grp-governance',
   '/controls': 'grp-monitoring', '/audit': 'grp-monitoring',
   '/traces': 'grp-monitoring', '/cost': 'grp-monitoring',
