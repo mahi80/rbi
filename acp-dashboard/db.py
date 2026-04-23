@@ -1257,12 +1257,20 @@ class PersistentAgentStore:
             q = q.order_by(AgentModel.cost_usd.desc())
             agents = q.offset((page - 1) * limit).limit(limit).all()
             result = [a.to_dict() for a in agents]
-            # Mark stale
+            # v39: Status overlay driven by heartbeat freshness.
+            #  - Fresh heartbeat (<60s) + SDK-reported "failed" → "active".
+            #    The SDK may report failed because a closed session hit the
+            #    iteration cap, while new sessions continue to land. If the
+            #    bot is demonstrably alive, reflect that.
+            #  - "active" with stale heartbeat (>300s) → "degraded".
             now = datetime.utcnow()
             for a in result:
-                if a["last_heartbeat"] and a["status"] == "active":
+                if a["last_heartbeat"]:
                     hb_time = datetime.fromtimestamp(a["last_heartbeat"])
-                    if (now - hb_time).total_seconds() > 300:
+                    age_s = (now - hb_time).total_seconds()
+                    if age_s < 60 and a["status"] == "failed":
+                        a["status"] = "active"
+                    elif a["status"] == "active" and age_s > 300:
                         a["status"] = "degraded"
             return result
 
