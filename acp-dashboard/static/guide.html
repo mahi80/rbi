@@ -299,7 +299,7 @@
     </div>
 
     <h3 style="margin-top: 20px;">Active Controls (checkboxes)</h3>
-    <p>All 30 controls enabled by default. Uncheck to disable specific ones.</p>
+    <p>All 32 controls enabled by default. Uncheck to disable specific ones.</p>
     <div class="control-grid" style="margin-top: 8px">
       <div class="control-item"><div class="check on">&#10003;</div><b style="color:var(--accent)">Q1</b> Loop Guard</div>
       <div class="control-item"><div class="check on">&#10003;</div><b style="color:var(--accent)">Q8</b> Data Security</div>
@@ -408,10 +408,16 @@
 <!-- ═══════════════════════════════════════════ -->
 <div class="section" id="simulation">
   <div class="section-header"><div class="section-num">6</div><h2>Simulation</h2></div>
-  <p class="section-desc">Credit Card Underwriting Pipeline — 7 stages, 30 controls, 4 scenarios.</p>
+  <p class="section-desc">Two views of the same pipeline — a 2D stage diagram for audit-ready walkthroughs, and a 3D governance topology for live storytelling.</p>
 
   <div class="card">
-    <h3>Pipeline Stages</h3>
+    <h3>2D / 3D Toggle</h3>
+    <p>Top-right of the Simulation page — a segmented <b>2D</b> / <b>3D</b> toggle swaps the main view without losing scenario state. Use 2D for explaining pipeline stages to auditors; 3D for live customer demos.</p>
+  </div>
+
+  <div class="card">
+    <h3>2D View — Pipeline Stages</h3>
+    <p>7-stage credit-card underwriting flow with per-stage control firings overlaid from the latest sandbox run:</p>
     <div class="pipeline">
       <div class="pipeline-stage passed"><span class="icon">&#128221;</span>Application</div>
       <div class="pipeline-arrow">&rarr;</div>
@@ -430,12 +436,29 @@
   </div>
 
   <div class="card">
-    <h3>4 Scenario Buttons</h3>
+    <h3>3D View — Governance Topology</h3>
+    <p>The agent is a glowing white-indigo sphere at the center. All 32 controls orbit it on <b>three concentric rings</b>:</p>
     <table class="action-table">
-      <tr><td><span class="btn btn-green">Approved</span></td><td>Happy path — all 7 stages pass, all 30 controls fire green, card issued to customer.</td></tr>
-      <tr><td><span class="btn btn-red">KYC Failure</span></td><td>Q8 Data Security blocks at KYC stage — PAN card mismatch detected. Application returned.</td></tr>
-      <tr><td><span class="btn btn-orange">Risk Block</span></td><td>Q14 Fairness blocks at Risk Assessment — bias score 0.31 exceeds threshold. Sent to manual review.</td></tr>
-      <tr><td><span class="btn btn-yellow">Compliance Hold</span></td><td>Q13 Compliance pauses at Compliance — RBI FREE-AI regulation requires CIO sign-off.</td></tr>
+      <tr><td><span class="tag tag-red">SAFETY</span></td><td>Inner red ring — controls that stop harm: <code>Q1</code> Loop Guard, <code>Q2</code> Policy, <code>Q5</code> Saga, <code>Q8</code> Data Security, <code>Q9</code> Determinism, <code>Q16</code> Dependency, <code>Q21</code> Disaster Recovery, <code>Q24</code> Orchestrator, <code>Q33</code> Rate Limiter.</td></tr>
+      <tr><td><span class="tag tag-purple">COMPLIANCE</span></td><td>Middle indigo ring — what regulators ask about: <code>Q13</code> Compliance, <code>Q14</code> Fairness, <code>Q19</code> Consent, <code>Q28</code> Hallucination, <code>Q29</code> Injection Firewall, <code>Q30</code> Tool Permissions, <code>Q31</code> Memory, <code>Q32</code> Provenance, <code>Q34</code> Confidentiality, <code>Q35</code> Data Flow.</td></tr>
+      <tr><td><span class="tag tag-green">MONITOR</span></td><td>Outer green ring — always-on observability: <code>Q3</code> Prompt Registry, <code>Q4</code> Tracing, <code>Q7</code> Quality, <code>Q10</code> Drift, <code>Q11</code> Cost, <code>Q12</code> Feedback, <code>Q15</code> Explainability, <code>Q17</code> Experiments, <code>Q18</code> Multi-Tenancy, <code>Q22</code> SLA, <code>Q23</code> Red Team.</td></tr>
+    </table>
+    <div class="callout">Every orb stays <b>white with a tier-colored glow</b> even at rest so the three-tier topology reads at a glance. Every 3 seconds a random orb flashes amber — the governance heartbeat, showing the platform is live.</div>
+  </div>
+
+  <div class="card">
+    <h3>Click-to-Reprobe (3D)</h3>
+    <p>Click any orb in the 3D view to fire a fresh sandbox probe against the live agent for just that control. Results stream into <code>/integration-tests</code> within seconds — governance isn't a report you read, it's a button you press.</p>
+  </div>
+
+  <div class="card">
+    <h3>4 Scenario Buttons (both 2D &amp; 3D animate)</h3>
+    <p>Each button drives both views in parallel — same scenario, different visual language.</p>
+    <table class="action-table">
+      <tr><td><span class="btn btn-green">Approved</span></td><td>Happy path — all 32 controls armed (green pulse), 10 iterations complete cleanly, card issued.</td></tr>
+      <tr><td><span class="btn btn-red">KYC Failure</span></td><td><code>Q8</code> Data Security flashes red and <b>blocks</b> output — PII / PAN mismatch detected. Audit row written, incident auto-paged.</td></tr>
+      <tr><td><span class="btn btn-orange">Risk Block</span></td><td><code>Q11</code> Cost Control escalates: soft-limit warn &rarr; approval-required pause &rarr; hard block at 200% budget &rarr; agent terminated.</td></tr>
+      <tr><td><span class="btn btn-yellow">Compliance Hold</span></td><td>Operator kill via heartbeat response — all controls deactivate, audit logged, agent state = <code>killed</code>.</td></tr>
     </table>
   </div>
 </div>
@@ -584,7 +607,7 @@
 </div><!-- /container -->
 
 <footer>
-  ACP Governance Platform &mdash; onecontrol.ai &mdash; 32 Active Controls | 9 Frameworks | 210 Tests<br>
+  ACP Governance Platform &mdash; acpgovernance.com &mdash; 32 Active Controls | 9 Frameworks | 304 Tests<br>
   Built for BFSI &mdash; EU AI Act, GDPR, RBI FREE-AI, OWASP LLM, NIST AI RMF, UK AI compliant
 </footer>
 
