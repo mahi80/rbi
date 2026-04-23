@@ -335,11 +335,22 @@ def _fetch_github_advisory(packages: dict[str, list]) -> int:
     if not token:
         return 0
     added = 0
+    # GitHub GraphQL: severity lives on SecurityAdvisory, not on CVSS
+    # (CVSS only has score + vectorString). Earlier versions of this
+    # query hit 'Field severity doesn't exist on type CVSS' and silently
+    # returned zero nodes.
     query = """
     query($pkg: String!) {
       securityVulnerabilities(first: 100, package: $pkg, ecosystem: PIP) {
         nodes {
-          advisory { ghsaId summary description cvss { score severity } references { url } }
+          advisory {
+            ghsaId
+            summary
+            description
+            severity
+            cvss { score }
+            references { url }
+          }
           package { name }
           vulnerableVersionRange
           firstPatchedVersion { identifier }
@@ -380,7 +391,8 @@ def _fetch_github_advisory(packages: dict[str, list]) -> int:
 
 def _gha_to_entry(n: dict) -> dict | None:
     adv = n.get("advisory") or {}
-    sev = (adv.get("cvss") or {}).get("severity", "MEDIUM")
+    # SecurityAdvisory.severity enum: CRITICAL / HIGH / MODERATE / LOW.
+    sev = adv.get("severity") or ""
     severity_map = {"CRITICAL": "CRITICAL", "HIGH": "HIGH", "MODERATE": "MEDIUM", "LOW": "LOW"}
     severity = severity_map.get(str(sev).upper(), "MEDIUM")
     patched = (n.get("firstPatchedVersion") or {}).get("identifier", "")
