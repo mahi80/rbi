@@ -838,6 +838,129 @@
     </p>
   </div>
 
+  <h3 style="margin-top: 30px;">RBI FREE-AI Risk-Mitigation (v46 gap-fill)</h3>
+
+  <div class="callout success">
+    <b>Scope:</b> the FREE-AI Committee Report (August 2025) prescribes 26 recommendations across 6 pillars. The 13 in the Risk-Mitigation framework (Recs 14&#x2013;26) are the platform's scope. As of v46/v47, all 13 are operational with supervisory-grade evidence generation. Innovation-Enablement recommendations (Recs 1&#x2013;13) are RBI- and industry-body actions and are not platform features.
+  </div>
+
+  <div class="card">
+    <h3><span style="color: #6366f1">&bull;</span> Rec 14 &mdash; Board-Approved AI Policy (v46)</h3>
+    <p>Every RE must maintain a board-approved AI policy covering nine mandated areas: governance structure, accountability, risk appetite, operational safeguards, auditability, consumer protection, AI disclosures, model-lifecycle framework, and liability framework. Operator workflow at <a href="/ai-policy"><code>/ai-policy</code></a>.</p>
+    <table class="action-table">
+      <tr><td><b>Approve</b></td><td>
+        <b>Fields captured:</b> approver name, approver role (<code>board_chair</code> / <code>audit_committee</code> / <code>ceo_delegated</code>), board-minutes reference, next-review date.<br>
+        <b>On approve:</b> any other <code>board_approved</code> policy for the same BU flips to <code>superseded</code>, so only one policy-of-record exists per BU at any time.
+      </td></tr>
+      <tr><td><b>Export</b></td><td>
+        <b>API:</b> <code>POST /api/ai-policy/{id}/export</code><br>
+        <b>Output:</b> signed PDF, SHA-256 + signature logged into <code>report_log</code>. Regulator can cross-verify via <code>POST /api/reports/verify</code>.
+      </td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h3><span style="color: #6366f1">&bull;</span> Rec 18 &mdash; Grievance + Right-to-Explanation (v46)</h3>
+    <p>Consumer-facing grievance intake. <code>POST /api/grievances</code> is unauthenticated so an affected individual can lodge a complaint directly from an RE's website. Operators triage at <a href="/grievances"><code>/grievances</code></a>.</p>
+    <table class="action-table">
+      <tr><td><b>Categories</b></td><td>
+        <code>explanation</code> &mdash; right-to-explanation ask<br>
+        <code>unfair_decision</code> &mdash; disparate-impact complaint<br>
+        <code>data_correction</code> &mdash; DPDP rectification request<br>
+        <code>opt_out</code> &mdash; AI-processing opt-out<br>
+        <code>other</code>
+      </td></tr>
+      <tr><td><b>Right-to-Explanation PDF</b></td><td>
+        <b>API:</b> <code>GET /api/grievances/{id}/explanation</code><br>
+        <b>Output:</b> signed PDF with grievance body, consumer-rights summary, resolution notes. SHA-256 is stamped back onto the grievance row so the RE can prove delivery integrity.
+      </td></tr>
+    </table>
+    <p style="font-size: 12px; color: #9ca3af; margin-top: 6px;">
+      <b>v48 follow-up:</b> the explanation PDF is a templated stub &mdash; it doesn't yet pull the full Q15 ExplainabilityEngine trace for the referenced <code>decision_id</code>. For high-stakes disputes, operators should append the relevant trace manually before delivery.
+    </p>
+  </div>
+
+  <div class="card">
+    <h3><span style="color: #6366f1">&bull;</span> Rec 21 &mdash; AI-Specific BCP Drills (v46)</h3>
+    <p>Traditional BCP frameworks don't address AI-specific failure modes. Q21 StateManager provides checkpointing; Rec 21 wants proof of <i>drilled</i> fallback paths. Run and review at <a href="/bcp-drills"><code>/bcp-drills</code></a>.</p>
+    <table class="action-table">
+      <tr><td><b>Run a drill</b></td><td>
+        <b>API:</b> <code>POST /api/bcp/drill/{agent_id}</code><br>
+        <b>Types:</b> <code>model_failure</code> / <code>dep_outage</code> / <code>drift</code><br>
+        <b>Checks:</b> agent existence, status coherence, circuit-breaker configured, incident-trail present. Each check passes or fails; outcome = <code>passed</code> only when all pass.
+      </td></tr>
+      <tr><td><b>Evidence</b></td><td>
+        Every drill record has <code>triggered_by</code>, <code>outcome</code>, <code>fallback_path_verified</code>, and per-check details. Supervisors can demonstrate drill cadence per agent during an inspection.
+      </td></tr>
+    </table>
+    <p style="font-size: 12px; color: #9ca3af; margin-top: 6px;">
+      <b>v48 follow-up:</b> drills currently soft-check configuration. A future version will invoke the fallback path end-to-end in shadow mode and record latency + correctness.
+    </p>
+  </div>
+
+  <div class="card">
+    <h3><span style="color: #6366f1">&bull;</span> Rec 24 &mdash; Risk-Tiered Audit + Third-Party Bundle (v46)</h3>
+    <p>FREE-AI Rec 24 requires a risk-calibrated audit framework. Each agent now carries an explicit <code>risk_tier</code> column that drives audit cadence:</p>
+    <table class="action-table">
+      <tr><td><b>LOW</b></td><td>Annual internal audit. No third-party audit required.</td></tr>
+      <tr><td><b>MEDIUM</b></td><td>Semi-annual internal audit. No third-party audit required.</td></tr>
+      <tr><td><b>HIGH</b></td><td>Quarterly internal audit. Third-party audit required.</td></tr>
+      <tr><td><b>CRITICAL</b></td><td>Monthly internal audit. Third-party audit required.</td></tr>
+    </table>
+    <p style="margin-top: 8px;"><b>Third-Party Audit Bundle:</b> <code>GET /api/audit/bundle/{agent_id}</code> returns a ZIP containing:</p>
+    <ul style="font-size: 12px; color: #9ca3af; margin: 4px 0 0 20px;">
+      <li><code>agent_card.json</code> &mdash; identity, framework, risk tier, config</li>
+      <li><code>recent_audit.json</code> &mdash; last 500 audit-log rows</li>
+      <li><code>recent_incidents.json</code></li>
+      <li><code>recent_canary_runs.json</code> &mdash; pre/post-deploy red-team</li>
+      <li><code>recent_bcp_drills.json</code></li>
+      <li><code>mcp_trust_records.json</code> &mdash; supply-chain evidence (Q36)</li>
+      <li><code>manifest.json</code> &mdash; per-file SHA-256 for tamper-evidence</li>
+    </ul>
+    <p style="font-size: 12px; color: #9ca3af; margin-top: 6px;">
+      Set the risk tier via <code>PATCH /api/agents/{agent_id}/risk-tier</code> with <code>{risk_tier, rationale}</code>.
+    </p>
+  </div>
+
+  <div class="card">
+    <h3><span style="color: #6366f1">&bull;</span> Rec 25 &mdash; Public AI Disclosures (v46)</h3>
+    <p>Rec 25 mandates AI disclosures in REs' annual reports and on their websites. <code>POST /api/disclosures/generate</code> produces a regulator-consistent PDF (same signing pipeline as KFS + DPIA).</p>
+    <table class="action-table">
+      <tr><td><b>Body fields</b></td><td>
+        <code>entity_name</code> (required), <code>period</code>, <code>executive_summary</code>,<br>
+        <code>ai_models[]</code> with per-model card (name, purpose, risk_tier, autonomy_tier, human_in_loop),<br>
+        <code>governance_summary</code>, <code>consumer_rights</code>, <code>grievance_url</code>,<br>
+        <code>incident_summary</code>, <code>prior_period_change_log</code>
+      </td></tr>
+      <tr><td><b>Output</b></td><td>
+        Multi-page PDF with model inventory table, governance block, consumer-rights block, incident summary. Signed + logged into <code>report_log</code>.
+      </td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h3><span style="color: #6366f1">&bull;</span> Rec 8 &mdash; Graded Liability / Incident Recurrence (v46)</h3>
+    <p>FREE-AI &sect;4.4.30 introduces the <b>tolerant supervisory stance</b>: first-time AI incidents that have been remediated get a gentler regulatory response. Repeat breaches and gross negligence do not. The platform now tracks this directly on every incident row.</p>
+    <table class="action-table">
+      <tr><td><b>Fields</b></td><td>
+        <code>recurrence_of</code> &mdash; FK (by string id) to the earliest incident in a repeat chain<br>
+        <code>remediation_notes</code> &mdash; free-text record of the corrective action<br>
+        <code>remediation_status</code> &mdash; <code>none</code> | <code>acknowledged</code> | <code>remediation_in_progress</code> | <code>remediated</code> | <code>recurrence</code>
+      </td></tr>
+      <tr><td><b>API</b></td><td>
+        <code>PATCH /api/incidents/{id}/remediation</code><br>
+        Setting <code>recurrence_of</code> automatically flips <code>remediation_status</code> to <code>recurrence</code> unless another status was already recorded.
+      </td></tr>
+    </table>
+    <p style="font-size: 12px; color: #9ca3af; margin-top: 6px;">
+      <b>Why it matters:</b> without recurrence linking, every incident looks identical to a supervisor. With it, we can defensibly claim first-time status on aberrations and stay inside the tolerant stance per &sect;4.4.30.
+    </p>
+  </div>
+
+  <div class="callout">
+    <b>CISO briefing:</b> docs/ciso-briefing-v46-rbi-freeai.md has the board-ready one-pager (supervisory defensibility, consumer recourse, third-party audit readiness, talking points for board meetings).
+  </div>
+
   <h3 style="margin-top: 30px;">India-Specific (RBI) Add-ons</h3>
 
   <div class="card">
