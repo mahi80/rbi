@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  Typography, Table, Card, Tag, Space, Button, Segmented, Descriptions,
+  Typography, Table, Card, Tag, Space, Button, Select, Descriptions,
   Timeline, Collapse, Popconfirm, Input, message, Spin, Row, Col, Modal,
   Alert, Tooltip,
 } from 'antd';
@@ -144,7 +144,11 @@ function Section({ icon, title, tag, children, defaultOpen = true }: {
 }
 
 export default function OnboardingApprovals() {
-  const [filter, setFilter] = useState('all');
+  // v34: default to 'pending_bu'. "All" was removed because no single role
+  // holds both BU Head AND CIO approval rights — a BU Head sees Pending BU
+  // items, a CIO sees Pending CIO items. Mixing them on one tab blurred
+  // the separation-of-duties boundary.
+  const [filter, setFilter] = useState<string>('pending_bu');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [rejectComment, setRejectComment] = useState('');
   const [pdfLoading, setPdfLoading] = useState(false);
@@ -160,12 +164,11 @@ export default function OnboardingApprovals() {
   const isAdmin = userEmail === 'kmsb80@gmail.com';
 
   const filtered = (Array.isArray(requests) ? requests : []).filter(r => {
-    if (filter === 'all') return true;
     if (filter === 'pending_bu') return r.status === 'VULN_SCANNED' || r.status === 'SCANNED' || r.status === 'PENDING_BU_REVIEW';
     if (filter === 'pending_cio') return r.status === 'BU_APPROVED' || r.status === 'PENDING_CIO_REVIEW' || r.status === 'PENDING_CIO_APPROVAL';
     if (filter === 'approved') return r.status === 'CIO_APPROVED' || r.status === 'REGISTERED' || r.status === 'ACTIVE';
     if (filter === 'rejected') return r.status === 'REJECTED';
-    return true;
+    return false;
   });
 
   const handleBUApprove = (id: string) => {
@@ -609,20 +612,28 @@ compiled = govern(compiled, name="${detail.agent_name}",
      ═══════════════════════════════════════════════════════════ */
   return (
     <>
-      <Title level={3}>Onboarding Approvals</Title>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+                    justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
+        <Title level={3} style={{ margin: 0 }}>Onboarding Approvals</Title>
 
-      <Segmented
-        value={filter}
-        onChange={v => setFilter(v as string)}
-        options={[
-          { value: 'all', label: 'All' },
-          { value: 'pending_bu', label: 'Pending BU' },
-          { value: 'pending_cio', label: 'Pending CIO' },
-          { value: 'approved', label: 'Approved' },
-          { value: 'rejected', label: 'Rejected' },
-        ]}
-        style={{ marginBottom: 16 }}
-      />
+        <Space size={8}>
+          <Text type="secondary" style={{ fontSize: 13 }}>Filter:</Text>
+          <Select
+            value={filter}
+            onChange={v => setFilter(v)}
+            style={{ minWidth: 200 }}
+            options={[
+              { value: 'pending_bu', label: 'Pending BU Approval' },
+              { value: 'pending_cio', label: 'Pending CIO Approval' },
+              { value: 'approved', label: 'Approved' },
+              { value: 'rejected', label: 'Rejected' },
+            ]}
+          />
+          <Tag color="default" style={{ fontSize: 11 }}>
+            {filtered.length} {filtered.length === 1 ? 'request' : 'requests'}
+          </Tag>
+        </Space>
+      </div>
 
       <Card>
         <Table<OnboardingRequest>
