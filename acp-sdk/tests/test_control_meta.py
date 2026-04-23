@@ -21,8 +21,8 @@ from acp.controls import (
 )
 
 
-def test_registry_has_35_entries():
-    assert len(CONTROL_REGISTRY) == 35
+def test_registry_has_36_entries():
+    assert len(CONTROL_REGISTRY) == 36
 
 
 def test_every_registered_control_is_attached_to_its_class():
@@ -54,8 +54,8 @@ def test_every_q_number_has_unique_class_name():
         seen.add(meta.class_name)
 
 
-def test_q_numbers_are_Q1_through_Q35():
-    assert all_q_numbers() == [f"Q{i}" for i in range(1, 36)]
+def test_q_numbers_are_Q1_through_Q36():
+    assert all_q_numbers() == [f"Q{i}" for i in range(1, 37)]
 
 
 def test_get_meta_resolves_q_number():

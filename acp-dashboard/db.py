@@ -1176,6 +1176,48 @@ class EvolutionVariantModel(Base):
         }
 
 
+class MCPServerTrustModel(Base):
+    """Q36 — MCP Server Trust & Attestation persistence.
+
+    Per (agent_id, mcp_url) record. TLS fingerprint and tool manifest
+    are pinned on first connection; drift flags the record for operator
+    review on the /mcp-trust dashboard page.
+    """
+
+    __tablename__ = "mcp_server_trust"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:16])
+    agent_id = Column(String(128), nullable=False, index=True)
+    bu = Column(String(128), default="", index=True)
+    mcp_url = Column(String(512), nullable=False)
+    tls_fingerprint = Column(String(128), default="")
+    tool_manifest = Column(String(128), default="")
+    status = Column(String(16), default="pending", index=True)  # trusted|pending|drifted|blocked
+    mode = Column(String(16), default="tofu")  # strict|tofu|observe
+    first_seen_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    last_seen_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    approved_by = Column(String(255), default="")
+    approved_at = Column(DateTime, nullable=True)
+    notes = Column(Text, default="")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "agent_id": self.agent_id,
+            "bu": self.bu,
+            "mcp_url": self.mcp_url,
+            "tls_fingerprint": self.tls_fingerprint,
+            "tool_manifest": self.tool_manifest,
+            "status": self.status,
+            "mode": self.mode,
+            "first_seen_at": self.first_seen_at.isoformat() if self.first_seen_at else None,
+            "last_seen_at": self.last_seen_at.isoformat() if self.last_seen_at else None,
+            "approved_by": self.approved_by,
+            "approved_at": self.approved_at.isoformat() if self.approved_at else None,
+            "notes": self.notes,
+        }
+
+
 # ── Database-Backed Agent Store ─────────────────────────
 
 class PersistentAgentStore:

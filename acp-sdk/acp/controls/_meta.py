@@ -217,6 +217,12 @@ CONTROL_REGISTRY: dict[str, ControlMeta] = {
         "Cross-BU / cross-border data flow tracking + consent enforcement.",
         rbi_recommendation="Rec 20", eu_ai_act_article="Article 10",
         aliases=("_DataFlowControl",)),
+    "Q36": ControlMeta("Q36", "MCPServerTrust",           "MCP Server Trust",      "Security",
+        "MCP server TOFU pinning, manifest-drift detection, allowlist enforcement.",
+        rbi_recommendation="Rec 21", eu_ai_act_article="Article 15",
+        owasp_llm="LLM05 Supply Chain", nist_function="GOVERN",
+        uk_principle="Safety, security, robustness",
+        aliases=("_MCPServerTrustControl",)),
 }
 
 

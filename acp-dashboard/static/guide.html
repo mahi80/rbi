@@ -813,6 +813,31 @@
     P4 = advisory (DRIFT, STALE_PROMPT) — 24 hr SLA
   </div>
 
+  <div class="card">
+    <h3><span style="color: #8b5cf6">●</span> Q36 MCP Server Trust (v45)</h3>
+    <p>Every MCP server an agent talks to is an external tool supply chain. Q20 authenticates the <i>agent</i>; Q36 does the symmetric thing for the <i>server</i>. Three enforcement modes trade strictness for flexibility:</p>
+    <table class="action-table">
+      <tr><td><b>Q36 / strict</b></td><td>
+        <b>Knob:</b> <code>allowlist[bu] = ["https://*.internal.acme.com", ...]</code><br>
+        <b>Fires:</b> agent connects to an MCP URL not on the BU's allowlist<br>
+        <b>Outcome:</b> <code>MCPServerBlocked(reason=not_on_allowlist)</code>; Q27 pages <code>MCP_SERVER_UNTRUSTED</code> (P2, 30 min SLA); connection refused. Use for banking / regulated.
+      </td></tr>
+      <tr><td><b>Q36 / tofu</b></td><td>
+        <b>Knob:</b> <code>mode="tofu"</code> (default) — Trust On First Use<br>
+        <b>Fires:</b> fingerprint <i>or</i> manifest hash differs from what was pinned on first connection<br>
+        <b>Outcome:</b> fingerprint drift → <code>MCP_SERVER_UNTRUSTED</code> P2; manifest drift → <code>MCP_MANIFEST_DRIFT</code> P3 + record goes to <code>drifted</code> on <code>/mcp-trust</code>. Operator approves via the page; trusted state resumes. Enterprise default.
+      </td></tr>
+      <tr><td><b>Q36 / observe</b></td><td>
+        <b>Knob:</b> <code>mode="observe"</code><br>
+        <b>Fires:</b> every MCP connection is recorded, nothing is ever blocked<br>
+        <b>Outcome:</b> full audit trail without enforcement — good for staging, onboarding a new MCP fleet, or debugging a false-positive-heavy rollout.
+      </td></tr>
+    </table>
+    <p style="margin-top: 12px; font-size: 13px; color: #64748b;">
+      RBI §7 ("third-party service provider oversight") evidence flows directly from the Q36 record: manifest hash + TLS pin per (agent, server) pair, with operator-approval timestamps. Operator workflow lives at <code>/mcp-trust</code>; runbook at <code>docs/runbooks/q36-mcp-trust.md</code>.
+    </p>
+  </div>
+
   <h3 style="margin-top: 30px;">India-Specific (RBI) Add-ons</h3>
 
   <div class="card">

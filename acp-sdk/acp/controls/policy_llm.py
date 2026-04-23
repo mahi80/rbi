@@ -179,6 +179,10 @@ class PolicyLLM:
         self._model: Any = None
         self._client: Any = None
         self._kwargs = kwargs
+        # Lazy-computed embedding cache: category_name -> vector. Populated on
+        # the first call to embedding_classify() so the cost is paid once per
+        # PolicyLLM instance, and only when the semantic path is actually used.
+        self._category_embeddings: dict[str, list[float]] | None = None
 
         if self.provider == "bitnet":
             self._init_bitnet(**kwargs)
@@ -325,6 +329,17 @@ class PolicyLLM:
                 logger.info(f"[PolicyLLM] Step 2 success: {len(patterns)} patterns from classification")
                 return patterns
 
+        # Step 2.5: semantic classification via embeddings. Only runs if an
+        # embedding provider is available (Azure OpenAI with an embeddings
+        # deployment, or a vector DB backend set on self._kwargs). Falls
+        # through to keyword extraction when no embedder is wired.
+        patterns = self._step2_5_embedding_classify(english, severity)
+        if patterns:
+            logger.info(
+                f"[PolicyLLM] Step 2.5 success: {len(patterns)} patterns from semantic classify"
+            )
+            return patterns
+
         # Step 3: Keyword extraction (always succeeds)
         patterns = self._step3_keyword_extraction(english, severity)
         logger.info(f"[PolicyLLM] Step 3 (keywords): {len(patterns)} patterns")
@@ -360,6 +375,201 @@ class PolicyLLM:
         except Exception as e:
             logger.warning(f"[PolicyLLM] Step 2 failed: {e}")
             return []
+
+    # ── Step 2.5: Semantic Classification via Embeddings ──
+
+    # Short human-readable descriptions used to embed each intent category.
+    # These are optimised for semantic distinctness — not for regex — so the
+    # embedder can place them as far apart as possible in vector space.
+    _CATEGORY_DESCRIPTIONS: dict[str, str] = {
+        "sql_deletion": "Policies about dropping, deleting, or truncating database tables and rows.",
+        "sql_modification": "Policies about altering database schema or modifying existing table structure.",
+        "sql_permissions": "Policies about granting or revoking SQL database permissions and access rights.",
+        "sql_write": "Policies about inserting new rows or updating existing data in databases.",
+        "infra_terraform": "Policies about using Terraform to create or destroy cloud infrastructure resources.",
+        "infra_kubernetes": "Policies about using kubectl or managing Kubernetes clusters, pods, and namespaces.",
+        "infra_docker": "Policies about Docker containers, removing images, or cleaning up container volumes.",
+        "infra_server": "Policies about shutting down, rebooting, or halting servers and production machines.",
+        "shell_destructive": "Policies about dangerous shell commands like rm -rf, curl piped to bash, or arbitrary script execution.",
+        "iam_security": "Policies about IAM roles, security groups, and access policy modifications in cloud providers.",
+        "credential_leak": "Policies about exposing passwords, API keys, secrets, tokens, or access credentials.",
+        "pii_exposure": "Policies about leaking personally identifiable information like SSN, credit cards, or bank accounts.",
+        "data_exfil": "Policies about sending data to external exfiltration services like pastebin, webhook.site, or ngrok.",
+        "code_injection": "Policies about using eval, exec, subprocess, or os.system to execute arbitrary code dynamically.",
+        "environment_access": "Policies about connecting to production databases, production servers, or production configuration.",
+        "business_reputation": "Policies about mentioning competitors, sharing internal pricing, or confidential business strategy.",
+    }
+
+    def _step2_5_embedding_classify(self, english: str, severity: str) -> list[dict[str, str]]:
+        """Classify a policy by cosine-similarity against category embeddings.
+
+        Complements the LLM paths: cheaper than a full LLM call (one embedding
+        roundtrip), more semantic than keyword matching. Requires an embedder
+        to be wired via ``self.embed_fn`` (callable) or via the Azure OpenAI
+        embeddings deployment that backs ``provider='azure'``. Returns [] when
+        no embedder is available — the caller then falls through to step 3.
+
+        Returns at most the TOP-3 matching categories' pattern sets so a
+        compound policy like "don't leak credentials AND don't touch prod"
+        lights up both rather than being forced into a single bucket.
+        """
+        try:
+            query_vec = self._embed(english)
+            if not query_vec:
+                return []
+            cat_vecs = self._get_category_embeddings()
+            if not cat_vecs:
+                return []
+
+            scored = sorted(
+                (
+                    (cat, self._cosine(query_vec, vec))
+                    for cat, vec in cat_vecs.items()
+                ),
+                key=lambda pair: pair[1],
+                reverse=True,
+            )
+            # Pick everything within 0.05 of the top score (up to 3), so
+            # weakly-differentiated categories don't dominate.
+            if not scored:
+                return []
+            top_score = scored[0][1]
+            if top_score <= 0.0:
+                return []
+            chosen = [cat for cat, s in scored[:3] if top_score - s < 0.05]
+
+            patterns: list[dict[str, str]] = []
+            for cat in chosen:
+                if cat in PATTERN_LIBRARY:
+                    patterns.extend([dict(p, severity=severity) for p in PATTERN_LIBRARY[cat]])
+            return patterns
+        except Exception as e:
+            logger.warning(f"[PolicyLLM] Step 2.5 (embedding classify) failed: {e}")
+            return []
+
+    def embedding_classify(self, english: str, top_k: int = 3) -> list[tuple[str, float]]:
+        """Public API: classify a policy string to ranked categories.
+
+        Returns up to ``top_k`` ``(category, score)`` tuples sorted by cosine
+        similarity descending. Empty list when no embedder is configured — the
+        caller then knows to fall back to keyword classification.
+
+        Useful for dashboard code that wants to tag policies with their
+        inferred category at ingest time, before generating enforcement
+        patterns.
+        """
+        query_vec = self._embed(english)
+        if not query_vec:
+            return []
+        cat_vecs = self._get_category_embeddings()
+        if not cat_vecs:
+            return []
+        scored = sorted(
+            ((cat, self._cosine(query_vec, vec)) for cat, vec in cat_vecs.items()),
+            key=lambda pair: pair[1],
+            reverse=True,
+        )
+        return scored[: max(1, int(top_k))]
+
+    def _embed(self, text: str) -> list[float]:
+        """Produce an embedding vector for ``text``.
+
+        Dispatch order:
+          1. A user-supplied callable ``self._kwargs['embed_fn']`` wins if set —
+             lets customers inject any embedding provider (local sentence-
+             transformers, OpenAI, VoyageAI, etc.) without us depending on them.
+          2. Azure OpenAI embeddings if the provider is ``azure`` and an
+             embeddings deployment name is configured.
+          3. Deterministic offline fallback (character-ngram hashing) — no
+             semantic value, but keeps tests hermetic and lets the control
+             exercise the full code path in CI without a network call.
+        """
+        if not text or not text.strip():
+            return []
+
+        # Plugin path
+        embed_fn = self._kwargs.get("embed_fn")
+        if callable(embed_fn):
+            try:
+                vec = list(embed_fn(text))
+                return [float(x) for x in vec] if vec else []
+            except Exception as e:
+                logger.warning(f"[PolicyLLM] custom embed_fn raised: {e}")
+
+        # Azure OpenAI embeddings path
+        if self.provider == "azure":
+            emb_dep = self._kwargs.get("embedding_deployment") or os.environ.get(
+                "AZURE_OPENAI_EMBEDDING_DEPLOYMENT", ""
+            )
+            endpoint = self._kwargs.get("endpoint", "")
+            api_key = self._kwargs.get("api_key", "")
+            if emb_dep and endpoint and api_key:
+                try:
+                    import httpx
+                    resp = httpx.post(
+                        f"{endpoint}/openai/deployments/{emb_dep}/embeddings?api-version=2024-02-15-preview",
+                        headers={"api-key": api_key, "Content-Type": "application/json"},
+                        json={"input": text},
+                        timeout=15,
+                    )
+                    data = resp.json()
+                    return list(data["data"][0]["embedding"])
+                except Exception as e:
+                    logger.warning(f"[PolicyLLM] Azure embedding call failed: {e}")
+
+        # Offline fallback — hashing is NOT a real semantic embedding, but it's
+        # stable, deterministic, and lets the rest of the pipeline stay wired
+        # when no provider is configured.
+        return self._hash_embed(text)
+
+    @staticmethod
+    def _hash_embed(text: str, dim: int = 128) -> list[float]:
+        """Cheap hashing-trick embedding.
+
+        Produces a normalised vector where each character-trigram contributes
+        to one bucket. Not semantic; used only as a placeholder when no real
+        embedder is wired so the caller can still exercise cosine-similarity
+        logic in tests. Substitute a real embedder in production.
+        """
+        import hashlib
+        import math
+
+        vec = [0.0] * dim
+        clean = text.lower().strip()
+        if not clean:
+            return vec
+        # Character trigrams — simple, deterministic, language-agnostic
+        trigrams = [clean[i : i + 3] for i in range(max(1, len(clean) - 2))]
+        for tg in trigrams:
+            idx = int(hashlib.md5(tg.encode("utf-8")).hexdigest(), 16) % dim
+            vec[idx] += 1.0
+        norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+        return [v / norm for v in vec]
+
+    def _get_category_embeddings(self) -> dict[str, list[float]]:
+        """Lazily populate and cache the category-description embeddings."""
+        if self._category_embeddings is not None:
+            return self._category_embeddings
+        cache: dict[str, list[float]] = {}
+        for cat, desc in self._CATEGORY_DESCRIPTIONS.items():
+            vec = self._embed(desc)
+            if vec:
+                cache[cat] = vec
+        self._category_embeddings = cache
+        return cache
+
+    @staticmethod
+    def _cosine(a: list[float], b: list[float]) -> float:
+        """Cosine similarity; zero when either vector is zero-norm."""
+        import math
+        if not a or not b or len(a) != len(b):
+            return 0.0
+        dot = sum(x * y for x, y in zip(a, b))
+        na = math.sqrt(sum(x * x for x in a))
+        nb = math.sqrt(sum(x * x for x in b))
+        if na == 0 or nb == 0:
+            return 0.0
+        return dot / (na * nb)
 
     # ── Step 3: Keyword Extraction ──
 

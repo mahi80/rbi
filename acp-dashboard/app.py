@@ -820,7 +820,7 @@ try:
         OnboardingRequestModel, OnboardingAuditTrailModel, ActivityLogModel,
         IncidentModel, ComplaintModel,
         SandboxTestRunModel, SandboxProbeResultModel, CanaryRunModel,
-        ReportLogModel, DpiaReportModel,
+        ReportLogModel, DpiaReportModel, MCPServerTrustModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -6931,6 +6931,203 @@ async def generate_kfs(request: Request):
         )
     except Exception as e:
         logger.error(f"[KFS] generate failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Q36 MCP Server Trust API
+#
+# SDK side pushes every state transition to /api/mcp-trust/ingest so
+# operators can review pending/drifted records on the /mcp-trust
+# dashboard page. Approve/re-pin endpoints flip state back to trusted
+# once a human has verified the manifest diff.
+# ─────────────────────────────────────────────────────────────────────
+
+@app.get("/api/mcp-trust", dependencies=[Depends(require_api_key)])
+async def list_mcp_trust(
+    bu: str = "",
+    status: str = "",
+    limit: int = 200,
+):
+    """List MCP server trust records, optionally filtered by BU/status."""
+    limit = max(1, min(int(limit), 500))
+    try:
+        with _db_session() as s:
+            q = s.query(MCPServerTrustModel)
+            if bu:
+                q = q.filter(MCPServerTrustModel.bu == bu)
+            if status:
+                q = q.filter(MCPServerTrustModel.status == status)
+            q = q.order_by(MCPServerTrustModel.last_seen_at.desc()).limit(limit)
+            rows = q.all()
+            return {
+                "records": [r.to_dict() for r in rows],
+                "counts": _mcp_trust_counts(s),
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+def _mcp_trust_counts(session) -> dict:
+    """Summary tiles for the dashboard header — totals per status."""
+    out = {"trusted": 0, "pending": 0, "drifted": 0, "blocked": 0, "total": 0}
+    try:
+        from sqlalchemy import func
+        rows = (
+            session.query(MCPServerTrustModel.status, func.count(MCPServerTrustModel.id))
+            .group_by(MCPServerTrustModel.status)
+            .all()
+        )
+        for status, cnt in rows:
+            out[status] = int(cnt)
+            out["total"] += int(cnt)
+    except Exception:
+        pass
+    return out
+
+
+@app.get("/api/mcp-trust/{record_id}", dependencies=[Depends(require_api_key)])
+async def get_mcp_trust(record_id: str):
+    try:
+        with _db_session() as s:
+            row = s.get(MCPServerTrustModel, record_id)
+            if not row:
+                return JSONResponse({"error": "MCP trust record not found"}, 404)
+            return {"record": row.to_dict()}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/mcp-trust/ingest", dependencies=[Depends(require_api_key)])
+async def ingest_mcp_trust(request: Request):
+    """SDK-side ingestion of a Q36 state change — idempotent upsert.
+
+    Body:
+        {
+            "agent_id": "...",
+            "bu": "...",
+            "mcp_url": "...",
+            "tls_fingerprint": "...",
+            "tool_manifest": "...",
+            "status": "trusted|pending|drifted|blocked",
+            "mode": "strict|tofu|observe",
+        }
+
+    Keyed by (agent_id, mcp_url); later calls update the existing row.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, 400)
+
+    agent_id = (body.get("agent_id") or "").strip()
+    mcp_url = (body.get("mcp_url") or "").strip()
+    if not agent_id or not mcp_url:
+        return JSONResponse({"error": "agent_id and mcp_url are required"}, 400)
+
+    try:
+        with _db_session() as s:
+            row = (
+                s.query(MCPServerTrustModel)
+                .filter(MCPServerTrustModel.agent_id == agent_id)
+                .filter(MCPServerTrustModel.mcp_url == mcp_url)
+                .first()
+            )
+            now = datetime.utcnow()
+            created = False
+            if row is None:
+                row = MCPServerTrustModel(
+                    id=uuid.uuid4().hex[:16],
+                    agent_id=agent_id,
+                    mcp_url=mcp_url,
+                    first_seen_at=now,
+                )
+                s.add(row)
+                created = True
+            row.bu = body.get("bu", row.bu or "")
+            row.tls_fingerprint = body.get("tls_fingerprint", row.tls_fingerprint or "")
+            row.tool_manifest = body.get("tool_manifest", row.tool_manifest or "")
+            row.status = body.get("status", row.status or "pending")
+            row.mode = body.get("mode", row.mode or "tofu")
+            row.last_seen_at = now
+            s.commit()
+            return {"ok": True, "created": created, "record": row.to_dict()}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/mcp-trust/{record_id}/approve", dependencies=[Depends(require_api_key)])
+async def approve_mcp_trust(record_id: str, request: Request):
+    """Operator approval — flip pending/drifted/blocked → trusted."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    operator = (body.get("operator_email") or "").strip() or "unknown@operator"
+    notes = body.get("notes", "")
+
+    try:
+        with _db_session() as s:
+            row = s.get(MCPServerTrustModel, record_id)
+            if not row:
+                return JSONResponse({"error": "MCP trust record not found"}, 404)
+            row.status = "trusted"
+            row.approved_by = operator
+            row.approved_at = datetime.utcnow()
+            if notes:
+                row.notes = notes
+            s.commit()
+            return {"ok": True, "record": row.to_dict()}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/mcp-trust/{record_id}/re-pin", dependencies=[Depends(require_api_key)])
+async def re_pin_mcp_trust(record_id: str, request: Request):
+    """Operator re-pin — accept a new manifest/fingerprint as the baseline.
+
+    Used when a legitimate server upgrade has been verified and the new
+    state should become the pinned baseline going forward.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    new_manifest = (body.get("tool_manifest") or "").strip()
+    new_fp = (body.get("tls_fingerprint") or "").strip()
+    operator = (body.get("operator_email") or "").strip() or "unknown@operator"
+
+    try:
+        with _db_session() as s:
+            row = s.get(MCPServerTrustModel, record_id)
+            if not row:
+                return JSONResponse({"error": "MCP trust record not found"}, 404)
+            if new_manifest:
+                row.tool_manifest = new_manifest
+            if new_fp:
+                row.tls_fingerprint = new_fp
+            row.status = "trusted"
+            row.approved_by = operator
+            row.approved_at = datetime.utcnow()
+            row.notes = (row.notes or "") + f"\n[re-pinned by {operator} at {datetime.utcnow().isoformat()}]"
+            s.commit()
+            return {"ok": True, "record": row.to_dict()}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.delete("/api/mcp-trust/{record_id}", dependencies=[Depends(require_api_key)])
+async def delete_mcp_trust(record_id: str):
+    """Delete a trust record — forces re-TOFU on next agent connection."""
+    try:
+        with _db_session() as s:
+            row = s.get(MCPServerTrustModel, record_id)
+            if not row:
+                return JSONResponse({"error": "MCP trust record not found"}, 404)
+            s.delete(row)
+            s.commit()
+            return {"ok": True}
+    except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 
 

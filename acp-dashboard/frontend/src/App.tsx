@@ -42,6 +42,7 @@ const GovernanceMap = lazy(() => import('./pages/GovernanceMap'));
 const Simulation3D = lazy(() => import('./pages/Simulation3D'));
 const FrameworkConformance = lazy(() => import('./pages/FrameworkConformance'));
 const SandboxRuns = lazy(() => import('./pages/SandboxRuns'));
+const MCPTrust = lazy(() => import('./pages/MCPTrust'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -116,6 +117,7 @@ export default function App() {
               <Route path="simulation" element={<Suspense fallback={<Loading />}><Simulation3D /></Suspense>} />
               <Route path="framework-conformance" element={<Suspense fallback={<Loading />}><FrameworkConformance /></Suspense>} />
               <Route path="integration-tests" element={<Suspense fallback={<Loading />}><SandboxRuns /></Suspense>} />
+              <Route path="mcp-trust" element={<Suspense fallback={<Loading />}><MCPTrust /></Suspense>} />
             </Route>
           </Routes>
         </BrowserRouter>

@@ -53,6 +53,7 @@ from .provenance import ProvenanceMarker, ProvenanceRecord
 from .rate_limiter import SemanticRateLimiter, RateLimitResult
 from .confidentiality import ConfidentialityClassifier, ConfidentialityViolation
 from .data_flow import DataFlowController, DataFlowBlocked
+from .mcp_trust import MCPServerTrust, MCPServerRecord, MCPServerBlocked, compute_manifest_sha256
 from ._meta import CONTROL_REGISTRY, ControlMeta, get_meta, canonical_q_number, all_q_numbers
 
 
@@ -101,6 +102,7 @@ _CONTROL_CLASSES: dict[str, type] = {
     "Q33": SemanticRateLimiter,
     "Q34": ConfidentialityClassifier,
     "Q35": DataFlowController,
+    "Q36": MCPServerTrust,
 }
 for _q, _cls in _CONTROL_CLASSES.items():
     _meta = CONTROL_REGISTRY.get(_q)
@@ -142,6 +144,8 @@ __all__ = [
     "SemanticRateLimiter", "RateLimitResult",
     "ConfidentialityClassifier", "ConfidentialityViolation",
     "DataFlowController", "DataFlowBlocked",
+    # Q36 — MCP Server Trust (v45)
+    "MCPServerTrust", "MCPServerRecord", "MCPServerBlocked", "compute_manifest_sha256",
     # Control metadata (v23)
     "ControlMeta", "CONTROL_REGISTRY",
     "get_meta", "canonical_q_number", "all_q_numbers",

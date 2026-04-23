@@ -107,6 +107,7 @@ const menuItems = [
     { key: '/incidents', icon: <AlertOutlined />, label: 'Incidents' },
     { key: '/ai-registry', icon: <BookOutlined />, label: 'AI Registry' },
     { key: '/vulnops', icon: <LockOutlined />, label: 'VulnOps' },
+    { key: '/mcp-trust', icon: <SafetyCertificateOutlined />, label: 'MCP Server Trust' },
   ]},
   { key: 'grp-regulatory', icon: <FileTextOutlined />, label: 'REGULATORY', children: [
     { key: '/reports', icon: <FileTextOutlined />, label: 'Reports' },
@@ -137,6 +138,7 @@ const GROUP_BY_PATH: Record<string, string> = {
   '/redteam': 'grp-monitoring', '/activity-log': 'grp-monitoring',
   '/dlp': 'grp-security', '/incidents': 'grp-security',
   '/ai-registry': 'grp-security', '/vulnops': 'grp-security',
+  '/mcp-trust': 'grp-security',
   '/reports': 'grp-regulatory', '/dpia': 'grp-regulatory',
   '/sessions': 'grp-analytics', '/evaluations': 'grp-analytics',
   '/memory': 'grp-analytics',
