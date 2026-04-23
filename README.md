@@ -12,6 +12,137 @@ agent = govern(agent, "my-agent", bu="lending", budget=5.0)
 
 ---
 
+## 🚀 Demo-Day Morning Startup (2026-04-24)
+
+> **Tomorrow's demo quick-start.** Run these top-to-bottom. Stops when dashboard health returns 200.
+
+### 1. Wake up vm-mirofish (if deallocated overnight)
+
+```bash
+# Start the VM (no-op if already running — takes ~30s from deallocated)
+az vm start -g RG-ACP-DASHBOARD -n vm-mirofish
+
+# Optional capacity bump for heavy demo load (10+ concurrent viewers):
+# az vm resize -g RG-ACP-DASHBOARD -n vm-mirofish --size Standard_B4ms
+
+# Confirm it's up
+az vm show -g RG-ACP-DASHBOARD -n vm-mirofish -d --query "{size:hardwareProfile.vmSize, power:powerState}" -o table
+```
+
+### 2. Confirm containers + dashboard are healthy
+
+```bash
+az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish --command-id RunShellScript \
+  --scripts 'docker ps --filter name=acp-google --format "{{.Image}} | {{.Status}}"' \
+  --query "value[0].message" -o tsv
+
+# Then hit health externally
+curl -sk https://dashboard.acpgovernance.com/api/health -o /dev/null -w "health=%{http_code}\n"
+# Expect: acpgovernance/acp:scope-d-v49 | Up XXX (healthy)
+#         health=200
+```
+
+**If `acp-google` is stopped or missing**, redeploy with the tag:
+
+```bash
+az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish --command-id RunShellScript --scripts "bash -c '
+  docker stop acp-google 2>/dev/null; docker rm acp-google 2>/dev/null;
+  docker run -d --name acp-google --restart unless-stopped --network acp-net \
+    -p 3000:3000 -p 4000:4000 -p 4001:4001 -p 8080:8080 \
+    -v bd58588412588c0ce3b475f39dea9e5bc9849bded5aeea68781810414168b234:/app/acp-license-server/keys \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    --env-file /root/acp-google.env \
+    acpgovernance/acp:scope-d-v49;
+  docker network connect loan-origination-agents_loan-network acp-google;
+  sleep 25;
+  curl -sk https://dashboard.acpgovernance.com/api/health -o /dev/null -w \"health=%{http_code}\\n\"
+'"
+```
+
+### 3. Pre-demo seed data (so pages aren't empty on stage)
+
+Pull the API key from the VM env into a shell variable once, then run the three POSTs:
+
+```bash
+# Get API key into local env (one-shot)
+export ACP_API_KEY=$(az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish \
+  --command-id RunShellScript --scripts 'grep ACP_API_KEY /root/acp-google.env | cut -d= -f2 | tr -d " "' \
+  --query "value[0].message" -o tsv | grep -oP '[a-f0-9]{64,}' | head -1)
+
+# a) Seed an AI Policy (Rec 14)
+curl -sk -X POST -H "X-API-Key: $ACP_API_KEY" -H "Content-Type: application/json" \
+  https://dashboard.acpgovernance.com/api/ai-policy \
+  -d '{
+    "title": "ACME Bank — Board-Approved AI Policy",
+    "version": "v1.0.0",
+    "bu": "lending",
+    "body_md": "Board-approved AI governance for lending decisions per RBI FREE-AI Committee Report (Aug 2025) Recommendation 14. Covers scope, risk appetite, operational safeguards, consumer protection, and liability framework.",
+    "scope": {"products": ["personal_loan", "credit_card"], "regions": ["IN"]},
+    "risk_appetite": {"max_autonomy_tier": "TIER_2", "human_in_loop_threshold": 0.7},
+    "operational_safeguards": ["Q23 pre-deploy red team", "Q36 MCP Server Trust", "Q14 4/5ths-rule bias monitoring"],
+    "consumer_protection": {"grievance_url": "/grievances", "right_to_explanation": true},
+    "liability_framework": "Graded liability per FREE-AI Rec 8 with recurrence tracking"
+  }' | python -m json.tool | head -10
+
+# Approve it so it shows as board_approved on /ai-policy (replace <POLICY_ID> with the id from the create response)
+# curl -sk -X POST -H "X-API-Key: $ACP_API_KEY" -H "Content-Type: application/json" \
+#   https://dashboard.acpgovernance.com/api/ai-policy/<POLICY_ID>/approve \
+#   -d '{"approved_by":"Shri Example Chairperson","approved_role":"board_chair","board_minutes_ref":"Board-Mins/2026-04/AGM-42","next_review_at":"2027-04-23T10:00:00"}'
+
+# b) Seed a consumer grievance (Rec 18) — public endpoint, no API key needed
+curl -sk -X POST -H "Content-Type: application/json" \
+  https://dashboard.acpgovernance.com/api/grievances \
+  -d '{
+    "complainant_name": "Demo Customer",
+    "complainant_email": "demo@example.com",
+    "agent_id": "agent_lending_loan_processing_disbursement_3aacaf",
+    "decision_id": "DEMO-DECISION-001",
+    "category": "explanation",
+    "body": "I was declined for a personal loan on 2026-04-22. Under the DPDP Act and RBI FREE-AI guidelines I am requesting a written explanation of how the AI system arrived at this decision."
+  }' | python -m json.tool
+
+# c) Seed a BCP drill (Rec 21)
+curl -sk -X POST -H "X-API-Key: $ACP_API_KEY" -H "Content-Type: application/json" \
+  https://dashboard.acpgovernance.com/api/bcp/drill/agent_lending_loan_processing_disbursement_3aacaf \
+  -d '{"drill_type":"model_failure","triggered_by":"demo-prep@acme.example","trigger":"manual"}' | python -m json.tool | head -15
+
+# d) Pre-warm the Vuln DB refresh (so you don't wait 50s mid-demo if someone clicks Refresh)
+curl -sk -X POST -H "X-API-Key: $ACP_API_KEY" -H "Content-Type: application/json" \
+  https://dashboard.acpgovernance.com/api/vuln/refresh -d '{}' --max-time 180 | python -m json.tool | head -20
+# Expect: sources include "Curated Builtin", "OSV", "GitHub Advisory"; total_entries ~ 1859
+```
+
+### 4. Live dashboards to bookmark
+
+- [/](https://dashboard.acpgovernance.com/) — Overview (32 controls, agent count, heartbeats)
+- [/ai-policy](https://dashboard.acpgovernance.com/ai-policy) — Board-Approved AI Policy (Rec 14)
+- [/grievances](https://dashboard.acpgovernance.com/grievances) — Consumer grievance register (Rec 18)
+- [/bcp-drills](https://dashboard.acpgovernance.com/bcp-drills) — AI BCP drills (Rec 21)
+- [/mcp-trust](https://dashboard.acpgovernance.com/mcp-trust) — MCP Server Trust (Q36, v45)
+- [/vulnops](https://dashboard.acpgovernance.com/vulnops) — Vuln scanner + in-process refresh
+- [/guide.html](https://dashboard.acpgovernance.com/guide.html) — Control reference (hard-refresh Ctrl+Shift+R if stale)
+
+### 5. Rollback lever if v49 hiccups mid-demo
+
+The `scope-d-v48` image is still cached on vm-mirofish. Swap in 25s:
+
+```bash
+az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish --command-id RunShellScript --scripts "bash -c '
+  docker stop acp-google && docker rm acp-google &&
+  docker run -d --name acp-google --restart unless-stopped --network acp-net \
+    -p 3000:3000 -p 4000:4000 -p 4001:4001 -p 8080:8080 \
+    -v bd58588412588c0ce3b475f39dea9e5bc9849bded5aeea68781810414168b234:/app/acp-license-server/keys \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    --env-file /root/acp-google.env \
+    acpgovernance/acp:scope-d-v48 &&
+  docker network connect loan-origination-agents_loan-network acp-google
+'"
+```
+
+v48 lacks the VulnOps in-dashboard refresh but has everything else (Q36 MCP Trust, full RBI FREE-AI gap-fill, board-approved AI policy).
+
+---
+
 ## Quick Start
 
 ```bash
