@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   List, Card, Typography, Space, Button, Tag, Popconfirm, Input, message, Alert,
-  Segmented, Collapse, Descriptions,
+  Select, Collapse, Descriptions,
 } from 'antd';
 import {
   CheckOutlined, CloseOutlined, WarningOutlined, DollarOutlined,
@@ -88,7 +88,9 @@ export default function Approvals() {
   const approve = useApproveAction();
   const reject = useRejectAction();
   const [rejectReason, setRejectReason] = useState('');
-  const [filter, setFilter] = useState('all');
+  // v35: default to 'pending' (actionable queue). 'All' dropped so this page
+  // mirrors Onboarding Approvals — pick the status you want to review.
+  const [filter, setFilter] = useState<string>('pending');
   const [searchParams, setSearchParams] = useSearchParams();
   const agentIdFilter = searchParams.get('agent_id') || '';
 
@@ -111,7 +113,6 @@ export default function Approvals() {
 
   const filtered = (approvals || []).filter(a => {
     if (agentIdFilter && a.agent_id !== agentIdFilter && a.agent_name !== agentIdFilter) return false;
-    if (filter === 'all') return true;
     return a.status === filter;
   });
 
@@ -270,7 +271,26 @@ export default function Approvals() {
 
   return (
     <>
-      <Title level={3}>Approvals</Title>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+                    justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
+        <Title level={3} style={{ margin: 0 }}>Approvals</Title>
+        <Space size={8}>
+          <Text type="secondary" style={{ fontSize: 13 }}>Filter:</Text>
+          <Select
+            value={filter}
+            onChange={v => setFilter(v)}
+            style={{ minWidth: 180 }}
+            options={[
+              { value: 'pending',  label: 'Pending' },
+              { value: 'approved', label: 'Approved' },
+              { value: 'rejected', label: 'Rejected' },
+            ]}
+          />
+          <Tag color="default" style={{ fontSize: 11 }}>
+            {filtered.length} {filtered.length === 1 ? 'item' : 'items'}
+          </Tag>
+        </Space>
+      </div>
 
       {agentIdFilter && (
         <Alert
@@ -300,18 +320,6 @@ export default function Approvals() {
           }
         />
       )}
-
-      <Segmented
-        value={filter}
-        onChange={v => setFilter(v as string)}
-        options={[
-          { value: 'all', label: `All (${(approvals || []).length})` },
-          { value: 'pending', label: `Pending (${(approvals || []).filter(a => a.status === 'pending').length})` },
-          { value: 'approved', label: 'Approved' },
-          { value: 'rejected', label: 'Rejected' },
-        ]}
-        style={{ marginBottom: 16 }}
-      />
 
       {/* Pending approvals — large cards with full context */}
       <List
