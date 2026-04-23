@@ -21,37 +21,40 @@ import FloatingMascot from '../components/FloatingMascot';
 const { Sider, Content } = Layout;
 const { Text } = Typography;
 
+// v28: groups converted to collapsible submenus (click to expand). An
+// accordion behaviour is driven by openKeys state below — only the group
+// containing the current route is open on load; clicking a header toggles.
 const menuItems = [
-  { type: 'group' as const, label: 'OVERVIEW', children: [
+  { key: 'grp-overview', icon: <DashboardOutlined />, label: 'OVERVIEW', children: [
     { key: '/', icon: <DashboardOutlined />, label: 'Overview' },
     { key: '/guide', icon: <ReadOutlined />, label: 'Help / Guide \u2197' },
   ]},
-  { type: 'group' as const, label: 'ADMINISTRATION', children: [
+  { key: 'grp-admin', icon: <SettingOutlined />, label: 'ADMINISTRATION', children: [
     { key: '/organization', icon: <BankOutlined />, label: 'Organization' },
     { key: '/policies', icon: <SettingOutlined />, label: 'Global Policies' },
     { key: '/notifications', icon: <BellOutlined />, label: 'Notifications' },
     { key: '/license', icon: <KeyOutlined />, label: 'License' },
     { key: '/client-view', icon: <EyeOutlined />, label: 'Client View' },
   ]},
-  { type: 'group' as const, label: 'ONBOARDING', children: [
+  { key: 'grp-onboarding', icon: <FormOutlined />, label: 'ONBOARDING', children: [
     { key: '/onboard', icon: <FormOutlined />, label: 'Onboard Agent' },
     { key: '/onboarding', icon: <SolutionOutlined />, label: 'Onboarding Approvals' },
   ]},
-  { type: 'group' as const, label: 'AGENT MANAGEMENT', children: [
+  { key: 'grp-agent-mgmt', icon: <TeamOutlined />, label: 'AGENT MANAGEMENT', children: [
     { key: '/agents', icon: <TeamOutlined />, label: 'All Agents' },
     // Processes page hidden from sidebar — process rows are now auto-created
     // on agent register (see app.py:3049 auto-create block), so operators never
     // need to pre-populate the taxonomy. The route at /processes still works
     // for any legacy bookmarks / deep links.
   ]},
-  { type: 'group' as const, label: 'GOVERNANCE', children: [
+  { key: 'grp-governance', icon: <ApartmentOutlined />, label: 'GOVERNANCE', children: [
     { key: '/approvals', icon: <CheckCircleOutlined />, label: 'Approvals' },
     { key: '/review', icon: <MessageOutlined />, label: 'Review Queue' },
     { key: '/governance-map', icon: <ApartmentOutlined />, label: 'Governance Map' },
     { key: '/simulation', icon: <ExperimentOutlined />, label: 'Simulation' },
     { key: '/framework-conformance', icon: <SafetyCertificateOutlined />, label: 'Framework Conformance' },
   ]},
-  { type: 'group' as const, label: 'MONITORING', children: [
+  { key: 'grp-monitoring', icon: <LineChartOutlined />, label: 'MONITORING', children: [
     { key: '/controls', icon: <SafetyCertificateOutlined />, label: '32 Controls' },
     { key: '/audit', icon: <AuditOutlined />, label: 'Audit Log' },
     { key: '/traces', icon: <CodeOutlined />, label: 'Traces' },
@@ -61,27 +64,61 @@ const menuItems = [
     { key: '/redteam', icon: <BugOutlined />, label: 'Red Team' },
     { key: '/activity-log', icon: <AuditOutlined />, label: 'Activity Log' },
   ]},
-  { type: 'group' as const, label: 'SECURITY', children: [
+  { key: 'grp-security', icon: <LockOutlined />, label: 'SECURITY', children: [
     { key: '/dlp', icon: <LockOutlined />, label: 'DLP / PII Scanner' },
     { key: '/incidents', icon: <AlertOutlined />, label: 'Incidents' },
     { key: '/ai-registry', icon: <BookOutlined />, label: 'AI Registry' },
     { key: '/vulnops', icon: <LockOutlined />, label: 'VulnOps' },
   ]},
-  { type: 'group' as const, label: 'REGULATORY', children: [
+  { key: 'grp-regulatory', icon: <FileTextOutlined />, label: 'REGULATORY', children: [
     { key: '/reports', icon: <FileTextOutlined />, label: 'Reports' },
     { key: '/dpia', icon: <SecurityScanOutlined />, label: 'DPIA' },
   ]},
-  { type: 'group' as const, label: 'ANALYTICS', children: [
+  { key: 'grp-analytics', icon: <HistoryOutlined />, label: 'ANALYTICS', children: [
     { key: '/sessions', icon: <HistoryOutlined />, label: 'Sessions' },
     { key: '/evaluations', icon: <ExperimentOutlined />, label: 'Evaluations' },
     { key: '/memory', icon: <DatabaseOutlined />, label: 'Memory' },
   ]},
 ];
 
+// Path → submenu-key lookup so we can auto-open the group containing the
+// current route on mount and when navigation happens via <Link> / programmatic.
+const GROUP_BY_PATH: Record<string, string> = {
+  '/': 'grp-overview', '/guide': 'grp-overview',
+  '/organization': 'grp-admin', '/policies': 'grp-admin',
+  '/notifications': 'grp-admin', '/license': 'grp-admin', '/client-view': 'grp-admin',
+  '/onboard': 'grp-onboarding', '/onboarding': 'grp-onboarding',
+  '/agents': 'grp-agent-mgmt',
+  '/approvals': 'grp-governance', '/review': 'grp-governance',
+  '/governance-map': 'grp-governance', '/simulation': 'grp-governance',
+  '/framework-conformance': 'grp-governance',
+  '/controls': 'grp-monitoring', '/audit': 'grp-monitoring',
+  '/traces': 'grp-monitoring', '/cost': 'grp-monitoring',
+  '/drift': 'grp-monitoring', '/compliance': 'grp-monitoring',
+  '/redteam': 'grp-monitoring', '/activity-log': 'grp-monitoring',
+  '/dlp': 'grp-security', '/incidents': 'grp-security',
+  '/ai-registry': 'grp-security', '/vulnops': 'grp-security',
+  '/reports': 'grp-regulatory', '/dpia': 'grp-regulatory',
+  '/sessions': 'grp-analytics', '/evaluations': 'grp-analytics',
+  '/memory': 'grp-analytics',
+};
+
 export default function DashboardLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+  // Accordion-style sidebar: only the group containing the current route is
+  // open on load. Click a header to toggle; navigating to a page in a
+  // different group auto-switches which group is expanded.
+  const [openKeys, setOpenKeys] = useState<string[]>(() => {
+    const grp = GROUP_BY_PATH[location.pathname];
+    return grp ? [grp] : ['grp-overview'];
+  });
+  useEffect(() => {
+    const grp = GROUP_BY_PATH[location.pathname];
+    if (grp && !openKeys.includes(grp)) setOpenKeys([grp]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.pathname]);
   const { connected, pendingApprovals } = useWebSocketStore();
   const { data: auth, isLoading: authLoading } = useAuth();
   const wsUrl = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`;
@@ -171,11 +208,13 @@ export default function DashboardLayout() {
           <Menu
             mode="inline"
             selectedKeys={[location.pathname]}
+            openKeys={openKeys}
+            onOpenChange={(keys) => setOpenKeys(keys as string[])}
             items={menuItems}
             onClick={({ key }) => {
               if (key === '/guide') {
                 window.open('/guide', '_blank', 'noopener,noreferrer');
-              } else {
+              } else if (!key.startsWith('grp-')) {
                 navigate(key);
               }
             }}
