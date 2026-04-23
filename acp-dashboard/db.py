@@ -1492,6 +1492,13 @@ class PersistentAgentStore:
 
         Excludes rows tagged with a `sandbox_run_id` (sandbox-origin) by default;
         opt in with include_sandbox=True.
+
+        v41: each node-wrap audit row (span_type='tool_call') carries $0 / 0
+        tokens because the SDK emits the wrap-event BEFORE the LLM's
+        cost/tokens are settled. We backfill at query-time by attributing
+        each trace_span to the audit row of the same agent that's
+        nearest-in-time AFTER the span (within 5s). Each span is counted
+        exactly once — no double-attribution across adjacent node-wraps.
         """
         with self._session() as s:
             q = s.query(AuditModel)
@@ -1506,12 +1513,63 @@ class PersistentAgentStore:
                 .limit(limit)
                 .all()
             )
+
+            # Time-window cost/token attribution from trace_spans.
+            attrib_cost: dict[str, float] = {l.id: 0.0 for l in logs}
+            attrib_tokens: dict[str, int] = {l.id: 0 for l in logs}
+            logs_with_time = [l for l in logs if l.created_at and l.agent_id]
+            if logs_with_time:
+                agent_ids = {l.agent_id for l in logs_with_time}
+                min_ts = min(l.created_at for l in logs_with_time) - timedelta(seconds=60)
+                max_ts = max(l.created_at for l in logs_with_time)
+                try:
+                    spans = s.query(
+                        TraceSpanModel.id,
+                        TraceSpanModel.agent_id,
+                        TraceSpanModel.created_at,
+                        TraceSpanModel.cost_usd,
+                        TraceSpanModel.total_tokens,
+                    ).filter(
+                        TraceSpanModel.agent_id.in_(agent_ids),
+                        TraceSpanModel.created_at >= min_ts,
+                        TraceSpanModel.created_at <= max_ts,
+                        (TraceSpanModel.cost_usd > 0) | (TraceSpanModel.total_tokens > 0),
+                    ).all()
+
+                    # Group audit rows by agent_id, ordered ascending by time,
+                    # so each span's "next audit row" lookup is O(log n).
+                    from bisect import bisect_left
+                    by_agent: dict[str, list] = {}
+                    for l in logs_with_time:
+                        by_agent.setdefault(l.agent_id, []).append(l)
+                    for rows in by_agent.values():
+                        rows.sort(key=lambda r: r.created_at)
+                    timelines: dict[str, list] = {
+                        aid: [r.created_at for r in rows] for aid, rows in by_agent.items()
+                    }
+
+                    for sp in spans:
+                        rows = by_agent.get(sp.agent_id) or []
+                        if not rows:
+                            continue
+                        times = timelines[sp.agent_id]
+                        idx = bisect_left(times, sp.created_at)
+                        if idx < len(rows):
+                            nxt = rows[idx]
+                            if (nxt.created_at - sp.created_at).total_seconds() <= 5:
+                                attrib_cost[nxt.id] += float(sp.cost_usd or 0)
+                                attrib_tokens[nxt.id] += int(sp.total_tokens or 0)
+                except Exception:
+                    # Backfill is best-effort; never break the audit page.
+                    pass
+
             return [
                 {
                     "id": l.id, "agent": l.agent_id, "tool": l.tool_name,
                     "bu": l.bu, "role": l.user_role,
                     "allowed": l.allowed, "reason": l.reason,
-                    "cost": l.cost_usd, "tokens": l.tokens,
+                    "cost": (l.cost_usd or 0) or attrib_cost.get(l.id, 0),
+                    "tokens": (l.tokens or 0) or attrib_tokens.get(l.id, 0),
                     "time": l.created_at.isoformat() if l.created_at else "",
                 }
                 for l in logs
