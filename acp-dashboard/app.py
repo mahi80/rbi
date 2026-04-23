@@ -7293,6 +7293,11 @@ async def export_ai_policy_pdf(policy_id: str):
             pdf_bytes = generate_ai_policy_pdf(row.to_dict())
             sig = sign_bytes(pdf_bytes)
             row.pdf_sha256 = sig.get("sha256", "")
+            # Snapshot the BU + version before the session closes — after
+            # commit() SQLAlchemy detaches the row and attribute access
+            # outside the `with` block raises DetachedInstanceError.
+            bu_snapshot = row.bu or "global"
+            version_snapshot = row.version or "v1.0.0"
             log_row = ReportLogModel(
                 id=uuid.uuid4().hex[:16],
                 report_type="ai_policy_rbi_rec14",
@@ -7310,7 +7315,7 @@ async def export_ai_policy_pdf(policy_id: str):
             s.add(log_row)
             s.commit()
         from starlette.responses import Response
-        filename = f"AEGIS_AIPolicy_{row.bu or 'global'}_{row.version}.pdf"
+        filename = f"AEGIS_AIPolicy_{bu_snapshot}_{version_snapshot}.pdf"
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
@@ -7736,6 +7741,27 @@ async def third_party_audit_bundle(agent_id: str):
                 .all()
             )
 
+            # Serialize BEFORE the session closes — SQLAlchemy expires
+            # attributes on session close, so calling to_dict() after the
+            # `with` block exits raises DetachedInstanceError.
+            audit_dicts = [
+                r.to_dict() if hasattr(r, "to_dict") else {
+                    "id": getattr(r, "id", ""),
+                    "tool_name": getattr(r, "tool_name", ""),
+                    "allowed": getattr(r, "allowed", None),
+                    "reason": getattr(r, "reason", ""),
+                    "created_at": str(getattr(r, "created_at", "")),
+                }
+                for r in audit_rows
+            ]
+            inc_dicts = [r.to_dict() for r in inc_rows]
+            canary_dicts = [
+                r.to_dict() if hasattr(r, "to_dict") else {"id": r.id}
+                for r in canary_rows
+            ]
+            drill_dicts = [r.to_dict() for r in drill_rows]
+            mcp_dicts = [r.to_dict() for r in mcp_rows]
+
         import hashlib
 
         def _dump(obj) -> bytes:
@@ -7743,20 +7769,11 @@ async def third_party_audit_bundle(agent_id: str):
 
         files: dict[str, bytes] = {
             "agent_card.json": _dump(agent_card),
-            "recent_audit.json": _dump([r.to_dict() if hasattr(r, "to_dict") else {
-                "id": getattr(r, "id", ""),
-                "tool_name": getattr(r, "tool_name", ""),
-                "allowed": getattr(r, "allowed", None),
-                "reason": getattr(r, "reason", ""),
-                "created_at": str(getattr(r, "created_at", "")),
-            } for r in audit_rows]),
-            "recent_incidents.json": _dump([r.to_dict() for r in inc_rows]),
-            "recent_canary_runs.json": _dump([
-                r.to_dict() if hasattr(r, "to_dict") else {"id": r.id}
-                for r in canary_rows
-            ]),
-            "recent_bcp_drills.json": _dump([r.to_dict() for r in drill_rows]),
-            "mcp_trust_records.json": _dump([r.to_dict() for r in mcp_rows]),
+            "recent_audit.json": _dump(audit_dicts),
+            "recent_incidents.json": _dump(inc_dicts),
+            "recent_canary_runs.json": _dump(canary_dicts),
+            "recent_bcp_drills.json": _dump(drill_dicts),
+            "mcp_trust_records.json": _dump(mcp_dicts),
         }
 
         manifest = {
