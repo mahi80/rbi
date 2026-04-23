@@ -1526,13 +1526,14 @@ class PersistentAgentStore:
                     spans = s.query(
                         TraceSpanModel.id,
                         TraceSpanModel.agent_id,
-                        TraceSpanModel.created_at,
+                        TraceSpanModel.ended_at,
+                        TraceSpanModel.started_at,
                         TraceSpanModel.cost_usd,
                         TraceSpanModel.total_tokens,
                     ).filter(
                         TraceSpanModel.agent_id.in_(agent_ids),
-                        TraceSpanModel.created_at >= min_ts,
-                        TraceSpanModel.created_at <= max_ts,
+                        TraceSpanModel.started_at >= min_ts,
+                        TraceSpanModel.started_at <= max_ts,
                         (TraceSpanModel.cost_usd > 0) | (TraceSpanModel.total_tokens > 0),
                     ).all()
 
@@ -1553,10 +1554,16 @@ class PersistentAgentStore:
                         if not rows:
                             continue
                         times = timelines[sp.agent_id]
-                        idx = bisect_left(times, sp.created_at)
+                        # Use span end time (when LLM finished) to attribute to
+                        # the next node-wrap audit; fall back to started_at if
+                        # the span is still open.
+                        sp_ts = sp.ended_at or sp.started_at
+                        if sp_ts is None:
+                            continue
+                        idx = bisect_left(times, sp_ts)
                         if idx < len(rows):
                             nxt = rows[idx]
-                            if (nxt.created_at - sp.created_at).total_seconds() <= 5:
+                            if (nxt.created_at - sp_ts).total_seconds() <= 5:
                                 attrib_cost[nxt.id] += float(sp.cost_usd or 0)
                                 attrib_tokens[nxt.id] += int(sp.total_tokens or 0)
                 except Exception:
