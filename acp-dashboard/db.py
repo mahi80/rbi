@@ -98,6 +98,12 @@ class AgentModel(Base):
     canary_enabled = Column(Boolean, default=True, nullable=False, index=True)
     last_canary_at = Column(DateTime, nullable=True)
 
+    # v46 Rec 24 — risk tier drives audit cadence + third-party audit gating.
+    # LOW = annual internal audit; MEDIUM = semi-annual; HIGH = quarterly;
+    # CRITICAL = monthly + mandatory external third-party audit.
+    risk_tier = Column(String(16), default="MEDIUM", nullable=False, index=True)
+    risk_tier_rationale = Column(Text, default="")
+
     @property
     def policies(self) -> list:
         try:
@@ -784,6 +790,17 @@ class IncidentModel(Base):
     resolved_at = Column(DateTime, nullable=True)
     resolution_notes = Column(Text, default="")
 
+    # v46 Rec 8 — graded-liability / recurrence tracking per RBI FREE-AI.
+    # ``recurrence_of`` points at the earliest incident in a repeat chain so
+    # ops can see at a glance which incidents are first-time vs. repeat.
+    # ``remediation_status`` drives the tolerant-supervisory-stance window
+    # (first-time + remediated) vs. the gross-negligence window (recurrence
+    # with no remediation on the referenced prior).
+    recurrence_of = Column(String(64), nullable=True, index=True)
+    remediation_notes = Column(Text, default="")
+    remediation_status = Column(String(32), default="none")
+    # none | acknowledged | remediation_in_progress | remediated | recurrence
+
     def to_dict(self) -> dict:
         return {
             "id": self.id, "incident_type": self.incident_type,
@@ -796,6 +813,9 @@ class IncidentModel(Base):
             "acknowledged_at": self.acknowledged_at.timestamp() if self.acknowledged_at else None,
             "resolved_at": self.resolved_at.timestamp() if self.resolved_at else None,
             "resolution_notes": self.resolution_notes,
+            "recurrence_of": self.recurrence_of,
+            "remediation_notes": self.remediation_notes or "",
+            "remediation_status": self.remediation_status or "none",
         }
 
 
@@ -1216,6 +1236,155 @@ class MCPServerTrustModel(Base):
             "approved_at": self.approved_at.isoformat() if self.approved_at else None,
             "notes": self.notes,
         }
+
+
+class AIPolicyModel(Base):
+    """RBI FREE-AI Rec 14 — board-approved AI policy artifact.
+
+    Every RE is required to have a board-approved AI policy covering
+    governance structure, accountability, risk appetite, operational
+    safeguards, auditability, consumer protection, AI disclosures, model
+    lifecycle framework, and liability framework. We persist one row per
+    (BU + version) so supersession history is preserved for auditors.
+    """
+
+    __tablename__ = "ai_policy"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:16])
+    title = Column(String(255), nullable=False)
+    version = Column(String(32), default="v1.0.0")
+    bu = Column(String(128), default="", index=True)
+    status = Column(String(32), default="draft", index=True)  # draft|board_approved|superseded
+    body_md = Column(Text, default="")
+    scope_json = Column(Text, default="{}")
+    risk_appetite_json = Column(Text, default="{}")
+    operational_safeguards_json = Column(Text, default="{}")
+    consumer_protection_json = Column(Text, default="{}")
+    liability_framework_json = Column(Text, default="{}")
+    approved_by = Column(String(255), default="")
+    approved_role = Column(String(64), default="")  # board_chair | audit_committee | ceo_delegated
+    approved_at = Column(DateTime, nullable=True)
+    board_minutes_ref = Column(String(255), default="")
+    next_review_at = Column(DateTime, nullable=True)
+    pdf_sha256 = Column(String(128), default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "version": self.version,
+            "bu": self.bu,
+            "status": self.status,
+            "body_md": self.body_md,
+            "scope": _loads(self.scope_json),
+            "risk_appetite": _loads(self.risk_appetite_json),
+            "operational_safeguards": _loads(self.operational_safeguards_json),
+            "consumer_protection": _loads(self.consumer_protection_json),
+            "liability_framework": _loads(self.liability_framework_json),
+            "approved_by": self.approved_by,
+            "approved_role": self.approved_role,
+            "approved_at": self.approved_at.isoformat() if self.approved_at else None,
+            "board_minutes_ref": self.board_minutes_ref,
+            "next_review_at": self.next_review_at.isoformat() if self.next_review_at else None,
+            "pdf_sha256": self.pdf_sha256,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class BCPDrillModel(Base):
+    """RBI FREE-AI Rec 21 — AI-specific business continuity plan drills.
+
+    Records each drill that simulates a model failure, dependency outage,
+    or drift event and verifies the agent's fallback path. Supervisors
+    can inspect drill cadence + success rate per agent.
+    """
+
+    __tablename__ = "bcp_drills"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:16])
+    agent_id = Column(String(128), nullable=False, index=True)
+    drill_type = Column(String(32), default="model_failure")
+    triggered_by = Column(String(255), default="")
+    trigger = Column(String(32), default="manual")  # manual | scheduled | incident
+    outcome = Column(String(32), default="pending")  # pending | passed | failed
+    fallback_path_verified = Column(Boolean, default=False)
+    duration_ms = Column(Integer, default=0)
+    details_json = Column(Text, default="{}")
+    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "agent_id": self.agent_id,
+            "drill_type": self.drill_type,
+            "triggered_by": self.triggered_by,
+            "trigger": self.trigger,
+            "outcome": self.outcome,
+            "fallback_path_verified": bool(self.fallback_path_verified),
+            "duration_ms": int(self.duration_ms or 0),
+            "details": _loads(self.details_json),
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+        }
+
+
+class GrievanceModel(Base):
+    """RBI FREE-AI Rec 18 — consumer grievance record with right-to-explanation.
+
+    Consumer-facing grievance intake. When ``category == 'explanation'`` the
+    resolution attaches a signed explanation PDF (pdf_sha256 cross-refs
+    ``report_log``) generated from Q15 ExplainabilityEngine output for the
+    referenced decision.
+    """
+
+    __tablename__ = "grievances"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:16])
+    complainant_name = Column(String(255), default="")
+    complainant_email = Column(String(255), default="")
+    agent_id = Column(String(128), nullable=True, index=True)
+    decision_id = Column(String(128), nullable=True, index=True)
+    category = Column(String(64), default="explanation")  # explanation | unfair_decision | data_correction | opt_out | other
+    body = Column(Text, default="")
+    status = Column(String(32), default="open", index=True)
+    resolution_notes = Column(Text, default="")
+    explanation_pdf_sha256 = Column(String(128), default="")
+    assigned_to = Column(String(255), default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    resolved_at = Column(DateTime, nullable=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "complainant_name": self.complainant_name,
+            "complainant_email": self.complainant_email,
+            "agent_id": self.agent_id,
+            "decision_id": self.decision_id,
+            "category": self.category,
+            "body": self.body,
+            "status": self.status,
+            "resolution_notes": self.resolution_notes,
+            "explanation_pdf_sha256": self.explanation_pdf_sha256,
+            "assigned_to": self.assigned_to,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+            "resolved_at": self.resolved_at.isoformat() if self.resolved_at else None,
+        }
+
+
+def _loads(raw: str | None) -> dict | list:
+    """Defensive json.loads for Text columns holding JSON — used by v46 models."""
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {}
 
 
 # ── Database-Backed Agent Store ─────────────────────────

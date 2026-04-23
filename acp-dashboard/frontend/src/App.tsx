@@ -43,6 +43,9 @@ const Simulation3D = lazy(() => import('./pages/Simulation3D'));
 const FrameworkConformance = lazy(() => import('./pages/FrameworkConformance'));
 const SandboxRuns = lazy(() => import('./pages/SandboxRuns'));
 const MCPTrust = lazy(() => import('./pages/MCPTrust'));
+const AIPolicy = lazy(() => import('./pages/AIPolicy'));
+const Grievances = lazy(() => import('./pages/Grievances'));
+const BCPDrills = lazy(() => import('./pages/BCPDrills'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -118,6 +121,9 @@ export default function App() {
               <Route path="framework-conformance" element={<Suspense fallback={<Loading />}><FrameworkConformance /></Suspense>} />
               <Route path="integration-tests" element={<Suspense fallback={<Loading />}><SandboxRuns /></Suspense>} />
               <Route path="mcp-trust" element={<Suspense fallback={<Loading />}><MCPTrust /></Suspense>} />
+              <Route path="ai-policy" element={<Suspense fallback={<Loading />}><AIPolicy /></Suspense>} />
+              <Route path="grievances" element={<Suspense fallback={<Loading />}><Grievances /></Suspense>} />
+              <Route path="bcp-drills" element={<Suspense fallback={<Loading />}><BCPDrills /></Suspense>} />
             </Route>
           </Routes>
         </BrowserRouter>

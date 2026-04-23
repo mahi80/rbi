@@ -821,6 +821,7 @@ try:
         IncidentModel, ComplaintModel,
         SandboxTestRunModel, SandboxProbeResultModel, CanaryRunModel,
         ReportLogModel, DpiaReportModel, MCPServerTrustModel,
+        AIPolicyModel, BCPDrillModel, GrievanceModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -7127,6 +7128,706 @@ async def delete_mcp_trust(record_id: str):
             s.delete(row)
             s.commit()
             return {"ok": True}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ════════════════════════════════════════════════════════════════════
+# RBI FREE-AI v46 gap-fill sprint — Recs 8, 14, 18, 21, 24, 25.
+# ════════════════════════════════════════════════════════════════════
+
+
+# ── Rec 14: Board-Approved AI Policy ────────────────────────────────
+
+@app.get("/api/ai-policy", dependencies=[Depends(require_api_key)])
+async def list_ai_policies(bu: str = "", status: str = "", limit: int = 100):
+    limit = max(1, min(int(limit), 500))
+    try:
+        with _db_session() as s:
+            q = s.query(AIPolicyModel)
+            if bu:
+                q = q.filter(AIPolicyModel.bu == bu)
+            if status:
+                q = q.filter(AIPolicyModel.status == status)
+            q = q.order_by(AIPolicyModel.updated_at.desc()).limit(limit)
+            return {"policies": [r.to_dict() for r in q.all()]}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/ai-policy/{policy_id}", dependencies=[Depends(require_api_key)])
+async def get_ai_policy(policy_id: str):
+    try:
+        with _db_session() as s:
+            row = s.get(AIPolicyModel, policy_id)
+            if not row:
+                return JSONResponse({"error": "AI policy not found"}, 404)
+            return {"policy": row.to_dict()}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/ai-policy", dependencies=[Depends(require_api_key)])
+async def create_ai_policy(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, 400)
+    if not body.get("title"):
+        return JSONResponse({"error": "title is required"}, 400)
+    try:
+        with _db_session() as s:
+            row = AIPolicyModel(
+                id=uuid.uuid4().hex[:16],
+                title=body["title"],
+                version=body.get("version", "v1.0.0"),
+                bu=body.get("bu", ""),
+                status=body.get("status", "draft"),
+                body_md=body.get("body_md", ""),
+                scope_json=json.dumps(body.get("scope", {})),
+                risk_appetite_json=json.dumps(body.get("risk_appetite", {})),
+                operational_safeguards_json=json.dumps(body.get("operational_safeguards", {})),
+                consumer_protection_json=json.dumps(body.get("consumer_protection", {})),
+                liability_framework_json=json.dumps(body.get("liability_framework", {})),
+            )
+            s.add(row)
+            s.commit()
+            return {"ok": True, "policy": row.to_dict()}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.patch("/api/ai-policy/{policy_id}", dependencies=[Depends(require_api_key)])
+async def update_ai_policy(policy_id: str, request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, 400)
+    try:
+        with _db_session() as s:
+            row = s.get(AIPolicyModel, policy_id)
+            if not row:
+                return JSONResponse({"error": "AI policy not found"}, 404)
+            # Editing a board-approved policy flips it back to draft —
+            # approval artifacts must not be quietly mutated.
+            if row.status == "board_approved":
+                row.status = "draft"
+                row.approved_by = ""
+                row.approved_role = ""
+                row.approved_at = None
+                row.board_minutes_ref = ""
+            for fld in ("title", "version", "bu", "body_md", "board_minutes_ref"):
+                if fld in body:
+                    setattr(row, fld, body[fld])
+            for json_fld, key in [
+                ("scope_json", "scope"),
+                ("risk_appetite_json", "risk_appetite"),
+                ("operational_safeguards_json", "operational_safeguards"),
+                ("consumer_protection_json", "consumer_protection"),
+                ("liability_framework_json", "liability_framework"),
+            ]:
+                if key in body:
+                    setattr(row, json_fld, json.dumps(body[key]))
+            s.commit()
+            return {"ok": True, "policy": row.to_dict()}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/ai-policy/{policy_id}/approve", dependencies=[Depends(require_api_key)])
+async def approve_ai_policy(policy_id: str, request: Request):
+    """Board / Audit-Committee sign-off. Requires role + minutes reference so
+    the approval is defensible at a supervisory inspection."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, 400)
+    approver = (body.get("approved_by") or "").strip()
+    role = (body.get("approved_role") or "").strip()
+    minutes_ref = (body.get("board_minutes_ref") or "").strip()
+    next_review_at = body.get("next_review_at")
+    if not approver or not role:
+        return JSONResponse(
+            {"error": "approved_by and approved_role are required"}, 400,
+        )
+    try:
+        with _db_session() as s:
+            row = s.get(AIPolicyModel, policy_id)
+            if not row:
+                return JSONResponse({"error": "AI policy not found"}, 404)
+            # Supersede any other board_approved policy in the same BU.
+            if row.bu:
+                s.query(AIPolicyModel).filter(
+                    AIPolicyModel.bu == row.bu,
+                    AIPolicyModel.status == "board_approved",
+                    AIPolicyModel.id != row.id,
+                ).update({AIPolicyModel.status: "superseded"})
+            row.status = "board_approved"
+            row.approved_by = approver
+            row.approved_role = role
+            row.approved_at = datetime.utcnow()
+            row.board_minutes_ref = minutes_ref
+            if next_review_at:
+                try:
+                    row.next_review_at = datetime.fromisoformat(next_review_at.replace("Z", ""))
+                except Exception:
+                    pass
+            s.commit()
+            return {"ok": True, "policy": row.to_dict()}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/ai-policy/{policy_id}/export", dependencies=[Depends(require_api_key)])
+async def export_ai_policy_pdf(policy_id: str):
+    """Render a signed PDF for the policy. Signature + sha256 land in
+    report_log so regulators can cross-verify via /api/reports/verify."""
+    try:
+        with _db_session() as s:
+            row = s.get(AIPolicyModel, policy_id)
+            if not row:
+                return JSONResponse({"error": "AI policy not found"}, 404)
+            from rbi_policy_generator import generate_ai_policy_pdf
+            from report_signer import sign_bytes
+
+            pdf_bytes = generate_ai_policy_pdf(row.to_dict())
+            sig = sign_bytes(pdf_bytes)
+            row.pdf_sha256 = sig.get("sha256", "")
+            log_row = ReportLogModel(
+                id=uuid.uuid4().hex[:16],
+                report_type="ai_policy_rbi_rec14",
+                agent_ids_json="[]",
+                bu=row.bu,
+                period=row.version,
+                generated_at=datetime.utcnow(),
+                generated_by="",
+                sha256=sig.get("sha256", ""),
+                signature_b64=sig.get("signature_b64", ""),
+                key_fingerprint=sig.get("key_fingerprint", ""),
+                algorithm=sig.get("algorithm", ""),
+                signed=bool(sig.get("signed")),
+            )
+            s.add(log_row)
+            s.commit()
+        from starlette.responses import Response
+        filename = f"AEGIS_AIPolicy_{row.bu or 'global'}_{row.version}.pdf"
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Policy-SHA256": sig.get("sha256", ""),
+                "X-Policy-Signed": str(bool(sig.get("signed"))).lower(),
+            },
+        )
+    except Exception as e:
+        logger.error(f"[AIPolicy] export failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── Rec 25: Public AI Disclosures PDF ───────────────────────────────
+
+@app.post("/api/disclosures/generate", dependencies=[Depends(require_api_key)])
+async def generate_ai_disclosures(request: Request):
+    """Render a public-facing AI disclosures PDF (RBI FREE-AI Rec 25).
+
+    REs publish this on their website and include it in annual reports.
+    Body: entity_name, period, ai_models[], governance_summary,
+    consumer_rights, grievance_url, incident_summary,
+    prior_period_change_log, executive_summary.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, 400)
+    if not body.get("entity_name"):
+        return JSONResponse({"error": "entity_name is required"}, 400)
+    try:
+        from rbi_policy_generator import generate_ai_disclosures_pdf
+        from report_signer import sign_bytes
+        pdf_bytes = generate_ai_disclosures_pdf(body)
+        sig = sign_bytes(pdf_bytes)
+        with _db_session() as s:
+            log_row = ReportLogModel(
+                id=uuid.uuid4().hex[:16],
+                report_type="ai_disclosures_rbi_rec25",
+                agent_ids_json="[]",
+                bu=body.get("bu", ""),
+                period=body.get("period", ""),
+                generated_at=datetime.utcnow(),
+                generated_by=body.get("generated_by", ""),
+                sha256=sig.get("sha256", ""),
+                signature_b64=sig.get("signature_b64", ""),
+                key_fingerprint=sig.get("key_fingerprint", ""),
+                algorithm=sig.get("algorithm", ""),
+                signed=bool(sig.get("signed")),
+            )
+            s.add(log_row)
+            s.commit()
+        from starlette.responses import Response
+        slug = (body["entity_name"] or "entity").replace(" ", "_")
+        filename = f"AEGIS_AIDisclosures_{slug}_{body.get('period', 'current')}.pdf"
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Disclosures-SHA256": sig.get("sha256", ""),
+                "X-Disclosures-Signed": str(bool(sig.get("signed"))).lower(),
+            },
+        )
+    except Exception as e:
+        logger.error(f"[Disclosures] generate failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── Rec 18: Grievances (consumer-facing) ────────────────────────────
+
+@app.post("/api/grievances")
+async def lodge_grievance(request: Request):
+    """Public endpoint — consumers lodge an AI-related grievance. No API
+    key requirement so affected individuals can reach it from an RE's
+    website. Rate-limit upstream in production."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, 400)
+    if not (body.get("complainant_email") or body.get("complainant_name")):
+        return JSONResponse(
+            {"error": "Either complainant_email or complainant_name is required"}, 400,
+        )
+    try:
+        with _db_session() as s:
+            row = GrievanceModel(
+                id=uuid.uuid4().hex[:16],
+                complainant_name=body.get("complainant_name", ""),
+                complainant_email=body.get("complainant_email", ""),
+                agent_id=body.get("agent_id"),
+                decision_id=body.get("decision_id"),
+                category=body.get("category", "explanation"),
+                body=body.get("body", ""),
+            )
+            s.add(row)
+            s.commit()
+            return {"ok": True, "grievance_id": row.id, "status": row.status}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/grievances", dependencies=[Depends(require_api_key)])
+async def list_grievances(status: str = "", category: str = "", limit: int = 100):
+    limit = max(1, min(int(limit), 500))
+    try:
+        with _db_session() as s:
+            q = s.query(GrievanceModel)
+            if status:
+                q = q.filter(GrievanceModel.status == status)
+            if category:
+                q = q.filter(GrievanceModel.category == category)
+            q = q.order_by(GrievanceModel.created_at.desc()).limit(limit)
+            return {"grievances": [r.to_dict() for r in q.all()]}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/grievances/{grievance_id}/resolve", dependencies=[Depends(require_api_key)])
+async def resolve_grievance(grievance_id: str, request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        with _db_session() as s:
+            row = s.get(GrievanceModel, grievance_id)
+            if not row:
+                return JSONResponse({"error": "Grievance not found"}, 404)
+            row.status = body.get("status", "resolved")
+            row.resolution_notes = body.get("resolution_notes", row.resolution_notes or "")
+            row.assigned_to = body.get("assigned_to", row.assigned_to or "")
+            row.resolved_at = datetime.utcnow()
+            s.commit()
+            return {"ok": True, "grievance": row.to_dict()}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/grievances/{grievance_id}/explanation", dependencies=[Depends(require_api_key)])
+async def grievance_explanation_pdf(grievance_id: str):
+    """Right-to-explanation per RBI FREE-AI §4.4.55 — if the grievance
+    references a specific decision, pull the explainability trace from
+    trace_spans / audit_log and return a signed PDF suitable for
+    customer delivery.
+
+    If the decision_id resolves to nothing we still return a PDF that
+    says "No corresponding decision on file" so the consumer gets a
+    verifiable response rather than a 404.
+    """
+    try:
+        with _db_session() as s:
+            g = s.get(GrievanceModel, grievance_id)
+            if not g:
+                return JSONResponse({"error": "Grievance not found"}, 404)
+            from rbi_policy_generator import generate_ai_disclosures_pdf
+            from report_signer import sign_bytes
+
+            # Build a minimal explanation-report dict. Heavy ExplainabilityEngine
+            # integration lives in v47 — this first cut gives auditors a signed
+            # artifact per Rec 18 without wiring Q15 end-to-end here.
+            explanation_payload = {
+                "entity_name": "Right-to-Explanation Response",
+                "period": f"Grievance {g.id}",
+                "executive_summary": (
+                    f"This document is issued in response to grievance {g.id} "
+                    f"lodged on {g.created_at.isoformat() if g.created_at else '—'}Z "
+                    f"by {g.complainant_name or 'an affected individual'}. "
+                    f"The grievance references {('decision ' + g.decision_id) if g.decision_id else 'no specific decision'}."
+                ),
+                "governance_summary": {
+                    "grievance_id": g.id,
+                    "category": g.category,
+                    "agent_id": g.agent_id or "—",
+                    "decision_id": g.decision_id or "—",
+                    "grievance_body": g.body or "—",
+                    "resolution_notes": g.resolution_notes or "(pending)",
+                },
+                "consumer_rights": {
+                    "right_to_explanation": (
+                        "You are entitled to an explanation of how the AI system "
+                        "arrived at the referenced decision."
+                    ),
+                    "right_to_correction": (
+                        "If any underlying data is incorrect, you may request correction."
+                    ),
+                    "right_to_escalate": (
+                        "If this response is insufficient, you may escalate to the "
+                        "RBI Banking Ombudsman."
+                    ),
+                },
+            }
+            pdf_bytes = generate_ai_disclosures_pdf(explanation_payload)
+            sig = sign_bytes(pdf_bytes)
+            g.explanation_pdf_sha256 = sig.get("sha256", "")
+            s.commit()
+        from starlette.responses import Response
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="AEGIS_Explanation_{grievance_id}.pdf"',
+                "X-Explanation-SHA256": sig.get("sha256", ""),
+            },
+        )
+    except Exception as e:
+        logger.error(f"[Grievance] explanation PDF failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── Rec 21: AI BCP Drills ───────────────────────────────────────────
+
+@app.get("/api/bcp/drills", dependencies=[Depends(require_api_key)])
+async def list_bcp_drills(agent_id: str = "", limit: int = 100):
+    limit = max(1, min(int(limit), 500))
+    try:
+        with _db_session() as s:
+            q = s.query(BCPDrillModel)
+            if agent_id:
+                q = q.filter(BCPDrillModel.agent_id == agent_id)
+            q = q.order_by(BCPDrillModel.started_at.desc()).limit(limit)
+            return {"drills": [r.to_dict() for r in q.all()]}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/bcp/drill/{agent_id}", dependencies=[Depends(require_api_key)])
+async def run_bcp_drill(agent_id: str, request: Request):
+    """Simulate a model-failure / dependency-outage / drift event against
+    the agent, verify its fallback mechanism runs, and record the outcome.
+
+    Body:
+        drill_type: model_failure | dep_outage | drift (default: model_failure)
+        triggered_by: operator email
+        trigger: manual | scheduled | incident (default: manual)
+
+    The drill itself is currently a soft check — we verify the agent's
+    declared fallback configuration is present and well-formed. Future
+    versions will invoke the actual fallback path end-to-end.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    drill_type = body.get("drill_type", "model_failure")
+    triggered_by = body.get("triggered_by", "")
+    trigger = body.get("trigger", "manual")
+
+    started = datetime.utcnow()
+    t0 = time.time()
+    outcome = "passed"
+    fallback_verified = True
+    details: dict = {"drill_type": drill_type, "checks": []}
+
+    try:
+        with _db_session() as s:
+            agent = s.get(AgentModel, agent_id)
+            if not agent:
+                # No agent — the drill itself records a failure.
+                outcome = "failed"
+                fallback_verified = False
+                details["checks"].append({"name": "agent_exists", "passed": False})
+            else:
+                # Check 1: agent is at least partially reachable (has recent heartbeat or was intentionally stopped)
+                stale_ok = agent.status in ("idle", "running", "paused", "stopped")
+                details["checks"].append({"name": "status_known", "passed": bool(stale_ok), "status": agent.status})
+                # Check 2: governance_config_json parses + has a fallback hint
+                cfg = {}
+                try:
+                    cfg = json.loads(agent.governance_config_json or "{}")
+                except Exception:
+                    pass
+                has_cb = bool(cfg.get("circuit_breaker") or cfg.get("Q16") or cfg.get("dependency"))
+                details["checks"].append({"name": "circuit_breaker_configured", "passed": has_cb})
+                # Check 3: recent Q27 incident record (tests the paging path)
+                recent_inc = (
+                    s.query(IncidentModel)
+                    .filter(IncidentModel.agent_id == agent_id)
+                    .order_by(IncidentModel.created_at.desc())
+                    .first()
+                )
+                details["checks"].append({"name": "incident_trail_present", "passed": bool(recent_inc)})
+                if not has_cb:
+                    outcome = "failed"
+                    fallback_verified = False
+
+            drill = BCPDrillModel(
+                id=uuid.uuid4().hex[:16],
+                agent_id=agent_id,
+                drill_type=drill_type,
+                triggered_by=triggered_by,
+                trigger=trigger,
+                outcome=outcome,
+                fallback_path_verified=fallback_verified,
+                duration_ms=int((time.time() - t0) * 1000),
+                details_json=json.dumps(details),
+                started_at=started,
+                completed_at=datetime.utcnow(),
+            )
+            s.add(drill)
+            s.commit()
+            return {"ok": True, "drill": drill.to_dict()}
+    except Exception as e:
+        logger.error(f"[BCP] drill failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── Rec 24: Risk Tier + Third-Party Audit Bundle ───────────────────
+
+@app.patch("/api/agents/{agent_id}/risk-tier", dependencies=[Depends(require_api_key)])
+async def set_agent_risk_tier(agent_id: str, request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, 400)
+    tier = (body.get("risk_tier") or "").upper()
+    if tier not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+        return JSONResponse(
+            {"error": "risk_tier must be one of LOW / MEDIUM / HIGH / CRITICAL"}, 400,
+        )
+    rationale = body.get("rationale", "")
+    try:
+        with _db_session() as s:
+            agent = s.get(AgentModel, agent_id)
+            if not agent:
+                return JSONResponse({"error": "Agent not found"}, 404)
+            agent.risk_tier = tier
+            agent.risk_tier_rationale = rationale
+            s.commit()
+            return {
+                "ok": True,
+                "agent_id": agent_id,
+                "risk_tier": tier,
+                "rationale": rationale,
+                "audit_cadence": _audit_cadence_for(tier),
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+def _audit_cadence_for(tier: str) -> dict:
+    """Risk-tier → audit cadence mapping per RBI FREE-AI Rec 24."""
+    return {
+        "LOW":      {"internal": "annual",      "third_party_required": False},
+        "MEDIUM":   {"internal": "semi-annual", "third_party_required": False},
+        "HIGH":     {"internal": "quarterly",   "third_party_required": True},
+        "CRITICAL": {"internal": "monthly",     "third_party_required": True},
+    }.get(tier.upper(), {"internal": "semi-annual", "third_party_required": False})
+
+
+@app.get("/api/audit/bundle/{agent_id}", dependencies=[Depends(require_api_key)])
+async def third_party_audit_bundle(agent_id: str):
+    """Rec 24 third-party audit bundle — ZIP file with everything an
+    external auditor needs for an end-to-end review of one agent.
+
+    Contents:
+        - agent_card.json   (model card: identity, framework, config, risk tier)
+        - recent_audit.json (last 500 audit_log rows for this agent)
+        - recent_incidents.json
+        - recent_canary_runs.json (pre/post-deploy red-team)
+        - recent_bcp_drills.json
+        - mcp_trust_records.json
+        - manifest.json     (generation metadata + signed sha256 per file)
+    """
+    import io
+    import zipfile
+
+    try:
+        with _db_session() as s:
+            agent = s.get(AgentModel, agent_id)
+            if not agent:
+                return JSONResponse({"error": "Agent not found"}, 404)
+
+            agent_card = {
+                "agent_id": agent.id,
+                "agent_code": agent.agent_code,
+                "name": agent.name,
+                "bu": agent.bu,
+                "framework": agent.framework,
+                "risk_tier": getattr(agent, "risk_tier", "MEDIUM") or "MEDIUM",
+                "risk_tier_rationale": getattr(agent, "risk_tier_rationale", "") or "",
+                "autonomy_tier": agent.autonomy_tier,
+                "cost_budget": agent.cost_budget,
+                "max_iterations": agent.max_iterations,
+                "is_workflow": bool(agent.is_workflow),
+                "created_at": agent.created_at.isoformat() if agent.created_at else None,
+            }
+
+            # Query the supporting evidence tables; cap at 500 each so the
+            # bundle stays manageable for common agents.
+            audit_rows = (
+                s.query(AuditModel)
+                .filter(AuditModel.agent_id == agent_id)
+                .order_by(AuditModel.created_at.desc())
+                .limit(500)
+                .all()
+            )
+            inc_rows = (
+                s.query(IncidentModel)
+                .filter(IncidentModel.agent_id == agent_id)
+                .order_by(IncidentModel.created_at.desc())
+                .limit(200)
+                .all()
+            )
+            canary_rows = (
+                s.query(CanaryRunModel)
+                .filter(CanaryRunModel.agent_id == agent_id)
+                .order_by(CanaryRunModel.started_at.desc())
+                .limit(100)
+                .all()
+            )
+            drill_rows = (
+                s.query(BCPDrillModel)
+                .filter(BCPDrillModel.agent_id == agent_id)
+                .order_by(BCPDrillModel.started_at.desc())
+                .limit(100)
+                .all()
+            )
+            mcp_rows = (
+                s.query(MCPServerTrustModel)
+                .filter(MCPServerTrustModel.agent_id == agent_id)
+                .all()
+            )
+
+        import hashlib
+
+        def _dump(obj) -> bytes:
+            return json.dumps(obj, indent=2, default=str).encode("utf-8")
+
+        files: dict[str, bytes] = {
+            "agent_card.json": _dump(agent_card),
+            "recent_audit.json": _dump([r.to_dict() if hasattr(r, "to_dict") else {
+                "id": getattr(r, "id", ""),
+                "tool_name": getattr(r, "tool_name", ""),
+                "allowed": getattr(r, "allowed", None),
+                "reason": getattr(r, "reason", ""),
+                "created_at": str(getattr(r, "created_at", "")),
+            } for r in audit_rows]),
+            "recent_incidents.json": _dump([r.to_dict() for r in inc_rows]),
+            "recent_canary_runs.json": _dump([
+                r.to_dict() if hasattr(r, "to_dict") else {"id": r.id}
+                for r in canary_rows
+            ]),
+            "recent_bcp_drills.json": _dump([r.to_dict() for r in drill_rows]),
+            "mcp_trust_records.json": _dump([r.to_dict() for r in mcp_rows]),
+        }
+
+        manifest = {
+            "agent_id": agent_id,
+            "generated_at": datetime.utcnow().isoformat() + "Z",
+            "format": "rbi_free_ai_rec24_third_party_audit_bundle_v1",
+            "audit_cadence": _audit_cadence_for(agent_card["risk_tier"]),
+            "file_sha256": {
+                name: hashlib.sha256(content).hexdigest()
+                for name, content in files.items()
+            },
+        }
+        files["manifest.json"] = _dump(manifest)
+
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, content in files.items():
+                zf.writestr(name, content)
+        from starlette.responses import Response
+        return Response(
+            content=zbuf.getvalue(),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="AEGIS_AuditBundle_{agent_id}.zip"',
+            },
+        )
+    except Exception as e:
+        logger.error(f"[AuditBundle] failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── Rec 8: Incident recurrence + remediation ───────────────────────
+
+@app.patch("/api/incidents/{incident_id}/remediation", dependencies=[Depends(require_api_key)])
+async def update_incident_remediation(incident_id: str, request: Request):
+    """Update an incident with remediation notes + recurrence linkage.
+
+    Body:
+        remediation_status: acknowledged | remediation_in_progress | remediated | recurrence
+        remediation_notes: free text
+        recurrence_of: prior incident_id (if this is a repeat)
+
+    RBI FREE-AI Rec 8: graded-liability requires REs to demonstrate they
+    took corrective action on the prior incident in a recurrence chain —
+    otherwise the tolerant supervisory stance does not apply.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, 400)
+    try:
+        with _db_session() as s:
+            row = s.get(IncidentModel, incident_id)
+            if not row:
+                return JSONResponse({"error": "Incident not found"}, 404)
+            if "remediation_status" in body:
+                row.remediation_status = body["remediation_status"]
+            if "remediation_notes" in body:
+                row.remediation_notes = body["remediation_notes"]
+            if "recurrence_of" in body:
+                prior = s.get(IncidentModel, body["recurrence_of"])
+                if not prior:
+                    return JSONResponse(
+                        {"error": f"recurrence_of incident '{body['recurrence_of']}' not found"},
+                        400,
+                    )
+                row.recurrence_of = body["recurrence_of"]
+                if row.remediation_status in ("none", ""):
+                    row.remediation_status = "recurrence"
+            s.commit()
+            return {"ok": True, "incident": row.to_dict()}
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 

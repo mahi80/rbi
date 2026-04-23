@@ -8,7 +8,7 @@ import {
   SettingOutlined, BellOutlined, KeyOutlined, EyeOutlined, CodeOutlined,
   FormOutlined, SolutionOutlined, UserOutlined, LogoutOutlined,
   LockOutlined, AlertOutlined, BookOutlined, FileTextOutlined, SecurityScanOutlined,
-  ReadOutlined,
+  ReadOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
@@ -112,6 +112,9 @@ const menuItems = [
   { key: 'grp-regulatory', icon: <FileTextOutlined />, label: 'REGULATORY', children: [
     { key: '/reports', icon: <FileTextOutlined />, label: 'Reports' },
     { key: '/dpia', icon: <SecurityScanOutlined />, label: 'DPIA' },
+    { key: '/ai-policy', icon: <FileProtectOutlined />, label: 'AI Policy (Board)' },
+    { key: '/grievances', icon: <MessageOutlined />, label: 'Grievances' },
+    { key: '/bcp-drills', icon: <ThunderboltOutlined />, label: 'BCP Drills' },
   ]},
   { key: 'grp-analytics', icon: <HistoryOutlined />, label: 'ANALYTICS', children: [
     { key: '/sessions', icon: <HistoryOutlined />, label: 'Sessions' },
@@ -140,6 +143,8 @@ const GROUP_BY_PATH: Record<string, string> = {
   '/ai-registry': 'grp-security', '/vulnops': 'grp-security',
   '/mcp-trust': 'grp-security',
   '/reports': 'grp-regulatory', '/dpia': 'grp-regulatory',
+  '/ai-policy': 'grp-regulatory', '/grievances': 'grp-regulatory',
+  '/bcp-drills': 'grp-regulatory',
   '/sessions': 'grp-analytics', '/evaluations': 'grp-analytics',
   '/memory': 'grp-analytics',
 };
