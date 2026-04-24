@@ -1,0 +1,475 @@
+"""AEGIS conversational assistant — the pull-mode side of the mascot.
+
+Input:    {text, conversation_id?}
+Output:   {intent, answer, data?, artifacts?, sql?}
+
+Intents:
+  - report_request  → dispatch to existing /api/reports/* endpoints
+  - sql_question    → NLP-to-SQL over postgres (read-only, guard-railed)
+  - general_chat    → direct SLM answer
+
+Guardrails on NLP-to-SQL:
+  - Regex blocks INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE
+  - Append LIMIT 500 if missing
+  - Run as read-only user (ACP_READER_DSN) with statement_timeout 5s
+  - Only one statement per query
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger("acp.ai_assistant")
+
+# ── SLM client ────────────────────────────────────────────────────────────
+_GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+_GROQ_MODEL = os.environ.get("AI_ASSISTANT_MODEL", "gemma2-9b-it")
+_TIMEOUT_SEC = float(os.environ.get("AI_ASSISTANT_TIMEOUT_SEC", "6.0"))
+
+try:
+    from groq import Groq
+    _groq_client: Any = Groq(api_key=_GROQ_KEY) if _GROQ_KEY else None
+except Exception:  # noqa: BLE001
+    _groq_client = None
+
+# ── Schema catalog (loaded once) ─────────────────────────────────────────
+_SCHEMA_PATH = Path(__file__).parent / "ai_schema.yaml"
+_schema_text = ""
+try:
+    _schema_text = _SCHEMA_PATH.read_text(encoding="utf-8") if _SCHEMA_PATH.exists() else ""
+except Exception as e:  # noqa: BLE001
+    logger.warning("Could not load ai_schema.yaml: %s", e)
+
+# ── Read-only DB engine (lazy) ────────────────────────────────────────────
+_reader_engine: Any = None
+
+
+def _get_reader_engine():
+    """Lazily build the read-only SQLAlchemy engine."""
+    global _reader_engine
+    if _reader_engine is not None:
+        return _reader_engine
+    dsn = os.environ.get("ACP_READER_DSN", "").strip()
+    if not dsn:
+        # Fallback: use the main DSN but we still rely on SQL regex guardrail
+        dsn = os.environ.get("ACP_DATABASE_URL", "").strip()
+    if not dsn:
+        return None
+    try:
+        from sqlalchemy import create_engine
+        _reader_engine = create_engine(
+            dsn,
+            echo=False,
+            pool_pre_ping=True,
+            pool_size=2,
+            max_overflow=2,
+            pool_recycle=3600,
+            connect_args={
+                # Enforce 5s statement timeout at the server side
+                "options": "-c statement_timeout=5000",
+            },
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.error("Could not build reader engine: %s", e)
+        _reader_engine = None
+    return _reader_engine
+
+
+# ── Intent + entity classification ────────────────────────────────────────
+_CLASSIFIER_SYSTEM = """You classify a user message about an AI governance dashboard.
+Output STRICT JSON only, no prose, no code fences:
+{
+  "intent": "report_request" | "sql_question" | "general_chat",
+  "report_type": "rbi_quarterly" | "eu_ai_act" | "gdpr" | "owasp_llm_top_10" | "nist_ai_rmf" | "uk_ai" | "vuln" | "dpia" | "bcp" | null,
+  "bu": "<business unit or null>",
+  "agent_id": "<agent id/code or null>",
+  "onboarding_id": "<numeric id or null>",
+  "dpia_id": "<dpia id or null>",
+  "timeframe_days": <integer or null>
+}
+
+report_request = the user asks to generate/download/show a specific report
+sql_question   = the user asks a factual question answerable from data (counts, lists, breakdowns)
+general_chat   = everything else (explanations, help, greetings)
+"""
+
+_SQL_SYSTEM_TEMPLATE = """You are an expert postgres query author. Using ONLY the schema below, write ONE read-only SELECT query that answers the user's question.
+
+SCHEMA
+------
+{schema}
+
+RULES
+- Output ONLY the SQL — no prose, no markdown, no semicolon-chained statements.
+- SELECT only. Never INSERT/UPDATE/DELETE/DROP/ALTER/TRUNCATE/CREATE/GRANT.
+- Add LIMIT 500 if missing (unless the query is purely aggregate).
+- Use postgres syntax (e.g. NOW() - INTERVAL '7 days').
+- Default filters: is_test_agent = false for agents table unless user asks about test agents.
+- Return aggregates where the question asks "how many" / "count".
+- If the question cannot be answered from the schema, return: SELECT 'question_out_of_scope' AS error;
+"""
+
+_SUMMARIZE_SYSTEM = """You are AEGIS, the dashboard's autonomous monitor. Summarize this SQL result for the user.
+- 1-2 sentences, first person, casual but precise.
+- If the result is empty, say so politely.
+- If it's a single number/aggregate, lead with the number.
+- Don't repeat the SQL; don't restate the question verbatim.
+"""
+
+_CHAT_SYSTEM = """You are AEGIS, the autonomous monitor for an AI governance platform watching 32 controls (Q1-Q35) across 8 frameworks (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI). Six compliance frameworks: EU AI Act, GDPR, OWASP LLM Top 10, RBI FREE-AI, NIST AI RMF, UK AI.
+Answer the user's question in 1-3 sentences. Casual, first person, accurate. No markdown."""
+
+
+# ── Report dispatch ───────────────────────────────────────────────────────
+def _dispatch_report(entities: dict) -> dict:
+    """Turn extracted entities into an artifact link pointing at an existing endpoint."""
+    rt = (entities.get("report_type") or "").lower() or None
+    bu = entities.get("bu")
+    agent_id = entities.get("agent_id")
+    onboarding_id = entities.get("onboarding_id")
+    dpia_id = entities.get("dpia_id")
+
+    if rt == "vuln":
+        if onboarding_id:
+            return {
+                "answer": f"Vulnerability report for onboarding request #{onboarding_id}.",
+                "artifacts": [{
+                    "label": f"Download vuln report PDF (#{onboarding_id})",
+                    "href": f"/api/onboarding/{onboarding_id}/vuln-report-pdf",
+                }],
+            }
+        return {
+            "answer": "I need the onboarding request ID to pull the vuln report. Try: 'vuln report for onboarding 42'.",
+            "artifacts": [],
+        }
+
+    if rt == "dpia":
+        if dpia_id:
+            return {
+                "answer": f"DPIA export for {dpia_id}.",
+                "artifacts": [{
+                    "label": f"Download DPIA {dpia_id}",
+                    "href": f"/api/dpia/{dpia_id}/export",
+                }],
+            }
+        return {
+            "answer": "Which DPIA? Give me the DPIA id.",
+            "artifacts": [{"label": "Open DPIA list", "href": "/dpia"}],
+        }
+
+    if rt in ("rbi_quarterly", "rbi", "rbi_free_ai"):
+        body = {"report_type": "rbi_quarterly"}
+        if bu:
+            body["bu"] = bu
+        return {
+            "answer": "Generating RBI quarterly report.",
+            "artifacts": [{
+                "label": "Generate RBI quarterly",
+                "action": "post_report",
+                "endpoint": "/api/reports/generate",
+                "body": body,
+            }],
+        }
+
+    if rt == "bcp":
+        return {
+            "answer": "BCP drill section is part of the RBI compliance snapshot.",
+            "artifacts": [{
+                "label": "Open RBI compliance snapshot",
+                "href": "/api/compliance/rbi/report",
+            }],
+        }
+
+    if rt in ("eu_ai_act", "gdpr", "owasp_llm_top_10", "nist_ai_rmf", "uk_ai"):
+        report_type_map = {
+            "eu_ai_act": "eu_ai_act",
+            "gdpr": "gdpr",
+            "owasp_llm_top_10": "owasp_llm_top_10",
+            "nist_ai_rmf": "nist_ai_rmf",
+            "uk_ai": "uk_ai_framework",
+        }
+        body = {"report_type": report_type_map[rt]}
+        if bu:
+            body["bu"] = bu
+        return {
+            "answer": f"Generating {rt} report.",
+            "artifacts": [{
+                "label": f"Generate {rt}",
+                "action": "post_report",
+                "endpoint": "/api/reports/generate",
+                "body": body,
+            }],
+        }
+
+    return {
+        "answer": "I can generate RBI quarterly, EU AI Act, GDPR, OWASP LLM, NIST AI RMF, UK AI, vuln, or DPIA reports. Which one?",
+        "artifacts": [{"label": "Open reports page", "href": "/reports"}],
+    }
+
+
+# ── SQL guardrails ────────────────────────────────────────────────────────
+_BANNED_SQL = re.compile(
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|COPY|VACUUM|REINDEX)\b",
+    re.IGNORECASE,
+)
+
+
+def _scrub_sql(raw_sql: str) -> str:
+    """Strip code fences / leading labels. Return bare SQL."""
+    s = raw_sql.strip()
+    # Strip code fences
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z]*\n?", "", s)
+        if s.endswith("```"):
+            s = s[:-3]
+    s = s.strip().rstrip(";").strip()
+    return s
+
+
+def _sql_is_safe(sql: str) -> tuple[bool, str]:
+    if not sql:
+        return False, "empty SQL"
+    if _BANNED_SQL.search(sql):
+        return False, "write operations are not allowed"
+    # Only allow single statement
+    if sql.count(";") > 0:
+        return False, "only one statement allowed"
+    if not re.match(r"^\s*(SELECT|WITH)\b", sql, re.IGNORECASE):
+        return False, "only SELECT / WITH allowed"
+    return True, "ok"
+
+
+def _ensure_limit(sql: str, default: int = 500) -> str:
+    """Append LIMIT default if the query looks row-returning and has no LIMIT."""
+    if re.search(r"\bLIMIT\s+\d+\b", sql, re.IGNORECASE):
+        return sql
+    # Don't add LIMIT to pure aggregate queries
+    if re.match(r"^\s*SELECT\s+(COUNT|SUM|AVG|MIN|MAX)\b", sql, re.IGNORECASE):
+        return sql
+    return f"{sql} LIMIT {default}"
+
+
+def _run_sql(sql: str) -> dict:
+    """Execute SQL against the read-only engine. Return {rows, columns, row_count, error?}."""
+    engine = _get_reader_engine()
+    if engine is None:
+        return {"error": "read-only database engine is not configured", "rows": [], "columns": []}
+    try:
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            result = conn.execute(text(sql))
+            columns = list(result.keys()) if result.returns_rows else []
+            rows_raw = result.fetchall() if result.returns_rows else []
+            rows = [
+                {c: _jsonable(v) for c, v in zip(columns, row)}
+                for row in rows_raw[:50]  # truncate for the bubble
+            ]
+            return {
+                "rows": rows,
+                "columns": columns,
+                "row_count": len(rows_raw),
+                "truncated": len(rows_raw) > 50,
+            }
+    except Exception as e:  # noqa: BLE001
+        msg = str(e)
+        if "statement timeout" in msg.lower() or "canceling statement" in msg.lower():
+            return {"error": "query took too long (5s limit hit). Try narrowing the filters.", "rows": [], "columns": []}
+        logger.warning("NLP-to-SQL execution failed: %s", e)
+        return {"error": f"query failed: {msg[:200]}", "rows": [], "columns": []}
+
+
+def _jsonable(v: Any) -> Any:
+    if v is None:
+        return None
+    if isinstance(v, (str, int, float, bool)):
+        return v
+    return str(v)
+
+
+# ── SLM wrappers ──────────────────────────────────────────────────────────
+def _slm_json(system: str, user: str, max_tokens: int = 400) -> dict:
+    if _groq_client is None:
+        return {}
+    try:
+        completion = _groq_client.chat.completions.create(  # type: ignore[attr-defined]
+            model=_GROQ_MODEL,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            temperature=0.1,
+            max_tokens=max_tokens,
+            response_format={"type": "json_object"},
+            timeout=_TIMEOUT_SEC,
+        )
+        raw = completion.choices[0].message.content or "{}"
+        return json.loads(raw)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("SLM JSON call failed: %s", e)
+        return {}
+
+
+def _slm_text(system: str, user: str, max_tokens: int = 300) -> str:
+    if _groq_client is None:
+        return ""
+    try:
+        completion = _groq_client.chat.completions.create(  # type: ignore[attr-defined]
+            model=_GROQ_MODEL,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            temperature=0.3,
+            max_tokens=max_tokens,
+            timeout=_TIMEOUT_SEC,
+        )
+        return (completion.choices[0].message.content or "").strip()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("SLM text call failed: %s", e)
+        return ""
+
+
+# ── Heuristic fallback for intent (works without SLM) ─────────────────────
+def _heuristic_intent(text: str) -> dict:
+    low = text.lower()
+    out = {
+        "intent": "general_chat",
+        "report_type": None, "bu": None, "agent_id": None,
+        "onboarding_id": None, "dpia_id": None, "timeframe_days": None,
+    }
+    if "report" in low or "generate" in low or "export" in low or ".pdf" in low:
+        out["intent"] = "report_request"
+        if "rbi" in low:
+            out["report_type"] = "rbi_quarterly"
+        elif "eu ai" in low or "eu_ai" in low:
+            out["report_type"] = "eu_ai_act"
+        elif "gdpr" in low:
+            out["report_type"] = "gdpr"
+        elif "owasp" in low:
+            out["report_type"] = "owasp_llm_top_10"
+        elif "nist" in low:
+            out["report_type"] = "nist_ai_rmf"
+        elif "vuln" in low or "vulnerability" in low:
+            out["report_type"] = "vuln"
+        elif "dpia" in low:
+            out["report_type"] = "dpia"
+        elif "bcp" in low:
+            out["report_type"] = "bcp"
+        # Try to pull a numeric onboarding id
+        m = re.search(r"onboarding\s*#?\s*(\d+)", low)
+        if m:
+            out["onboarding_id"] = m.group(1)
+        return out
+    if any(w in low for w in ("how many", "count", "list", "show me", "which agents", "who", "what is the", "breach", "over budget")):
+        out["intent"] = "sql_question"
+        return out
+    return out
+
+
+# ── Public entrypoint ─────────────────────────────────────────────────────
+def ask(text: str, conversation_id: str | None = None) -> dict:
+    """Main assistant entry. Returns {intent, answer, data?, artifacts?, sql?}."""
+    text = (text or "").strip()
+    if not text:
+        return {
+            "intent": "general_chat",
+            "answer": "Ask me anything — reports, counts, or how a control works.",
+            "artifacts": [],
+        }
+
+    # 1. Classify intent (SLM or heuristic)
+    entities = _slm_json(_CLASSIFIER_SYSTEM, text) or {}
+    if not entities.get("intent"):
+        entities = _heuristic_intent(text)
+
+    intent = entities.get("intent", "general_chat")
+
+    # 2. Dispatch
+    if intent == "report_request":
+        result = _dispatch_report(entities)
+        return {
+            "intent": "report_request",
+            "answer": result.get("answer", ""),
+            "artifacts": result.get("artifacts", []),
+        }
+
+    if intent == "sql_question":
+        sql_raw = _slm_text(
+            _SQL_SYSTEM_TEMPLATE.format(schema=_schema_text[:12000]),
+            text,
+            max_tokens=400,
+        )
+        sql = _scrub_sql(sql_raw)
+        if not sql:
+            return {
+                "intent": "sql_question",
+                "answer": "I couldn't build a safe SQL for that. Try asking in simpler terms.",
+                "artifacts": [],
+            }
+        ok, reason = _sql_is_safe(sql)
+        if not ok:
+            return {
+                "intent": "sql_question",
+                "answer": f"I blocked that query ({reason}). Try rephrasing as a read-only question.",
+                "sql": sql,
+                "artifacts": [],
+            }
+        sql = _ensure_limit(sql)
+        exec_result = _run_sql(sql)
+        if exec_result.get("error"):
+            return {
+                "intent": "sql_question",
+                "answer": f"Query didn't work: {exec_result['error']}",
+                "sql": sql,
+                "artifacts": [],
+            }
+        # 3. Summarize result
+        summary_user = json.dumps({
+            "question": text,
+            "sql": sql,
+            "row_count": exec_result.get("row_count", 0),
+            "sample_rows": exec_result.get("rows", [])[:10],
+        }, default=str)
+        summary = _slm_text(_SUMMARIZE_SYSTEM, summary_user, max_tokens=200) or (
+            f"Got {exec_result.get('row_count', 0)} rows."
+        )
+        return {
+            "intent": "sql_question",
+            "answer": summary,
+            "sql": sql,
+            "data": {
+                "columns": exec_result.get("columns", []),
+                "rows": exec_result.get("rows", []),
+                "row_count": exec_result.get("row_count", 0),
+                "truncated": exec_result.get("truncated", False),
+            },
+            "artifacts": [],
+        }
+
+    # general_chat
+    answer = _slm_text(_CHAT_SYSTEM, text, max_tokens=220) or (
+        "I'm AEGIS — I watch 32 controls across 8 frameworks. Ask me for a report, or about what's happening across your agents."
+    )
+    return {
+        "intent": "general_chat",
+        "answer": answer,
+        "artifacts": [],
+    }
+
+
+def idle_status_message(summary: dict) -> str:
+    """Generate a short ambient idle message from a dashboard-summary dict."""
+    if _groq_client is None:
+        agents = summary.get("total_agents", 0)
+        return f"Watching {agents} agents across 32 controls — all quiet."
+    user = "Dashboard snapshot: " + json.dumps(summary, default=str)
+    return _slm_text(
+        "You are AEGIS. Write ONE cheerful ambient status line (max 90 chars) summarising this snapshot. First person. No emojis.",
+        user,
+        max_tokens=60,
+    ) or "Watching your agents — all quiet."

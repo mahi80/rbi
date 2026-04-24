@@ -14,9 +14,13 @@
  *
  * Click navigates to the relevant page for the last significant signal.
  */
-import { useMemo, useState, useEffect } from 'react';
+import { useMemo, useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
+import { useAiMonitor } from '../api/hooks/useAiMonitor';
+import MascotSpeechBubble from './MascotSpeechBubble';
+import MascotChatPanel from './MascotChatPanel';
+import type { AiQuickAction } from '../api/types';
 
 type MascotState = 'idle' | 'active' | 'alert' | 'critical' | 'celebrating';
 type EyeExpression = 'normal' | 'wide' | 'happy' | 'dead';
@@ -93,6 +97,11 @@ function computeState(events: ReturnType<typeof useWebSocketStore.getState>['eve
       if (subtype === 'killed' || subtype === 'paused' || subtype === 'blocked') s = 'critical';
       else if (subtype === 'over_budget' || subtype === 'stopping') s = 'alert';
       else s = 'alert';
+    } else if (e.type === 'control_fired') {
+      const sev = String((data as { severity?: string }).severity || '').toUpperCase();
+      if (sev === 'CRITICAL') s = 'critical';
+      else if (sev === 'HIGH' || sev === 'MEDIUM') s = 'alert';
+      else s = 'active';
     } else if (e.type === 'approval_created') {
       s = 'alert';
     } else if (e.type === 'approval_resolved') {
@@ -122,10 +131,14 @@ export default function FloatingMascot() {
   const pendingApprovals = useWebSocketStore(s => s.pendingApprovals);
   const connected = useWebSocketStore(s => s.connected);
   const [hovered, setHovered] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+
+  // SLM-driven alert bubble (push mode)
+  const { alert, loading: alertLoading, clear: clearAlert } = useAiMonitor(events);
 
   useEffect(() => { ensureStyles(); }, []);
 
-  const { state: wsState, lastSignificant } = useMemo(() => computeState(events), [events]);
+  const { state: wsState } = useMemo(() => computeState(events), [events]);
 
   // Fold in non-event signals the traffic-light should also react to.
   const effectiveState: MascotState = useMemo(() => {
@@ -148,16 +161,29 @@ export default function FloatingMascot() {
     return parts.join(' · ');
   }, [visual.tooltip, pendingApprovals, connected]);
 
-  const onClick = () => {
-    if (!lastSignificant) { navigate('/governance-map'); return; }
-    const { type, subtype, agent_id } = lastSignificant;
-    if (type === 'approval_created') navigate('/approvals');
-    else if (type === 'agent_alert' && (subtype === 'killed' || subtype === 'paused') && agent_id) {
-      navigate(`/agents/${agent_id}/monitor`);
-    } else if (type === 'agent_alert' && subtype === 'over_budget') navigate('/cost');
-    else if (type === 'agent_alert') navigate('/governance-map');
-    else navigate('/governance-map');
-  };
+  // Clicking the mascot opens the chat panel. An active alert bubble stays
+  // visible alongside the panel so follow-up questions work naturally.
+  const onClick = () => setChatOpen(true);
+
+  const handleQuickAction = useCallback((a: AiQuickAction) => {
+    if (a.href) {
+      // Backend routes (e.g. /api/reports/...) should open in a new tab; SPA
+      // routes navigate in-app.
+      if (a.href.startsWith('/api/')) {
+        window.open(a.href, '_blank', 'noopener,noreferrer');
+      } else {
+        navigate(a.href);
+      }
+      clearAlert();
+      return;
+    }
+    if (a.action === 'kill_agent' && a.agent_id) {
+      navigate(`/agents/${a.agent_id}/monitor`);
+      clearAlert();
+      return;
+    }
+    clearAlert();
+  }, [navigate, clearAlert]);
 
   const animation = state === 'critical' ? 'mascot-shake 0.3s ease-in-out infinite'
     : state === 'celebrating' ? 'mascot-bounce 0.6s ease-in-out infinite'
@@ -230,6 +256,18 @@ export default function FloatingMascot() {
   const uid = `mascot-${state}`;
 
   return (
+    <>
+    {/* SLM alert bubble (push mode) */}
+    <MascotSpeechBubble
+      alert={alert}
+      loading={alertLoading}
+      onDismiss={clearAlert}
+      onQuickAction={handleQuickAction}
+    />
+
+    {/* Chat panel (pull mode) */}
+    <MascotChatPanel open={chatOpen} onClose={() => setChatOpen(false)} />
+
     <div
       style={{
         position: 'fixed',
@@ -385,13 +423,12 @@ export default function FloatingMascot() {
           backdropFilter: 'blur(8px)',
         }}>
           <span style={{ color: visual.highlight }}>●</span> {visual.tooltip}
-          {lastSignificant && (
-            <div style={{ fontSize: 10, opacity: 0.7, fontWeight: 400, marginTop: 4 }}>
-              Click to view →
-            </div>
-          )}
+          <div style={{ fontSize: 10, opacity: 0.7, fontWeight: 400, marginTop: 4 }}>
+            Click to chat with AEGIS →
+          </div>
         </div>
       )}
     </div>
+    </>
   );
 }

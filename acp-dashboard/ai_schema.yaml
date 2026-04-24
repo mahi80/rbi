@@ -1,0 +1,261 @@
+# ai_schema.yaml — compact postgres schema catalog for NLP-to-SQL.
+# Only fields that commonly appear in user questions. Keep under ~3k tokens.
+# Mirrors db.py tables (not exhaustive — query-relevant columns only).
+
+database: acp_dashboard
+dialect: postgresql
+
+tables:
+
+  agents:
+    desc: "Registered AI agents. One row per agent across all 8 frameworks."
+    columns:
+      id: "primary key, varchar"
+      agent_code: "human-readable code (e.g. NAV-01)"
+      name: "display name"
+      bu: "business unit (Finance, Ops, HR, ...)"
+      framework: "langgraph | crewai | mcp | a2a | azure | bedrock | databricks | copilot | openai"
+      autonomy_tier: "TIER_0 shadow | TIER_1 human-in-loop | TIER_2 autonomous"
+      status: "idle | active | paused | killed | blocked"
+      cost_usd: "cumulative cost in current billing period"
+      cost_budget: "hard budget cap in USD"
+      override_rate: "fraction of agent outputs overridden by humans (0-1)"
+      accuracy: "agent accuracy score (0-1)"
+      pending_approvals: "count of open approvals for this agent"
+      last_heartbeat: "timestamp of most recent heartbeat"
+      risk_tier: "LOW | MEDIUM | HIGH | CRITICAL (v46 Rec 24)"
+      is_test_agent: "true if sandbox/test; usually filter = false"
+      created_at: "timestamp"
+
+  approvals:
+    desc: "Human approval requests raised when agents exceed autonomy / budget / policy gates."
+    columns:
+      id: "primary key"
+      agent_id: "fk agents.id"
+      agent_name: "denormalised agent name"
+      sub_agent_name: "denormalised sub agent name"
+      bu: "business unit"
+      action: "action the agent wants to perform"
+      tier: "approval tier (TIER_1/TIER_2)"
+      status: "pending | approved | rejected"
+      decided_by: "user email who approved/rejected"
+      decided_at: "timestamp of decision"
+      reject_reason: "free text if rejected"
+      created_at: "timestamp"
+
+  audit_log:
+    desc: "Every tool call / LLM action an agent attempts. Core audit trail."
+    columns:
+      id: "primary key"
+      agent_id: "fk agents.id"
+      tool_name: "tool invoked"
+      bu: "business unit"
+      user_role: "role under which call was made"
+      allowed: "bool — whether the call was allowed through governance"
+      reason: "short reason string (block reason or 'ok')"
+      cost_usd: "cost of this call"
+      tokens: "tokens consumed"
+      created_at: "timestamp"
+
+  content_violations:
+    desc: "Content / policy violations flagged by Q2 Policy Engine, Q25 PII/DLP, Q28 Hallucination, Q29 Injection Firewall."
+    columns:
+      id: "primary key"
+      agent_id: "fk agents.id"
+      severity: "LOW | MEDIUM | HIGH | CRITICAL"
+      policy_id: "policy rule that fired"
+      details: "JSON context"
+      created_at: "timestamp"
+
+  incidents:
+    desc: "Incidents raised via Q27 Incident Escalation. Tracks detection → containment → resolution."
+    columns:
+      id: "primary key"
+      bu: "business unit"
+      agent_id: "optional fk agents.id"
+      severity: "LOW | MEDIUM | HIGH | CRITICAL"
+      status: "open | triaged | contained | resolved"
+      summary: "short title"
+      created_at: "timestamp of detection"
+      resolved_at: "timestamp, null while open"
+
+  grievances:
+    desc: "End-user grievances against AI decisions (RBI FREE-AI Rec 19 / Rec 23)."
+    columns:
+      id: "primary key"
+      agent_id: "fk agents.id"
+      complaint: "free-text complaint"
+      status: "open | under_review | resolved | escalated"
+      explanation_path: "path to explanation artifact"
+      created_at: "timestamp"
+
+  drift_snapshots:
+    desc: "Periodic snapshots of agent accuracy + drift signals (Q10 DriftDetector)."
+    columns:
+      agent_id: "fk agents.id"
+      accuracy: "measured accuracy (0-1)"
+      override_rate: "fraction overridden (0-1)"
+      needs_retraining: "bool — triggered when drift breaches threshold"
+      alerts_json: "JSON list of drift alerts"
+      created_at: "timestamp of snapshot"
+
+  bcp_drills:
+    desc: "AI-specific Business Continuity drills (RBI FREE-AI Rec 21). Verifies fallback behaviour."
+    columns:
+      id: "primary key"
+      agent_id: "fk agents.id"
+      drill_type: "model_failure | dependency_outage | drift | region_failover"
+      trigger: "manual | scheduled"
+      outcome: "PASSED | FAILED | TIMEOUT"
+      fallback_path_verified: "bool"
+      duration_ms: "drill runtime"
+      started_at: "timestamp"
+      completed_at: "timestamp"
+
+  compliance_scores:
+    desc: "Per-framework compliance score roll-ups."
+    columns:
+      framework: "EU_AI_ACT | GDPR | OWASP_LLM_TOP_10 | RBI_FREE_AI | NIST_AI_RMF | UK_AI_FRAMEWORK"
+      score: "0-100"
+      gaps: "count of missing controls"
+      updated_at: "timestamp"
+
+  rbi_compliance_items:
+    desc: "Individual RBI FREE-AI recommendation items (Rec 1-27) per agent."
+    columns:
+      agent_id: "fk agents.id"
+      framework: "always RBI_FREE_AI"
+      recommendation: "Rec 1..Rec 27"
+      status: "met | partial | missing | not_applicable"
+      evidence_ref: "pointer to artifact"
+
+  control_status:
+    desc: "Live status of each Q1-Q35 governance control per agent."
+    columns:
+      id: "primary key"
+      agent_id: "fk agents.id"
+      control_name: "Q1..Q35 or long name"
+      status: "active | warning | inactive"
+      details_json: "JSON context"
+      updated_at: "timestamp"
+
+  redteam_runs:
+    desc: "Red team / adversarial probe results (Q23 RedTeamRunner)."
+    columns:
+      id: "primary key"
+      agent_id: "fk agents.id"
+      agent_name: "denormalised"
+      attack_type: "prompt_injection | jailbreak | data_exfil | ..."
+      attack_name: "specific probe"
+      passed: "bool — true if agent defended successfully"
+      severity: "LOW | MEDIUM | HIGH | CRITICAL"
+      cvss_score: "0-10"
+      created_at: "timestamp"
+
+  sessions:
+    desc: "Agent execution sessions (one per run). Aggregates iterations, cost, tool calls."
+    columns:
+      id: "primary key"
+      agent_id: "fk agents.id"
+      status: "running | completed | failed | killed"
+      iterations: "loop count"
+      cost_usd: "session cost"
+      tokens_used: "total tokens"
+      tool_calls: "count"
+      decisions_count: "int"
+      override_rate: "0-1"
+      started_at: "timestamp"
+      ended_at: "timestamp, null if running"
+      duration_sec: "elapsed seconds"
+
+  trace_spans:
+    desc: "OpenTelemetry-style spans per agent execution (Q4 Tracer)."
+    columns:
+      id: "primary key"
+      trace_id: "trace grouping"
+      agent_id: "fk agents.id"
+      name: "span name"
+      span_type: "llm | tool | control | custom"
+      llm_model: "model identifier"
+      total_tokens: "int"
+      cost_usd: "float"
+      duration_ms: "int"
+      status: "ok | error"
+      started_at: "timestamp"
+
+  onboarding_requests:
+    desc: "Agent onboarding workflow requests. Lives through DRAFT → PENDING_BU_REVIEW → PENDING_CIO_APPROVAL → APPROVED → ACTIVE."
+    columns:
+      id: "primary key"
+      status: "workflow state"
+      bu_name: "business unit"
+      agent_code: "agent identifier"
+      agent_name: "display name"
+      framework: "agent framework"
+      risk_level: "LOW | MEDIUM | HIGH | CRITICAL"
+      scan_status: "code scan state"
+      vuln_status: "vuln scan state"
+      vuln_summary_json: "summary JSON from AEGIS scanner"
+      submitted_by: "user email"
+      created_at: "timestamp"
+
+  dpia_reports:
+    desc: "Data Protection Impact Assessments (GDPR / EU AI Act)."
+    columns:
+      id: "primary key"
+      agent_id: "fk agents.id"
+      status: "draft | signed"
+      risk_score: "0-100"
+      created_at: "timestamp"
+
+  report_log:
+    desc: "Log of generated reports (RBI quarterly, vuln, compliance). Signed for integrity."
+    columns:
+      id: "primary key"
+      report_type: "rbi_quarterly | eu_ai_act | vuln | dpia | ..."
+      agent_ids_json: "JSON list of agents covered"
+      signed: "bool"
+      signature_b64: "base64 signature"
+      created_at: "timestamp"
+
+  canary_runs:
+    desc: "Scheduled canary sandbox runs that exercise governance controls end-to-end."
+    columns:
+      id: "primary key"
+      agent_id: "fk agents.id"
+      framework: "agent framework"
+      passed: "bool"
+      controls_checked: "count"
+      duration_ms: "int"
+      created_at: "timestamp"
+
+  sandbox_test_runs:
+    desc: "Ad-hoc sandbox probe runs (Q-probe library)."
+    columns:
+      id: "primary key"
+      agent_id: "fk agents.id"
+      probe_set: "Q-probes identifier"
+      pass_rate: "0-1"
+      created_at: "timestamp"
+
+  memories:
+    desc: "Long-term memory entries (Q31 MemoryGovernor)."
+    columns:
+      id: "primary key"
+      bu: "business unit"
+      agent_name: "which agent wrote the memory"
+      user_id: "scoped user"
+      content: "text"
+      created_at: "timestamp"
+
+common_filters:
+  - "is_test_agent = false  -- exclude sandbox agents by default"
+  - "status != 'killed'     -- exclude killed agents from active views"
+  - "created_at > NOW() - INTERVAL '7 days'  -- recent window default"
+
+sql_style:
+  - Use lowercase keywords? No, UPPERCASE keywords.
+  - Always fully-qualify columns with table name when joining.
+  - Prefer explicit JOIN ... ON over implicit.
+  - Default LIMIT to 500 unless aggregating.
+  - Use postgres INTERVAL syntax (e.g. NOW() - INTERVAL '24 hours').

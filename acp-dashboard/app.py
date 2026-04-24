@@ -2980,6 +2980,35 @@ def _broadcast_event_threadsafe(event_type: str, data: dict) -> None:
         logger.warning(f"[ws] threadsafe broadcast failed: {e}")
 
 
+def broadcast_control_fired(
+    control_id: str,
+    control_name: str,
+    severity: str,
+    agent_id: str | None = None,
+    context: dict | None = None,
+) -> None:
+    """Public helper for any code path that detects a Q1-Q35 control firing.
+
+    Pushes a `control_fired` event over the dashboard WebSocket so the mascot
+    can react and (optionally) summarize via SLM. Callable from sync or async
+    contexts.
+    """
+    data = {
+        "control_id": control_id,
+        "control_name": control_name,
+        "severity": (severity or "MEDIUM").upper(),
+    }
+    if agent_id:
+        data["agent_id"] = agent_id
+    if context:
+        data["context"] = context
+    try:
+        if _main_loop and _main_loop.is_running():
+            asyncio.run_coroutine_threadsafe(_broadcast_event("control_fired", data), _main_loop)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[ws] control_fired broadcast failed: {e}")
+
+
 def _get_redteam_summary() -> dict:
     """Get red team summary from DB or return safe defaults."""
     try:
@@ -8087,6 +8116,113 @@ async def activate_license(request: Request):
             "error": "License validation failed",
             "details": result.get("error", "Invalid or expired license key"),
         })
+
+
+# ── AEGIS AI Mascot — push alerts + pull chat ───────────
+#
+# POST /ai/monitor        → rewrite an event as a short human-readable alert
+# POST /ai/ask            → intent router: reports, NLP-to-SQL, or general chat
+# GET  /ai/idle-status    → short ambient status line for idle mascot
+# POST /ai/test-event     → dev-only: broadcast a fake control_fired over WS
+#
+# Enabled only when AI_ASSISTANT_ENABLED=true. Without GROQ_API_KEY, the
+# endpoints still respond using rule-based / heuristic fallbacks so the UI
+# degrades gracefully.
+
+_AI_ENABLED = os.environ.get("AI_ASSISTANT_ENABLED", "true").lower() not in ("0", "false", "no")
+
+
+@app.post("/ai/monitor")
+async def ai_monitor(request: Request):
+    """Summarize a governance event into {severity, issue_type, action, message, quick_actions[]}."""
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    event_type = str(body.get("event_type") or "").strip()
+    if not event_type:
+        return JSONResponse({"error": "event_type required"}, status_code=400)
+    event_data = body.get("event_data") or {}
+    recent = body.get("recent_events") or []
+    try:
+        from ai_monitor import summarize_event
+        return JSONResponse(summarize_event(event_type, event_data, recent))
+    except Exception as e:  # noqa: BLE001
+        logger.exception("ai_monitor failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+@app.post("/ai/ask")
+async def ai_ask(request: Request):
+    """Conversational assistant. Returns {intent, answer, data?, artifacts?, sql?}."""
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    text = str(body.get("text") or "").strip()
+    if not text:
+        return JSONResponse({"error": "text required"}, status_code=400)
+    conv = body.get("conversation_id")
+    try:
+        from ai_assistant import ask
+        return JSONResponse(ask(text, conv))
+    except Exception as e:  # noqa: BLE001
+        logger.exception("ai_ask failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+@app.get("/ai/idle-status")
+async def ai_idle_status():
+    """Short ambient status message for the idle mascot.
+
+    Pulls a tiny summary from the DB (agent count, pending approvals) and
+    asks the SLM for a one-liner, or falls back to a deterministic message.
+    """
+    if not _AI_ENABLED:
+        return JSONResponse({"message": "AEGIS is resting."})
+    summary: dict = {"total_agents": 0, "pending_approvals": 0, "controls_active": 32}
+    try:
+        if _db_available:
+            with _db_session() as s:
+                from db import AgentModel, ApprovalModel
+                summary["total_agents"] = s.query(AgentModel).filter(AgentModel.is_test_agent == False).count()  # noqa: E712
+                summary["pending_approvals"] = s.query(ApprovalModel).filter(
+                    ApprovalModel.status == "pending"
+                ).count()
+    except Exception:
+        pass
+    try:
+        from ai_assistant import idle_status_message
+        message = idle_status_message(summary)
+    except Exception:
+        message = f"Watching {summary['total_agents']} agents across 32 controls — all quiet."
+    return JSONResponse({"message": message, "summary": summary})
+
+
+@app.post("/ai/test-event")
+async def ai_test_event(request: Request):
+    """Dev-only: broadcast a fake `control_fired` event over the WebSocket.
+
+    Used by `preview_*` smoke tests and the demo-day run-book. Gated behind
+    ENVIRONMENT != production so it cannot leak into a customer install.
+    """
+    if _IS_PRODUCTION:
+        return JSONResponse({"error": "disabled_in_production"}, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    control_id = str(body.get("control_id") or "Q8")
+    control_name = str(body.get("control_name") or "Data Security")
+    severity = str(body.get("severity") or "HIGH")
+    agent_id = body.get("agent_id")
+    context = body.get("context") or {"reason": "simulated"}
+    broadcast_control_fired(control_id, control_name, severity, agent_id, context)
+    return JSONResponse({"ok": True, "control_id": control_id})
 
 
 # ── Static Guide Page (auth required) ───────────────────

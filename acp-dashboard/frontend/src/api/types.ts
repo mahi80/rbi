@@ -187,7 +187,40 @@ export type WSEventType =
   | 'agent_alert'
   | 'pipeline_progress'
   | 'control_degraded'
+  | 'control_fired'
   | 'pong';
+
+/** Payload for the AEGIS mascot alert bubble. Returned by POST /ai/monitor. */
+export interface AiAlert {
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFO';
+  issue_type: string;
+  action: string;
+  message: string;
+  quick_actions: AiQuickAction[];
+}
+
+export interface AiQuickAction {
+  label: string;
+  href?: string;
+  action?: string;
+  agent_id?: string;
+  endpoint?: string;
+  body?: Record<string, unknown>;
+}
+
+/** Response shape for POST /ai/ask. */
+export interface AiAskResponse {
+  intent: 'report_request' | 'sql_question' | 'general_chat';
+  answer: string;
+  data?: {
+    columns: string[];
+    rows: Record<string, unknown>[];
+    row_count: number;
+    truncated?: boolean;
+  };
+  artifacts?: AiQuickAction[];
+  sql?: string;
+}
 
 export interface WSEvent {
   type: WSEventType | string;  // allow forward-compat with unknown event types
