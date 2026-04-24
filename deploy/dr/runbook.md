@@ -17,8 +17,29 @@ to test DR readiness.
 - [ ] Cloudflare LB pools + monitors are created (from `cloudflare-lb.md`)
 - [ ] You have `CF_TOKEN` and `CF_ACCOUNT` for Cloudflare API
 - [ ] You have SSH key for DR VM + DR EC2
+- [ ] **v52 mascot secrets** in Key Vault (optional — see note below):
+      - `env-groq-api-key` — enables SLM-generated alerts + chat answers
+      - `env-ai-assistant-enabled` = `true`
+      If either is missing the dashboard still starts; `/ai/*` endpoints
+      fall back to rule-based responses (no crash, reduced UX).
 
 Time to check all of this before an incident — not during one.
+
+### Note on v52 mascot (AEGIS conversational assistant)
+
+The mascot's push-alerts + conversational chat are **enabled automatically**
+on DR when `env-groq-api-key` and `env-ai-assistant-enabled=true` are in the
+same Key Vault as the other `env-*` secrets — `dr-activate.sh` pulls any key
+prefixed `env-` into the container env-file.
+
+If the Groq key is not present, `/ai/monitor` returns rule-based alerts and
+`/ai/ask` returns heuristic / canned responses — the dashboard itself is
+unaffected. To add them one-time:
+
+```bash
+az keyvault secret set --vault-name $DR_KV --name env-groq-api-key     --value gsk_xxx
+az keyvault secret set --vault-name $DR_KV --name env-ai-assistant-enabled --value true
+```
 
 ---
 
