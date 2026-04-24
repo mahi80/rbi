@@ -402,61 +402,97 @@ export default function FloatingMascot() {
       }}>
         <svg width="120" height="130" viewBox="0 0 120 130" style={{ position: 'absolute', left: -10, top: -10, overflow: 'visible' }}>
           <defs>
-            {/* Body gradient — Warden-style: bright highlight center, darker edges for holographic feel */}
-            <radialGradient id={`${uid}-body`} cx="45%" cy="40%" r="65%">
-              <stop offset="0%"  stopColor={visual.highlight} stopOpacity="1" />
-              <stop offset="45%" stopColor={visual.color}     stopOpacity="0.95" />
-              <stop offset="100%" stopColor={visual.color}    stopOpacity="0.75" />
-            </radialGradient>
-            {/* Ear gradient */}
-            <linearGradient id={`${uid}-ear`} x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor={visual.highlight} />
-              <stop offset="100%" stopColor={visual.color} />
-            </linearGradient>
-            {/* Strong inner glow — big luminous center */}
+            {/* Ambient glow — state-tinted halo behind the helmet */}
             <radialGradient id={`${uid}-glow`} cx="50%" cy="45%" r="60%">
-              <stop offset="0%" stopColor={visual.highlight} stopOpacity="0.85" />
-              <stop offset="40%" stopColor={visual.highlight} stopOpacity="0.35" />
+              <stop offset="0%" stopColor={visual.highlight} stopOpacity="0.55" />
+              <stop offset="50%" stopColor={visual.highlight} stopOpacity="0.18" />
               <stop offset="100%" stopColor={visual.highlight} stopOpacity="0" />
             </radialGradient>
+            {/* Helmet glass — state-tinted with bright rim on top-left */}
+            <radialGradient id={`${uid}-helmet`} cx="30%" cy="25%" r="75%">
+              <stop offset="0%"   stopColor="#ffffff" stopOpacity="0.55" />
+              <stop offset="35%"  stopColor={visual.highlight} stopOpacity="0.22" />
+              <stop offset="100%" stopColor={visual.color} stopOpacity="0.32" />
+            </radialGradient>
+            {/* Spacesuit body gradient */}
+            <linearGradient id={`${uid}-suit`} x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%"   stopColor="#f3f4f6" />
+              <stop offset="100%" stopColor="#cbd5e1" />
+            </linearGradient>
           </defs>
 
-          {/* Left ear — rounded cat ear shape */}
-          <path
-            d="M 28 20 Q 26 4 38 10 Q 44 14 44 22 Z"
-            fill={`url(#${uid}-ear)`}
-          />
-          {/* Right ear */}
-          <path
-            d="M 92 20 Q 94 4 82 10 Q 76 14 76 22 Z"
-            fill={`url(#${uid}-ear)`}
-          />
-
-          {/* Body — translucent glassy orb with strong inner gradient */}
-          <ellipse
-            cx="60" cy="65"
-            rx="40" ry="42"
-            fill={`url(#${uid}-body)`}
-          />
-
-          {/* Strong inner glow (makes it look holographic) */}
-          <ellipse
-            cx="60" cy="62"
-            rx="30" ry="32"
+          {/* Ambient halo (pulses subtly) */}
+          <circle
+            cx="60" cy="58" r="52"
             fill={`url(#${uid}-glow)`}
             style={{ animation: 'mascot-glow-inner 2s ease-in-out infinite' }}
           />
 
-          {/* Cheek blush (subtle brighter spots) */}
-          <circle cx="30" cy="70" r="6" fill={visual.highlight} opacity="0.5" />
-          <circle cx="90" cy="70" r="6" fill={visual.highlight} opacity="0.5" />
+          {/* Spacesuit collar (chest/shoulders) */}
+          <path
+            d="M 22 108 Q 60 94 98 108 L 100 120 Q 60 128 20 120 Z"
+            fill={`url(#${uid}-suit)`}
+            stroke="#94a3b8" strokeWidth="1"
+          />
+          {/* Chest control panel (little rectangle with a state-colored LED) */}
+          <rect x="48" y="102" width="24" height="10" rx="2"
+            fill="#4b5563" stroke="#1f2937" strokeWidth="0.8" />
+          <circle cx="54" cy="107" r="1.5" fill={visual.highlight} />
+          <circle cx="60" cy="107" r="1.5" fill="#fbbf24" />
+          <circle cx="66" cy="107" r="1.5" fill="#22d3ee" />
 
-          {/* Face */}
+          {/* Neck */}
+          <rect x="54" y="86" width="12" height="10" fill="#edc39a" />
+
+          {/* Hair tuft (brown, visible through helmet glass) */}
+          <path
+            d="M 38 42 Q 44 26 52 30 Q 60 22 68 30 Q 76 26 82 42 Q 84 50 60 50 Q 36 50 38 42 Z"
+            fill="#6d4428"
+          />
+          {/* Hair highlight */}
+          <path
+            d="M 48 34 Q 54 28 60 30 Q 58 35 52 37 Z"
+            fill="#8b5e3c" opacity="0.8"
+          />
+
+          {/* Face — warm skin tone */}
+          <circle cx="60" cy="62" r="24" fill="#f5d0a9" />
+          {/* Soft right-side shading for depth */}
+          <path
+            d="M 60 38 Q 82 44 84 62 Q 82 84 60 86 Z"
+            fill="#d4a87c" opacity="0.28"
+          />
+
+          {/* Eyebrows (above the existing eye coords) */}
+          <path d="M 37 48 Q 44 45 50 48" stroke="#5b3821" strokeWidth="2.5"
+            fill="none" strokeLinecap="round" />
+          <path d="M 70 48 Q 76 45 83 48" stroke="#5b3821" strokeWidth="2.5"
+            fill="none" strokeLinecap="round" />
+
+          {/* Nose — tiny */}
+          <path d="M 60 60 Q 58 68 60 70 Q 62 68 60 60"
+            stroke="#c9a07a" strokeWidth="1.2" fill="none" strokeLinecap="round" />
+
+          {/* Face — stateful eyes + mouth */}
           {renderEyes()}
           {renderMouth()}
 
+          {/* Helmet dome (glass — drawn LAST so it overlays face with tint) */}
+          <circle
+            cx="60" cy="56" r="44"
+            fill={`url(#${uid}-helmet)`}
+            stroke={visual.highlight} strokeWidth="1.4"
+          />
+          {/* Helmet sheen / reflection highlights */}
+          <ellipse cx="38" cy="38" rx="6" ry="12" fill="#fff" opacity="0.55"
+            transform="rotate(-22 38 38)" />
+          <circle cx="44" cy="28" r="2.5" fill="#fff" opacity="0.8" />
+          {/* Helmet bottom ring where dome meets collar */}
+          <path d="M 22 94 Q 60 108 98 94" stroke="#cbd5e1" strokeWidth="3"
+            fill="none" strokeLinecap="round" />
+
           {/* Ground shadow */}
-          <ellipse cx="60" cy="116" rx="30" ry="4" fill="#000" opacity="0.2" />
+          <ellipse cx="60" cy="122" rx="30" ry="3.5" fill="#000" opacity="0.2" />
         </svg>
 
         {/* Pending approvals badge */}
