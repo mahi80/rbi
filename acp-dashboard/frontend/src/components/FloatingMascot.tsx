@@ -14,17 +14,17 @@
  *
  * Click navigates to the relevant page for the last significant signal.
  */
-import { useMemo, useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { createAvatar } from '@dicebear/core';
-import { notionists } from '@dicebear/collection';
 import { useWebSocketStore } from '../store/useWebSocket';
 import { useAiMonitor } from '../api/hooks/useAiMonitor';
 import MascotSpeechBubble from './MascotSpeechBubble';
 import MascotChatPanel from './MascotChatPanel';
 import type { AiQuickAction } from '../api/types';
 
-const AVATAR_SEED = 'AEGIS-guardian';
+// User-provided static avatar asset. Lives at public/mascot/aegis.png,
+// served as /mascot/aegis.png by vite + the FastAPI static mount.
+const AVATAR_SRC = '/mascot/aegis.png';
 
 const MASCOT_WIDTH = 110;
 const MASCOT_HEIGHT = 110;
@@ -204,19 +204,6 @@ export default function FloatingMascot() {
   const state = effectiveState;
   const visual = STATE_VISUALS[state];
 
-  // DiceBear Notionists avatar — hand-drawn illustration, stable identity.
-  // Expressions do not re-render per state; state is conveyed by the halo
-  // tint + pulse ring + badge overlays.
-  const avatarSvg = useMemo(() => {
-    return createAvatar(notionists, {
-      seed: AVATAR_SEED,
-      size: 110,
-      radius: 50,
-      backgroundColor: ['ffffff'],
-      backgroundType: ['solid'],
-    }).toString();
-  }, []);
-
   // Pointer-based drag handlers. A short tap without movement opens the chat;
   // a real drag updates position + persists to localStorage and suppresses the
   // chat-open.
@@ -350,16 +337,18 @@ export default function FloatingMascot() {
         transition: 'transform 0.2s',
         transform: hovered ? 'scale(1.1)' : undefined,
       }}>
-        <div
-          aria-hidden
-          dangerouslySetInnerHTML={{ __html: avatarSvg }}
+        <img
+          src={AVATAR_SRC}
+          alt="AEGIS"
+          draggable={false}
           style={{
             width: '100%', height: '100%',
+            objectFit: 'cover',
             borderRadius: '50%',
-            overflow: 'hidden',
             background: '#fff',
             boxShadow: `0 0 0 3px ${visual.highlight}, 0 4px 14px rgba(0,0,0,0.18)`,
             transition: 'box-shadow 0.3s',
+            pointerEvents: 'none',
           }}
         />
 
