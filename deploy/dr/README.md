@@ -5,6 +5,81 @@
 
 ---
 
+## ⚠️ Outstanding one-time TODOs
+
+These don't block anything — primary is fully operational — but each
+one you tick closes a gap in the DR story.
+
+### 1. Wire `DR_STORAGE` so every prod swap auto-syncs its image to DR Blob
+
+**Status**: deferred (placeholder on vm-mirofish).
+
+`v52.23` introduced `scripts/dr-sync-image.sh` and v53 wired it into a
+`/usr/local/bin/acp-deploy.sh` wrapper. The wrapper already runs after
+every prod swap; the sync step is gated on the `DR_STORAGE` env var,
+which is currently **empty** in `/etc/acp-dr-sync.env`. Until it's set,
+DR stays on whatever image last made it to Blob (could be stale).
+
+To turn it on (~60 seconds):
+
+```bash
+# 1. From Cloud Shell in the AEGIS portal tab (DR tenant), get the name:
+az storage account list -g AEGIS --query "[0].name" -o tsv
+# → copy the output, e.g. acpdrbackups7x2k9q
+
+# 2. On vm-mirofish (primary), as root:
+sudo sed -i 's|^DR_STORAGE=.*|DR_STORAGE=acpdrbackups7x2k9q|' /etc/acp-dr-sync.env
+
+# 3. Run the initial sync to seed DR Blob with the current prod image:
+sudo /usr/local/bin/dr-sync-image.sh
+# Uploads acp-monolith-prod-stable.tar.gz + versioned tarball. ~90 sec.
+```
+
+From that point on, `sudo /usr/local/bin/acp-deploy.sh <tag>` does
+`git pull + docker build + swap + dr-sync` in one command, keeping DR
+at parity with main automatically.
+
+### 2. Run `terraform apply` in AEGIS RG (if not already done)
+
+**Status**: unknown — depends on whether Cloud Shell has ever been used
+to apply `deploy/dr/azure-dr.tf`.
+
+Required before the DR VM, Key Vault, and Blob Storage exist at all.
+The `DR_STORAGE` step above depends on this. See the
+"DR bring-up: from code-ready to fully operational (~45 min)" section
+further down for the full first-run sequence.
+
+### 3. Seed Key Vault + nightly PG dump cron
+
+**Status**: deferred.
+
+Once `terraform apply` has run and you have the Key Vault + Storage
+names from its output:
+
+```bash
+# On vm-mirofish:
+sudo ./scripts/dr-seed.sh --dr-sub 4fe20df0-cc99-44c1-83a8-ad9c1afc2eba \
+  --dr-kv <keyvault-name> --dr-storage <storage-name>
+sudo DR_STORAGE=<storage-name> ./scripts/dr-backup.sh --install
+```
+
+### 4. Cloudflare LB pools (pool-dashboard + pool-license)
+
+**Status**: deferred. Prerequisite: DR VM public IP from terraform output.
+
+See `cloudflare-lb.md` — two pools, two API snippets, ~10 min in the
+Cloudflare dashboard.
+
+### 5. Practice drill once before relying on it in anger
+
+**Status**: deferred (nothing to test until 1-4 are done).
+
+Stop primary briefly, run `dr-activate.sh` on DR VM, flip Cloudflare,
+verify both domains respond through DR, flip back, deallocate DR VM.
+~25 min end-to-end per `runbook.md`.
+
+---
+
 ## Topology
 
 ```
