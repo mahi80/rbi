@@ -1,0 +1,88 @@
+#cloud-config
+#
+# DR VM bootstrap. Runs once on first boot.
+# - Installs Docker + git + Azure CLI
+# - Clones mahi80/rbi to /home/azureuser/rbi-git
+# - Pre-pulls the v49 acp-google image so activation is fast
+# - Creates the acp-net docker network
+#
+# The VM does NOT auto-start containers. Activation is triggered by
+# scripts/dr-activate.sh which pulls secrets from Key Vault + restores
+# PG dump + runs the docker containers.
+#
+# Cloud-init runs as root; all commands below execute with root privileges.
+
+package_update: true
+
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - jq
+  - gnupg
+  - lsb-release
+
+write_files:
+  - path: /etc/systemd/system/docker-compose-loan.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Loan-origination-agents docker compose
+      Requires=docker.service
+      After=docker.service
+      [Service]
+      Type=oneshot
+      RemainAfterExit=true
+      WorkingDirectory=/home/azureuser/loan-agent/Loan-origination-Agents
+      ExecStart=/usr/bin/docker compose up -d
+      ExecStop=/usr/bin/docker compose down
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /home/azureuser/DR_STATUS
+    permissions: "0644"
+    owner: azureuser:azureuser
+    content: |
+      DR VM bootstrapped by cloud-init on first boot.
+      State: IDLE (cold standby).
+      On activation: run `sudo /home/azureuser/rbi-git/scripts/dr-activate.sh`
+      Last bootstrap: see /var/log/cloud-init-output.log
+
+runcmd:
+  # Install Docker Engine from the official APT repo (matches primary).
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+  - chmod a+r /etc/apt/keyrings/docker.gpg
+  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" > /etc/apt/sources.list.d/docker.list
+  - apt-get update -y
+  - DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+  # Azure CLI for managed-identity-based Key Vault + Blob access.
+  - curl -sL https://aka.ms/InstallAzureCLIDeb | bash
+
+  # Clone source repos.
+  - sudo -u azureuser git clone https://github.com/mahi80/rbi.git /home/azureuser/rbi-git
+  - mkdir -p /home/azureuser/loan-agent
+  - sudo -u azureuser git clone https://github.com/rawathemant246/Loan-origination-Agents.git /home/azureuser/loan-agent/Loan-origination-Agents || true
+
+  # Pre-pull container images so activation has no download latency.
+  - docker pull acpgovernance/acp:scope-d-v49 || true
+  - docker pull postgres:16-alpine || true
+  - docker pull redis:7-alpine || true
+
+  # Create the acp-net network so dr-activate.sh can attach to it.
+  - docker network create acp-net || true
+
+  # Add azureuser to docker group (so SSH user can run docker without sudo).
+  - usermod -aG docker azureuser
+
+  # Enable + start loan compose unit on demand, but don't start now
+  # (cold standby — only started on DR activation).
+  - systemctl daemon-reload
+  - systemctl enable docker-compose-loan.service
+
+  # Mark bootstrap complete — activation script checks this flag.
+  - touch /home/azureuser/.dr-bootstrap-complete
+  - chown azureuser:azureuser /home/azureuser/.dr-bootstrap-complete
+
+final_message: "ACP DR VM bootstrap complete. Ready for cold standby. Time: $UPTIME seconds."
