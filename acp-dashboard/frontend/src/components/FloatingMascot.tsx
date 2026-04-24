@@ -14,13 +14,48 @@
  *
  * Click navigates to the relevant page for the last significant signal.
  */
-import { useMemo, useState, useEffect, useCallback } from 'react';
+import { useMemo, useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
 import { useAiMonitor } from '../api/hooks/useAiMonitor';
 import MascotSpeechBubble from './MascotSpeechBubble';
 import MascotChatPanel from './MascotChatPanel';
 import type { AiQuickAction } from '../api/types';
+
+const MASCOT_WIDTH = 110;
+const MASCOT_HEIGHT = 110;
+const POS_STORAGE_KEY = 'aegis_mascot_pos';
+const CLICK_MAX_DIST = 6;  // px
+const CLICK_MAX_MS = 250;
+
+function defaultPosition() {
+  if (typeof window === 'undefined') return { x: 100, y: 100 };
+  return {
+    x: window.innerWidth - MASCOT_WIDTH - 24,
+    y: window.innerHeight - MASCOT_HEIGHT - 24,
+  };
+}
+
+function loadPosition(): { x: number; y: number } {
+  try {
+    const raw = localStorage.getItem(POS_STORAGE_KEY);
+    if (!raw) return defaultPosition();
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
+      return clampPosition(parsed);
+    }
+  } catch { /* noop */ }
+  return defaultPosition();
+}
+
+function clampPosition(p: { x: number; y: number }) {
+  if (typeof window === 'undefined') return p;
+  const pad = 8;
+  return {
+    x: Math.max(pad, Math.min(p.x, window.innerWidth - MASCOT_WIDTH - pad)),
+    y: Math.max(pad, Math.min(p.y, window.innerHeight - MASCOT_HEIGHT - pad)),
+  };
+}
 
 type MascotState = 'idle' | 'active' | 'alert' | 'critical' | 'celebrating';
 type EyeExpression = 'normal' | 'wide' | 'happy' | 'dead';
@@ -133,6 +168,22 @@ export default function FloatingMascot() {
   const [hovered, setHovered] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
 
+  // Draggable position (persists across reloads via localStorage)
+  const [position, setPosition] = useState<{ x: number; y: number }>(() => loadPosition());
+  const dragRef = useRef<{
+    startX: number; startY: number;
+    initialX: number; initialY: number;
+    startedAt: number;
+    didDrag: boolean;
+  } | null>(null);
+
+  // Keep position in bounds on window resize.
+  useEffect(() => {
+    const onResize = () => setPosition((p) => clampPosition(p));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   // SLM-driven alert bubble (push mode)
   const { alert, loading: alertLoading, clear: clearAlert } = useAiMonitor(events);
 
@@ -153,17 +204,45 @@ export default function FloatingMascot() {
   const state = effectiveState;
   const visual = STATE_VISUALS[state];
 
-  // Richer tooltip that says why we're in this state.
-  const tooltipDetail = useMemo(() => {
-    const parts: string[] = [visual.tooltip];
-    if (pendingApprovals > 0) parts.push(`${pendingApprovals} approval${pendingApprovals === 1 ? '' : 's'} pending`);
-    if (!connected) parts.push('WS disconnected');
-    return parts.join(' · ');
-  }, [visual.tooltip, pendingApprovals, connected]);
+  // Pointer-based drag handlers. A short tap without movement opens the chat;
+  // a real drag updates position + persists to localStorage and suppresses the
+  // chat-open.
+  const onPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== undefined && e.button !== 0) return; // primary button only
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    dragRef.current = {
+      startX: e.clientX, startY: e.clientY,
+      initialX: position.x, initialY: position.y,
+      startedAt: Date.now(),
+      didDrag: false,
+    };
+  }, [position.x, position.y]);
 
-  // Clicking the mascot opens the chat panel. An active alert bubble stays
-  // visible alongside the panel so follow-up questions work naturally.
-  const onClick = () => setChatOpen(true);
+  const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.didDrag && Math.hypot(dx, dy) > CLICK_MAX_DIST) d.didDrag = true;
+    if (d.didDrag) {
+      setPosition(clampPosition({ x: d.initialX + dx, y: d.initialY + dy }));
+    }
+  }, []);
+
+  const onPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (!d) return;
+    (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+    const elapsed = Date.now() - d.startedAt;
+    if (!d.didDrag && elapsed < CLICK_MAX_MS) {
+      setChatOpen(true);
+      return;
+    }
+    if (d.didDrag) {
+      try { localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(position)); } catch { /* noop */ }
+    }
+  }, [position]);
 
   const handleQuickAction = useCallback((a: AiQuickAction) => {
     if (a.href) {
@@ -265,21 +344,29 @@ export default function FloatingMascot() {
       onQuickAction={handleQuickAction}
     />
 
-    {/* Chat panel (pull mode) */}
-    <MascotChatPanel open={chatOpen} onClose={() => setChatOpen(false)} />
+    {/* Chat panel (pull mode) — anchored to current mascot position */}
+    <MascotChatPanel
+      open={chatOpen}
+      anchor={position}
+      onClose={() => setChatOpen(false)}
+    />
 
     <div
       style={{
         position: 'fixed',
-        bottom: 24,
-        right: 24,
+        left: position.x,
+        top: position.y,
         zIndex: 1000,
-        cursor: 'pointer',
+        cursor: dragRef.current?.didDrag ? 'grabbing' : 'grab',
         userSelect: 'none',
+        touchAction: 'none',
       }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      onClick={onClick}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
       role="button"
       aria-label={visual.tooltip}
     >

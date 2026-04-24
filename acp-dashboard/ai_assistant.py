@@ -4,9 +4,11 @@ Input:    {text, conversation_id?}
 Output:   {intent, answer, data?, artifacts?, sql?}
 
 Intents:
-  - report_request  → dispatch to existing /api/reports/* endpoints
-  - sql_question    → NLP-to-SQL over postgres (read-only, guard-railed)
-  - general_chat    → direct SLM answer
+  - report_request    → dispatch to existing /api/reports/* endpoints
+  - sql_question      → NLP-to-SQL over postgres (read-only, guard-railed)
+  - operator_question → how-to / cost-impact / runtime-toggle questions
+                        answered from ai_guide.md
+  - general_chat      → direct SLM answer (with guide-table context)
 
 Guardrails on NLP-to-SQL:
   - Regex blocks INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE
@@ -27,9 +29,11 @@ from typing import Any
 logger = logging.getLogger("acp.ai_assistant")
 
 # ── SLM client ────────────────────────────────────────────────────────────
+# `gemma2-9b-it` was decommissioned on Groq (model_decommissioned 400). Default
+# now points to a still-supported fast model. Env var override wins.
 _GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-_GROQ_MODEL = os.environ.get("AI_ASSISTANT_MODEL", "gemma2-9b-it")
-_TIMEOUT_SEC = float(os.environ.get("AI_ASSISTANT_TIMEOUT_SEC", "6.0"))
+_GROQ_MODEL = os.environ.get("AI_ASSISTANT_MODEL", "llama-3.3-70b-versatile")
+_TIMEOUT_SEC = float(os.environ.get("AI_ASSISTANT_TIMEOUT_SEC", "8.0"))
 
 try:
     from groq import Groq
@@ -44,6 +48,14 @@ try:
     _schema_text = _SCHEMA_PATH.read_text(encoding="utf-8") if _SCHEMA_PATH.exists() else ""
 except Exception as e:  # noqa: BLE001
     logger.warning("Could not load ai_schema.yaml: %s", e)
+
+# ── Operator guide (loaded once) — runtime toggling, costs, FAQ ─────────
+_GUIDE_PATH = Path(__file__).parent / "ai_guide.md"
+_guide_text = ""
+try:
+    _guide_text = _GUIDE_PATH.read_text(encoding="utf-8") if _GUIDE_PATH.exists() else ""
+except Exception as e:  # noqa: BLE001
+    logger.warning("Could not load ai_guide.md: %s", e)
 
 # ── Read-only DB engine (lazy) ────────────────────────────────────────────
 _reader_engine: Any = None
@@ -84,7 +96,7 @@ def _get_reader_engine():
 _CLASSIFIER_SYSTEM = """You classify a user message about an AI governance dashboard.
 Output STRICT JSON only, no prose, no code fences:
 {
-  "intent": "report_request" | "sql_question" | "general_chat",
+  "intent": "report_request" | "sql_question" | "operator_question" | "general_chat",
   "report_type": "rbi_quarterly" | "eu_ai_act" | "gdpr" | "owasp_llm_top_10" | "nist_ai_rmf" | "uk_ai" | "vuln" | "dpia" | "bcp" | null,
   "bu": "<business unit or null>",
   "agent_id": "<agent id/code or null>",
@@ -93,9 +105,15 @@ Output STRICT JSON only, no prose, no code fences:
   "timeframe_days": <integer or null>
 }
 
-report_request = the user asks to generate/download/show a specific report
-sql_question   = the user asks a factual question answerable from data (counts, lists, breakdowns)
-general_chat   = everything else (explanations, help, greetings)
+report_request    = user asks to generate/download/show a specific report
+sql_question      = user asks a factual question answerable from data
+                    (counts, lists, breakdowns — e.g. "how many agents",
+                    "which agents are over budget", "pending approvals")
+operator_question = user asks HOW TO do something with the platform —
+                    how to use / configure / enable / disable / toggle
+                    a control, cost impact of a control, runtime changes,
+                    how a specific Q-control works
+general_chat      = everything else (explanations of concepts, greetings)
 """
 
 _SQL_SYSTEM_TEMPLATE = """You are an expert postgres query author. Using ONLY the schema below, write ONE read-only SELECT query that answers the user's question.
@@ -121,8 +139,24 @@ _SUMMARIZE_SYSTEM = """You are AEGIS, the dashboard's autonomous monitor. Summar
 - Don't repeat the SQL; don't restate the question verbatim.
 """
 
-_CHAT_SYSTEM = """You are AEGIS, the autonomous monitor for an AI governance platform watching 32 controls (Q1-Q35) across 8 frameworks (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI). Six compliance frameworks: EU AI Act, GDPR, OWASP LLM Top 10, RBI FREE-AI, NIST AI RMF, UK AI.
-Answer the user's question in 1-3 sentences. Casual, first person, accurate. No markdown."""
+_CHAT_SYSTEM_TEMPLATE = """You are AEGIS, the autonomous monitor for an AI governance platform watching 32 controls (Q1-Q36) across 8 frameworks (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI). Compliance frameworks: EU AI Act, GDPR, OWASP LLM Top 10, RBI FREE-AI, NIST AI RMF, UK AI.
+
+Answer the user's question in 1-3 sentences. Casual, first person, accurate. No markdown.
+
+Here is the control catalog you can reference:
+{guide}"""
+
+_OPERATOR_SYSTEM_TEMPLATE = """You are AEGIS, answering how-to / operator questions about an AI governance platform. Use ONLY the guide below to answer. If the guide doesn't cover it, say "I don't have that in my guide — check /guide on the dashboard."
+
+Rules:
+- 1-3 sentences, first person, casual but precise.
+- Cite Q-numbers when relevant (e.g. "Q14 Fairness").
+- If they ask how to toggle/enable/disable, give the exact endpoint + body from the guide.
+- If they ask about cost, distinguish LLM-call cost (yes tracked) from per-control overhead (not disaggregated).
+- No markdown, no code fences.
+
+GUIDE:
+{guide}"""
 
 
 # ── Report dispatch ───────────────────────────────────────────────────────
@@ -335,6 +369,15 @@ def _slm_text(system: str, user: str, max_tokens: int = 300) -> str:
 
 
 # ── Heuristic fallback for intent (works without SLM) ─────────────────────
+_OPERATOR_KEYWORDS = (
+    "how do i", "how to", "how can i",
+    "toggle", "enable", "disable",
+    "cost of q", "cost impact",
+    "runtime", "at runtime",
+    "configure", "turn on", "turn off",
+)
+
+
 def _heuristic_intent(text: str) -> dict:
     low = text.lower()
     out = {
@@ -364,6 +407,9 @@ def _heuristic_intent(text: str) -> dict:
         m = re.search(r"onboarding\s*#?\s*(\d+)", low)
         if m:
             out["onboarding_id"] = m.group(1)
+        return out
+    if any(kw in low for kw in _OPERATOR_KEYWORDS) or re.search(r"\bq\d{1,2}\b", low):
+        out["intent"] = "operator_question"
         return out
     if any(w in low for w in ("how many", "count", "list", "show me", "which agents", "who", "what is the", "breach", "over budget")):
         out["intent"] = "sql_question"
@@ -451,8 +497,27 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
             "artifacts": [],
         }
 
-    # general_chat
-    answer = _slm_text(_CHAT_SYSTEM, text, max_tokens=220) or (
+    if intent == "operator_question":
+        if not _guide_text:
+            return {
+                "intent": "operator_question",
+                "answer": "I don't have my operator guide loaded — check /guide on the dashboard.",
+                "artifacts": [{"label": "Open guide", "href": "/guide"}],
+            }
+        answer = _slm_text(
+            _OPERATOR_SYSTEM_TEMPLATE.format(guide=_guide_text[:9000]),
+            text,
+            max_tokens=260,
+        ) or "I don't have that in my guide — check /guide on the dashboard."
+        return {
+            "intent": "operator_question",
+            "answer": answer,
+            "artifacts": [{"label": "Open full guide", "href": "/guide"}],
+        }
+
+    # general_chat — inject the compact guide so AEGIS can explain any Q-control
+    chat_system = _CHAT_SYSTEM_TEMPLATE.format(guide=_guide_text[:6000] or "(no guide loaded)")
+    answer = _slm_text(chat_system, text, max_tokens=260) or (
         "I'm AEGIS — I watch 32 controls across 8 frameworks. Ask me for a report, or about what's happening across your agents."
     )
     return {

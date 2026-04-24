@@ -20,9 +20,11 @@ from typing import Any
 logger = logging.getLogger("acp.ai_monitor")
 
 # ── SLM client (optional; code works without it) ─────────────────────────
+# `gemma2-9b-it` was decommissioned on Groq. Default to a small, fast,
+# still-supported model. Env var override wins.
 _GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-_GROQ_MODEL = os.environ.get("AI_MONITOR_MODEL", "gemma2-9b-it")
-_TIMEOUT_SEC = float(os.environ.get("AI_MONITOR_TIMEOUT_SEC", "2.0"))
+_GROQ_MODEL = os.environ.get("AI_MONITOR_MODEL", "llama-3.1-8b-instant")
+_TIMEOUT_SEC = float(os.environ.get("AI_MONITOR_TIMEOUT_SEC", "2.5"))
 _CACHE_TTL = int(os.environ.get("AI_MONITOR_CACHE_TTL", "60"))
 
 try:
