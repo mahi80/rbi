@@ -59,8 +59,101 @@ Customers bring their own agents.
 ## Supporting scripts (in `../scripts/`)
 
 - `dr-seed.sh` — one-time seed of Key Vault + Blob with primary state
-- `dr-backup.sh` — nightly cron on primary vm-mirofish
+- `dr-backup.sh` — nightly pg-dump cron on primary vm-mirofish
+- `dr-sync-image.sh` — post-swap image mirror to Blob (v52.23+)
 - `dr-activate.sh` — one-command DR activation
+
+## DR bring-up: from code-ready to fully operational (~45 min)
+
+The repo ships DR **code** (Terraform, activation script, image-sync,
+nightly backup) but each customer install needs to wire the DR tenant
++ primary together once. Run this sequence from a shell that can log
+into the DR tenant (`msb80live.onmicrosoft.com` for the acpgovernance
+reference install):
+
+```bash
+# ── 1. Log into DR tenant + provision infra if missing ────────────
+az login --tenant msb80live.onmicrosoft.com
+az account set --subscription 4fe20df0-cc99-44c1-83a8-ad9c1afc2eba
+
+# If AEGIS RG doesn't exist yet, apply Terraform:
+az group show -n AEGIS || (
+  cd deploy/dr
+  terraform init
+  terraform apply -auto-approve
+)
+
+# Capture the names the primary will need to reach:
+DR_STORAGE=$(az storage account list -g AEGIS --query "[0].name" -o tsv)
+DR_KV=$(az keyvault list -g AEGIS --query "[0].name" -o tsv)
+DR_PG=$(az postgres flexible-server list -g AEGIS --query "[0].name" -o tsv)
+echo "DR_STORAGE=$DR_STORAGE  DR_KV=$DR_KV  DR_PG=$DR_PG"
+
+# ── 2. Set the mascot secrets (one-time) ──────────────────────────
+# Groq API key enables /ai/monitor SLM alerts + /ai/ask chat. Without
+# these, mascot degrades to rule-based. Safe either way.
+az keyvault secret set --vault-name "$DR_KV" \
+  --name env-groq-api-key --value 'gsk_your_current_groq_key'
+az keyvault secret set --vault-name "$DR_KV" \
+  --name env-ai-assistant-enabled --value true
+
+# ── 3. Mint a SAS token the primary can use to read+write Blob ────
+# Scope: storage account, containers prod-images + pg-dumps, 2 years,
+# read+write+list permissions. Rotate before expiry.
+EXPIRY=$(date -u -d "+2 years" +%Y-%m-%dT%H:%MZ)
+SAS=$(az storage account generate-sas --permissions rwlc \
+  --account-name "$DR_STORAGE" \
+  --services b --resource-types sco \
+  --expiry "$EXPIRY" --https-only \
+  --output tsv)
+CONN_STR="BlobEndpoint=https://${DR_STORAGE}.blob.core.windows.net/;SharedAccessSignature=${SAS}"
+echo "$CONN_STR"
+# Copy $CONN_STR — you'll paste it on primary in step 4.
+
+# ── 4. Wire primary (vm-mirofish) ─────────────────────────────────
+ssh azureuser@20.219.134.205 "
+  # Install az CLI (needed by dr-sync-image.sh + dr-backup.sh)
+  sudo apt-get update && sudo apt-get install -y azure-cli
+
+  # Persist DR connection info. Edit /etc/environment so cron inherits it.
+  sudo tee -a /etc/environment >/dev/null <<EOF
+DR_STORAGE=$DR_STORAGE
+DR_STORAGE_CONNECTION='$CONN_STR'
+EOF
+
+  # Pull latest main + install the backup cron + sync current image once
+  cd ~/rbi-git && git fetch && git reset --hard origin/main
+  sudo cp scripts/dr-backup.sh scripts/dr-sync-image.sh /usr/local/bin/
+  sudo chmod +x /usr/local/bin/dr-backup.sh /usr/local/bin/dr-sync-image.sh
+
+  # Install nightly pg-dump at 20:00 UTC (01:30 IST)
+  sudo env DR_STORAGE=$DR_STORAGE DR_STORAGE_CONNECTION='$CONN_STR' \
+       /usr/local/bin/dr-backup.sh --install
+
+  # Push the current prod image to Blob so DR activation can load it
+  sudo env DR_STORAGE=$DR_STORAGE DR_STORAGE_CONNECTION='$CONN_STR' \
+       /usr/local/bin/dr-sync-image.sh
+"
+
+# ── 5. Smoke-test a full DR cutover (optional but recommended) ────
+# This spins DR up for ~15 min, verifies dashboard, then back down.
+az vm start -g AEGIS -n vm-dr-mirofish
+PUB_IP=$(az vm show -g AEGIS -n vm-dr-mirofish -d --query publicIps -o tsv)
+ssh "azureuser@$PUB_IP" "bash ~/rbi-git/scripts/dr-activate.sh"
+curl -sf "https://$PUB_IP/health" && echo "DR dashboard responds"
+az vm deallocate -g AEGIS -n vm-dr-mirofish
+```
+
+After step 4, every time you **swap prod** to a new monolith image,
+run `sudo /usr/local/bin/dr-sync-image.sh` on vm-mirofish (or add it
+as a post-swap hook in your deploy playbook). That keeps DR image
+parity current without any registry.
+
+### SAS token rotation
+
+The SAS minted in step 3 expires in 2 years. Set a calendar reminder
+to regenerate + update `/etc/environment` on vm-mirofish before then;
+otherwise nightly pg-dump + image sync silently fail after expiry.
 
 ## One-time: add AEGIS mascot secrets to DR Key Vault
 
