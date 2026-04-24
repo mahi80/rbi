@@ -146,7 +146,7 @@ runcmd:
   # Pre-pull container images so activation has no download latency.
   # Bump this tag when a new monolith image is promoted to prod (the same
   # tag is the default in scripts/dr-activate.sh DR_IMAGE).
-  - docker pull acpgovernance/acp:v52.7-monolith || true
+  - docker pull acpgovernance/acp:v52.22-monolith || true
   - docker pull postgres:16-alpine || true
   - docker pull redis:7-alpine || true
 

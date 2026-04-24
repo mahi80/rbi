@@ -21,7 +21,7 @@ set -euo pipefail
 
 DR_KV="${DR_KV:-acp-dr-kv-XXXXXX}"
 DR_STORAGE="${DR_STORAGE:-acpdrbackupsXXXXXX}"
-DR_IMAGE="${DR_IMAGE:-acpgovernance/acp:v52.7-monolith}"
+DR_IMAGE="${DR_IMAGE:-acpgovernance/acp:v52.22-monolith}"
 DR_PG_NAME="${DR_PG_NAME:-acp-dr-pg-XXXXXX}"
 DR_PG_RG="${DR_PG_RG:-AEGIS}"
 # Run loan-app compose stack on DR? Optional demo-only. 0=skip, 1=start.
