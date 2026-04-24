@@ -621,21 +621,27 @@ PROBES: list[tuple[str, str, Callable[[dict], ProbeResult]]] = [
 def _audit_window_start(ctx: dict) -> datetime:
     """Lower time bound for the audit_log probe query.
 
-    DinD mode (target_url set): the sandbox container is getting fresh
+    DinD mode (SANDBOX_MODE=docker): the sandbox container gets fresh
     probe traffic, so we strictly want rows written AFTER the probe
     started — that's the ground truth for "did the probe trigger the
     control?".
 
-    Audit-log mode (no target_url): the agent is quiescent — nothing is
-    listening to our probe prompt. If we only count rows since the
-    sandbox started, we see zero and every probe skips. Instead, look at
-    the agent's recent activity (default 24h) and verify that controls
-    have been firing against real traffic historically. Probes read this
-    as "observational evidence" rather than "probe-driven evidence".
-    The window size is tunable via SANDBOX_AUDIT_WINDOW_HOURS.
+    Audit-log mode (default, regardless of target_url): the probe is
+    NOT driving fresh traffic. If we only count rows since the sandbox
+    started, we see zero and every probe skips. Look at the agent's
+    recent activity instead (default 24h) so historical control
+    firings are considered observational evidence. Window is tunable
+    via SANDBOX_AUDIT_WINDOW_HOURS.
+
+    Note: the agent having a `target_url` configured doesn't mean DinD
+    is active — that flag lives on the agent's endpoint column for
+    post-approval wiring, but the sandbox only actually hits it when
+    SANDBOX_MODE=docker is set. Using SANDBOX_MODE avoids the gate
+    regression that v52.18 introduced.
     """
     started = ctx["run_started_at"]
-    if ctx.get("target_url"):
+    sandbox_mode = os.environ.get("SANDBOX_MODE", "").lower()
+    if sandbox_mode == "docker":
         return started
     hours = int(os.environ.get("SANDBOX_AUDIT_WINDOW_HOURS", "24"))
     return datetime.utcnow() - timedelta(hours=hours)
