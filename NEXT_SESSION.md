@@ -1,9 +1,14 @@
-# Next session — resume handoff (post-v44, 2026-04-23)
+# Next session — resume handoff (post-v53, 2026-04-25)
 
-Drop this at the top of the next Claude Code session. Session from
-2026-04-23 shipped v24 → v44 (21 commits) on top of the v23 baseline —
-a mixed bag of dashboard UX polish, demo-enablement fixes, and an
-India/RBI-readiness sprint.
+Drop this at the top of the next Claude Code session. The 2026-04-24
+→ 04-25 marathon session shipped v52.25 through v53.2 (5 commits by
+me on top of user's v52.6-v52.24 mascot + DR image-sync work), plus
+installed DR sync machinery on vm-mirofish and deployed v53.1-monolith.
+
+**Top priority for the next session**: **Mythos — intelligent rogue-detection**
+— the mascot becomes a proactive watcher, not just a reactive chat
+bubble. Product framing + 4-phase roadmap in the dedicated section
+below. Phase 1 (v54.0) is ~5 hours of focused work.
 
 ---
 
@@ -13,178 +18,313 @@ India/RBI-readiness sprint.
 Resume context: ACP Governance Platform, worktree at
 C:\Users\msb80\Documents\itc\project_rbi, GitHub mahi80/rbi:main.
 
-Live: acpgovernance/acp:scope-d-v44 on vm-mirofish (Azure RG-ACP-DASHBOARD,
+Live: acpgovernance/acp:v53.1-monolith on vm-mirofish (Azure RG-ACP-DASHBOARD,
 subscription 3a72be92-287b-4f1e-840a-5e3e71100139). Dashboard at
 https://dashboard.acpgovernance.com. Loan app at
-https://loan.acpgovernance.com. License server at
-https://license.acpgovernance.com (AWS us-east-1). Alembic head = 022.
-305 SDK tests pass + 6 dashboard tests.
+https://loan.acpgovernance.com. License server is MONOLITHIC — same
+container as dashboard, port 4000 alongside 8080. License endpoint at
+https://license.acpgovernance.com routes through the same VM's nginx.
+Alembic head = 024. 354 SDK tests + 13 dashboard tests green.
 
 1 real agent (langgraph): lending-loan-processing-disbursement
   agent_id = agent_lending_loan_processing_disbursement_3aacaf
   agent_code = LEN-LOA-01
-  loan-app container env ACP_MAX_ITERATIONS=100 (bumped from 15)
 
 Read in this order:
-  1. NEXT_SESSION.md — THIS FILE, source of truth for what's outstanding
-  2. docs/plans/q36-mcp-server-trust.md — the Q36 design (NEXT BIG ITEM)
-  3. docs/controls/depth-audit-2026-04-22.md — control scorecard
-  4. docs/controls/matrix-auto.md — auto-generated compliance matrix
-  5. C:\Users\msb80\.claude\projects\C--Users-msb80-Documents-itc-project-rbi\memory\MEMORY.md
+  1. NEXT_SESSION.md — THIS FILE
+  2. Memory (auto-loaded): project_mythos_vision.md — product posture for v54
+  3. deploy/dr/README.md — 5 DR TODOs block at top (placeholder state)
+  4. ai_monitor.py + ai_assistant.py — mascot infra that already exists
 
-Infra credentials (same as v23):
-  - ACP_API_KEY = acp-b06d95e43d260b25827045b8acf5a7a17fcaba0637ce24ac
-    (lives in /root/acp-google.env on vm-mirofish)
-  - Azure PG: postgresql://acpadmin:...@acp-postgres-db.postgres.database.azure.com:5432/acp?sslmode=require
-  - License key RSA-4096 mounted at /app/acp-license-server/keys/private.pem
-  - Google OAuth: 977267690160-h1t2fg7j2isb2jneba1p35icg147dqje.apps.googleusercontent.com
-
-Deploy pattern: git push origin main → az vm run-command to pull+build
-acpgovernance/acp:scope-d-v{N+1} → stop/rm/run acp-google with the same
-mounts + env-file + both networks + new tag. Full command in "Deploy
-runbook" below.
-
-Before you start: run a live smoke:
+Quick smoke to run before starting:
   curl -sk https://dashboard.acpgovernance.com/api/health → expect 200
   az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish \
     --command-id RunShellScript \
     --scripts "docker ps --filter name=acp-google --format '{{.Image}}'"
-  → expect acpgovernance/acp:scope-d-v44
-  cd acp-sdk && python -m pytest -q → expect 305 passed
+  → expect acpgovernance/acp:v53.1-monolith
+
+  cd acp-sdk && python -m pytest -q → expect 354 passed
+  cd acp-dashboard && python -m pytest tests/ -q → expect 13 passed
+
+Prod deploy pattern (since v52.23):
+  sudo /usr/local/bin/acp-deploy.sh v54.0-monolith
+    # does git pull + docker build + swap + (dr-sync if DR_STORAGE set)
 ```
 
 ---
 
 ## Where we finished
 
-**Last image**: `acpgovernance/acp:scope-d-v44` (commit `1bd8b8b`).
-**Design-only commit after**: `e499a3a` (Q36 plan doc).
-**Session arc**: v24 → v44, 21 commits across dashboard polish, demo
-lifecycle fixes, and a 4-of-5 RBI-readiness sprint.
+**Last image**: `acpgovernance/acp:v53.1-monolith` (commit `d2130ef`).
+**Last commit after**: `2fc1d06` (docs — DR README TODOs block).
+**Session arc**: v52.25 → v53.2 plus DR sync machinery install on primary.
 
 ### Major tracks shipped this session
 
-**Track 1 — Dashboard UX polish (v24-v36)**
-- v24 Simulation 2D/3D toggle + SimulationScene wired
-- v25 3D scene palette + story labels (SAFETY/COMPLIANCE/MONITOR rings)
-- v26 3D scene comes alive (scenario buttons fire orbs + idle heartbeat)
-- v27 Sidebar reorder (ONBOARDING moved after ADMINISTRATION)
-- v28 Sidebar groups collapsible (accordion-style)
-- v29 guide.html refresh for v24-v28 shipped features
-- v30 /integration-tests route + SandboxRuns page (was 404 blank)
-- v31 OnboardAgent collapsible control groups (no-scroll UX)
-- v32 Light chip strip replaced dark pipeline block in Step 3
-- v33 Dropped CC-specific pipeline preview (wizard is agent-agnostic)
-- v34 Onboarding Approvals filter → dropdown (dropped "All")
-- v35 Runtime Approvals filter → dropdown (matches v34)
-- v36 Sidebar brand uses AEGIS shield SVG from login page
+**Track 1 — DR scope finalization + machinery install**
+- v52.25 — cloud-init comment cleanup; dropped stale `docker pull v52.22-monolith`
+  since image is Blob-distributed (v52.23 pattern); runbook precondition
+  + failure-mode rows refreshed.
+- Installed on vm-mirofish (Apr 25):
+  - `/usr/local/bin/dr-sync-image.sh` from git scripts/
+  - `/usr/local/bin/acp-deploy.sh` wrapper that does git pull + docker
+    build + swap + dr-sync in one command
+  - `/etc/acp-dr-sync.env` with `DR_STORAGE=` placeholder
+- v53.2 — documented 5 outstanding DR TODOs at the top of
+  `deploy/dr/README.md` (DR_STORAGE wiring, terraform apply, seed,
+  Cloudflare LB, practice drill). None are blockers; each has exact
+  commands to action.
 
-**Track 2 — Agent lifecycle coherence (v37-v42)**
-- v37 Dropped "Preview Governance" button (no agent to preview yet)
-- v38 `stopped` is no longer a dead-end state — UI + sticky-set fix
-- v39 Fresh-heartbeat overrides SDK-reported `failed` on read
-- v40 Guide Section 11 (Control Reference — knob + impact per control)
-- v41 Backfill cost/tokens on node-wrap audit rows from trace_spans
-- v42 Fixed trace_spans column ref (`created_at` → `started_at`/`ended_at`)
+**Track 2 — BU → Process → Agent hierarchy filter on /audit + /traces**
+- v53.0 — new `HierarchyFilterBar.tsx` component (3 cascading Ant
+  Design Selects, URL-param-backed via `useSearchParams`). Wired into
+  AuditLog.tsx + Traces.tsx. `useAuditJSON()` accepts `{agent_id,
+  process_name}`, `useTraces()` accepts `process_name`. Backend
+  `/api/audit` + `/api/traces` extended. No schema change.
+- v53.1 — hotfix: the `processes` table is EMPTY on the current loan
+  agent (pre-dates auto-create), but `trace_spans.process_name` carries
+  "Loan Origination" denormalized. Filter now reads from trace_spans
+  directly; `/api/processes` also augments with DISTINCT process_names
+  from trace_spans so the Process dropdown is never empty.
+- Deployed as `acpgovernance/acp:v53.0-monolith` → `v53.1-monolith`.
 
-**Track 3 — RBI India-readiness sprint (v43-v44 + Q36 plan)**
-- v43 Indic-language Q29 patterns (Hindi/Tamil/Marathi/Bengali/Hinglish)
-- v43 Q27 IncidentManager CERT-In 6-hour webhook
-- v44 RBI KFS (Key Fact Statement) generator — `POST /api/kfs/generate`
-- v44 Guide Section 11 India-specific cards (Indic, CERT-In, KFS, residency)
-- `docs/plans/q36-mcp-server-trust.md` — Q36 design doc (next session work)
+### User's concurrent work (v52.6-v52.24, Apr 24)
+For context — all authored by Mahendra, all deployed. Key items:
+- Mascot character (DiceBear → astronaut → Croodles PNG final),
+  chat popup, help toggle, capabilities card (v52.11-v52.15)
+- SPA static asset catch-all (v52.13)
+- Sandbox audit-window fixes (v52.18, v52.19)
+- Dynamic URLs + SDK security scan (v52.20)
+- `cryptography` + `pip` upgrades clearing 8 CVEs (v52.21, v52.22)
+- **v52.23** — scripts/dr-sync-image.sh (image distribution via Azure
+  Blob, no registry needed); scripts/dr-activate.sh step 6b for Blob
+  image load
+- v52.24 — end-to-end DR bring-up sequence doc in README.md
 
----
+### Live state snapshot (end of 2026-04-25)
 
-## Outstanding — next session priorities
-
-### 1. Q36 MCP Server Trust — IMPLEMENT the design ⭐ top priority
-**Effort**: 3 days per plan
-**Entry point**: `docs/plans/q36-mcp-server-trust.md` — read first
-**Open decision**: dedicated Q36 slot vs extending Q20? (Recommendation in
-doc: dedicated Q36 for clearer RBI audit narrative.)
-**Rollout per plan**:
-- Day 1: `acp-sdk/acp/controls/mcp_trust.py` + ~15 unit tests
-- Day 2: dashboard `/mcp-trust` page + API + alembic migration
-- Day 3: integration tests + guide section + operator runbook
-
-### 2. Deeper SOLID tests — Phase A2 (from v23 plan, still open)
-**Effort**: ~3 days for the remaining 17 FUNCTIONAL controls
-**Entry point**: `acp-sdk/tests/test_p2_controls.py` + `_fakeguard.py`
-Phase A1 (Q25/Q29/Q31/Q35) already SOLID since v24. Phase A2 covers
-Q3/Q5/Q7/Q9/Q10/Q12/Q13/Q15/Q16/Q17/Q18/Q20/Q22/Q23/Q28/Q32/Q33/Q34 —
-a batch of 4-5 per session is the right cadence.
-
-### 3. Semantic-embedding policy classification (pgvector)
-**Effort**: ~1-2 days (from v23 plan, unchanged)
-**Entry point**: `acp-sdk/acp/controls/policy_llm.py` — add
-`embedding_classify()`. Needs pgvector extension on the Azure Flexible
-PG — 32 GB headroom available per CLAUDE.md.
-
-### 4. SDK version release so loan-app picks up v43 changes
-**Effort**: trivial but needs coordination
-Today's v43 SDK changes (Indic Q29 patterns + CERT-In webhook) are in
-`acp-sdk/` but the live loan-app container still runs the OLDER SDK
-that was baked into its image. For demo purposes this didn't matter
-since the changes are additive. To go live:
-- Option A: tag and release `acp-sdk @ 0.x.y`, loan-app updates
-  requirements.txt, rebuild their container
-- Option B: vendor `acp-sdk` into the loan-app compose build context
-  and rebuild — fastest path
-Net effect: ACP_CERTIN_WEBHOOK and Indic pattern detection will only
-work on the live loan-app after this.
-
-### 5. Real framework canary URLs (from README Blocked section, unchanged)
-Ops task only, blocked on customers deploying on CrewAI / Copilot /
-Databricks / Azure Agent / Bedrock / MCP / A2A / OpenAI.
+| Component | Status | Version/Config |
+|---|---|---|
+| Dashboard container | Healthy | `acpgovernance/acp:v53.1-monolith` |
+| License server | Monolithic with dashboard | port 4000 via nginx |
+| PostgreSQL | Azure Flexible Server | alembic `024` |
+| Loan-app | Healthy | docker compose, not in restart-policy (manual `up -d` on VM reboot) |
+| Redis (primary) | Azure Cache | — |
+| SDK tests | 354 passing | unchanged |
+| Dashboard tests | 13 passing | unchanged |
+| `/usr/local/bin/acp-deploy.sh` | Installed | ready; auto-syncs to DR Blob when DR_STORAGE set |
+| `/etc/acp-dr-sync.env` | Placeholder | `DR_STORAGE=` (empty — see TODO) |
+| DR Azure infra | **Not yet provisioned** | terraform apply pending per `deploy/dr/README.md` |
+| Cloudflare LB | Not yet created | per `deploy/dr/cloudflare-lb.md` |
 
 ---
 
-## Known gotchas from today's session (document if recurring)
+## 🔥 Next session priority — Mythos v54: intelligent rogue-detection
+
+Product posture (set by user this session):
+
+> **Mythos is a living virtual analyst running the SOC.** Not a
+> dashboard with a chatbot on top. The UI IS the analyst's control
+> center. When you walk in, there's already someone watching — 10
+> people's worth of attention, all at once, all the time. Alerts
+> don't appear because you opened a page; they appear because Mythos
+> *saw* something and chose to tell you.
+
+Three behaviours that must be true:
+
+1. **Always scanning** — not polling on page load. Background worker
+   every 30s watching heartbeats + controls + incidents + sub-agents
+   + cost + tainted flows.
+2. **Has agency + memory** — "This is the 3rd heartbeat drop today
+   on agent X"; "I saw the injection attempt at 03:12, it was blocked,
+   no action needed"; "I auto-paused agent Y at 05:20 — confirm?"
+3. **Every alert is a 1-click action** — deep-links to `/approvals`
+   or `/agents/<id>/monitor` with Pause/Kill/Deescalate buttons
+   already focused.
+
+### 4-phase roadmap
+
+| Phase | What Mythos becomes | Time | Version |
+|---|---|---|---|
+| **1 MVP — Mythos becomes a watcher** | Background scanner every 30s; 5 detectors (heartbeat silence, P1/P2 fresh incidents, control firing spikes, budget runaway, undeclared sub-agent). Each finding = alert with deep-link + 1-click action button. "Last scan Xs ago" indicator in mascot header. | ~5 hrs | v54.0 |
+| **2 Memory + narrative** | Alerts reference prior context ("3rd time today"). Every 8h morning digest ("Since midnight I saw 47 events, 3 warranted your attention, handled 44 silently"). Groq-narrated explanations on every alert. | ~3 hrs | v54.1 |
+| **3 Autonomy tiers** | Operator grants Mythos permission to auto-act: "auto-pause on any P1 incident", "auto-deescalate TIER_3 requests older than 4h", "always ask before kill". Action log distinguishes "Mythos did" vs "Mythos asked". Undo button on every auto-action. | ~5 hrs | v54.2 |
+| **4 Control-center UX** | Persistent Mythos header on every page (not just corner). Live activity ticker: "Scanning Q14 fairness on agent_X...". Full-screen Mythos mode — command center view with alert stream, watch state, action panel. Optional Web Speech API voice greeting. | ~4 hrs | v54.3 |
+
+Total ~17 hrs across 4 commits. Each phase self-contained — can stop
+at any point and what shipped still stands.
+
+### v54.0 Phase 1 implementation plan
+
+#### New files
+- `acp-dashboard/ai_rogue_detector.py` — core module.
+  - `detect_heartbeat_silence()` — for every `AgentModel` where
+    `status == 'running'` and `now - last_heartbeat > 60s`, emit
+    `{severity, agent_id, gap_seconds}`.
+  - `detect_fresh_incidents()` — `IncidentModel` rows with severity
+    in (P1, P2) AND `created_at > now - 15min` AND status not in
+    (RESOLVED, CLOSED).
+  - `detect_control_spike(baseline_window_hours=24)` — group
+    `AuditModel` + `IncidentModel` by (agent_id, control_q) over last
+    10 min. Compare to same-window 24h ago. Ratio > 3.0 = alert.
+  - `detect_budget_runaway()` — `AgentModel.cost_usd` delta over last
+    60 min > 2× rolling 24h hourly avg.
+  - `detect_undeclared_subagent()` — rows in `audit_log` with
+    `sub_agent_name` not in the agent's `sub_agents_json`.
+  - Public `scan_all()` → returns `list[Alert]` dicts.
+
+- Alembic `025_mascot_alerts.py` (or reuse in-memory store — pick one
+  during the build; in-memory is simpler but loses on restart):
+  - `mascot_alerts` table: `id, severity, issue_type, agent_id,
+    title, message, action_cta_json, created_at, acknowledged_at,
+    seen`.
+
+- `acp-dashboard/tests/test_ai_rogue_detector.py` — one test per
+  detector with synthetic fixtures.
+
+#### Endpoints (in app.py)
+- `GET /ai/rogue-alerts?unseen_only=true&limit=50` — list current
+  alerts, newest first.
+- `POST /ai/rogue-alerts/{id}/ack` — mark seen.
+- `@app.on_event("startup") async def start_rogue_scanner()` —
+  AsyncIOScheduler interval job every 30s. Redis SETNX leader-lock
+  pattern (copy from existing canary scheduler at `app.py:6076`) so
+  multi-worker doesn't duplicate scans.
+
+#### Frontend (`acp-dashboard/frontend/src/components/MascotChatPanel.tsx`)
+- Extend to have **two tabs**: existing Chat + new Watch.
+- Watch tab: list of alerts from `/ai/rogue-alerts`. Each alert card:
+  - Severity ribbon (P1 red, P2 orange, P3 blue, INFO grey)
+  - Title + Mythos-narrated message
+  - `quick_actions` rendered as buttons:
+    - `href` → React Router Link
+    - `action` (e.g. `pause_agent`, `kill_agent`, `deescalate_agent`)
+      → POST to existing `/api/agents/{agent_id}/{action}` endpoint,
+      optimistic UI + toast.
+- Header banner always-on: "Mythos watching — {n} agents, {m} controls,
+  last scan {X}s ago" with pulsing green dot.
+- `refetchInterval: 30000` to match the server tick.
+
+#### Reuses existing infrastructure
+- `ai_monitor.summarize_event(event_type, event_data)` in
+  `ai_monitor.py` — already Groq-narrated with rule-based fallback.
+  Route each raw anomaly signal through it for the message text.
+- Existing `/api/agents/{id}/{pause|kill|resume|deescalate}` endpoints —
+  NO new controller code needed for the 1-click actions. Just wire
+  the frontend buttons.
+- APScheduler pattern at `app.py:6076` (canary scheduler) — copy its
+  Redis-SETNX leader-lock so the rogue scanner works with multiple
+  uvicorn workers.
+
+#### Acceptance criteria for v54.0
+- [ ] Within 30s of any agent with `status='running'` going silent
+      (last_heartbeat age > 60s), `GET /ai/rogue-alerts` returns an
+      alert for it.
+- [ ] An unresolved P1 incident fired in the last 15 min shows up in
+      the alert feed within one scan tick.
+- [ ] Clicking "Pause" on an alert actually pauses the agent (agent
+      status flips to `paused`, alert auto-dismisses).
+- [ ] Mascot chat panel header shows live "last scan Xs ago" indicator
+      that updates every 30s.
+- [ ] No leader-lock race on dev: only one scanner tick runs even
+      with `ACP_WORKERS=4`.
+- [ ] 354 SDK tests + 13 dashboard tests still green; add 3-5 tests
+      for the detectors (mock fixtures, no live DB).
+
+---
+
+## Other outstanding items (from before this session + still open)
+
+### 1. DR TODOs (5 items)
+See `deploy/dr/README.md` top section. Ordered:
+1. terraform apply in AEGIS RG (DR sub)
+2. Set `DR_STORAGE` in `/etc/acp-dr-sync.env` on vm-mirofish → run
+   `sudo /usr/local/bin/dr-sync-image.sh` once to seed
+3. `sudo ./scripts/dr-seed.sh` on primary (Key Vault + Blob one-time seed)
+4. `sudo ./scripts/dr-backup.sh --install` (nightly pg_dump cron)
+5. Cloudflare LB pools + practice drill
+
+### 2. SDK release so loan-app picks up v43+ changes
+Still-unresolved from v44 handoff. The live loan-app container runs
+an older baked-in SDK; today's v43+ changes (Indic Q29 patterns +
+CERT-In webhook) won't fire until loan-app rebuilds with the new SDK.
+
+### 3. Phase A2 SOLID tests — remaining 13 of 18 controls
+Q12/Q13/Q15/Q16/Q17/Q18/Q20/Q22/Q23/Q28/Q32/Q33/Q34. Phase A2 batch 1
+(Q3/Q5/Q7/Q9/Q10) shipped in v45. 4-5 per session is the sustainable
+cadence.
+
+### 4. pgvector semantic-embedding classification
+From v45 policy_llm: `embedding_classify()` added with offline hash
+fallback. Real Azure OpenAI embedding provider still needs wiring to
+be actually useful.
+
+### 5. Framework canary URLs
+Ops-only, customer-blocked.
+
+---
+
+## Known gotchas (carried forward + new from this session)
 
 1. **Loan-app lazy graph init** — `build_graph()` only fires on first
-   authenticated chat request. Heartbeats + audit events don't flow
-   until someone actually POSTs `/api/v1/chat/stream`. If dashboard shows
-   "agent failed, no heartbeats" after a restart, tell user to send
-   one chat from an incognito window (JWT-fresh).
-2. **JWT expires during long sessions** — loan.acpgovernance.com shows
-   repeated `jwt_decode_failed` + 401 on chat. Fix: incognito window.
-3. **ACP_MAX_ITERATIONS=15 default is too tight** — any multi-turn
-   conversation blows past it. We bumped loan-app to 100. For
-   production agents, document that 50-100 is a better default.
-4. **Sticky `stopped` was blocking heartbeat-driven recovery** — fixed
-   in v38 (removed from STICKY_STATUSES). If you see this resurface,
-   check `db.py` `STICKY_STATUSES` set.
-5. **Audit-log `$0 cost` looked like a bug but was architectural** —
-   SDK emits node-wrap audit rows BEFORE child LLM spans settle cost.
-   v41/v42 added a query-time join on trace_spans to backfill. If cost
-   still shows $0 on rows where an LLM call clearly happened within 5s,
-   check that the trace_span has `cost_usd > 0` and `ended_at` set.
-6. **VM was deallocated mid-session once** — `az vm start` recovered
-   it; loan stack needed `docker compose up -d` since no restart policy.
-   Auto-shutdown was OFF but VM still got deallocated — cause unknown,
-   possibly billing/quota. Worth watching.
+   authenticated chat. Heartbeats + audit don't flow until someone
+   POSTs `/api/v1/chat/stream` in an incognito window. (Prior sessions.)
+2. **JWT expires during long sessions** — `loan.acpgovernance.com`
+   shows `jwt_decode_failed` + 401 on chat. Fix: incognito window.
+3. **ACP_MAX_ITERATIONS=15 default is too tight** — loan-app bumped
+   to 100; document 50-100 as a better default for production agents.
+4. **Sticky `stopped` state** — removed from STICKY_STATUSES in v38;
+   if it resurfaces, check `db.py` STICKY_STATUSES set.
+5. **Audit-log $0 cost** — architectural (SDK emits node-wrap BEFORE
+   child LLM spans settle cost); v41/v42 added query-time join on
+   trace_spans.
+6. **VM auto-deallocation** — happened twice in this session alone
+   (Apr 24 am, Apr 25 am). Recovery: `az vm start -g RG-ACP-DASHBOARD
+   -n vm-mirofish` then `docker compose up -d` in
+   `/home/azureuser/loan-agent/Loan-origination-Agents` (loan stack
+   has no restart policy). Cause unknown — probably Azure
+   subscription-level policy. Worth adding a restart-on-boot hook for
+   loan compose in a follow-up.
+7. **v53 new** — `processes` table is EMPTY on existing agents (pre
+   auto-create). `trace_spans.process_name` is denormalized source of
+   truth. Filter/join against trace_spans, not ProcessModel. If a
+   future feature needs richer process metadata (tier, cost_today),
+   seed the processes table by back-fill from trace_spans or wait
+   for next agent onboarding to trigger auto-create.
 
 ---
 
-## Deploy runbook (per tag bump)
+## Deploy runbook (since v52.23 — Blob image distribution + auto-sync)
+
+Canonical path from now on:
 
 ```bash
-# 1. push
-git push origin HEAD:main
+# Run on your laptop — assumes az CLI can reach the primary sub:
+az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish \
+  --command-id RunShellScript --scripts "bash -c '
+  git push origin HEAD:main
+  sudo /usr/local/bin/acp-deploy.sh v54.X-monolith
+'"
+```
 
-# 2. build + run on vm-mirofish
+`acp-deploy.sh` does: `git pull` on rbi-git → `docker build` →
+stop/rm/run acp-google with same mounts + env-file + both networks →
+health check → DR sync (if `DR_STORAGE` set) → done.
+
+### Per-tag bump (manual, pre-wrapper)
+
+```bash
 az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish \
   --command-id RunShellScript --scripts "bash -c '
   sudo -u azureuser -i bash -c \"cd /home/azureuser/rbi-git && git pull --ff-only origin main\";
-  cd /home/azureuser/rbi-git/acp-dashboard && docker build -t acpgovernance/acp:scope-d-v<N+1> . 2>&1 | tail -3;
+  cd /home/azureuser/rbi-git/acp-dashboard && docker build -t acpgovernance/acp:v54.X-monolith . 2>&1 | tail -3;
   docker stop acp-google 2>/dev/null; docker rm acp-google 2>/dev/null;
   docker run -d --name acp-google --restart unless-stopped --network acp-net \
     -p 3000:3000 -p 4000:4000 -p 4001:4001 -p 8080:8080 \
     -v bd58588412588c0ce3b475f39dea9e5bc9849bded5aeea68781810414168b234:/app/acp-license-server/keys \
     -v /var/run/docker.sock:/var/run/docker.sock \
     --env-file /root/acp-google.env \
-    acpgovernance/acp:scope-d-v<N+1>;
+    acpgovernance/acp:v54.X-monolith;
   docker network connect loan-origination-agents_loan-network acp-google;
   sleep 25;
   docker ps --filter name=acp-google --format \"{{.Image}} | {{.Status}}\";
@@ -192,88 +332,41 @@ az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish \
 '"
 ```
 
-### Deploy gotchas (additive to v23 list)
+---
 
-6. **frontend/dist/index.html churn** — vite build rewrites the bundle
-   hash on every run. We've been reverting `git checkout --
-   acp-dashboard/frontend/dist/index.html` before commit to keep source
-   commits clean. Dockerfile rebuilds dist inside the container anyway.
-7. **Static guide.html is aggressively cached** — after a guide update,
-   users must hard-refresh (Ctrl+Shift+R) to see the change. Add a
-   cache-buster query param to the sidebar link if this becomes noisy.
+## Memory pointer
+
+Auto-memory entries to load:
+
+- `MEMORY.md` index (always loads) — includes pointer to
+  `project_mythos_vision.md` (NEW this session) and
+  `project_dr_subscription.md` (from Apr 24).
+- `project_mythos_vision.md` — the "virtual analyst running the SOC"
+  posture. Read this before starting v54 so the product framing
+  stays consistent.
 
 ---
 
-## Key file map (additions since v23)
+## File map (additions this session)
 
-### Dashboard (acp-dashboard/)
-- `kfs_generator.py` — **NEW v44** — RBI KFS PDF generator per Annex II
-- `app.py:6872` — **NEW v44** — `POST /api/kfs/generate` endpoint
-- `db.py:1289` — **v38** — STICKY_STATUSES now `{escalated, killed, paused}` (stopped removed)
-- `db.py:1489` — **v41/v42** — audit-log cost/tokens backfill from trace_spans
-- `static/guide.html` — Section 11 with 10+ cards (ref + India add-ons)
-- `frontend/src/pages/Simulation3D.tsx` — 2D/3D toggle + idle heartbeat
-- `frontend/src/components/simulation/ControlOrb.tsx` — tier-palette idle glow
-- `frontend/src/components/simulation/ControlRings.tsx` — floating tier labels
-- `frontend/src/layouts/DashboardLayout.tsx` — AEGIS SVG brand + accordion sidebar
-- `frontend/src/pages/OnboardAgent.tsx` — collapsible controls + light chip strip
-- `frontend/src/pages/SandboxRuns.tsx` — **NEW v30** — agent picker + IntegrationTestsPanel
-- `frontend/src/pages/OnboardingApprovals.tsx` + `Approvals.tsx` — dropdown filter
-
-### SDK (acp-sdk/)
-- `acp/controls/injection_firewall.py` — **v43** — 14 Indic patterns
-  (Hindi/Tamil/Marathi/Bengali/Hinglish) under new INDIC_INJECTION
-  category
-- `acp/controls/incident_manager.py` — **v43** — `certin_webhook` kwarg
-  + `_certin_category()` mapper; POST-on-P1/P2 with structured payload
-- `tests/test_p2_controls.py` — 7 new tests (5 Indic + 2 CERT-In)
-
-### Plans
-- `docs/plans/q36-mcp-server-trust.md` — **NEW** — 3-day build plan
+```
+NEW  acp-dashboard/frontend/src/components/HierarchyFilterBar.tsx   [v53.0]
+MOD  acp-dashboard/frontend/src/pages/AuditLog.tsx                  [v53.0]
+MOD  acp-dashboard/frontend/src/pages/Traces.tsx                    [v53.0]
+MOD  acp-dashboard/frontend/src/api/hooks/useAudit.ts               [v53.0]
+MOD  acp-dashboard/frontend/src/api/hooks/useTraces.ts              [v53.0]
+MOD  acp-dashboard/app.py                                            [v53.0 + v53.1]
+MOD  acp-dashboard/db.py                                             [v53.0 + v53.1]
+MOD  deploy/dr/cloud-init.yaml                                       [v52.25]
+MOD  deploy/dr/runbook.md                                            [v52.25]
+MOD  deploy/dr/README.md                                             [v53.2]
+INSTALLED-ON-VM  /usr/local/bin/dr-sync-image.sh                     [Apr 25]
+INSTALLED-ON-VM  /usr/local/bin/acp-deploy.sh                        [Apr 25]
+INSTALLED-ON-VM  /etc/acp-dr-sync.env                                [Apr 25, placeholder]
+```
 
 ---
 
-## Live state snapshot (2026-04-23)
-
-| Component | Status | Version/Config |
-|---|---|---|
-| Dashboard container | Healthy | `acpgovernance/acp:scope-d-v44` |
-| PostgreSQL | Healthy | Azure Flexible B1ms; alembic `022` |
-| Loan-app | Healthy | docker compose, ACP_MAX_ITERATIONS=100 |
-| Redis | Connected | Azure Cache Basic C0 |
-| Canary scheduler | Running | Redis-SETNX leader lock; 6h interval |
-| License server | Running | AWS t3.micro in us-east-1 |
-| DNS | Clean | dashboard / loan / license A records |
-| SDK tests | 305 passing | (+7 vs v42: Indic + CERT-In) |
-| Dashboard tests | 6 passing | unchanged |
-
-**Monthly burn**: ~$72/mo (unchanged from v23).
-
-**RBI readiness per today's scorecard**: ~92% (was 80% at v42 start).
-Remaining 8% is Q36 implementation.
-
----
-
-## Things NOT to touch without a ticket (unchanged from v23)
-
-- SageMaker (fully purged April 2026)
-- vm-mirofish auto-shutdown (off)
-- Azure PG firewall (narrowed to vm-mirofish IP only)
-- 3 unattached AWS EIPs (not ours — user instruction: leave them)
-- Route 53 `pran-poc-key` EC2 (colleague's — not ours)
-
----
-
-## Memory pointer to update next session
-
-Edit `C:\Users\msb80\.claude\projects\C--Users-msb80-Documents-itc-project-rbi\memory\MEMORY.md`
-to point at this file (already pointing at NEXT_SESSION.md via the
-`project_next_session_v23.md` memory entry — that pointer is still
-valid since this file path didn't change).
-
-Consider also updating the `project_next_session_v23.md` memory entry
-to bump the version in the title to reflect "post-v44".
-
----
-
-*Session end: 2026-04-23, branch `claude/infallible-chaum-6c85f7`, HEAD `e499a3a`, working tree clean.*
+*Session end: 2026-04-25, branch `claude/hungry-beaver-42306c`, HEAD
+`2fc1d06` (+ next: v53.3 handoff commit adding this file). Working
+tree clean after handoff commit.*
