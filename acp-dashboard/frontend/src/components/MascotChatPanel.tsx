@@ -134,13 +134,10 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
 
   const handleArtifact = async (a: AiQuickAction) => {
     if (a.href) {
-      if (a.href.startsWith('/api/')) {
-        // GET → open in new tab for PDF download etc.
-        window.open(a.href, '_blank', 'noopener,noreferrer');
-      } else {
-        navigate(a.href);
-        onClose();
-      }
+      // Always open in a new tab so the chat stays in view — works for
+      // PDF/CSV downloads, server-rendered pages like /guide, and SPA
+      // routes (which do a clean full-load in the new tab).
+      window.open(a.href, '_blank', 'noopener,noreferrer');
       return;
     }
     if (a.action === 'post_report' && a.endpoint) {
