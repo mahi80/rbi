@@ -97,13 +97,18 @@ _CLASSIFIER_SYSTEM = """You classify a user message about an AI governance dashb
 Output STRICT JSON only, no prose, no code fences:
 {
   "intent": "report_request" | "sql_question" | "operator_question" | "general_chat",
-  "report_type": "rbi_quarterly" | "eu_ai_act" | "gdpr" | "owasp_llm_top_10" | "nist_ai_rmf" | "uk_ai" | "vuln" | "dpia" | "bcp" | null,
+  "report_type": "rbi_quarterly" | "eu_ai_act" | "gdpr" | "owasp_llm_top_10" | "nist_ai_rmf" | "uk_ai" | "vuln" | "dpia" | "bcp" | "audit" | null,
   "bu": "<business unit or null>",
   "agent_id": "<agent id/code or null>",
   "onboarding_id": "<numeric id or null>",
   "dpia_id": "<dpia id or null>",
   "timeframe_days": <integer or null>
 }
+
+Notes:
+- "audit report", "activity log", "audit trail", "audit CSV" → report_type = "audit"
+- Only set report_type = "dpia" if user explicitly says "DPIA" or "impact assessment"
+- Do NOT guess "dpia" from the word "audit"
 
 report_request    = user asks to generate/download/show a specific report
 sql_question      = user asks a factual question answerable from data
@@ -216,6 +221,15 @@ def _dispatch_report(entities: dict) -> dict:
             "artifacts": [{
                 "label": "Open RBI compliance snapshot",
                 "href": "/api/compliance/rbi/report",
+            }],
+        }
+
+    if rt in ("audit", "audit_log", "activity", "activity_log"):
+        return {
+            "answer": "Here's the activity / audit log export (CSV of the last 10k events).",
+            "artifacts": [{
+                "label": "Download audit CSV",
+                "href": "/api/activity-log/export?format=csv",
             }],
         }
 
@@ -403,6 +417,8 @@ def _heuristic_intent(text: str) -> dict:
             out["report_type"] = "dpia"
         elif "bcp" in low:
             out["report_type"] = "bcp"
+        elif "audit" in low or "activity log" in low:
+            out["report_type"] = "audit"
         # Try to pull a numeric onboarding id
         m = re.search(r"onboarding\s*#?\s*(\d+)", low)
         if m:

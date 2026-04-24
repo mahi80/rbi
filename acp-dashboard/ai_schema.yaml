@@ -68,16 +68,25 @@ tables:
       created_at: "timestamp"
 
   incidents:
-    desc: "Incidents raised via Q27 Incident Escalation. Tracks detection → containment → resolution."
+    desc: "P1-P4 severity incident records (Q27 Incident Escalation) with SLA + remediation tracking."
     columns:
-      id: "primary key"
-      bu: "business unit"
+      id: "primary key (e.g. INC-xxxxxxxx)"
+      incident_type: "PII_LEAK | AGENT_KILLED | BUDGET_EXCEEDED | INJECTION_BLOCKED | ..."
+      severity: "P1 | P2 | P3 | P4  (NOT low/high)"
       agent_id: "optional fk agents.id"
-      severity: "LOW | MEDIUM | HIGH | CRITICAL"
-      status: "open | triaged | contained | resolved"
-      summary: "short title"
+      agent_name: "denormalised"
+      bu: "business unit"
+      title: "short headline (use this, not 'summary')"
+      details: "free-text details"
+      status: "OPEN | ACKNOWLEDGED | INVESTIGATING | RESOLVED | CLOSED  (uppercase)"
+      assigned_to: "user email the incident is assigned to"
+      sla_target_minutes: "int — SLA target for resolution"
       created_at: "timestamp of detection"
+      acknowledged_at: "timestamp, null while open"
       resolved_at: "timestamp, null while open"
+      resolution_notes: "free-text"
+      recurrence_of: "fk incidents.id if this is a repeat"
+      remediation_status: "none | acknowledged | remediation_in_progress | remediated | recurrence"
 
   grievances:
     desc: "End-user grievances against AI decisions (RBI FREE-AI Rec 19 / Rec 23)."
