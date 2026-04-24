@@ -210,7 +210,7 @@ export interface AiQuickAction {
 
 /** Response shape for POST /ai/ask. */
 export interface AiAskResponse {
-  intent: 'report_request' | 'sql_question' | 'general_chat';
+  intent: 'report_request' | 'sql_question' | 'operator_question' | 'general_chat';
   answer: string;
   data?: {
     columns: string[];
