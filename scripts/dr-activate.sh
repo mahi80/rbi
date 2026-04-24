@@ -22,6 +22,10 @@ set -euo pipefail
 DR_KV="${DR_KV:-acp-dr-kv-XXXXXX}"
 DR_STORAGE="${DR_STORAGE:-acpdrbackupsXXXXXX}"
 DR_IMAGE="${DR_IMAGE:-acpgovernance/acp:scope-d-v49}"
+DR_PG_NAME="${DR_PG_NAME:-acp-dr-pg-XXXXXX}"
+DR_PG_RG="${DR_PG_RG:-AEGIS}"
+# Run loan-app compose stack on DR? Optional demo-only. 0=skip, 1=start.
+DR_START_LOAN="${DR_START_LOAN:-0}"
 
 log()  { echo "[$(date -u +%H:%M:%S)] $*"; }
 
@@ -34,13 +38,13 @@ fi
 
 # ── 1. Managed identity login ────────────────────────────────────────
 
-log "[1/7] Logging into Azure via managed identity..."
+log "[1/8] Logging into Azure via managed identity..."
 az login --identity >/dev/null
 az account show --query "{sub:id, tenant:tenantId}" -o tsv
 
 # ── 2. Pull env secrets from Key Vault ───────────────────────────────
 
-log "[2/7] Pulling env secrets from Key Vault $DR_KV..."
+log "[2/8] Pulling env secrets from Key Vault $DR_KV..."
 ENV_OUT=/root/acp-dr.env
 : > "$ENV_OUT"
 mapfile -t secrets < <(az keyvault secret list --vault-name "$DR_KV" --query "[?starts_with(name,'env-')].name" -o tsv)
@@ -54,7 +58,7 @@ log "     ✓ $(wc -l < "$ENV_OUT") secrets written to $ENV_OUT"
 
 # ── 3. Restore license private key into docker volume ────────────────
 
-log "[3/7] Restoring license private key into new docker volume..."
+log "[3/8] Restoring license private key into new docker volume..."
 LIC_VOL=acp-dr-license-keys
 docker volume create "$LIC_VOL" >/dev/null
 LIC_PATH=$(docker volume inspect "$LIC_VOL" --format '{{.Mountpoint}}')
@@ -66,7 +70,7 @@ log "     ✓ key restored ($(stat -c%s "$LIC_PATH/private.pem") bytes)"
 
 # ── 4. Download latest pg_dump ───────────────────────────────────────
 
-log "[4/7] Downloading latest pg_dump from $DR_STORAGE..."
+log "[4/8] Downloading latest pg_dump from $DR_STORAGE..."
 LATEST=$(az storage blob list \
   --account-name "$DR_STORAGE" --container-name pg-dumps \
   --auth-mode login \
@@ -78,48 +82,60 @@ az storage blob download \
   --account-name "$DR_STORAGE" --container-name pg-dumps \
   --name "$LATEST" --file "$DUMP_PATH" --auth-mode login --output none
 
-# ── 5. Start Postgres + Redis containers (fresh, DR-local) ────────────
+# ── 5. Start managed PG Flexible Server + restore dump ───────────────
 
-log "[5/7] Starting Postgres + Redis containers (DR-local)..."
+log "[5/8] Starting managed PG Flexible Server $DR_PG_NAME..."
 docker network inspect acp-net >/dev/null 2>&1 || docker network create acp-net
 
-docker rm -f acp-postgres 2>/dev/null || true
-docker rm -f acp-redis    2>/dev/null || true
+# Start the Flexible Server (was stopped to save idle cost). Azure takes
+# ~3-5 minutes to bring it online.
+az postgres flexible-server start -g "$DR_PG_RG" -n "$DR_PG_NAME" --output none
 
-docker run -d --name acp-postgres --network acp-net --restart unless-stopped \
-  -e POSTGRES_USER=acpadmin \
-  -e POSTGRES_PASSWORD=dr-temp-pass-change-me \
-  -e POSTGRES_DB=acp \
-  -v acp-dr-pgdata:/var/lib/postgresql/data \
-  postgres:16-alpine
+# Pull the admin creds from Key Vault.
+PG_USER=$(az keyvault secret show --vault-name "$DR_KV" --name pg-admin-username --query value -o tsv)
+PG_PASS=$(az keyvault secret show --vault-name "$DR_KV" --name pg-admin-password --query value -o tsv)
+PG_FQDN=$(az postgres flexible-server show -g "$DR_PG_RG" -n "$DR_PG_NAME" --query fullyQualifiedDomainName -o tsv)
 
+# Wait for server to accept connections.
+log "     waiting for $PG_FQDN to be ready..."
+for i in {1..60}; do
+  if PGPASSWORD="$PG_PASS" psql "host=$PG_FQDN dbname=postgres user=$PG_USER sslmode=require" -c "SELECT 1" >/dev/null 2>&1; then
+    log "     ✓ PG ready after $((i*5))s"
+    break
+  fi
+  sleep 5
+done
+
+# Start Redis container (stateless cache — no Azure-managed parity).
+docker rm -f acp-redis 2>/dev/null || true
 docker run -d --name acp-redis --network acp-net --restart unless-stopped \
   -v acp-dr-redisdata:/data \
   redis:7-alpine
 
-# Wait for Postgres to accept connections.
-for i in {1..30}; do
-  if docker exec acp-postgres pg_isready -U acpadmin >/dev/null 2>&1; then
-    break
-  fi
-  sleep 2
-done
+# ── 6. Restore pg_dump into managed PG ───────────────────────────────
 
-# ── 6. Restore pg_dump ───────────────────────────────────────────────
+log "[6/8] Restoring pg_dump into managed PG $DR_PG_NAME..."
+# The managed Flexible Server already has an `acp` database pre-created
+# by Terraform. Drop any existing data to ensure clean restore.
+PGPASSWORD="$PG_PASS" psql "host=$PG_FQDN dbname=postgres user=$PG_USER sslmode=require" <<SQL
+DROP DATABASE IF EXISTS acp;
+CREATE DATABASE acp;
+SQL
 
-log "[6/7] Restoring pg_dump into DR Postgres..."
-gunzip -c "$DUMP_PATH" | docker exec -i acp-postgres psql -U acpadmin -d acp
+# Stream the gzipped dump into psql.
+gunzip -c "$DUMP_PATH" | PGPASSWORD="$PG_PASS" psql \
+  "host=$PG_FQDN dbname=acp user=$PG_USER sslmode=require"
 log "     ✓ restore complete"
 
-# Patch ACP_DATABASE_URL in the env file so app points at the DR-local
-# Postgres container instead of the primary Azure Flexible server.
-sed -i 's|^ACP_DATABASE_URL=.*|ACP_DATABASE_URL=postgresql://acpadmin:dr-temp-pass-change-me@acp-postgres:5432/acp|' "$ENV_OUT"
-# Same for Redis.
+# Patch ACP_DATABASE_URL to point at the managed DR PG (URL-encode any
+# special chars in the password via python). Set Redis to local container.
+ENCODED_PASS=$(python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$PG_PASS")
+sed -i "s|^ACP_DATABASE_URL=.*|ACP_DATABASE_URL=postgresql://${PG_USER}:${ENCODED_PASS}@${PG_FQDN}:5432/acp?sslmode=require|" "$ENV_OUT"
 sed -i 's|^ACP_REDIS_URL=.*|ACP_REDIS_URL=redis://acp-redis:6379/0|' "$ENV_OUT"
 
-# ── 7. Start acp-google + loan stack ─────────────────────────────────
+# ── 7. Start acp-google container ────────────────────────────────────
 
-log "[7/7] Starting acp-google container..."
+log "[7/8] Starting acp-google container (dashboard + license monolith)..."
 docker rm -f acp-google 2>/dev/null || true
 docker run -d --name acp-google --restart unless-stopped --network acp-net \
   -p 3000:3000 -p 4000:4000 -p 4001:4001 -p 8080:8080 \
@@ -128,8 +144,14 @@ docker run -d --name acp-google --restart unless-stopped --network acp-net \
   --env-file "$ENV_OUT" \
   "$DR_IMAGE"
 
-# Loan app compose stack.
-systemctl start docker-compose-loan.service || true
+# ── 8. Optional loan-app compose (demo only) ─────────────────────────
+
+if [[ "$DR_START_LOAN" == "1" ]]; then
+  log "[8/8] Starting loan-app compose stack (optional demo)..."
+  systemctl start docker-compose-loan.service || true
+else
+  log "[8/8] Skipping loan-app (DR_START_LOAN=$DR_START_LOAN). Export DR_START_LOAN=1 to include it."
+fi
 
 sleep 25
 log "=== HEALTH CHECKS ==="

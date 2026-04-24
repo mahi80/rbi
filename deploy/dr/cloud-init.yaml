@@ -21,6 +21,9 @@ packages:
   - jq
   - gnupg
   - lsb-release
+  - nginx
+  - openssl
+  - postgresql-client      # for pg_dump/psql during loan-pg backup/restore
 
 write_files:
   - path: /etc/systemd/system/docker-compose-loan.service
@@ -38,6 +41,81 @@ write_files:
       ExecStop=/usr/bin/docker compose down
       [Install]
       WantedBy=multi-user.target
+
+  - path: /etc/nginx/sites-available/acp-dr
+    permissions: "0644"
+    content: |
+      # ACP DR nginx — terminates TLS for Cloudflare LB origin and
+      # proxies to the acp-google container. The monolithic acp-google
+      # image binds two ports:
+      #   - 8080 = dashboard + loan UI + /api/*
+      #   - 4000 = license server (/api/v1/licenses/validate, /api/v1/public-key)
+      # Install a Cloudflare Origin Certificate at
+      # /etc/nginx/ssl/origin.crt + origin.key for Full (strict) mode.
+      # Falls back to a self-signed cert if those files are missing —
+      # works with Cloudflare Full (non-strict).
+
+      server {
+          listen 80 default_server;
+          server_name _;
+          # Redirect to HTTPS so Cloudflare "Always Use HTTPS" plays nice.
+          return 301 https://$host$request_uri;
+      }
+
+      # ── Dashboard + loan UI — upstream acp-google:8080 ──────────
+      server {
+          listen 443 ssl http2 default_server;
+          server_name dashboard.acpgovernance.com loan.acpgovernance.com;
+
+          ssl_certificate     /etc/nginx/ssl/origin.crt;
+          ssl_certificate_key /etc/nginx/ssl/origin.key;
+          ssl_protocols       TLSv1.2 TLSv1.3;
+          ssl_ciphers         HIGH:!aNULL:!MD5;
+
+          location / {
+              proxy_pass         http://127.0.0.1:8080;
+              proxy_http_version 1.1;
+              proxy_set_header   Host              $host;
+              proxy_set_header   X-Real-IP         $remote_addr;
+              proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+              proxy_set_header   X-Forwarded-Proto https;
+              proxy_read_timeout 120s;
+              proxy_send_timeout 120s;
+              client_max_body_size 20M;
+
+              # WebSocket upgrade for /ws (dashboard live state + loan chat).
+              proxy_set_header   Upgrade           $http_upgrade;
+              proxy_set_header   Connection        "upgrade";
+          }
+      }
+
+      # ── License server — upstream acp-google:4000 ──────────────
+      # license.acpgovernance.com is the endpoint SDK clients call for
+      # /api/v1/licenses/validate and /api/v1/public-key. It is the
+      # SAME container as the dashboard (monolithic) but served on a
+      # different upstream port so it can be routed as an independent
+      # Cloudflare LB pool.
+      server {
+          listen 443 ssl http2;
+          server_name license.acpgovernance.com;
+
+          ssl_certificate     /etc/nginx/ssl/origin.crt;
+          ssl_certificate_key /etc/nginx/ssl/origin.key;
+          ssl_protocols       TLSv1.2 TLSv1.3;
+          ssl_ciphers         HIGH:!aNULL:!MD5;
+
+          location / {
+              proxy_pass         http://127.0.0.1:4000;
+              proxy_http_version 1.1;
+              proxy_set_header   Host              $host;
+              proxy_set_header   X-Real-IP         $remote_addr;
+              proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+              proxy_set_header   X-Forwarded-Proto https;
+              proxy_read_timeout 30s;
+              proxy_send_timeout 30s;
+              client_max_body_size 1M;
+          }
+      }
 
   - path: /home/azureuser/DR_STATUS
     permissions: "0644"
@@ -80,6 +158,26 @@ runcmd:
   # (cold standby — only started on DR activation).
   - systemctl daemon-reload
   - systemctl enable docker-compose-loan.service
+
+  # Generate a self-signed fallback cert so nginx can start even if the
+  # Cloudflare Origin Certificate hasn't been installed yet. Cloudflare
+  # will still reach this origin in "Full" (not strict) mode.
+  - mkdir -p /etc/nginx/ssl
+  - |
+    if [ ! -f /etc/nginx/ssl/origin.crt ]; then
+      openssl req -x509 -nodes -newkey rsa:2048 \
+        -keyout /etc/nginx/ssl/origin.key \
+        -out    /etc/nginx/ssl/origin.crt \
+        -days 3650 \
+        -subj "/CN=dr.acpgovernance.com/O=ACP-DR-Selfsigned"
+      chmod 600 /etc/nginx/ssl/origin.key
+    fi
+
+  # Enable the ACP DR nginx site (replaces default).
+  - ln -sf /etc/nginx/sites-available/acp-dr /etc/nginx/sites-enabled/acp-dr
+  - rm -f /etc/nginx/sites-enabled/default
+  - nginx -t && systemctl reload nginx || systemctl restart nginx
+  - systemctl enable nginx
 
   # Mark bootstrap complete — activation script checks this flag.
   - touch /home/azureuser/.dr-bootstrap-complete

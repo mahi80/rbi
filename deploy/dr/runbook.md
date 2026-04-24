@@ -57,45 +57,51 @@ What it does:
 1. Pulls env secrets from Key Vault → writes `/root/acp-dr.env`
 2. Pulls license private key from Key Vault → new docker volume
 3. Downloads latest pg_dump from Blob Storage
-4. Starts Postgres + Redis containers (DR-local)
-5. Restores pg_dump into DR Postgres
-6. Starts `acp-google` + loan stack
-7. Prints the public IP and waits for health checks to pass
+4. Starts the managed PG Flexible Server via `az postgres flexible-server start`
+5. Restores the latest pg_dump from Blob Storage into the managed DR Postgres
+6. Starts Redis container (stateless cache) + `acp-google` container (monolithic dashboard + license server)
+7. Optionally starts loan-app compose stack (only if demo coverage is desired)
+8. Prints the public IP and waits for health checks to pass
 
 Watch for the `=== DR ACTIVE ===` line at the end.
 
 ## Phase 3 — Flip Cloudflare LB to DR origins (~1 min)
+
+Two pools flip: `pool-dashboard` + `pool-license`. Loan app is not in
+a Cloudflare LB pool.
 
 From your laptop:
 
 ```bash
 export CF_TOKEN="<your-token>"
 export CF_ACCOUNT="<your-account-id>"
+export CF_POOL_DASHBOARD="<from-cloudflare-lb.md-output>"
+export CF_POOL_LICENSE="<from-cloudflare-lb.md-output>"
 ./scripts/cloudflare-flip.sh to-dr
 ```
 
 Cloudflare's health-check interval is 60 seconds; within ~2 minutes,
-all three domains should route to DR origins.
+both domains should route to DR origins.
 
 Verify externally:
 
 ```bash
 curl -sk https://dashboard.acpgovernance.com/api/health -o /dev/null -w "dashboard=%{http_code}\n"
-curl -sk https://loan.acpgovernance.com/ -o /dev/null -w "loan=%{http_code}\n"
-curl -sk https://license.acpgovernance.com/health -o /dev/null -w "license=%{http_code}\n"
-# All three should return 200
+curl -sk https://license.acpgovernance.com/api/v1/public-key -o /dev/null -w "license=%{http_code}\n"
+# Both should return 200
 ```
 
 ## Phase 4 — Verify business-critical flows (~5 min)
 
 Quick smoke tests:
 
-- [ ] `https://dashboard.acpgovernance.com` loads; agent list shows `lending-loan-processing-disbursement`
+- [ ] `https://dashboard.acpgovernance.com` loads; agent list shows at least one agent
 - [ ] `/ai-policy` shows the seeded policy
 - [ ] `/mcp-trust` responds
 - [ ] Heartbeats from existing agents still authenticating (check `/api/agents`
-  — `last_heartbeat` should advance)
-- [ ] License validation still works (agent test call)
+  — `last_heartbeat` should advance within 30 seconds)
+- [ ] License validation still works: `curl https://license.acpgovernance.com/api/v1/public-key`
+  returns a PEM-format public key
 
 If any of these fail, inspect:
 

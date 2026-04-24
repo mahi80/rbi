@@ -1,8 +1,27 @@
 # AWS License Server DR — us-west-2 Warm Replica
 
-**Primary**: AWS EC2 t3.micro, `us-east-1`, public IP `34.233.166.175`
-**DR**: AWS EC2 t3.micro, `us-west-2`, running warm replica
-**DNS**: `license.acpgovernance.com` fronted by Cloudflare LB (per `cloudflare-lb.md`)
+> ⚠️ **DEPRECATED — ARCHIVED FOR REFERENCE ONLY**
+>
+> The ACP license server is now **monolithic with the dashboard**: the
+> `acp-license-server/` code runs inside the `acp-google` container on
+> port 4000, alongside the dashboard on port 8080. `license.acpgovernance.com`
+> is Cloudflare-LB-routed to the SAME Azure VMs as the dashboard (just
+> a different upstream port via nginx). DR for the license server is
+> included in the Azure DR covered by `azure-dr.tf`; no separate AWS
+> replica is needed.
+>
+> This file is retained as reference in case the architecture is later
+> split back out into a dedicated AWS license server. The AWS EC2 at
+> `34.233.166.175` (us-east-1) currently runs a legacy instance but is
+> not in the active DR path.
+>
+> See `README.md` and `cloudflare-lb.md` for the current DR topology.
+>
+> ---
+
+**Primary (historical)**: AWS EC2 t3.micro, `us-east-1`, public IP `34.233.166.175`
+**DR (historical plan)**: AWS EC2 t3.micro, `us-west-2`, running warm replica
+**DNS**: `license.acpgovernance.com` now fronted by Cloudflare LB pointing at Azure VMs (see `cloudflare-lb.md`)
 
 ## Why license server needs its own DR
 

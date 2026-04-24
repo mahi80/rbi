@@ -268,3 +268,114 @@ resource "azurerm_dev_test_global_vm_shutdown_schedule" "dr" {
 
   tags = var.tags
 }
+
+# ══════════════════════════════════════════════════════════════════════
+# Managed Azure PostgreSQL Flexible Server (DR)
+#
+# Architecture parity with primary (acp-postgres-db in Central India).
+# Cheapest-tier Burstable B1ms, 32GB storage, no HA, no geo-redundant
+# backup (DR IS the backup). Stopped immediately after creation so idle
+# cost is storage-only ~$4/mo.
+#
+# On activation, dr-activate.sh:
+#   1. az postgres flexible-server start -g AEGIS -n <this server>
+#   2. wait for ready
+#   3. restore latest pg_dump from Blob Storage into this server
+# ══════════════════════════════════════════════════════════════════════
+
+resource "random_password" "pg_admin" {
+  length  = 28
+  special = true
+  # PG is picky about some chars in passwords — avoid the ones that
+  # cause URL-encoding headaches in connection strings.
+  override_special = "!-_."
+}
+
+resource "azurerm_postgresql_flexible_server" "dr" {
+  name                   = "acp-dr-pg-${random_string.suffix.result}"
+  resource_group_name    = data.azurerm_resource_group.dr.name
+  location               = var.location
+  version                = var.pg_version
+  administrator_login    = var.pg_admin_username
+  administrator_password = random_password.pg_admin.result
+
+  sku_name   = var.pg_sku_name
+  storage_mb = var.pg_storage_mb
+  zone       = var.pg_zone
+
+  # No HA on DR — keeps idle cost minimal. If DR itself goes down we
+  # still have primary to fail back to.
+  # high_availability omitted (disabled)
+
+  # Backup retention: 7 days. Short because the actual backup is the
+  # Blob Storage pg_dumps with independent lifecycle policy.
+  backup_retention_days        = 7
+  geo_redundant_backup_enabled = false
+
+  # Public access with firewall rules — simpler + cheaper than private
+  # endpoint for a DR resource that's mostly idle. Activation script
+  # briefly adds the DR VM's outbound IP to the firewall.
+  public_network_access_enabled = true
+
+  # Do NOT auto-grow storage — DR is a restore target, not production
+  # write traffic. Keeps storage bill predictable.
+  auto_grow_enabled = false
+
+  tags = var.tags
+
+  lifecycle {
+    # Password rotations would otherwise force server recreation. We
+    # rotate in-place via az CLI on key-rotation cadence.
+    ignore_changes = [administrator_password, zone]
+  }
+}
+
+# Store PG admin password in Key Vault so dr-activate.sh can read it
+# via the VM's managed identity. Never exposed in terraform state output.
+
+resource "azurerm_key_vault_secret" "pg_admin_password" {
+  name         = "pg-admin-password"
+  value        = random_password.pg_admin.result
+  key_vault_id = azurerm_key_vault.dr.id
+
+  # Ensure the vault access policy for the current principal has been
+  # created before we try to write.
+  depends_on = [azurerm_key_vault.dr]
+}
+
+resource "azurerm_key_vault_secret" "pg_admin_username" {
+  name         = "pg-admin-username"
+  value        = var.pg_admin_username
+  key_vault_id = azurerm_key_vault.dr.id
+
+  depends_on = [azurerm_key_vault.dr]
+}
+
+# Firewall: allow DR VM public IP. Updated by dr-activate.sh with the
+# actual outbound IP if it differs at activation time.
+
+resource "azurerm_postgresql_flexible_server_firewall_rule" "dr_vm" {
+  name             = "dr-vm-outbound"
+  server_id        = azurerm_postgresql_flexible_server.dr.id
+  start_ip_address = azurerm_public_ip.dr.ip_address
+  end_ip_address   = azurerm_public_ip.dr.ip_address
+}
+
+# Also allow Azure services (Blob Storage talking back during pg_dump
+# streaming, Key Vault, monitoring) — standard rule.
+
+resource "azurerm_postgresql_flexible_server_firewall_rule" "azure_services" {
+  name             = "allow-azure-services"
+  server_id        = azurerm_postgresql_flexible_server.dr.id
+  start_ip_address = "0.0.0.0"
+  end_ip_address   = "0.0.0.0"
+}
+
+# Pre-create the `acp` database so restore doesn't have to CREATE DATABASE.
+
+resource "azurerm_postgresql_flexible_server_database" "acp" {
+  name      = "acp"
+  server_id = azurerm_postgresql_flexible_server.dr.id
+  collation = "en_US.utf8"
+  charset   = "UTF8"
+}

@@ -1,33 +1,40 @@
 # ACP Disaster Recovery — Cold DR in Azure West India
 
 **Created**: 2026-04-24 (post-v49 demo prep)
-**Posture**: Cold DR (idle ~$14/mo; ~30 min to active on activation)
+**Posture**: Cold DR (idle ~$11/mo; ~30 min to active on activation)
 
 ---
 
 ## Topology
 
 ```
-                   Cloudflare Load Balancer  (health-checked, 30s failover)
-                  ╱                          ╲
-        ┌────────┴───────┐            ┌──────┴──────────────┐
-        │ PRIMARY        │            │ DR (cold)            │
-        │ Azure Central  │            │ Azure West India     │
-        │ India          │            │ sub: 4fe20df0…       │
-        │ RG-ACP-DASHBOARD            │ RG: AEGIS            │
-        │ vm-mirofish    │            │ vm-dr-mirofish       │
-        │ B2s, running   │            │ B2s, stopped until   │
-        │                │            │   DR activation      │
-        └────────────────┘            └──────────────────────┘
-                  ╲                          ╱
-                   ╲                        ╱
-              ┌─────┴────────────────────────┴────┐
-              │ AWS License Server — active/active │
-              │  us-east-1 (primary) 34.233.166.175│
-              │  us-west-2 (DR replica)            │
-              │  Route 53 health-check failover    │
-              └────────────────────────────────────┘
+            Cloudflare Load Balancer (health-checked, 30s failover)
+                  ↓                                   ↓
+     ┌────────────┴──────────┐          ┌─────────────┴─────────────┐
+     │ PRIMARY                │          │ DR (cold)                  │
+     │ Azure Central India    │          │ Azure West India           │
+     │ RG-ACP-DASHBOARD       │          │ RG AEGIS (sub 4fe20df0…)   │
+     │ vm-mirofish (B2s, on)  │          │ vm-dr-mirofish (B2s, off)  │
+     │  └─ acp-google         │          │  └─ acp-google             │
+     │     :3000 dashboard    │          │     :3000 dashboard        │
+     │     :4000 license      │          │     :4000 license          │
+     │     (monolithic)       │          │     (monolithic)           │
+     │                        │          │                             │
+     │ Azure PG Flexible      │          │ Azure PG Flexible          │
+     │  acp-postgres-db       │          │  acp-dr-pg-<suffix>        │
+     │  (Central India, on)   │          │  (West India, stopped)     │
+     └────────────────────────┘          └────────────────────────────┘
 ```
+
+Licensing is monolithic with the dashboard — `license.acpgovernance.com`
+routes through the same nginx on each VM, but proxies to port 4000
+instead of 8080. No separate AWS license-server DR; the AWS EC2 at
+`34.233.166.175` is legacy (see `aws-license-dr.md` for reference).
+
+Loan app is optional demo infrastructure — cloud-init clones the
+loan-origination-agents repo on both primary and DR with `|| true`,
+but `loan.acpgovernance.com` is NOT wired to a Cloudflare LB pool.
+Customers bring their own agents.
 
 ## What lives where on primary (source of truth for DR)
 
@@ -36,8 +43,8 @@
 | Platform code | `github.com/mahi80/rbi:main` | Public git — no backup needed |
 | Docker images | `acpgovernance/acp:scope-d-v49` on Docker Hub | Public registry — no backup needed |
 | PG data | Azure Flexible Server `acp-postgres-db` (Central India) | **Nightly `pg_dump` → DR Blob Storage** |
-| License RSA-4096 private key | Docker volume `bd58588...` on vm-mirofish + AWS EC2 us-east-1 | **One-time copy → DR Key Vault + us-west-2 EC2** |
-| Env file | `/root/acp-google.env` on vm-mirofish | **One-time + on change → DR Key Vault** |
+| License RSA-4096 private key | Docker volume `bd58588...` on vm-mirofish (inside acp-google container at `/app/acp-license-server/keys/private.pem`) | **One-time copy → DR Key Vault secret `license-private-key`** |
+| Env file | `/root/acp-google.env` on vm-mirofish | **One-time + on change → DR Key Vault (env-* secrets)** |
 | Vuln DB | Auto-rebuilt by scheduler | Rebuild on activation (12h cycle) |
 
 ## Files in this directory
@@ -78,9 +85,13 @@
 
 | Item | Monthly cost (idle) | Monthly cost (during DR) |
 |---|---|---|
-| Azure Blob Storage (PG dumps + license keys) | ~$1 | ~$1 |
-| Azure Key Vault (env + secrets) | ~$0 (free tier) | ~$0 |
+| Azure Blob Storage (PG dumps + env snapshots) | ~$1 | ~$1 |
+| Azure Key Vault (env + license + pg creds) | ~$0 (free tier) | ~$0 |
 | Azure VM (stopped/deallocated) | ~$1 (disk only) | ~$15 (B2s running) |
-| AWS us-west-2 t3.micro (warm replica) | ~$7 | ~$7 |
+| Azure PG Flexible Server B1ms (stopped, 32GB) | ~$4 (storage only) | ~$15 (running) |
 | Cloudflare Load Balancer | ~$5 | ~$5 |
-| **Total** | **~$14** | **~$28** |
+| **Total** | **~$11** | **~$36** |
+
+Licensing continuity: the license server is bundled inside
+`acp-google`, so DR of the dashboard IS DR of the license server. No
+separate AWS replica needed.
