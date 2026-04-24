@@ -1727,14 +1727,16 @@ class PersistentAgentStore:
                 # Single-agent drill-down — tightest, no join needed.
                 q = q.filter(AuditModel.agent_id == agent_id)
             elif process_name:
-                # Process-level filter: narrow to agents in this process.
-                # processes.agent_id is the canonical link to AgentModel.id.
-                proc_q = s.query(ProcessModel.agent_id).filter(
-                    ProcessModel.name == process_name,
-                )
+                # Process-level filter: narrow to agents that have emitted
+                # spans tagged with this process_name. Uses the denormalized
+                # TraceSpanModel.process_name column so it works even when
+                # ProcessModel is sparse (pre-auto-create agents).
+                span_q = s.query(TraceSpanModel.agent_id).filter(
+                    TraceSpanModel.process_name == process_name,
+                ).distinct()
                 if bu != "all":
-                    proc_q = proc_q.filter(ProcessModel.bu == bu)
-                q = q.filter(AuditModel.agent_id.in_(proc_q))
+                    span_q = span_q.filter(TraceSpanModel.bu == bu)
+                q = q.filter(AuditModel.agent_id.in_(span_q))
             total = q.count()
             logs = (
                 q.order_by(AuditModel.created_at.desc())

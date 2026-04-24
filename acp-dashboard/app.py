@@ -2892,26 +2892,18 @@ async def list_traces(
     """List trace spans — filter by agent, session, BU, span_type, or process.
 
     v53 adds ``process_name`` for BU → process → agent drill-down on the
-    /traces page. Applied via a subquery on ProcessModel.name so it stays
-    consistent with the /api/audit filter, and only when agent_id isn't
-    already scoping to a single agent.
+    /traces page. TraceSpanModel already carries ``process_name`` as a
+    denormalized column, so filter directly rather than joining against
+    ProcessModel (which can be sparse for older agents that pre-date the
+    auto-create path).
     """
     try:
-        from db import ProcessModel
         with _db_session() as s:
             q = s.query(TraceSpanModel).order_by(TraceSpanModel.started_at.desc())
             if agent_id:
                 q = q.filter(TraceSpanModel.agent_id == agent_id)
             elif process_name:
-                # Narrow to agents in this process; optionally also in the
-                # current BU so two processes with the same name in
-                # different BUs don't collide.
-                proc_q = s.query(ProcessModel.agent_id).filter(
-                    ProcessModel.name == process_name,
-                )
-                if bu:
-                    proc_q = proc_q.filter(ProcessModel.bu == bu)
-                q = q.filter(TraceSpanModel.agent_id.in_(proc_q))
+                q = q.filter(TraceSpanModel.process_name == process_name)
             if session_id:
                 q = q.filter(TraceSpanModel.session_id == session_id)
             if bu:
@@ -5799,13 +5791,57 @@ async def delete_process(process_id: str):
 
 @app.get("/api/processes")
 async def list_processes_api(bu: str = "all"):
-    """List all processes."""
+    """List all processes.
+
+    Source-of-truth is ``ProcessModel``, which the SDK auto-populates on
+    agent register. For older agents that pre-date the auto-create path,
+    the `processes` table can be empty even though `trace_spans.process_name`
+    carries the value. v53 augments the response by UNION-ing distinct
+    `trace_spans.process_name` values not already in ProcessModel, so the
+    hierarchy-filter Process dropdown on /audit + /traces always has
+    options.
+    """
     try:
         with _db_session() as s:
             q = s.query(ProcessModel)
             if bu != "all":
                 q = q.filter(ProcessModel.bu == bu)
             procs = [p.to_dict() for p in q.all()]
+
+            # Backfill from trace_spans for any process_name + bu pair
+            # that ProcessModel doesn't know about. This is a read-only
+            # augmentation — we don't write back to ProcessModel.
+            known = {(p.get("name", ""), p.get("bu", "")) for p in procs}
+            span_q = s.query(
+                TraceSpanModel.process_name,
+                TraceSpanModel.bu,
+                TraceSpanModel.agent_id,
+                TraceSpanModel.agent_name,
+            ).filter(
+                TraceSpanModel.process_name != "",
+                TraceSpanModel.process_name.isnot(None),
+            ).distinct()
+            if bu != "all":
+                span_q = span_q.filter(TraceSpanModel.bu == bu)
+            for name, span_bu, agent_id, agent_name in span_q.all():
+                if (name, span_bu) in known:
+                    continue
+                known.add((name, span_bu))
+                procs.append({
+                    "id": f"trace:{name}:{span_bu}",
+                    "name": name,
+                    "bu": span_bu or "",
+                    "agent_id": agent_id or "",
+                    "agent_name": agent_name or "",
+                    "status": "active",
+                    "tier": "",
+                    "decisions_today": 0,
+                    "pending_approvals": 0,
+                    "override_rate": 0.0,
+                    "cost_today": 0.0,
+                    "created_at": "",
+                    "source": "trace_spans",
+                })
             return {"processes": procs, "total": len(procs)}
     except Exception:
         return {"processes": [], "total": 0}
