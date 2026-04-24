@@ -26,15 +26,59 @@ interface Props {
   onClose: () => void;
 }
 
-const SUGGESTIONS = [
-  'How many agents do we have?',
-  'Generate RBI quarterly report',
-  'Which agents are over budget?',
-  'Explain RBI Rec 21',
+interface Capability {
+  icon: string;
+  title: string;
+  subtitle: string;
+  color: string;  // accent tint
+  examples: string[];
+}
+
+const CAPABILITIES: Capability[] = [
+  {
+    icon: '📊',
+    title: 'Reports',
+    subtitle: 'Download RBI, EU AI Act, GDPR, OWASP, NIST, UK AI, audit CSV, vuln PDFs',
+    color: '#3b82f6',
+    examples: [
+      'Generate RBI quarterly report',
+      'Audit report as CSV',
+      'Vuln report for agent LEN-LOA-01',
+    ],
+  },
+  {
+    icon: '🔎',
+    title: 'Data questions',
+    subtitle: 'Live counts, lists, breakdowns across 20 tables',
+    color: '#22c55e',
+    examples: [
+      'How many agents do we have?',
+      'Which agents are over budget?',
+      'List the latest 5 incidents',
+    ],
+  },
+  {
+    icon: '🛠',
+    title: 'How-to',
+    subtitle: 'Runtime control toggles, cost impact, what each Q-control does',
+    color: '#8b5cf6',
+    examples: [
+      'How do I disable Q14 at runtime?',
+      'Cost impact of Q11 and Q29',
+      'Explain Q29 in one line',
+    ],
+  },
+  {
+    icon: '🚨',
+    title: 'Alerts',
+    subtitle: 'I pop a bubble the moment any of the 32 controls fires — no asking needed',
+    color: '#f59e0b',
+    examples: [],
+  },
 ];
 
 const POPUP_W = 420;
-const POPUP_H = 560;
+const POPUP_H = 600;
 const MASCOT_SIZE = 110;
 
 export default function MascotChatPanel({ open, anchor, onClose }: Props) {
@@ -134,33 +178,36 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
         display: 'flex',
         flexDirection: 'column',
         background: 'linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(248,250,252,0.98) 100%)',
-        backdropFilter: 'blur(18px)',
-        WebkitBackdropFilter: 'blur(18px)',
-        borderRadius: 18,
-        border: '1px solid rgba(22, 163, 74, 0.25)',
-        boxShadow: '0 20px 60px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(22, 163, 74, 0.06) inset',
+        backdropFilter: 'blur(24px)',
+        WebkitBackdropFilter: 'blur(24px)',
+        borderRadius: 28,
+        border: '1px solid rgba(22, 163, 74, 0.22)',
+        boxShadow: '0 24px 72px rgba(15, 23, 42, 0.32), 0 0 0 1px rgba(22, 163, 74, 0.05) inset',
         overflow: 'hidden',
       }}>
         {/* Header */}
         <div style={{
-          padding: '14px 16px',
+          padding: '16px 20px',
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          background: 'linear-gradient(135deg, #16a34a 0%, #22c55e 100%)',
+          background: 'linear-gradient(135deg, #16a34a 0%, #22c55e 60%, #4ade80 100%)',
           color: '#fff',
+          borderTopLeftRadius: 28,
+          borderTopRightRadius: 28,
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div style={{
-              width: 30, height: 30, borderRadius: 10,
-              background: 'rgba(255,255,255,0.2)',
+              width: 34, height: 34, borderRadius: 14,
+              background: 'rgba(255,255,255,0.22)',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: 16,
+              fontSize: 17,
+              boxShadow: '0 2px 8px rgba(0,0,0,0.12) inset',
             }}>🛡</div>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 700, letterSpacing: 0.2 }}>AEGIS</div>
-              <div style={{ fontSize: 11, opacity: 0.85, display: 'flex', alignItems: 'center', gap: 5 }}>
+              <div style={{ fontSize: 16, fontWeight: 700, letterSpacing: 0.2 }}>AEGIS</div>
+              <div style={{ fontSize: 11, opacity: 0.9, display: 'flex', alignItems: 'center', gap: 6, marginTop: 1 }}>
                 <span style={{
                   width: 6, height: 6, borderRadius: '50%', background: '#bbf7d0',
-                  boxShadow: '0 0 6px #bbf7d0',
+                  boxShadow: '0 0 8px #bbf7d0',
                 }} />
                 watching 32 controls · live
               </div>
@@ -170,8 +217,8 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
             onClick={onClose}
             aria-label="Close"
             style={{
-              background: 'rgba(255,255,255,0.15)', border: 'none', cursor: 'pointer',
-              color: '#fff', width: 28, height: 28, borderRadius: 8,
+              background: 'rgba(255,255,255,0.18)', border: 'none', cursor: 'pointer',
+              color: '#fff', width: 32, height: 32, borderRadius: 12,
               display: 'flex', alignItems: 'center', justifyContent: 'center',
             }}
           >
@@ -180,19 +227,72 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
         </div>
 
         {/* Thread */}
-        <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto', padding: '14px 16px' }}>
+        <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto', padding: '16px 18px' }}>
           {turns.length === 0 && (
-            <div style={{
-              color: '#475569', fontSize: 13, lineHeight: 1.65,
-              background: 'rgba(22, 163, 74, 0.06)',
-              border: '1px solid rgba(22, 163, 74, 0.15)',
-              padding: '12px 14px', borderRadius: 12,
-            }}>
-              <div style={{ fontWeight: 600, color: '#0f172a', marginBottom: 4 }}>
-                👋 Hi, I'm AEGIS.
+            <div>
+              {/* Greeting card */}
+              <div style={{
+                color: '#475569', fontSize: 13, lineHeight: 1.6,
+                background: 'linear-gradient(135deg, rgba(34, 197, 94, 0.08) 0%, rgba(59, 130, 246, 0.06) 100%)',
+                border: '1px solid rgba(34, 197, 94, 0.18)',
+                padding: '14px 16px', borderRadius: 20, marginBottom: 14,
+              }}>
+                <div style={{ fontWeight: 700, color: '#0f172a', marginBottom: 4, fontSize: 14 }}>
+                  👋 Hi, I'm AEGIS.
+                </div>
+                I watch 32 controls across 8 frameworks. Here's what I can help with — tap an example or type your own.
               </div>
-              I watch 32 controls across 8 frameworks. Ask me for a report, a count,
-              or what's happening across your agents.
+
+              {/* Capabilities grid */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {CAPABILITIES.map((c) => (
+                  <div
+                    key={c.title}
+                    style={{
+                      background: '#fff',
+                      border: `1px solid ${c.color}33`,
+                      borderRadius: 18,
+                      padding: '12px 14px',
+                      boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 2 }}>
+                      <div style={{
+                        width: 28, height: 28, borderRadius: 10,
+                        background: `${c.color}15`,
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        fontSize: 15,
+                      }}>{c.icon}</div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>{c.title}</div>
+                    </div>
+                    <div style={{ fontSize: 11, color: '#64748b', lineHeight: 1.5, marginBottom: c.examples.length ? 8 : 0 }}>
+                      {c.subtitle}
+                    </div>
+                    {c.examples.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                        {c.examples.map((ex) => (
+                          <button
+                            key={ex}
+                            onClick={() => send(ex)}
+                            style={{
+                              background: `${c.color}10`,
+                              border: `1px solid ${c.color}33`,
+                              color: c.color,
+                              padding: '4px 10px', borderRadius: 999,
+                              fontSize: 11, cursor: 'pointer', fontWeight: 500,
+                              transition: 'background 0.15s',
+                            }}
+                            onMouseEnter={(e) => (e.currentTarget.style.background = `${c.color}22`)}
+                            onMouseLeave={(e) => (e.currentTarget.style.background = `${c.color}10`)}
+                          >
+                            {ex}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
           {turns.map((t) => (
@@ -211,13 +311,13 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
                     ? 'linear-gradient(135deg, #2563eb 0%, #3b82f6 100%)'
                     : '#fff',
                   color: t.role === 'user' ? '#fff' : '#0f172a',
-                  padding: '9px 13px',
-                  borderRadius: t.role === 'user' ? '14px 14px 4px 14px' : '14px 14px 14px 4px',
+                  padding: '10px 14px',
+                  borderRadius: t.role === 'user' ? '20px 20px 6px 20px' : '20px 20px 20px 6px',
                   fontSize: 13,
                   lineHeight: 1.55,
                   whiteSpace: 'pre-wrap',
                   boxShadow: t.role === 'user'
-                    ? '0 2px 8px rgba(37, 99, 235, 0.25)'
+                    ? '0 3px 10px rgba(37, 99, 235, 0.25)'
                     : '0 1px 3px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.04)',
                 }}
               >
@@ -268,41 +368,23 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
           ))}
         </div>
 
-        {/* Suggestions (no turns yet) */}
-        {turns.length === 0 && (
-          <div style={{ padding: '0 16px 10px', display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {SUGGESTIONS.map((s, i) => (
-              <button
-                key={i}
-                onClick={() => send(s)}
-                style={{
-                  background: 'rgba(22, 163, 74, 0.08)',
-                  border: '1px solid rgba(22, 163, 74, 0.2)',
-                  color: '#166534',
-                  padding: '5px 10px', borderRadius: 999,
-                  fontSize: 11, cursor: 'pointer', fontWeight: 500,
-                }}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Input */}
+        {/* Input (capability card has its own example chips — no duplicate suggestion row) */}
         <div style={{
-          padding: '10px 14px 14px',
+          padding: '12px 18px 16px',
           borderTop: '1px solid rgba(15, 23, 42, 0.06)',
-          background: 'rgba(255,255,255,0.6)',
+          background: 'rgba(255,255,255,0.7)',
+          borderBottomLeftRadius: 28,
+          borderBottomRightRadius: 28,
         }}>
           <Input.Search
             placeholder="Ask AEGIS anything…"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onSearch={handleSend}
-            enterButton={<Button type="primary" icon={<SendOutlined />} loading={sending} />}
+            enterButton={<Button type="primary" icon={<SendOutlined />} loading={sending} style={{ borderRadius: 14 }} />}
             disabled={sending}
             size="middle"
+            style={{ borderRadius: 14 }}
           />
         </div>
       </div>
