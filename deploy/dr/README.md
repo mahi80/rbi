@@ -62,6 +62,75 @@ Customers bring their own agents.
 - `dr-backup.sh` — nightly cron on primary vm-mirofish
 - `dr-activate.sh` — one-command DR activation
 
+## One-time: add AEGIS mascot secrets to DR Key Vault
+
+The v52 mascot's SLM features (push alerts + `/ai/ask` chat + NLP-to-SQL
+summaries) are enabled by two env vars. `dr-activate.sh` already pulls
+every `env-*` secret from Key Vault into the container's env-file, so
+adding them here is all it takes.
+
+If these secrets are absent, the dashboard still starts — `/ai/*` just
+falls back to deterministic / rule-based responses. Not a failure mode,
+just a reduced UX.
+
+```bash
+# The DR sub is a separate tenant (msb80live) from prod. Log into it:
+az login --tenant msb80live.onmicrosoft.com
+az account set --subscription 4fe20df0-cc99-44c1-83a8-ad9c1afc2eba
+
+# Resolve the KV name (one KV per DR stack, in RG AEGIS).
+DR_KV=$(az keyvault list -g AEGIS --query "[0].name" -o tsv)
+echo "DR KV: $DR_KV"
+
+# Set the two secrets (swap in your current Groq key).
+az keyvault secret set --vault-name "$DR_KV" \
+  --name env-groq-api-key --value 'gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+az keyvault secret set --vault-name "$DR_KV" \
+  --name env-ai-assistant-enabled --value true
+
+# Verify both are visible to dr-activate.sh.
+az keyvault secret list --vault-name "$DR_KV" \
+  --query "[?starts_with(name, 'env-')].name" -o tsv
+```
+
+### Rotating the Groq key
+
+Rotate quarterly or any time the key has been exposed. The mascot runs
+on **prod** and **DR** — both need the new key or the `/ai/*` path will
+drop back to rule-based silently.
+
+```bash
+# 1. Generate a new key in the Groq console, copy it to $NEW.
+NEW='gsk_newkey_paste_here'
+
+# 2. Update DR Key Vault (assumes you're logged into the DR tenant).
+az keyvault secret set --vault-name "$DR_KV" --name env-groq-api-key --value "$NEW"
+
+# 3. Update prod container on vm-mirofish.
+#    Requires stop + rm + run because env is fixed at container create time.
+ssh azureuser@20.219.134.205 "
+  sudo docker inspect acp-google --format '{{range .Config.Env}}{{println .}}{{end}}' \
+    | grep -v '^GROQ_API_KEY=' > /tmp/acp-google-env.txt
+  echo 'GROQ_API_KEY=$NEW' >> /tmp/acp-google-env.txt
+  sudo docker stop acp-google && sudo docker rm acp-google
+  sudo docker run -d --name acp-google --restart unless-stopped \
+    -p 3000:3000 -p 4000:4000 -p 4001:4001 -p 8080:8080 \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    -v \$(sudo docker volume inspect bd58588412588c0ce3b475f39dea9e5bc9849bded5aeea68781810414168b234 --format '{{.Mountpoint}}'):/app/acp-license-server/keys \
+    --env-file /tmp/acp-google-env.txt \
+    --health-cmd='curl -sf http://localhost:3000/health || exit 1' \
+    --health-interval=30s --health-timeout=5s --health-retries=3 --health-start-period=20s \
+    acpgovernance/acp:v52.7-monolith \
+    sh -c 'alembic upgrade head && uvicorn app:app --host 0.0.0.0 --port 3000 --workers 2'
+"
+
+# 4. Smoke test.
+curl -sX POST https://dashboard.acpgovernance.com/ai/ask \
+  -H 'Content-Type: application/json' -d '{"text":"say hi"}' | head -c 200
+
+# 5. Revoke the old key in the Groq console.
+```
+
 ## Quick orientation
 
 **To provision DR infra (first time)**:
