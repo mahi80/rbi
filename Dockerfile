@@ -66,6 +66,17 @@ COPY acp-dashboard/metrics.py /app/acp-dashboard/metrics.py
 COPY acp-dashboard/vuln_ops.py /app/acp-dashboard/vuln_ops.py
 COPY acp-dashboard/vuln_scanner/ /app/acp-dashboard/vuln_scanner/
 
+# Lazy-imported dashboard modules — app.py pulls these in function-scope on
+# demand (reports, sandbox probes, control-toggle normalisation, compliance
+# PDF generators). Missing any of them leaves the corresponding endpoint
+# returning 500 "No module named 'X'".
+COPY acp-dashboard/report_signer.py /app/acp-dashboard/report_signer.py
+COPY acp-dashboard/control_names.py /app/acp-dashboard/control_names.py
+COPY acp-dashboard/sandbox_runner.py /app/acp-dashboard/sandbox_runner.py
+COPY acp-dashboard/dpia_generator.py /app/acp-dashboard/dpia_generator.py
+COPY acp-dashboard/kfs_generator.py /app/acp-dashboard/kfs_generator.py
+COPY acp-dashboard/rbi_policy_generator.py /app/acp-dashboard/rbi_policy_generator.py
+
 # AEGIS mascot — conversational assistant + push-alert generator (v52)
 COPY acp-dashboard/ai_monitor.py /app/acp-dashboard/ai_monitor.py
 COPY acp-dashboard/ai_assistant.py /app/acp-dashboard/ai_assistant.py
