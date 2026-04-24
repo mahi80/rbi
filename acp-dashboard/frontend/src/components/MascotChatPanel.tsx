@@ -14,7 +14,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Input, Button, Table, Tag, Tooltip, message as antdMessage } from 'antd';
-import { SendOutlined, FileTextOutlined, DatabaseOutlined, CloseOutlined } from '@ant-design/icons';
+import { SendOutlined, FileTextOutlined, DatabaseOutlined, CloseOutlined, BulbOutlined } from '@ant-design/icons';
 import api from '../api/client';
 import { useAiAsk } from '../api/hooks/useAiAsk';
 import type { AiQuickAction } from '../api/types';
@@ -86,6 +86,7 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
   const { turns, sending, send } = useAiAsk();
   const [input, setInput] = useState('');
   const [mounted, setMounted] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Mount / unmount for exit animation
@@ -103,6 +104,14 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [turns]);
+
+  // When the user toggles the help overlay on, scroll the capabilities card
+  // into view so they can actually see what they asked to see.
+  useEffect(() => {
+    if (showHelp) {
+      scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [showHelp]);
 
   // Compute popup position: prefer above the mascot; flip down if not enough room
   // above; prefer left of mascot; flip right if not enough room left.
@@ -213,86 +222,119 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
               </div>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            style={{
-              background: 'rgba(255,255,255,0.18)', border: 'none', cursor: 'pointer',
-              color: '#fff', width: 32, height: 32, borderRadius: 12,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-            }}
-          >
-            <CloseOutlined style={{ fontSize: 13 }} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              onClick={() => setShowHelp(!showHelp)}
+              aria-label={showHelp ? 'Hide capabilities' : 'Show what AEGIS can do'}
+              title={showHelp ? 'Hide ideas' : 'What can I ask?'}
+              style={{
+                background: showHelp ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.18)',
+                border: 'none', cursor: 'pointer',
+                color: '#fff', width: 32, height: 32, borderRadius: 12,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                transition: 'background 0.15s',
+              }}
+            >
+              <BulbOutlined style={{ fontSize: 15 }} />
+            </button>
+            <button
+              onClick={onClose}
+              aria-label="Close"
+              style={{
+                background: 'rgba(255,255,255,0.18)', border: 'none', cursor: 'pointer',
+                color: '#fff', width: 32, height: 32, borderRadius: 12,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+              }}
+            >
+              <CloseOutlined style={{ fontSize: 13 }} />
+            </button>
+          </div>
         </div>
 
         {/* Thread */}
-        <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto', padding: '16px 18px' }}>
+        <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto', padding: '16px 18px', position: 'relative' }}>
           {turns.length === 0 && (
-            <div>
-              {/* Greeting card */}
-              <div style={{
-                color: '#475569', fontSize: 13, lineHeight: 1.6,
-                background: 'linear-gradient(135deg, rgba(34, 197, 94, 0.08) 0%, rgba(59, 130, 246, 0.06) 100%)',
-                border: '1px solid rgba(34, 197, 94, 0.18)',
-                padding: '14px 16px', borderRadius: 20, marginBottom: 14,
-              }}>
-                <div style={{ fontWeight: 700, color: '#0f172a', marginBottom: 4, fontSize: 14 }}>
-                  👋 Hi, I'm AEGIS.
-                </div>
-                I watch 32 controls across 8 frameworks. Here's what I can help with — tap an example or type your own.
+            <div style={{
+              color: '#475569', fontSize: 13, lineHeight: 1.6,
+              background: 'linear-gradient(135deg, rgba(34, 197, 94, 0.08) 0%, rgba(59, 130, 246, 0.06) 100%)',
+              border: '1px solid rgba(34, 197, 94, 0.18)',
+              padding: '14px 16px', borderRadius: 20, marginBottom: 14,
+            }}>
+              <div style={{ fontWeight: 700, color: '#0f172a', marginBottom: 4, fontSize: 14 }}>
+                👋 Hi, I'm AEGIS.
               </div>
+              I watch 32 controls across 8 frameworks. Here's what I can help with — tap an example or type your own.
+            </div>
+          )}
 
-              {/* Capabilities grid */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {CAPABILITIES.map((c) => (
-                  <div
-                    key={c.title}
-                    style={{
-                      background: '#fff',
-                      border: `1px solid ${c.color}33`,
-                      borderRadius: 18,
-                      padding: '12px 14px',
-                      boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 2 }}>
-                      <div style={{
-                        width: 28, height: 28, borderRadius: 10,
-                        background: `${c.color}15`,
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        fontSize: 15,
-                      }}>{c.icon}</div>
-                      <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>{c.title}</div>
-                    </div>
-                    <div style={{ fontSize: 11, color: '#64748b', lineHeight: 1.5, marginBottom: c.examples.length ? 8 : 0 }}>
-                      {c.subtitle}
-                    </div>
-                    {c.examples.length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                        {c.examples.map((ex) => (
-                          <button
-                            key={ex}
-                            onClick={() => send(ex)}
-                            style={{
-                              background: `${c.color}10`,
-                              border: `1px solid ${c.color}33`,
-                              color: c.color,
-                              padding: '4px 10px', borderRadius: 999,
-                              fontSize: 11, cursor: 'pointer', fontWeight: 500,
-                              transition: 'background 0.15s',
-                            }}
-                            onMouseEnter={(e) => (e.currentTarget.style.background = `${c.color}22`)}
-                            onMouseLeave={(e) => (e.currentTarget.style.background = `${c.color}10`)}
-                          >
-                            {ex}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+          {/* Capabilities card — shown for new threads AND anytime user taps 💡 in the header */}
+          {(turns.length === 0 || showHelp) && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 14 }}>
+              {showHelp && turns.length > 0 && (
+                <div style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  padding: '2px 4px',
+                }}>
+                  <div style={{ fontSize: 11, color: '#64748b', fontWeight: 500, letterSpacing: 0.3, textTransform: 'uppercase' }}>
+                    What else can I help with?
                   </div>
-                ))}
-              </div>
+                  <button
+                    onClick={() => setShowHelp(false)}
+                    aria-label="Hide capabilities"
+                    style={{
+                      background: 'transparent', border: 'none', cursor: 'pointer',
+                      color: '#94a3b8', fontSize: 16, padding: 0, lineHeight: 1,
+                    }}
+                  >×</button>
+                </div>
+              )}
+              {CAPABILITIES.map((c) => (
+                <div
+                  key={c.title}
+                  style={{
+                    background: '#fff',
+                    border: `1px solid ${c.color}33`,
+                    borderRadius: 18,
+                    padding: '12px 14px',
+                    boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 2 }}>
+                    <div style={{
+                      width: 28, height: 28, borderRadius: 10,
+                      background: `${c.color}15`,
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      fontSize: 15,
+                    }}>{c.icon}</div>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>{c.title}</div>
+                  </div>
+                  <div style={{ fontSize: 11, color: '#64748b', lineHeight: 1.5, marginBottom: c.examples.length ? 8 : 0 }}>
+                    {c.subtitle}
+                  </div>
+                  {c.examples.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                      {c.examples.map((ex) => (
+                        <button
+                          key={ex}
+                          onClick={() => { send(ex); setShowHelp(false); }}
+                          style={{
+                            background: `${c.color}10`,
+                            border: `1px solid ${c.color}33`,
+                            color: c.color,
+                            padding: '4px 10px', borderRadius: 999,
+                            fontSize: 11, cursor: 'pointer', fontWeight: 500,
+                            transition: 'background 0.15s',
+                          }}
+                          onMouseEnter={(e) => (e.currentTarget.style.background = `${c.color}22`)}
+                          onMouseLeave={(e) => (e.currentTarget.style.background = `${c.color}10`)}
+                        >
+                          {ex}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
           )}
           {turns.map((t) => (
