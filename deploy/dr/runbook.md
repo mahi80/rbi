@@ -12,11 +12,14 @@ to test DR readiness.
 
 - [ ] Terraform provisioned `deploy/dr/` infra in the AEGIS RG (one-time)
 - [ ] `scripts/dr-seed.sh` was run at least once to populate Key Vault + Blob
-- [ ] `scripts/dr-backup.sh --install` is running nightly on primary
-- [ ] AWS license DR EC2 in us-west-2 is up (from `aws-license-dr.md`)
+- [ ] `scripts/dr-backup.sh --install` is running nightly on primary (pg_dumps)
+- [ ] `scripts/dr-sync-image.sh` has been run at least once on primary
+      (mirrors the active prod monolith image to `blob://$DR_STORAGE/prod-images/`
+      so dr-activate.sh step [6b/8] can `docker load` it — see `README.md`
+      "DR bring-up" step 4)
 - [ ] Cloudflare LB pools + monitors are created (from `cloudflare-lb.md`)
 - [ ] You have `CF_TOKEN` and `CF_ACCOUNT` for Cloudflare API
-- [ ] You have SSH key for DR VM + DR EC2
+- [ ] You have SSH key for DR VM
 - [ ] **v52 mascot secrets** in Key Vault (optional — see note below):
       - `env-groq-api-key` — enables SLM-generated alerts + chat answers
       - `env-ai-assistant-enabled` = `true`
@@ -174,9 +177,9 @@ ssh azureuser@$PUBLIC_IP "sudo docker logs acp-google --tail 100"
 |---|---|
 | Key Vault access denied | VM managed identity policy dropped — re-apply via `terraform apply` |
 | Blob pg_dump is corrupt | Roll back to previous day's dump: `az storage blob list --container pg-dumps --account-name $DR_STORAGE` |
-| Docker image not pre-pulled (cloud-init failed) | `docker pull acpgovernance/acp:scope-d-v49` manually before re-running activate |
+| Prod monolith image missing in Blob | Run `scripts/dr-sync-image.sh` on primary first (it saves + uploads `acp-monolith-prod-stable.tar.gz`). If primary is also down, pull the most recent versioned archive: `az storage blob list -c prod-images --account-name $DR_STORAGE --query "sort_by([],&properties.lastModified)[-1].name"` then manually `az storage blob download` + `docker load` |
 | Cloudflare API rejects flip | Use Cloudflare dashboard UI directly — edit the pool origin, enable DR |
-| AWS license DR also down | Agents will retry validation; extended outage requires rebuilding from primary backup |
+| License validation failing inside DR container | Monolith needs the license volume populated — confirm `docker exec acp-google ls /app/acp-license-server/keys` shows `private.pem` (restored by activate step [3/8]); otherwise re-run that step |
 | DR VM OOM (B2s too small during active DR) | `az vm resize -g AEGIS -n vm-dr-mirofish --size Standard_B4ms` (needs VM stop/start) |
 
 Keep this runbook on your phone, not just on the primary server that may be down.

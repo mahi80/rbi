@@ -1,9 +1,11 @@
 #cloud-config
 #
 # DR VM bootstrap. Runs once on first boot.
-# - Installs Docker + git + Azure CLI
+# - Installs Docker + git + Azure CLI + nginx + postgresql-client
 # - Clones mahi80/rbi to /home/azureuser/rbi-git
-# - Pre-pulls the v49 acp-google image so activation is fast
+# - Pre-pulls postgres + redis images (base layers — acp-google image
+#   itself comes from Azure Blob at activation time via dr-activate.sh
+#   step 6b, since the monolith tag is not published to Docker Hub)
 # - Creates the acp-net docker network
 #
 # The VM does NOT auto-start containers. Activation is triggered by
@@ -143,10 +145,11 @@ runcmd:
   - mkdir -p /home/azureuser/loan-agent
   - sudo -u azureuser git clone https://github.com/rawathemant246/Loan-origination-Agents.git /home/azureuser/loan-agent/Loan-origination-Agents || true
 
-  # Pre-pull container images so activation has no download latency.
-  # Bump this tag when a new monolith image is promoted to prod (the same
-  # tag is the default in scripts/dr-activate.sh DR_IMAGE).
-  - docker pull acpgovernance/acp:v52.22-monolith || true
+  # Pre-pull base images so activation has no download latency for them.
+  # The acp-google monolith image is NOT on Docker Hub — scripts/dr-
+  # activate.sh step [6b/8] pulls it from blob://$DR_STORAGE/prod-images/
+  # via the managed-identity login + az storage blob download. Don't try
+  # a docker pull for it here; it will always 404.
   - docker pull postgres:16-alpine || true
   - docker pull redis:7-alpine || true
 
