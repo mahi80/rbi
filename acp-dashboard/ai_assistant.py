@@ -99,7 +99,7 @@ Output STRICT JSON only, no prose, no code fences:
   "intent": "report_request" | "sql_question" | "operator_question" | "general_chat",
   "report_type": "rbi_quarterly" | "eu_ai_act" | "gdpr" | "owasp_llm_top_10" | "nist_ai_rmf" | "uk_ai" | "vuln" | "dpia" | "bcp" | "audit" | null,
   "bu": "<business unit or null>",
-  "agent_id": "<agent id/code or null>",
+  "agent_id": "<agent identifier from the message — can be a code like NAV-01 or a display name; null if none>",
   "onboarding_id": "<numeric id or null>",
   "dpia_id": "<dpia id or null>",
   "timeframe_days": <integer or null>
@@ -109,6 +109,8 @@ Notes:
 - "audit report", "activity log", "audit trail", "audit CSV" → report_type = "audit"
 - Only set report_type = "dpia" if user explicitly says "DPIA" or "impact assessment"
 - Do NOT guess "dpia" from the word "audit"
+- For "vuln report for agent XYZ" → report_type = "vuln", agent_id = "XYZ"
+- If the user names an agent without an onboarding number, still extract the agent name into agent_id
 
 report_request    = user asks to generate/download/show a specific report
 sql_question      = user asks a factual question answerable from data
@@ -164,6 +166,102 @@ GUIDE:
 {guide}"""
 
 
+# ── Agent / onboarding → vuln lookup helpers ─────────────────────────────
+def _onboarding_has_vuln(onboarding_id: str) -> tuple[bool, str | None]:
+    """Return (exists_with_vuln, display_name). Used to validate that an
+    onboarding ID actually has a downloadable vuln report before we hand
+    back a link that would 404."""
+    engine = _get_reader_engine()
+    if engine is None:
+        return False, None
+    try:
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT agent_code, agent_name,
+                           (vuln_pdf_data IS NOT NULL OR vuln_summary_json IS NOT NULL) AS has_vuln
+                    FROM onboarding_requests
+                    WHERE id = :id
+                    LIMIT 1
+                    """
+                ),
+                {"id": str(onboarding_id)},
+            ).fetchone()
+            if not row:
+                return False, None
+            return bool(row[2]), (row[1] or row[0] or f"#{onboarding_id}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_onboarding_has_vuln failed: %s", e)
+        return False, None
+
+
+def _recent_vuln_reports(limit: int = 5) -> list[tuple[str, str]]:
+    """Most recent onboarding requests that have a vuln report, most-recent first."""
+    engine = _get_reader_engine()
+    if engine is None:
+        return []
+    try:
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    """
+                    SELECT id, COALESCE(agent_name, agent_code, id) AS display
+                    FROM onboarding_requests
+                    WHERE vuln_pdf_data IS NOT NULL OR vuln_summary_json IS NOT NULL
+                    ORDER BY created_at DESC
+                    LIMIT :lim
+                    """
+                ),
+                {"lim": limit},
+            ).fetchall()
+            return [(str(r[0]), str(r[1])) for r in rows]
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_recent_vuln_reports failed: %s", e)
+        return []
+
+
+def _resolve_vuln_by_agent(identifier: str) -> tuple[str, str] | None:
+    """Return (onboarding_req_id, display_name) for the most recent onboarding
+    request that has a vuln report and matches `identifier` against agent_code
+    or agent_name (case-insensitive). Returns None on miss or on DB error."""
+    ident = (identifier or "").strip()
+    if not ident:
+        return None
+    engine = _get_reader_engine()
+    if engine is None:
+        return None
+    try:
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT id, agent_code, agent_name
+                    FROM onboarding_requests
+                    WHERE (vuln_pdf_data IS NOT NULL OR vuln_summary_json IS NOT NULL)
+                      AND (LOWER(agent_code) = LOWER(:ident)
+                           OR LOWER(agent_name) = LOWER(:ident)
+                           OR LOWER(agent_code) LIKE LOWER(:like)
+                           OR LOWER(agent_name) LIKE LOWER(:like))
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """
+                ),
+                {"ident": ident, "like": f"%{ident}%"},
+            ).fetchone()
+            if not row:
+                return None
+            req_id = str(row[0])
+            display = row[1] or row[2] or ident
+            return req_id, display
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_resolve_vuln_by_agent failed: %s", e)
+        return None
+
+
 # ── Report dispatch ───────────────────────────────────────────────────────
 def _dispatch_report(entities: dict) -> dict:
     """Turn extracted entities into an artifact link pointing at an existing endpoint."""
@@ -174,17 +272,71 @@ def _dispatch_report(entities: dict) -> dict:
     dpia_id = entities.get("dpia_id")
 
     if rt == "vuln":
+        # 1. Explicit onboarding ID — validate it actually has a vuln report
         if onboarding_id:
+            ok, display = _onboarding_has_vuln(onboarding_id)
+            if ok:
+                return {
+                    "answer": f"Vulnerability report for {display} (onboarding #{onboarding_id}).",
+                    "artifacts": [{
+                        "label": f"Download vuln report PDF — {display}",
+                        "href": f"/api/onboarding/{onboarding_id}/vuln-report-pdf",
+                    }],
+                }
+            # Fall through — ID invalid or no vuln report. Offer recent ones.
+            recent = _recent_vuln_reports(limit=5)
+            if recent:
+                return {
+                    "answer": f"No vuln report exists for onboarding #{onboarding_id}. Here are the latest ones I do have:",
+                    "artifacts": [
+                        {"label": f"{name} (#{rid})", "href": f"/api/onboarding/{rid}/vuln-report-pdf"}
+                        for rid, name in recent
+                    ],
+                }
             return {
-                "answer": f"Vulnerability report for onboarding request #{onboarding_id}.",
-                "artifacts": [{
-                    "label": f"Download vuln report PDF (#{onboarding_id})",
-                    "href": f"/api/onboarding/{onboarding_id}/vuln-report-pdf",
-                }],
+                "answer": f"No vuln report exists for onboarding #{onboarding_id}, and I can't find any scanned agents. Run an onboarding scan first.",
+                "artifacts": [{"label": "Open onboarding list", "href": "/onboarding"}],
+            }
+
+        # 2. By agent identifier
+        if agent_id:
+            resolved = _resolve_vuln_by_agent(agent_id)
+            if resolved:
+                req_id, display_name = resolved
+                return {
+                    "answer": f"Vulnerability report for {display_name} (onboarding #{req_id}).",
+                    "artifacts": [{
+                        "label": f"Download vuln report PDF — {display_name}",
+                        "href": f"/api/onboarding/{req_id}/vuln-report-pdf",
+                    }],
+                }
+            recent = _recent_vuln_reports(limit=5)
+            if recent:
+                return {
+                    "answer": f"No vuln report for '{agent_id}'. Here are the latest ones I do have:",
+                    "artifacts": [
+                        {"label": f"{name} (#{rid})", "href": f"/api/onboarding/{rid}/vuln-report-pdf"}
+                        for rid, name in recent
+                    ],
+                }
+            return {
+                "answer": f"I couldn't find a vulnerability report for agent '{agent_id}'. Onboarded agents have one only after a code scan has run.",
+                "artifacts": [{"label": "Open onboarding list", "href": "/onboarding"}],
+            }
+
+        # 3. No ID, no agent — just show recent
+        recent = _recent_vuln_reports(limit=5)
+        if recent:
+            return {
+                "answer": "Here are the latest vulnerability reports I have. Pick one:",
+                "artifacts": [
+                    {"label": f"{name} (#{rid})", "href": f"/api/onboarding/{rid}/vuln-report-pdf"}
+                    for rid, name in recent
+                ],
             }
         return {
-            "answer": "I need the onboarding request ID to pull the vuln report. Try: 'vuln report for onboarding 42'.",
-            "artifacts": [],
+            "answer": "No vuln reports have been generated yet. Onboard an agent and run a scan first.",
+            "artifacts": [{"label": "Open onboarding list", "href": "/onboarding"}],
         }
 
     if rt == "dpia":
