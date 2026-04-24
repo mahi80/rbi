@@ -65,6 +65,12 @@ COPY acp-dashboard/activity_logger.py /app/acp-dashboard/activity_logger.py
 COPY acp-dashboard/metrics.py /app/acp-dashboard/metrics.py
 COPY acp-dashboard/vuln_ops.py /app/acp-dashboard/vuln_ops.py
 COPY acp-dashboard/vuln_scanner/ /app/acp-dashboard/vuln_scanner/
+
+# AEGIS mascot — conversational assistant + push-alert generator (v52)
+COPY acp-dashboard/ai_monitor.py /app/acp-dashboard/ai_monitor.py
+COPY acp-dashboard/ai_assistant.py /app/acp-dashboard/ai_assistant.py
+COPY acp-dashboard/ai_schema.yaml /app/acp-dashboard/ai_schema.yaml
+COPY acp-dashboard/ai_guide.md /app/acp-dashboard/ai_guide.md
 # Static files for endpoints that serve raw HTML (e.g. /guide serves
 # static/guide.html when the user is logged in). These are NOT part of the
 # React SPA — the SPA is served from frontend/dist/.
