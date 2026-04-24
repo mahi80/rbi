@@ -821,7 +821,7 @@ try:
         IncidentModel, ComplaintModel,
         SandboxTestRunModel, SandboxProbeResultModel, CanaryRunModel,
         ReportLogModel, DpiaReportModel, MCPServerTrustModel,
-        AIPolicyModel, BCPDrillModel, GrievanceModel,
+        AIPolicyModel, BCPDrillModel, GrievanceModel, MascotAlertModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -8329,6 +8329,260 @@ async def ai_test_event(request: Request):
     context = body.get("context") or {"reason": "simulated"}
     broadcast_control_fired(control_id, control_name, severity, agent_id, context)
     return JSONResponse({"ok": True, "control_id": control_id})
+
+
+# ── Mythos rogue alerts (v54.0 — proactive watcher) ─────
+#
+# The scanner registered in start_rogue_scanner() ticks every 30s, runs
+# ai_rogue_detector.scan_all(), and writes new rows into mascot_alerts
+# (deduplicated by signature). These endpoints are the read/ack surface
+# the mascot's Watch tab consumes.
+#
+# Scanner state (last tick + count) is stashed on app.state so the GET
+# response can advertise "Mythos last scanned Xs ago" to the UI.
+
+ROGUE_SCANNER_INTERVAL_SEC = int(os.environ.get("ACP_ROGUE_SCAN_INTERVAL_SEC", "30"))
+ROGUE_DEDUP_WINDOW_MIN = int(os.environ.get("ACP_ROGUE_DEDUP_MINUTES", "60"))
+
+
+@app.get("/ai/rogue-alerts")
+async def list_rogue_alerts(
+    request: Request,
+    unseen_only: bool = False,
+    unacknowledged_only: bool = True,
+    limit: int = 50,
+):
+    """List mascot alerts emitted by the rogue scanner.
+
+    Defaults to unacknowledged + newest-first so the Watch tab shows
+    actionable items by default. `unseen_only` further filters to alerts
+    the user hasn't viewed yet (useful for a notification badge count).
+    """
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    if not user:
+        return JSONResponse({"error": "auth required"}, status_code=401)
+    limit = max(1, min(int(limit), 200))
+    try:
+        with _db_session() as s:
+            q = s.query(MascotAlertModel)
+            if unacknowledged_only:
+                q = q.filter(MascotAlertModel.acknowledged_at.is_(None))
+            if unseen_only:
+                q = q.filter(MascotAlertModel.seen == False)  # noqa: E712
+            rows = (
+                q.order_by(MascotAlertModel.created_at.desc())
+                .limit(limit)
+                .all()
+            )
+            alerts = [r.to_dict() for r in rows]
+
+        last_scan = getattr(app.state, "rogue_last_scan_at", None)
+        last_scan_iso = last_scan.isoformat() if last_scan else None
+        last_scan_age_s = (
+            (datetime.utcnow() - last_scan).total_seconds() if last_scan else None
+        )
+        return JSONResponse({
+            "alerts": alerts,
+            "count": len(alerts),
+            "scanner": {
+                "running": bool(getattr(app.state, "rogue_scanner", None)),
+                "interval_seconds": ROGUE_SCANNER_INTERVAL_SEC,
+                "last_scan_at": last_scan_iso,
+                "last_scan_age_seconds": (
+                    int(last_scan_age_s) if last_scan_age_s is not None else None
+                ),
+                "last_emit_count": int(getattr(app.state, "rogue_last_emit_count", 0)),
+            },
+        })
+    except Exception as e:  # noqa: BLE001
+        logger.exception("list_rogue_alerts failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+@app.post("/ai/rogue-alerts/{alert_id}/ack")
+async def ack_rogue_alert(alert_id: str, request: Request):
+    """Mark an alert acknowledged. Removes it from the default Watch list."""
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    if not user:
+        return JSONResponse({"error": "auth required"}, status_code=401)
+    try:
+        with _db_session() as s:
+            row = s.get(MascotAlertModel, alert_id)
+            if not row:
+                return JSONResponse({"error": "not_found"}, status_code=404)
+            if row.acknowledged_at is None:
+                row.acknowledged_at = datetime.utcnow()
+                row.acknowledged_by = (user or {}).get("email") or "unknown"
+            row.seen = True
+            s.commit()
+            return JSONResponse({"ok": True, "alert": row.to_dict()})
+    except Exception as e:  # noqa: BLE001
+        logger.exception("ack_rogue_alert failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+@app.post("/ai/rogue-alerts/mark-seen")
+async def mark_rogue_alerts_seen(request: Request):
+    """Mark all currently-unseen alerts seen (clears the badge)."""
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    if not user:
+        return JSONResponse({"error": "auth required"}, status_code=401)
+    try:
+        with _db_session() as s:
+            updated = (
+                s.query(MascotAlertModel)
+                .filter(MascotAlertModel.seen == False)  # noqa: E712
+                .update({MascotAlertModel.seen: True}, synchronize_session=False)
+            )
+            s.commit()
+            return JSONResponse({"ok": True, "marked_seen": int(updated)})
+    except Exception as e:  # noqa: BLE001
+        logger.exception("mark_rogue_alerts_seen failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+def _persist_rogue_alerts(alerts: list[dict]) -> int:
+    """Insert new alerts; skip ones whose signature already has an
+    unacknowledged row newer than ROGUE_DEDUP_WINDOW_MIN.
+
+    Returns the number of rows actually inserted this tick.
+    """
+    if not alerts:
+        return 0
+    inserted = 0
+    cutoff = datetime.utcnow() - timedelta(minutes=ROGUE_DEDUP_WINDOW_MIN)
+    try:
+        with _db_session() as s:
+            for alert in alerts:
+                sig = alert.get("signature")
+                if not sig:
+                    continue
+                exists = (
+                    s.query(MascotAlertModel.id)
+                    .filter(MascotAlertModel.signature == sig)
+                    .filter(
+                        (MascotAlertModel.acknowledged_at.is_(None))
+                        | (MascotAlertModel.created_at >= cutoff)
+                    )
+                    .first()
+                )
+                if exists:
+                    continue
+                row = MascotAlertModel(
+                    severity=alert.get("severity", "INFO"),
+                    issue_type=alert.get("issue_type", "unknown"),
+                    agent_id=alert.get("agent_id"),
+                    title=(alert.get("title") or "")[:512],
+                    message=alert.get("message") or "",
+                    action_cta_json=json.dumps(alert.get("action_cta") or []),
+                    context_json=json.dumps(alert.get("context") or {}),
+                    signature=sig[:255],
+                )
+                s.add(row)
+                inserted += 1
+            if inserted:
+                s.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("persist_rogue_alerts failed: %s", e)
+    return inserted
+
+
+def _acquire_rogue_leader_lock() -> bool:
+    """Same Redis SETNX pattern as the canary scheduler — prevents
+    duplicate scans across uvicorn workers. No-op when ACP_REDIS_URL is
+    unset (single-worker dev mode)."""
+    try:
+        import redis as _redis
+        url = os.environ.get("ACP_REDIS_URL", "")
+        if not url:
+            return True
+        client = _redis.from_url(url, ssl_cert_reqs=None)
+        pid = os.getpid()
+        ttl_seconds = ROGUE_SCANNER_INTERVAL_SEC * 4 + 30
+        acquired = client.set(
+            "acp:rogue_scanner:leader",
+            f"pid={pid}",
+            nx=True, ex=ttl_seconds,
+        )
+        if acquired:
+            logger.info(f"[ACP] rogue-scanner leader lock acquired (pid={pid})")
+            return True
+        logger.info(f"[ACP] rogue-scanner leader already held; pid={pid} skipping")
+        return False
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[ACP] rogue leader-lock check failed ({e!r}); single-worker fallback")
+        return True
+
+
+@app.on_event("startup")
+async def start_rogue_scanner():
+    """Register the Mythos rogue-detection scanner.
+
+    Skips when ACP_ROGUE_SCANNER_DISABLED=1 (lets a customer opt out) or
+    when another worker holds the Redis leader lock.
+    """
+    if not _AI_ENABLED:
+        return
+    if os.environ.get("ACP_ROGUE_SCANNER_DISABLED") == "1":
+        logger.info("[ACP] rogue scanner disabled via env")
+        return
+    if not _db_available:
+        logger.info("[ACP] rogue scanner skipped — no DB available")
+        return
+    if not _acquire_rogue_leader_lock():
+        return
+    try:
+        from apscheduler.schedulers.asyncio import AsyncIOScheduler
+        from ai_rogue_detector import scan_all
+
+        def _tick() -> None:
+            # Refresh leader-lock TTL so a crashed leader fails over
+            # within one interval.
+            try:
+                import redis as _redis
+                url = os.environ.get("ACP_REDIS_URL", "")
+                if url:
+                    client = _redis.from_url(url, ssl_cert_reqs=None)
+                    client.expire(
+                        "acp:rogue_scanner:leader",
+                        ROGUE_SCANNER_INTERVAL_SEC * 4 + 30,
+                    )
+            except Exception:
+                pass
+            try:
+                with _db_session() as s:
+                    alerts = scan_all(s)
+                inserted = _persist_rogue_alerts(alerts)
+                app.state.rogue_last_scan_at = datetime.utcnow()
+                app.state.rogue_last_emit_count = inserted
+                if inserted:
+                    logger.info(
+                        f"[ACP] rogue scanner emitted {inserted} new alert(s) "
+                        f"(scanned {len(alerts)})"
+                    )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[ACP] rogue scanner tick failed: {e}")
+
+        sched = AsyncIOScheduler()
+        sched.add_job(
+            _tick, "interval", seconds=ROGUE_SCANNER_INTERVAL_SEC, id="acp_rogue",
+            next_run_time=datetime.utcnow() + timedelta(seconds=5),
+        )
+        sched.start()
+        app.state.rogue_scanner = sched
+        app.state.rogue_last_scan_at = None
+        app.state.rogue_last_emit_count = 0
+        logger.info(
+            f"[ACP] rogue scanner registered, interval={ROGUE_SCANNER_INTERVAL_SEC}s"
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[ACP] rogue scanner setup failed: {e}")
 
 
 # ── Static Guide Page (auth required) ───────────────────

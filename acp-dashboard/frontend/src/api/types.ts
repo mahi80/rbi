@@ -208,6 +208,37 @@ export interface AiQuickAction {
   body?: Record<string, unknown>;
 }
 
+/** v54.0 Mythos rogue-detector alert from GET /ai/rogue-alerts. */
+export interface MascotAlert {
+  id: string;
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFO';
+  issue_type: string;
+  agent_id: string | null;
+  title: string;
+  message: string;
+  action_cta: AiQuickAction[];
+  context: Record<string, unknown>;
+  signature: string;
+  created_at: string | null;
+  acknowledged_at: string | null;
+  acknowledged_by: string | null;
+  seen: boolean;
+}
+
+export interface RogueScannerStatus {
+  running: boolean;
+  interval_seconds: number;
+  last_scan_at: string | null;
+  last_scan_age_seconds: number | null;
+  last_emit_count: number;
+}
+
+export interface RogueAlertsResponse {
+  alerts: MascotAlert[];
+  count: number;
+  scanner: RogueScannerStatus;
+}
+
 /** Response shape for POST /ai/ask. */
 export interface AiAskResponse {
   intent: 'report_request' | 'sql_question' | 'operator_question' | 'general_chat';

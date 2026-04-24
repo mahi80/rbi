@@ -11,13 +11,17 @@
  *  - SQL result preview table
  *  - collapsible "View SQL" chip
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Input, Button, Table, Tag, Tooltip, message as antdMessage } from 'antd';
-import { SendOutlined, FileTextOutlined, DatabaseOutlined, CloseOutlined, BulbOutlined } from '@ant-design/icons';
+import {
+  SendOutlined, FileTextOutlined, DatabaseOutlined, CloseOutlined,
+  BulbOutlined, EyeOutlined, MessageOutlined, BellOutlined,
+} from '@ant-design/icons';
 import api from '../api/client';
 import { useAiAsk } from '../api/hooks/useAiAsk';
-import type { AiQuickAction } from '../api/types';
+import { useRogueAlerts } from '../api/hooks/useRogueAlerts';
+import type { AiQuickAction, MascotAlert } from '../api/types';
 
 interface Props {
   open: boolean;
@@ -81,13 +85,23 @@ const POPUP_W = 420;
 const POPUP_H = 600;
 const MASCOT_SIZE = 110;
 
+type PanelTab = 'chat' | 'watch';
+
 export default function MascotChatPanel({ open, anchor, onClose }: Props) {
   const navigate = useNavigate();
   const { turns, sending, send } = useAiAsk();
   const [input, setInput] = useState('');
   const [mounted, setMounted] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const [tab, setTab] = useState<PanelTab>('chat');
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Mythos rogue scanner — pause polling while panel is closed.
+  const { alerts, scanner, loading: alertsLoading, ack, runAction } = useRogueAlerts({
+    enabled: open,
+    pollMs: 30000,
+  });
+  const unseenCount = useMemo(() => alerts.filter((a) => !a.seen).length, [alerts]);
 
   // Mount / unmount for exit animation
   useEffect(() => {
@@ -214,8 +228,13 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
                 <span style={{
                   width: 6, height: 6, borderRadius: '50%', background: '#bbf7d0',
                   boxShadow: '0 0 8px #bbf7d0',
+                  animation: 'aegisPulse 1.6s ease-in-out infinite',
                 }} />
-                watching 32 controls · live
+                {scanner?.last_scan_age_seconds != null
+                  ? `watching · scanned ${scanner.last_scan_age_seconds}s ago`
+                  : scanner?.running
+                    ? 'watching · scanning…'
+                    : 'watching 32 controls · live'}
               </div>
             </div>
           </div>
@@ -248,6 +267,31 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
           </div>
         </div>
 
+        {/* Tab switcher */}
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 4,
+          padding: '8px 12px',
+          borderBottom: '1px solid rgba(15, 23, 42, 0.06)',
+          background: 'rgba(248, 250, 252, 0.7)',
+        }}>
+          <TabButton
+            active={tab === 'chat'}
+            onClick={() => setTab('chat')}
+            icon={<MessageOutlined />}
+            label="Chat"
+          />
+          <TabButton
+            active={tab === 'watch'}
+            onClick={() => setTab('watch')}
+            icon={<EyeOutlined />}
+            label="Watch"
+            badge={alerts.length}
+            unseen={unseenCount > 0}
+          />
+        </div>
+
+        {tab === 'chat' && (
+        <>
         {/* Thread */}
         <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto', padding: '16px 18px', position: 'relative' }}>
           {turns.length === 0 && (
@@ -426,6 +470,31 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
             style={{ borderRadius: 14 }}
           />
         </div>
+        </>
+        )}
+
+        {tab === 'watch' && (
+          <WatchPanel
+            alerts={alerts}
+            loading={alertsLoading}
+            scanner={scanner}
+            onAck={ack}
+            onAction={async (a, alert) => {
+              if (a.href) {
+                navigate(a.href);
+                onClose();
+                return;
+              }
+              const res = await runAction(a);
+              if (res.ok) {
+                antdMessage.success(`${a.label} done`);
+                if (alert) ack(alert.id);
+              } else {
+                antdMessage.error(res.message || `${a.label} failed`);
+              }
+            }}
+          />
+        )}
       </div>
     </div>
   );
@@ -438,4 +507,176 @@ function ThinkingDots() {
     return () => clearInterval(id);
   }, []);
   return <span style={{ color: '#94a3b8' }}>AEGIS is thinking{'.'.repeat(tick)}</span>;
+}
+
+interface TabButtonProps {
+  active: boolean;
+  onClick: () => void;
+  icon: React.ReactNode;
+  label: string;
+  badge?: number;
+  unseen?: boolean;
+}
+
+function TabButton({ active, onClick, icon, label, badge, unseen }: TabButtonProps) {
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 6,
+        padding: '6px 12px', borderRadius: 12,
+        background: active ? '#16a34a' : 'transparent',
+        color: active ? '#fff' : '#475569',
+        border: 'none', cursor: 'pointer',
+        fontSize: 12, fontWeight: 600,
+        transition: 'background 0.15s, color 0.15s',
+      }}
+    >
+      {icon}
+      <span>{label}</span>
+      {typeof badge === 'number' && badge > 0 && (
+        <span style={{
+          background: unseen ? '#ef4444' : (active ? 'rgba(255,255,255,0.28)' : '#cbd5e1'),
+          color: unseen ? '#fff' : (active ? '#fff' : '#0f172a'),
+          fontSize: 10, fontWeight: 700,
+          padding: '1px 7px', borderRadius: 999, lineHeight: 1.4,
+          minWidth: 18, textAlign: 'center',
+        }}>
+          {badge > 99 ? '99+' : badge}
+        </span>
+      )}
+    </button>
+  );
+}
+
+const SEVERITY_TINT: Record<string, { bg: string; border: string; ribbon: string; text: string }> = {
+  CRITICAL: { bg: '#fef2f2', border: '#fecaca', ribbon: '#dc2626', text: '#991b1b' },
+  HIGH:     { bg: '#fff7ed', border: '#fed7aa', ribbon: '#ea580c', text: '#9a3412' },
+  MEDIUM:   { bg: '#eff6ff', border: '#bfdbfe', ribbon: '#2563eb', text: '#1e3a8a' },
+  LOW:      { bg: '#f0fdf4', border: '#bbf7d0', ribbon: '#16a34a', text: '#166534' },
+  INFO:     { bg: '#f8fafc', border: '#e2e8f0', ribbon: '#64748b', text: '#334155' },
+};
+
+function relativeTime(iso: string | null): string {
+  if (!iso) return '';
+  const t = new Date(iso).getTime();
+  const age = Math.max(0, (Date.now() - t) / 1000);
+  if (age < 60) return `${Math.floor(age)}s ago`;
+  if (age < 3600) return `${Math.floor(age / 60)}m ago`;
+  if (age < 86400) return `${Math.floor(age / 3600)}h ago`;
+  return `${Math.floor(age / 86400)}d ago`;
+}
+
+interface WatchPanelProps {
+  alerts: MascotAlert[];
+  loading: boolean;
+  scanner: import('../api/types').RogueScannerStatus | null;
+  onAck: (id: string) => Promise<void>;
+  onAction: (a: AiQuickAction, alert?: MascotAlert) => Promise<void>;
+}
+
+function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelProps) {
+  return (
+    <div style={{ flex: 1, overflowY: 'auto', padding: '14px 16px', background: '#fafbfc' }}>
+      {/* Scanner status banner */}
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: 8,
+        padding: '8px 12px', marginBottom: 12,
+        background: 'linear-gradient(135deg, rgba(34, 197, 94, 0.12) 0%, rgba(34, 197, 94, 0.05) 100%)',
+        border: '1px solid rgba(34, 197, 94, 0.22)',
+        borderRadius: 12,
+        fontSize: 11, color: '#166534', fontWeight: 500,
+      }}>
+        <BellOutlined />
+        <span>
+          {scanner?.running === false
+            ? 'Scanner offline'
+            : scanner?.last_scan_age_seconds != null
+              ? `Last scan ${scanner.last_scan_age_seconds}s ago · every ${scanner.interval_seconds}s`
+              : 'Mythos warming up…'}
+        </span>
+        <span style={{ marginLeft: 'auto', color: '#475569', fontWeight: 600 }}>
+          {alerts.length} active
+        </span>
+      </div>
+
+      {alerts.length === 0 && !loading && (
+        <div style={{
+          padding: '32px 16px', textAlign: 'center',
+          color: '#64748b', fontSize: 12,
+        }}>
+          <div style={{ fontSize: 28, marginBottom: 8 }}>🟢</div>
+          <div style={{ fontWeight: 600, color: '#0f172a', marginBottom: 4 }}>All clear.</div>
+          <div>I'm watching. Nothing's misbehaving right now.</div>
+        </div>
+      )}
+
+      {alerts.map((alert) => {
+        const tint = SEVERITY_TINT[alert.severity] || SEVERITY_TINT.INFO;
+        return (
+          <div
+            key={alert.id}
+            style={{
+              background: '#fff',
+              border: `1px solid ${tint.border}`,
+              borderLeft: `4px solid ${tint.ribbon}`,
+              borderRadius: 12,
+              marginBottom: 10,
+              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)',
+            }}
+          >
+            <div style={{ padding: '10px 14px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                <span style={{
+                  background: tint.ribbon, color: '#fff',
+                  fontSize: 9, fontWeight: 700, letterSpacing: 0.4,
+                  padding: '2px 6px', borderRadius: 4,
+                }}>
+                  {alert.severity}
+                </span>
+                <span style={{ fontSize: 12, fontWeight: 600, color: tint.text, flex: 1 }}>
+                  {alert.title}
+                </span>
+                <span style={{ fontSize: 10, color: '#94a3b8' }}>
+                  {relativeTime(alert.created_at)}
+                </span>
+              </div>
+              <div style={{ fontSize: 12, color: '#475569', lineHeight: 1.5, marginBottom: alert.action_cta?.length ? 8 : 0 }}>
+                {alert.message}
+              </div>
+              {alert.action_cta && alert.action_cta.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                  {alert.action_cta.map((a, i) => (
+                    <Button
+                      key={i}
+                      size="small"
+                      type={i === 0 ? 'primary' : 'default'}
+                      onClick={() => onAction(a, alert)}
+                      style={{ fontSize: 11, borderRadius: 8 }}
+                    >
+                      {a.label}
+                    </Button>
+                  ))}
+                  <Button
+                    size="small"
+                    type="text"
+                    onClick={() => onAck(alert.id)}
+                    style={{ fontSize: 11, borderRadius: 8, marginLeft: 'auto', color: '#94a3b8' }}
+                  >
+                    Dismiss
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      <style>{`
+        @keyframes aegisPulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.4; }
+        }
+      `}</style>
+    </div>
+  );
 }

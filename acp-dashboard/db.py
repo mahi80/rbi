@@ -1377,6 +1377,52 @@ class GrievanceModel(Base):
         }
 
 
+class MascotAlertModel(Base):
+    """v54.0 Mythos rogue-detector backing store.
+
+    One row per detected anomaly emitted by `ai_rogue_detector.scan_all`.
+    The `signature` column is the idempotency key — the scheduler tick
+    skips inserts when an unacknowledged row with the same signature
+    already exists, so a sustained anomaly produces one alert, not one
+    per tick.
+    """
+
+    __tablename__ = "mascot_alerts"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"ma_{uuid.uuid4().hex[:16]}")
+    severity = Column(String(16), nullable=False, index=True)  # CRITICAL/HIGH/MEDIUM/LOW/INFO
+    issue_type = Column(String(64), nullable=False, index=True)
+    agent_id = Column(String(128), nullable=True, index=True)
+    title = Column(String(512), default="")
+    message = Column(Text, default="")
+    action_cta_json = Column(Text, default="[]")
+    context_json = Column(Text, default="{}")
+    signature = Column(String(255), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    acknowledged_at = Column(DateTime, nullable=True)
+    acknowledged_by = Column(String(255), nullable=True)
+    seen = Column(Boolean, default=False, nullable=False)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "severity": self.severity,
+            "issue_type": self.issue_type,
+            "agent_id": self.agent_id,
+            "title": self.title or "",
+            "message": self.message or "",
+            "action_cta": json.loads(self.action_cta_json) if self.action_cta_json else [],
+            "context": json.loads(self.context_json) if self.context_json else {},
+            "signature": self.signature,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "acknowledged_at": (
+                self.acknowledged_at.isoformat() if self.acknowledged_at else None
+            ),
+            "acknowledged_by": self.acknowledged_by,
+            "seen": bool(self.seen),
+        }
+
+
 def _loads(raw: str | None) -> dict | list:
     """Defensive json.loads for Text columns holding JSON — used by v46 models."""
     if not raw:
