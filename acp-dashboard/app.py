@@ -8512,27 +8512,37 @@ def _persist_rogue_alerts(alerts: list[dict]) -> int:
     return inserted
 
 
-def _acquire_rogue_leader_lock() -> bool:
-    """Same Redis SETNX pattern as the canary scheduler — prevents
-    duplicate scans across uvicorn workers. No-op when ACP_REDIS_URL is
-    unset (single-worker dev mode)."""
+_ROGUE_LOCK_KEY = "acp:rogue_scanner:leader"
+
+
+def _try_become_or_remain_rogue_leader() -> bool:
+    """Per-tick leader election for the rogue scanner.
+
+    v54.2 — replaces the v54.0 startup-only check. Each tick we try to
+    SET NX the leader key. If it succeeds, we're the new leader. If it
+    fails, we read the current holder; if it's us (pid match) we extend
+    the TTL and continue. Otherwise we skip the tick. This way a fast
+    deploy where the previous leader's lock outlives its container
+    doesn't strand the scanner — within one tick interval the surviving
+    worker takes over.
+    """
     try:
         import redis as _redis
         url = os.environ.get("ACP_REDIS_URL", "")
         if not url:
-            return True
+            return True  # single-worker dev mode
         client = _redis.from_url(url, ssl_cert_reqs=None)
-        pid = os.getpid()
+        pid_str = f"pid={os.getpid()}"
         ttl_seconds = ROGUE_SCANNER_INTERVAL_SEC * 4 + 30
-        acquired = client.set(
-            "acp:rogue_scanner:leader",
-            f"pid={pid}",
-            nx=True, ex=ttl_seconds,
-        )
-        if acquired:
-            logger.info(f"[ACP] rogue-scanner leader lock acquired (pid={pid})")
+        if client.set(_ROGUE_LOCK_KEY, pid_str, nx=True, ex=ttl_seconds):
+            logger.info(f"[ACP] rogue-scanner became leader ({pid_str})")
             return True
-        logger.info(f"[ACP] rogue-scanner leader already held; pid={pid} skipping")
+        current = client.get(_ROGUE_LOCK_KEY)
+        if isinstance(current, bytes):
+            current = current.decode("utf-8", errors="replace")
+        if current == pid_str:
+            client.expire(_ROGUE_LOCK_KEY, ttl_seconds)
+            return True
         return False
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[ACP] rogue leader-lock check failed ({e!r}); single-worker fallback")
@@ -8554,8 +8564,10 @@ async def start_rogue_scanner():
     if not _db_available:
         logger.info("[ACP] rogue scanner skipped — no DB available")
         return
-    if not _acquire_rogue_leader_lock():
-        return
+    # v54.2 — every worker registers a scheduler. Per-tick leader
+    # election decides which worker actually does the work, so a fast
+    # deploy where the previous leader's Redis lock outlives its
+    # container doesn't strand the scanner.
     try:
         from apscheduler.schedulers.asyncio import AsyncIOScheduler
         from ai_rogue_detector import (
@@ -8564,19 +8576,8 @@ async def start_rogue_scanner():
         )
 
         def _tick() -> None:
-            # Refresh leader-lock TTL so a crashed leader fails over
-            # within one interval.
-            try:
-                import redis as _redis
-                url = os.environ.get("ACP_REDIS_URL", "")
-                if url:
-                    client = _redis.from_url(url, ssl_cert_reqs=None)
-                    client.expire(
-                        "acp:rogue_scanner:leader",
-                        ROGUE_SCANNER_INTERVAL_SEC * 4 + 30,
-                    )
-            except Exception:
-                pass
+            if not _try_become_or_remain_rogue_leader():
+                return  # another worker is leader this tick
             try:
                 with _db_session() as s:
                     alerts = scan_all(s)
@@ -8592,9 +8593,13 @@ async def start_rogue_scanner():
                 logger.warning(f"[ACP] rogue scanner tick failed: {e}")
 
         def _digest_tick() -> None:
-            """Generate the 8-hour Mythos morning digest. Idempotent
-            within a window — the signature is keyed to the bucket so a
-            duplicate trigger is silently skipped by the dedup logic."""
+            """Generate the 8-hour Mythos morning digest. Reuses the
+            rogue-scanner leader lock — only one worker per cluster
+            emits a digest per bucket. Bucket-keyed signature in the
+            mascot_alerts table double-protects against duplicate emit.
+            """
+            if not _try_become_or_remain_rogue_leader():
+                return
             try:
                 with _db_session() as s:
                     digest = generate_morning_digest(s)
