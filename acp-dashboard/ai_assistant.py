@@ -399,7 +399,7 @@ def _heuristic_intent(text: str) -> dict:
         "report_type": None, "bu": None, "agent_id": None,
         "onboarding_id": None, "dpia_id": None, "timeframe_days": None,
     }
-    if "report" in low or "generate" in low or "export" in low or ".pdf" in low:
+    if "report" in low or "generate" in low or "export" in low or ".pdf" in low or "activity log" in low or "audit log" in low or "audit trail" in low:
         out["intent"] = "report_request"
         if "rbi" in low:
             out["report_type"] = "rbi_quarterly"
@@ -427,7 +427,14 @@ def _heuristic_intent(text: str) -> dict:
     if any(kw in low for kw in _OPERATOR_KEYWORDS) or re.search(r"\bq\d{1,2}\b", low):
         out["intent"] = "operator_question"
         return out
-    if any(w in low for w in ("how many", "count", "list", "show me", "which agents", "who", "what is the", "breach", "over budget")):
+    _SQL_TRIGGERS = (
+        "how many", "how much", "count",
+        "list", "show me", "show all", "show the",
+        "which agents", "which agent", "which bu", "which incidents",
+        "what is the", "what are the", "what are all",
+        "breach", "over budget", "pending", "incidents", "incident",
+    )
+    if any(w in low for w in _SQL_TRIGGERS):
         out["intent"] = "sql_question"
         return out
     return out
@@ -444,10 +451,15 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
             "artifacts": [],
         }
 
-    # 1. Classify intent (SLM or heuristic)
-    entities = _slm_json(_CLASSIFIER_SYSTEM, text) or {}
-    if not entities.get("intent"):
-        entities = _heuristic_intent(text)
+    # 1. Classify intent. Trust the heuristic when it fires with a strong
+    # signal — SLM classifiers tend to over-generalise "report"-adjacent
+    # words (e.g. "list incidents" was being bucketed as report_request).
+    # Fall back to SLM only when the heuristic says "general_chat".
+    heuristic = _heuristic_intent(text)
+    if heuristic["intent"] != "general_chat":
+        entities = heuristic
+    else:
+        entities = _slm_json(_CLASSIFIER_SYSTEM, text) or heuristic
 
     intent = entities.get("intent", "general_chat")
 
