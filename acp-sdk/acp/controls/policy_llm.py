@@ -541,7 +541,8 @@ class PolicyLLM:
         # Character trigrams — simple, deterministic, language-agnostic
         trigrams = [clean[i : i + 3] for i in range(max(1, len(clean) - 2))]
         for tg in trigrams:
-            idx = int(hashlib.md5(tg.encode("utf-8")).hexdigest(), 16) % dim
+            # md5 used only as a fast non-crypto hash for trigram bucketing — not security-relevant.
+            idx = int(hashlib.md5(tg.encode("utf-8"), usedforsecurity=False).hexdigest(), 16) % dim
             vec[idx] += 1.0
         norm = math.sqrt(sum(v * v for v in vec)) or 1.0
         return [v / norm for v in vec]

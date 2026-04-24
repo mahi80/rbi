@@ -31,7 +31,8 @@ simplified):
 
 Power Automate connector config (paste into HTTP action):
     Method:  POST
-    URI:     https://dashboard.acpgovernance.com/api/copilot/telemetry
+    URI:     {{ACP_DASHBOARD_URL}}/api/copilot/telemetry
+             (e.g. https://your-dashboard.example.com/api/copilot/telemetry)
     Headers: Content-Type: application/json
              X-API-Key: <your ACP_API_KEY>
     Body:    @{triggerBody()}   (raw Copilot Studio turn event)

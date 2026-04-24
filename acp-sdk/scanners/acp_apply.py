@@ -1212,7 +1212,7 @@ metadata:
   name: {app_name}-config
   namespace: {namespace}
 data:
-  ACP_DASHBOARD_URL: "{dashboard_url or 'https://dashboard.acpgovernance.com'}"
+  ACP_DASHBOARD_URL: "{dashboard_url or 'https://your-dashboard.example.com'}"   # override per customer
   ACP_API_KEY: "{api_key}"
   ACP_BU: "{bu}"
   ACP_TIER: "{tier}"

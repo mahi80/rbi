@@ -9,6 +9,7 @@ Usage:
 """
 
 import io
+import os
 import time
 from datetime import datetime
 from docx import Document
@@ -215,7 +216,7 @@ def _add_annex_iv_sections(
         ["Framework / runtime", primary.get("framework", "")],
         ["Autonomy tier", primary.get("autonomy_tier", "")],
         ["Deployment mode", primary.get("endpoint", "") or "TO BE COMPLETED BY OPERATOR"],
-        ["Instructions for use", "Published at dashboard.acpgovernance.com / agent detail page"],
+        ["Instructions for use", f"Published at {os.environ.get('ACP_DASHBOARD_URL', '<dashboard-url>')} / agent detail page"],
     ])
 
     # ── Section 2 ──
