@@ -571,10 +571,23 @@ def _heuristic_intent(text: str) -> dict:
             out["report_type"] = "bcp"
         elif "audit" in low or "activity log" in low:
             out["report_type"] = "audit"
-        # Try to pull a numeric onboarding id
-        m = re.search(r"onboarding\s*#?\s*(\d+)", low)
+        # Onboarding id — accepts "onboarding 42" or "onboarding onb_abc123"
+        m = re.search(r"onboarding\s*#?\s*([a-z0-9_]+)", low)
         if m:
             out["onboarding_id"] = m.group(1)
+        # Agent identifier — best-effort regex for common patterns.
+        # Catches: "for agent X", "for the agent X", "report for X"
+        # where X is a code (NAV-01) or a dashy slug (data-processor-1).
+        for pat in (
+            r"for\s+(?:the\s+)?agent\s+([A-Za-z][\w\-]{1,80})",
+            r"agent\s+code\s+([A-Za-z][\w\-]{1,80})",
+            r"agent\s+named\s+([A-Za-z][\w\-]{1,80})",
+            r"vuln(?:erability)?\s+report\s+for\s+([A-Za-z][\w\-]{1,80})",
+        ):
+            mm = re.search(pat, text, re.IGNORECASE)
+            if mm and mm.group(1).lower() not in ("onboarding",):
+                out["agent_id"] = mm.group(1)
+                break
         return out
     if any(kw in low for kw in _OPERATOR_KEYWORDS) or re.search(r"\bq\d{1,2}\b", low):
         out["intent"] = "operator_question"
