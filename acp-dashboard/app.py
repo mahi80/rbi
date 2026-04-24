@@ -8245,7 +8245,21 @@ async def guide_page(request: Request):
 
 @app.get("/{full_path:path}")
 async def spa_catchall(full_path: str):
-    """Serve React SPA for any path not matched by API routes."""
+    """Serve React SPA for any path not matched by API routes.
+
+    First try to serve a real file from frontend/dist/ (e.g. favicon.svg,
+    /mascot/aegis.png — anything vite copied from public/). Only fall
+    back to index.html for unknown paths so the SPA router can take
+    over. Paths containing '..' are rejected to block traversal.
+    """
+    if full_path and ".." not in full_path:
+        candidate = _spa_dist / full_path
+        try:
+            if candidate.is_file() and candidate.resolve().is_relative_to(_spa_dist.resolve()):
+                from fastapi.responses import FileResponse
+                return FileResponse(candidate)
+        except (OSError, ValueError):
+            pass
     return _serve_spa()
 
 
