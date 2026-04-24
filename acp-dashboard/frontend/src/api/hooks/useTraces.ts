@@ -29,12 +29,19 @@ export interface TraceSpan {
   children?: TraceSpan[];
 }
 
-export function useTraces(filters: { agent_id?: string; session_id?: string; bu?: string; span_type?: string } = {}) {
+export function useTraces(filters: {
+  agent_id?: string;
+  session_id?: string;
+  bu?: string;
+  span_type?: string;
+  process_name?: string;
+} = {}) {
   const params = new URLSearchParams();
   if (filters.agent_id) params.set('agent_id', filters.agent_id);
   if (filters.session_id) params.set('session_id', filters.session_id);
-  if (filters.bu) params.set('bu', filters.bu);
+  if (filters.bu && filters.bu !== 'all') params.set('bu', filters.bu);
   if (filters.span_type) params.set('span_type', filters.span_type);
+  if (filters.process_name) params.set('process_name', filters.process_name);
 
   return useQuery<{ spans: TraceSpan[]; total: number }>({
     queryKey: ['traces', filters],

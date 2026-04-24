@@ -1,9 +1,8 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Table, Card, Typography, Space } from 'antd';
-import { useAgents } from '../api/hooks/useAgents';
 import { useAuditJSON } from '../api/hooks/useAudit';
 import { AllowedBadge } from '../components/StatusBadge';
-import BUFilter from '../components/BUFilter';
+import HierarchyFilterBar, { useHierarchyFilter } from '../components/HierarchyFilterBar';
 import type { AuditEntry } from '../api/types';
 import dayjs from 'dayjs';
 
@@ -25,16 +24,25 @@ const columns = [
 ];
 
 export default function AuditLog() {
-  const [bu, setBu] = useState('all');
+  const { value: filter, setValue: setFilter } = useHierarchyFilter();
   const [page, setPage] = useState(1);
-  const { data: agentData } = useAgents();
-  const { data, isLoading } = useAuditJSON(bu, page);
+  // Narrowing the filter (more specific scope) should reset pagination
+  // to page 1 — otherwise an operator who's on page 7 of "all" and then
+  // picks a specific agent sees an empty page 7 of 10 rows.
+  useEffect(() => { setPage(1); }, [filter.bu, filter.process, filter.agent_id]);
+
+  const { data, isLoading } = useAuditJSON(
+    filter.bu || 'all',
+    page,
+    15,
+    { process_name: filter.process, agent_id: filter.agent_id },
+  );
 
   return (
     <>
-      <Space style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
+      <Space style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }} wrap>
         <Title level={3} style={{ margin: 0 }}>Audit Log</Title>
-        <BUFilter bus={agentData?.global.bus || []} value={bu} onChange={(v) => { setBu(v); setPage(1); }} />
+        <HierarchyFilterBar value={filter} onChange={setFilter} />
       </Space>
       <Card>
         <Table<AuditEntry>

@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Typography, Card, Table, Tag, Select, Row, Col, Drawer, Spin, Descriptions, Collapse, Input, Statistic } from 'antd';
-import { CodeOutlined, RobotOutlined, ApiOutlined, NodeIndexOutlined, SearchOutlined } from '@ant-design/icons';
+import { Typography, Card, Table, Tag, Select, Row, Col, Drawer, Spin, Descriptions, Collapse, Statistic } from 'antd';
+import { CodeOutlined, RobotOutlined, ApiOutlined, NodeIndexOutlined } from '@ant-design/icons';
 import { useTraces, useTraceDetail, TraceSpan } from '../api/hooks/useTraces';
+import HierarchyFilterBar, { useHierarchyFilter } from '../components/HierarchyFilterBar';
 
 const SPAN_TYPE_COLORS: Record<string, string> = {
   llm_call: 'purple',
@@ -35,11 +36,16 @@ function tryParseJSON(str: string): string {
 
 export default function Traces() {
   const [spanTypeFilter, setSpanTypeFilter] = useState<string>('');
-  const [buFilter, setBuFilter] = useState<string>('');
+  const { value: hierarchy, setValue: setHierarchy } = useHierarchyFilter();
   const [selectedTraceId, setSelectedTraceId] = useState<string>('');
   const [selectedSpan, setSelectedSpan] = useState<TraceSpan | null>(null);
 
-  const { data, isLoading } = useTraces({ span_type: spanTypeFilter, bu: buFilter });
+  const { data, isLoading } = useTraces({
+    span_type: spanTypeFilter,
+    bu: hierarchy.bu || undefined,
+    process_name: hierarchy.process || undefined,
+    agent_id: hierarchy.agent_id || undefined,
+  });
   const { data: traceDetail } = useTraceDetail(selectedTraceId);
 
   const spans = data?.spans || [];
@@ -134,7 +140,10 @@ export default function Traces() {
       <Card
         title="Execution Traces"
         extra={
-          <Row gutter={8}>
+          <Row gutter={8} align="middle">
+            <Col>
+              <HierarchyFilterBar value={hierarchy} onChange={setHierarchy} compact />
+            </Col>
             <Col>
               <Select
                 placeholder="Span Type" allowClear style={{ width: 140 }}
@@ -146,14 +155,6 @@ export default function Traces() {
                   { value: 'node', label: 'Nodes' },
                   { value: 'decision', label: 'Decisions' },
                 ]}
-              />
-            </Col>
-            <Col>
-              <Input
-                placeholder="Filter by BU" allowClear style={{ width: 140 }}
-                value={buFilter}
-                onChange={e => setBuFilter(e.target.value)}
-                prefix={<SearchOutlined />}
               />
             </Col>
           </Row>

@@ -1163,16 +1163,25 @@ async def copilot_telemetry(request: Request):
 
 @app.get("/api/audit")
 async def audit_json(bu: str = "all", page: int = 1, limit: int = 15,
-                     include_sandbox: bool = False):
+                     include_sandbox: bool = False,
+                     agent_id: str = "", process_name: str = ""):
     """JSON API for audit log (consumed by React frontend).
 
     By default excludes rows tagged with a sandbox_run_id so production
     audit view isn't polluted by DinD-mode probe traffic. Set
     ?include_sandbox=true to see everything.
+
+    v53 adds hierarchy-aware filters so the Audit page can drill
+    BU → process → agent:
+      - ``agent_id``      — exact-match on AuditModel.agent_id (tightest).
+      - ``process_name``  — joins ProcessModel.name → processes.agent_id
+        and keeps audit rows whose agent is in that process. Applied only
+        when ``agent_id`` is not set (single-agent filter wins).
     """
     try:
         db_logs, total = agent_store.get_audit_log(
             bu=bu, page=page, limit=limit, include_sandbox=include_sandbox,
+            agent_id=agent_id, process_name=process_name,
         )
         return {"logs": db_logs, "total": total, "page": page, "limit": limit}
     except Exception as e:
@@ -2877,14 +2886,32 @@ async def list_traces(
     session_id: str = "",
     bu: str = "",
     span_type: str = "",
+    process_name: str = "",
     limit: int = 100,
 ):
-    """List trace spans — filter by agent, session, BU, or span_type (e.g. llm_call)."""
+    """List trace spans — filter by agent, session, BU, span_type, or process.
+
+    v53 adds ``process_name`` for BU → process → agent drill-down on the
+    /traces page. Applied via a subquery on ProcessModel.name so it stays
+    consistent with the /api/audit filter, and only when agent_id isn't
+    already scoping to a single agent.
+    """
     try:
+        from db import ProcessModel
         with _db_session() as s:
             q = s.query(TraceSpanModel).order_by(TraceSpanModel.started_at.desc())
             if agent_id:
                 q = q.filter(TraceSpanModel.agent_id == agent_id)
+            elif process_name:
+                # Narrow to agents in this process; optionally also in the
+                # current BU so two processes with the same name in
+                # different BUs don't collide.
+                proc_q = s.query(ProcessModel.agent_id).filter(
+                    ProcessModel.name == process_name,
+                )
+                if bu:
+                    proc_q = proc_q.filter(ProcessModel.bu == bu)
+                q = q.filter(TraceSpanModel.agent_id.in_(proc_q))
             if session_id:
                 q = q.filter(TraceSpanModel.session_id == session_id)
             if bu:

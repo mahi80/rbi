@@ -1698,11 +1698,17 @@ class PersistentAgentStore:
             return [r.to_dict() for r in q.limit(limit).all()]
 
     def get_audit_log(self, bu: str = "all", page: int = 1, limit: int = 15,
-                      include_sandbox: bool = False) -> tuple[list[dict], int]:
+                      include_sandbox: bool = False,
+                      agent_id: str = "", process_name: str = "") -> tuple[list[dict], int]:
         """Get audit log entries from DB (replaces mock data).
 
         Excludes rows tagged with a `sandbox_run_id` (sandbox-origin) by default;
         opt in with include_sandbox=True.
+
+        v53: adds ``agent_id`` and ``process_name`` filters so the Audit
+        page can drill BU → process → agent. ``process_name`` is applied
+        via a subquery against ``processes.name`` → ``processes.agent_id``
+        since AuditModel carries only agent_id, not process_id.
 
         v41: each node-wrap audit row (span_type='tool_call') carries $0 / 0
         tokens because the SDK emits the wrap-event BEFORE the LLM's
@@ -1717,6 +1723,18 @@ class PersistentAgentStore:
                 q = q.filter(AuditModel.bu == bu)
             if not include_sandbox:
                 q = q.filter(AuditModel.sandbox_run_id.is_(None))
+            if agent_id:
+                # Single-agent drill-down — tightest, no join needed.
+                q = q.filter(AuditModel.agent_id == agent_id)
+            elif process_name:
+                # Process-level filter: narrow to agents in this process.
+                # processes.agent_id is the canonical link to AgentModel.id.
+                proc_q = s.query(ProcessModel.agent_id).filter(
+                    ProcessModel.name == process_name,
+                )
+                if bu != "all":
+                    proc_q = proc_q.filter(ProcessModel.bu == bu)
+                q = q.filter(AuditModel.agent_id.in_(proc_q))
             total = q.count()
             logs = (
                 q.order_by(AuditModel.created_at.desc())
