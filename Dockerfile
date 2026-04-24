@@ -35,11 +35,17 @@ COPY acp-sdk/ /app/acp-sdk/
 COPY acp-dashboard/requirements.txt /app/requirements-dashboard.txt
 COPY acp-license-server/requirements.txt /app/requirements-license.txt
 
-RUN pip install --no-cache-dir \
+RUN pip install --no-cache-dir --upgrade 'pip>=25.3' \
+    && pip install --no-cache-dir \
     -r /app/requirements-dashboard.txt \
     -r /app/requirements-license.txt \
-    supervisor redis python3-saml authlib httpx cython cryptography \
+    supervisor redis python3-saml authlib httpx cython \
     && pip install --no-cache-dir /app/acp-sdk/
+# cryptography>=44.0.1 is pinned in both requirements-dashboard.txt and
+# requirements-license.txt to clear 5 CVEs found by AEGIS scanner v52.20:
+#   - cryptography: CVE-2024-12797, CVE-2026-26007, CVE-2026-34073
+#   - pip:          CVE-2025-8869, CVE-2026-1703
+# pip is upgraded first so it resolves modern hashing syntax cleanly.
 
 # ── Copy application code ──
 
