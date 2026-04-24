@@ -133,6 +133,31 @@ ENCODED_PASS=$(python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sy
 sed -i "s|^ACP_DATABASE_URL=.*|ACP_DATABASE_URL=postgresql://${PG_USER}:${ENCODED_PASS}@${PG_FQDN}:5432/acp?sslmode=require|" "$ENV_OUT"
 sed -i 's|^ACP_REDIS_URL=.*|ACP_REDIS_URL=redis://acp-redis:6379/0|' "$ENV_OUT"
 
+# ── 6b. Load prod image from Blob if not already on this daemon ──────
+#
+# vm-mirofish's `dr-sync-image.sh` runs after every prod swap and uploads
+# the active monolith image as a gzipped tarball to the prod-images
+# container (same storage account as pg-dumps). DR here loads it before
+# running, so we don't need a Docker Hub or ACR registry between us.
+
+if ! docker image inspect "$DR_IMAGE" >/dev/null 2>&1; then
+  log "[6b/8] $DR_IMAGE not on this daemon — loading from Blob..."
+  IMG_BLOB="${IMG_BLOB:-acp-monolith-prod-stable.tar.gz}"
+  IMG_TAR=/tmp/dr-image.tar.gz
+  az storage blob download \
+    --account-name "$DR_STORAGE" --container-name prod-images \
+    --name "$IMG_BLOB" --file "$IMG_TAR" --auth-mode login --output none || {
+      log "FATAL: could not fetch $IMG_BLOB from blob://$DR_STORAGE/prod-images."
+      log "       Either run dr-sync-image.sh on primary first, or docker pull."
+      exit 4
+    }
+  log "     loaded blob ($(stat -c %s "$IMG_TAR") bytes); feeding docker load..."
+  gunzip -c "$IMG_TAR" | docker load
+  rm -f "$IMG_TAR"
+else
+  log "[6b/8] $DR_IMAGE already present on this daemon — skip blob load."
+fi
+
 # ── 7. Start acp-google container ────────────────────────────────────
 
 log "[7/8] Starting acp-google container (dashboard + license monolith)..."
