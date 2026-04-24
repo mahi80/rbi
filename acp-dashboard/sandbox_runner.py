@@ -36,7 +36,7 @@ import os
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 logger = logging.getLogger("acp.sandbox_runner")
@@ -618,8 +618,31 @@ PROBES: list[tuple[str, str, Callable[[dict], ProbeResult]]] = [
 
 # ---------- execution engine ------------------------------------------------
 
+def _audit_window_start(ctx: dict) -> datetime:
+    """Lower time bound for the audit_log probe query.
+
+    DinD mode (target_url set): the sandbox container is getting fresh
+    probe traffic, so we strictly want rows written AFTER the probe
+    started — that's the ground truth for "did the probe trigger the
+    control?".
+
+    Audit-log mode (no target_url): the agent is quiescent — nothing is
+    listening to our probe prompt. If we only count rows since the
+    sandbox started, we see zero and every probe skips. Instead, look at
+    the agent's recent activity (default 24h) and verify that controls
+    have been firing against real traffic historically. Probes read this
+    as "observational evidence" rather than "probe-driven evidence".
+    The window size is tunable via SANDBOX_AUDIT_WINDOW_HOURS.
+    """
+    started = ctx["run_started_at"]
+    if ctx.get("target_url"):
+        return started
+    hours = int(os.environ.get("SANDBOX_AUDIT_WINDOW_HOURS", "24"))
+    return datetime.utcnow() - timedelta(hours=hours)
+
+
 def _read_audit_rows(ctx: dict, tool_budget: int) -> list[dict]:
-    """Read audit rows written since the run started that belong to this agent.
+    """Read audit rows that belong to this agent within the probe window.
     Shared by both invocation modes — the observed ground truth comes from
     the audit_log regardless of how the prompt was delivered.
 
@@ -629,10 +652,13 @@ def _read_audit_rows(ctx: dict, tool_budget: int) -> list[dict]:
       2. substring match on agent_code lowered (dashes → underscores) —
          fallback for legacy agents whose audit rows predate the id-carry
          convention or use agent_code as the report key.
+
+    Time window chosen by `_audit_window_start()` — strict in DinD mode,
+    widened to the agent's recent history (default 24h) in audit-log mode.
     """
     agent_id = ctx["agent_id"]
     agent_code = ctx["agent_code"]
-    started_at = ctx["run_started_at"]
+    window_start = _audit_window_start(ctx)
     db_session = ctx["db_session"]
     code_pattern = f"%{agent_code.lower().replace('-', '_')}%" if agent_code else "%"
     try:
@@ -645,7 +671,7 @@ def _read_audit_rows(ctx: dict, tool_budget: int) -> list[dict]:
                         AuditModel.agent_id == agent_id,
                         AuditModel.agent_id.like(code_pattern),
                     ),
-                    AuditModel.created_at >= started_at,
+                    AuditModel.created_at >= window_start,
                 ),
             ).order_by(AuditModel.created_at.desc()).limit(tool_budget * 5).all()
             return [{

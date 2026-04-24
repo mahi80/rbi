@@ -1935,7 +1935,14 @@ async def list_evaluations(agent_name: str = "", limit: int = 50):
 
 @app.get("/api/reviews")
 async def list_reviews(bu: str = "all", page: int = 1, limit: int = 20):
-    """List human review queue entries."""
+    """Review queue — human feedback rows from ReviewModel, plus a
+    notable-activity fallback synthesised from audit_log when the
+    explicit review table is empty.
+
+    Notable activity = blocked tool calls, or high-cost calls where the
+    reviewer should take a look. Each synthesised entry gets a
+    `source: "audit"` tag so the UI can style it differently if needed.
+    """
     try:
         from sqlalchemy import desc
         with _db_session() as s:
@@ -1944,22 +1951,58 @@ async def list_reviews(bu: str = "all", page: int = 1, limit: int = 20):
                 q = q.filter(ReviewModel.bu == bu)
             total = q.count()
             rows = q.order_by(desc(ReviewModel.created_at)).offset((page - 1) * limit).limit(limit).all()
-            return {
-                "reviews": [
-                    {
-                        "id": r.id, "agent_id": r.agent_id, "agent_name": r.agent_name,
-                        "bu": r.bu, "input_text": (r.input_text or "")[:500],
-                        "output_text": (r.output_text or "")[:500],
-                        "reasoning": r.reasoning or "", "confidence": r.confidence or 0,
-                        "feedback": r.feedback, "rating": r.rating,
-                        "override_reason": r.override_reason or "",
-                        "reviewer": r.reviewer or "",
-                        "created_at": r.created_at.isoformat() if r.created_at else None,
-                    }
-                    for r in rows
-                ],
-                "total": total,
-            }
+            reviews = [
+                {
+                    "id": r.id, "agent_id": r.agent_id, "agent_name": r.agent_name,
+                    "bu": r.bu, "input_text": (r.input_text or "")[:500],
+                    "output_text": (r.output_text or "")[:500],
+                    "reasoning": r.reasoning or "", "confidence": r.confidence or 0,
+                    "feedback": r.feedback, "rating": r.rating,
+                    "override_reason": r.override_reason or "",
+                    "reviewer": r.reviewer or "",
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                    "source": "review",
+                }
+                for r in rows
+            ]
+
+            # Fallback: when ReviewModel is empty, surface notable audit_log
+            # activity so the page isn't "No data" for live customers.
+            if total == 0:
+                from db import AuditModel, AgentModel
+                audit_q = s.query(AuditModel).filter(
+                    (AuditModel.allowed == False) | (AuditModel.cost_usd > 0.10)  # noqa: E712
+                )
+                audit_rows = audit_q.order_by(desc(AuditModel.created_at)).limit(limit).all()
+                # Resolve agent names in one query
+                agent_ids = {a.agent_id for a in audit_rows if a.agent_id}
+                name_by_id = {}
+                bu_by_id = {}
+                if agent_ids:
+                    for ag in s.query(AgentModel).filter(AgentModel.id.in_(agent_ids)).all():
+                        name_by_id[ag.id] = ag.name
+                        bu_by_id[ag.id] = ag.bu
+                for a in audit_rows:
+                    if bu != "all" and bu_by_id.get(a.agent_id) != bu:
+                        continue
+                    reviews.append({
+                        "id": f"audit-{a.id}",
+                        "agent_id": a.agent_id,
+                        "agent_name": name_by_id.get(a.agent_id, a.agent_id or "unknown"),
+                        "bu": bu_by_id.get(a.agent_id, ""),
+                        "input_text": (a.query_text or a.tool_name or "")[:500],
+                        "output_text": (a.reason or "")[:500],
+                        "reasoning": f"tool={a.tool_name} allowed={a.allowed} cost=${a.cost_usd:.4f}" if a.cost_usd else f"tool={a.tool_name} allowed={a.allowed}",
+                        "confidence": 0,
+                        "feedback": None, "rating": None,
+                        "override_reason": "",
+                        "reviewer": "",
+                        "created_at": a.created_at.isoformat() if a.created_at else None,
+                        "source": "audit",
+                    })
+                total = len(reviews)
+
+            return {"reviews": reviews, "total": total}
     except Exception as e:
         return {"reviews": [], "total": 0, "error": str(e)}
 
