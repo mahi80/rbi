@@ -1,4 +1,4 @@
-"""Mythos rogue-detection scanner — v54.0 Phase 1.
+"""Mythos rogue-detection scanner — v54.0 Phase 1, v54.1 memory + narrative.
 
 Pure detector module. Five detectors run against a SQLAlchemy Session and
 emit alert dicts shaped:
@@ -7,7 +7,7 @@ emit alert dicts shaped:
         "severity":  "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO",
         "issue_type": "heartbeat_silence" | "fresh_incident" |
                       "control_spike" | "budget_runaway" |
-                      "undeclared_subagent",
+                      "undeclared_subagent" | "morning_digest",
         "agent_id":   str | None,
         "title":      str,
         "message":    str,
@@ -20,7 +20,8 @@ emit alert dicts shaped:
 Caller (the scheduler tick in app.py) is responsible for:
   - opening the Session
   - persisting alerts via the mascot_alerts table, deduplicating by signature
-  - optionally narrating via ai_monitor.summarize_event(...)
+  - calling enrich_alert(session, alert) before insert to attach
+    "Nth today" memory and SLM narration
 
 Fail-quiet: each detector wraps its body in try/except and returns [] on
 error. A single broken query never crashes the scanner tick.
@@ -28,6 +29,7 @@ error. A single broken query never crashes the scanner tick.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -477,23 +479,247 @@ def scan_all(session, *, now: datetime | None = None) -> list[dict]:
     return alerts
 
 
-# ── Optional narration helper ────────────────────────────────────────────
+# ── v54.1 — memory + narrative ──────────────────────────────────────────
 
-def narrate(alert: dict) -> dict:
-    """Replace the alert's message with an SLM-narrated version when Groq
-    is wired. Falls back to the rule-based message already on the alert.
+# PII patterns sanitized BEFORE any SLM narration. Conservative —
+# emails / phone-like sequences / long digit runs / credit-card-ish
+# numerics. Keeps "this agent burned $5.20" intact while masking
+# accidental leaks (e.g. an agent named after a customer).
+#
+# Order matters: more specific patterns run first so the catch-all phone
+# pattern doesn't gobble a 16-digit credit card.
+_PII_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[email]"),
+    # Card: 13-19 digits with optional spaces or hyphens between groups.
+    (re.compile(r"\b(?:\d[ -]?){12,18}\d\b"), "[card]"),
+    # PAN (Indian alphanumeric) before generic number runs.
+    (re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"), "[pan]"),
+    # Aadhaar = exactly 12 digits, no separators.
+    (re.compile(r"\b\d{12}\b"), "[aadhaar]"),
+    # Phone last — catches 9-15-digit runs with optional separators.
+    (re.compile(r"\+?\d[\d\s\-().]{7,13}\d"), "[phone]"),
+]
 
-    Routes through ai_monitor.summarize_event() so the existing cache,
-    timeout, and rule-based fallback all carry over.
+
+def _redact_message(text: str) -> str:
+    """Apply Q25 PII patterns to a message string. Idempotent."""
+    if not text:
+        return text
+    out = text
+    for pattern, repl in _PII_PATTERNS:
+        out = pattern.sub(repl, out)
+    return out
+
+
+_ORDINAL_NAMES = {1: "1st", 2: "2nd", 3: "3rd"}
+
+
+def _ordinal(n: int) -> str:
+    if 11 <= (n % 100) <= 13:
+        return f"{n}th"
+    return _ORDINAL_NAMES.get(n % 10, f"{n}th") if n < 4 else f"{n}th"
+
+
+def _count_prior_today(
+    session,
+    *,
+    issue_type: str,
+    agent_id: str | None,
+    now: datetime,
+) -> int:
+    """Count alerts of the same (issue_type, agent_id) emitted since
+    midnight UTC today. Used to weave "3rd time today" into messages.
+    """
+    try:
+        from sqlalchemy import func
+        from db import MascotAlertModel
+        midnight = datetime.combine(now.date(), datetime.min.time())
+        q = (
+            session.query(func.count(MascotAlertModel.id))
+            .filter(MascotAlertModel.issue_type == issue_type)
+            .filter(MascotAlertModel.created_at >= midnight)
+        )
+        if agent_id:
+            q = q.filter(MascotAlertModel.agent_id == agent_id)
+        else:
+            q = q.filter(MascotAlertModel.agent_id.is_(None))
+        return int(q.scalar() or 0)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("count_prior_today failed (%s)", e)
+        return 0
+
+
+def enrich_alert(
+    session,
+    alert: dict,
+    *,
+    now: datetime | None = None,
+    narrate_with_slm: bool = True,
+) -> dict:
+    """Attach memory + run PII redaction + optional SLM narration.
+
+    Steps (in order):
+      1. Count prior alerts of the same (issue_type, agent_id) today.
+         If ≥1 already exists, append "(Nth today on this agent)" to the
+         message — never fabricates context, only states verified counts.
+      2. Apply Q25 PII patterns to the message string.
+      3. If `narrate_with_slm` is True and Groq is wired, run the
+         message + context through `ai_monitor.summarize_event` so the
+         operator sees a friendlier line. The detector's severity wins
+         either way — SLM rephrase is text-only.
+
+    Fail-quiet at every step: any exception falls back to the rule-based
+    message that was already on the alert.
+    """
+    now = now or datetime.utcnow()
+    try:
+        out = dict(alert)
+        prior = _count_prior_today(
+            session,
+            issue_type=out.get("issue_type", ""),
+            agent_id=out.get("agent_id"),
+            now=now,
+        )
+        nth = prior + 1
+        memory_suffix = ""
+        if nth >= 2:
+            agent_name = (out.get("context") or {}).get("agent_name")
+            target = f"on {agent_name}" if agent_name else "today"
+            memory_suffix = f" ({_ordinal(nth)} time today {target})." if agent_name \
+                else f" ({_ordinal(nth)} time today)."
+
+        message = (out.get("message") or "").rstrip()
+        if memory_suffix and memory_suffix.strip("().") not in message:
+            # Trim trailing period on the original message so we don't
+            # produce "Worth a look.. (3rd time today.)"
+            if message.endswith("."):
+                message = message[:-1]
+            message = message + memory_suffix
+
+        message = _redact_message(message)
+
+        if narrate_with_slm and out.get("issue_type") not in ("morning_digest",):
+            slm_msg = _slm_narrate(out, message)
+            if slm_msg:
+                message = _redact_message(slm_msg)
+
+        out["message"] = message
+        ctx = dict(out.get("context") or {})
+        ctx["nth_today"] = nth
+        out["context"] = ctx
+        return out
+    except Exception as e:  # noqa: BLE001
+        logger.warning("enrich_alert failed (%s) — using raw alert", e)
+        return alert
+
+
+def _slm_narrate(alert: dict, current_message: str) -> str | None:
+    """Best-effort Groq rewrite via ai_monitor.summarize_event.
+
+    Returns None on any failure so the caller falls back to the
+    rule-based message. Uses the existing 60s cache + 2.5s timeout in
+    ai_monitor, so a tick that re-emits the same alert won't burn
+    quota.
     """
     try:
         from ai_monitor import summarize_event
-        result = summarize_event(alert.get("issue_type", "unknown"), alert.get("context") or {})
-        if result.get("message"):
-            alert = {**alert, "message": result["message"]}
-        if result.get("severity") and not alert.get("_keep_severity"):
-            # Detector severity wins — SLM rephrase is text-only.
-            pass
+        ctx = dict(alert.get("context") or {})
+        ctx["_baseline_message"] = current_message
+        ctx["_severity"] = alert.get("severity")
+        result = summarize_event(alert.get("issue_type", "unknown"), ctx)
+        msg = (result or {}).get("message")
+        if not msg or not isinstance(msg, str):
+            return None
+        return msg.strip()
     except Exception as e:  # noqa: BLE001
-        logger.debug("narrate fallback (%s)", e)
+        logger.debug("_slm_narrate fallback (%s)", e)
+        return None
+
+
+# Kept for backwards-compat with v54.0 callers; thin wrapper around
+# enrich_alert that ignores the memory side and only narrates.
+def narrate(alert: dict) -> dict:
+    msg = _slm_narrate(alert, alert.get("message") or "")
+    if msg:
+        return {**alert, "message": _redact_message(msg)}
     return alert
+
+
+# ── v54.1 morning digest ─────────────────────────────────────────────────
+
+DIGEST_WINDOW_HOURS = 8
+
+
+def _digest_window_start(now: datetime) -> datetime:
+    """Snap `now` back to the most recent 8h boundary (00:00, 08:00, 16:00 UTC)."""
+    bucket = (now.hour // DIGEST_WINDOW_HOURS) * DIGEST_WINDOW_HOURS
+    return now.replace(hour=bucket, minute=0, second=0, microsecond=0)
+
+
+def generate_morning_digest(session, *, now: datetime | None = None) -> dict | None:
+    """Return a single INFO-severity 'morning_digest' alert summarising
+    the last DIGEST_WINDOW_HOURS of mascot activity. The signature is
+    keyed to the 8h bucket so the same digest can't double-emit.
+
+    Returns None if zero alerts fell in the window — Mythos only speaks
+    when there's something to say.
+    """
+    try:
+        from sqlalchemy import func
+        from db import MascotAlertModel
+        now = now or datetime.utcnow()
+        window_start = _digest_window_start(now)
+        rows = (
+            session.query(
+                MascotAlertModel.issue_type,
+                MascotAlertModel.severity,
+                MascotAlertModel.acknowledged_at,
+            )
+            .filter(MascotAlertModel.created_at >= window_start)
+            .filter(MascotAlertModel.created_at < now)
+            .filter(MascotAlertModel.issue_type != "morning_digest")
+            .all()
+        )
+        total = len(rows)
+        if total == 0:
+            return None
+        acked = sum(1 for r in rows if r.acknowledged_at is not None)
+        by_severity: dict[str, int] = {}
+        by_issue: dict[str, int] = {}
+        for r in rows:
+            by_severity[r.severity] = by_severity.get(r.severity, 0) + 1
+            by_issue[r.issue_type] = by_issue.get(r.issue_type, 0) + 1
+        critical_high = (by_severity.get("CRITICAL", 0)
+                         + by_severity.get("HIGH", 0))
+
+        # Top 3 issue types for the message
+        top = sorted(by_issue.items(), key=lambda kv: -kv[1])[:3]
+        top_str = ", ".join(f"{k} ×{v}" for k, v in top) or "nothing notable"
+
+        bucket_label = window_start.strftime("%b %d %H:%M UTC")
+        return {
+            "severity": "INFO",
+            "issue_type": "morning_digest",
+            "agent_id": None,
+            "title": f"Mythos digest — last {DIGEST_WINDOW_HOURS}h",
+            "message": (
+                f"Since {bucket_label} I emitted {total} alert(s) "
+                f"({critical_high} critical/high). You acknowledged {acked}. "
+                f"Top: {top_str}."
+            ),
+            "action_cta": [
+                {"label": "Open governance map", "href": "/governance-map"},
+            ],
+            "signature": f"morning_digest:{window_start.isoformat()}",
+            "context": {
+                "window_start": window_start.isoformat(),
+                "window_end": now.isoformat(),
+                "total_alerts": total,
+                "acked_alerts": acked,
+                "by_severity": by_severity,
+                "by_issue_type": by_issue,
+            },
+        }
+    except Exception as e:  # noqa: BLE001
+        logger.warning("generate_morning_digest failed (%s)", e)
+        return None

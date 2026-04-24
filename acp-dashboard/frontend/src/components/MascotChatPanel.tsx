@@ -612,12 +612,16 @@ function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelPro
       )}
 
       {alerts.map((alert) => {
+        const isDigest = alert.issue_type === 'morning_digest';
         const tint = SEVERITY_TINT[alert.severity] || SEVERITY_TINT.INFO;
+        const nthToday = (alert.context as { nth_today?: number } | null)?.nth_today;
         return (
           <div
             key={alert.id}
             style={{
-              background: '#fff',
+              background: isDigest
+                ? 'linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%)'
+                : '#fff',
               border: `1px solid ${tint.border}`,
               borderLeft: `4px solid ${tint.ribbon}`,
               borderRadius: 12,
@@ -627,16 +631,37 @@ function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelPro
           >
             <div style={{ padding: '10px 14px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                <span style={{
-                  background: tint.ribbon, color: '#fff',
-                  fontSize: 9, fontWeight: 700, letterSpacing: 0.4,
-                  padding: '2px 6px', borderRadius: 4,
-                }}>
-                  {alert.severity}
-                </span>
+                {isDigest ? (
+                  <span style={{
+                    background: '#0f172a', color: '#fff',
+                    fontSize: 9, fontWeight: 700, letterSpacing: 0.4,
+                    padding: '2px 6px', borderRadius: 4,
+                  }}>
+                    📰 DIGEST
+                  </span>
+                ) : (
+                  <span style={{
+                    background: tint.ribbon, color: '#fff',
+                    fontSize: 9, fontWeight: 700, letterSpacing: 0.4,
+                    padding: '2px 6px', borderRadius: 4,
+                  }}>
+                    {alert.severity}
+                  </span>
+                )}
                 <span style={{ fontSize: 12, fontWeight: 600, color: tint.text, flex: 1 }}>
                   {alert.title}
                 </span>
+                {!isDigest && typeof nthToday === 'number' && nthToday >= 2 && (
+                  <Tooltip title={`${nthToday} occurrences since midnight UTC`}>
+                    <span style={{
+                      background: '#fde68a', color: '#92400e',
+                      fontSize: 9, fontWeight: 700,
+                      padding: '2px 6px', borderRadius: 999, lineHeight: 1.2,
+                    }}>
+                      ×{nthToday}
+                    </span>
+                  </Tooltip>
+                )}
                 <span style={{ fontSize: 10, color: '#94a3b8' }}>
                   {relativeTime(alert.created_at)}
                 </span>

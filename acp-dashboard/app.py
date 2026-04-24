@@ -8343,6 +8343,10 @@ async def ai_test_event(request: Request):
 
 ROGUE_SCANNER_INTERVAL_SEC = int(os.environ.get("ACP_ROGUE_SCAN_INTERVAL_SEC", "30"))
 ROGUE_DEDUP_WINDOW_MIN = int(os.environ.get("ACP_ROGUE_DEDUP_MINUTES", "60"))
+# v54.1 — cap Groq narration calls per scanner tick so a 50-alert tick
+# can't spend 50 × 2.5s on the SLM. Excess alerts still get memory
+# + PII redaction, just keep the rule-based message.
+ROGUE_NARRATE_BUDGET = int(os.environ.get("ACP_ROGUE_NARRATE_BUDGET", "5"))
 
 
 @app.get("/ai/rogue-alerts")
@@ -8451,11 +8455,20 @@ def _persist_rogue_alerts(alerts: list[dict]) -> int:
     """Insert new alerts; skip ones whose signature already has an
     unacknowledged row newer than ROGUE_DEDUP_WINDOW_MIN.
 
+    v54.1 — each new alert is run through `ai_rogue_detector.enrich_alert`
+    inside the same session so the message picks up "Nth today" memory
+    plus PII redaction, and (for up to ROGUE_NARRATE_BUDGET alerts per
+    tick) Groq SLM narration. Excess alerts in a single tick still get
+    memory + redaction but skip the SLM call to keep the tick under
+    its 30s budget.
+
     Returns the number of rows actually inserted this tick.
     """
     if not alerts:
         return 0
+    from ai_rogue_detector import enrich_alert
     inserted = 0
+    narrate_budget = ROGUE_NARRATE_BUDGET
     cutoff = datetime.utcnow() - timedelta(minutes=ROGUE_DEDUP_WINDOW_MIN)
     try:
         with _db_session() as s:
@@ -8474,14 +8487,20 @@ def _persist_rogue_alerts(alerts: list[dict]) -> int:
                 )
                 if exists:
                     continue
+                enriched = enrich_alert(
+                    s, alert,
+                    narrate_with_slm=(narrate_budget > 0),
+                )
+                if narrate_budget > 0:
+                    narrate_budget -= 1
                 row = MascotAlertModel(
-                    severity=alert.get("severity", "INFO"),
-                    issue_type=alert.get("issue_type", "unknown"),
-                    agent_id=alert.get("agent_id"),
-                    title=(alert.get("title") or "")[:512],
-                    message=alert.get("message") or "",
-                    action_cta_json=json.dumps(alert.get("action_cta") or []),
-                    context_json=json.dumps(alert.get("context") or {}),
+                    severity=enriched.get("severity", "INFO"),
+                    issue_type=enriched.get("issue_type", "unknown"),
+                    agent_id=enriched.get("agent_id"),
+                    title=(enriched.get("title") or "")[:512],
+                    message=enriched.get("message") or "",
+                    action_cta_json=json.dumps(enriched.get("action_cta") or []),
+                    context_json=json.dumps(enriched.get("context") or {}),
                     signature=sig[:255],
                 )
                 s.add(row)
@@ -8539,7 +8558,10 @@ async def start_rogue_scanner():
         return
     try:
         from apscheduler.schedulers.asyncio import AsyncIOScheduler
-        from ai_rogue_detector import scan_all
+        from ai_rogue_detector import (
+            scan_all, generate_morning_digest,
+            DIGEST_WINDOW_HOURS, _digest_window_start,
+        )
 
         def _tick() -> None:
             # Refresh leader-lock TTL so a crashed leader fails over
@@ -8569,17 +8591,45 @@ async def start_rogue_scanner():
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"[ACP] rogue scanner tick failed: {e}")
 
+        def _digest_tick() -> None:
+            """Generate the 8-hour Mythos morning digest. Idempotent
+            within a window — the signature is keyed to the bucket so a
+            duplicate trigger is silently skipped by the dedup logic."""
+            try:
+                with _db_session() as s:
+                    digest = generate_morning_digest(s)
+                if digest is None:
+                    logger.info("[ACP] morning digest tick — no activity in window, skipping")
+                    return
+                inserted = _persist_rogue_alerts([digest])
+                app.state.rogue_last_digest_at = datetime.utcnow()
+                if inserted:
+                    logger.info(
+                        f"[ACP] morning digest emitted (window starting "
+                        f"{digest['context'].get('window_start')})"
+                    )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[ACP] morning digest tick failed: {e}")
+
         sched = AsyncIOScheduler()
         sched.add_job(
             _tick, "interval", seconds=ROGUE_SCANNER_INTERVAL_SEC, id="acp_rogue",
             next_run_time=datetime.utcnow() + timedelta(seconds=5),
         )
+        # v54.1 — morning digest fires on 8h UTC boundaries (00:00, 08:00, 16:00).
+        next_digest = _digest_window_start(datetime.utcnow()) + timedelta(hours=DIGEST_WINDOW_HOURS)
+        sched.add_job(
+            _digest_tick, "interval", hours=DIGEST_WINDOW_HOURS,
+            id="acp_morning_digest", next_run_time=next_digest,
+        )
         sched.start()
         app.state.rogue_scanner = sched
         app.state.rogue_last_scan_at = None
         app.state.rogue_last_emit_count = 0
+        app.state.rogue_last_digest_at = None
         logger.info(
-            f"[ACP] rogue scanner registered, interval={ROGUE_SCANNER_INTERVAL_SEC}s"
+            f"[ACP] rogue scanner registered, interval={ROGUE_SCANNER_INTERVAL_SEC}s; "
+            f"morning digest interval={DIGEST_WINDOW_HOURS}h, next at {next_digest.isoformat()}"
         )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[ACP] rogue scanner setup failed: {e}")
