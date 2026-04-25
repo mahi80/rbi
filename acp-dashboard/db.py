@@ -234,6 +234,86 @@ class CyberRiskHistoryModel(Base):
         }
 
 
+class ThreatDetectionModel(Base):
+    """Rule-engine output (Phase 3). Populated by threat_detection.py
+    every 60s; UI consumes via /api/cyber-risk/detections."""
+    __tablename__ = "threat_detections"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"DET-{uuid.uuid4().hex[:10]}")
+    rule_id = Column(String(64), nullable=False, index=True)
+    agent_id = Column(String(64), nullable=False, index=True)
+    agent_name = Column(String(255), default="")
+    severity = Column(String(8), default="P3", index=True)
+    atlas_technique = Column(String(32), default="", index=True)
+    title = Column(String(512), default="")
+    evidence_json = Column(Text, default="{}")
+    status = Column(String(16), default="open", index=True)  # open|triaged|dismissed|promoted
+    incident_id = Column(String(64), nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    dedup_signature = Column(String(128), nullable=True, index=True)
+
+    @property
+    def evidence(self) -> dict:
+        try:
+            return json.loads(self.evidence_json) if self.evidence_json else {}
+        except Exception:
+            return {}
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "rule_id": self.rule_id,
+            "agent_id": self.agent_id, "agent_name": self.agent_name,
+            "severity": self.severity, "atlas_technique": self.atlas_technique,
+            "title": self.title, "evidence": self.evidence,
+            "status": self.status, "incident_id": self.incident_id,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class PlaybookTemplateModel(Base):
+    """Cyber-IR playbook library (Phase 4). Seeded from
+    seed/cyber_playbooks.json. Linked from incidents.playbook_template_id."""
+    __tablename__ = "playbook_templates"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"PB-{uuid.uuid4().hex[:8]}")
+    slug = Column(String(64), unique=True, nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    atlas_technique = Column(String(32), default="")
+    severity_default = Column(String(8), default="P3")
+    description = Column(Text, default="")
+    steps_json = Column(Text, default="[]")
+    auto_actions_json = Column(Text, default="[]")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    @property
+    def steps(self) -> list:
+        try:
+            return json.loads(self.steps_json) if self.steps_json else []
+        except Exception:
+            return []
+
+    @property
+    def auto_actions(self) -> list:
+        try:
+            return json.loads(self.auto_actions_json) if self.auto_actions_json else []
+        except Exception:
+            return []
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "slug": self.slug, "name": self.name,
+            "atlas_technique": self.atlas_technique,
+            "severity_default": self.severity_default,
+            "description": self.description,
+            "steps": self.steps, "auto_actions": self.auto_actions,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
 class GovernanceTemplateModel(Base):
     __tablename__ = "governance_templates"
 

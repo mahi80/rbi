@@ -52,6 +52,11 @@ const BCPDrills = lazy(() => import('./pages/BCPDrills'));
 // RiskQuantification) are scheduled for Phases 2-6 — registered now as
 // placeholders so the sidebar surface ships intact.
 const RiskDashboard = lazy(() => import('./pages/cyber-risk/RiskDashboard'));
+const AttackSurface = lazy(() => import('./pages/cyber-risk/AttackSurface'));
+const ThreatDetections = lazy(() => import('./pages/cyber-risk/ThreatDetections'));
+const IRPlaybooks = lazy(() => import('./pages/cyber-risk/IRPlaybooks'));
+const AIThreatIntel = lazy(() => import('./pages/cyber-risk/AIThreatIntel'));
+const RiskQuantification = lazy(() => import('./pages/cyber-risk/RiskQuantification'));
 const CyberRiskComingSoon = lazy(() => import('./pages/cyber-risk/ComingSoon'));
 
 const queryClient = new QueryClient({
@@ -132,11 +137,11 @@ export default function App() {
               <Route path="grievances" element={<Suspense fallback={<Loading />}><Grievances /></Suspense>} />
               <Route path="bcp-drills" element={<Suspense fallback={<Loading />}><BCPDrills /></Suspense>} />
               <Route path="cyber-risk" element={<Suspense fallback={<Loading />}><RiskDashboard /></Suspense>} />
-              <Route path="cyber-risk/attack-surface" element={<Suspense fallback={<Loading />}><CyberRiskComingSoon /></Suspense>} />
-              <Route path="cyber-risk/threat-detections" element={<Suspense fallback={<Loading />}><CyberRiskComingSoon /></Suspense>} />
-              <Route path="cyber-risk/playbooks" element={<Suspense fallback={<Loading />}><CyberRiskComingSoon /></Suspense>} />
-              <Route path="cyber-risk/threat-intel" element={<Suspense fallback={<Loading />}><CyberRiskComingSoon /></Suspense>} />
-              <Route path="cyber-risk/quantification" element={<Suspense fallback={<Loading />}><CyberRiskComingSoon /></Suspense>} />
+              <Route path="cyber-risk/attack-surface" element={<Suspense fallback={<Loading />}><AttackSurface /></Suspense>} />
+              <Route path="cyber-risk/threat-detections" element={<Suspense fallback={<Loading />}><ThreatDetections /></Suspense>} />
+              <Route path="cyber-risk/playbooks" element={<Suspense fallback={<Loading />}><IRPlaybooks /></Suspense>} />
+              <Route path="cyber-risk/threat-intel" element={<Suspense fallback={<Loading />}><AIThreatIntel /></Suspense>} />
+              <Route path="cyber-risk/quantification" element={<Suspense fallback={<Loading />}><RiskQuantification /></Suspense>} />
             </Route>
           </Routes>
         </BrowserRouter>

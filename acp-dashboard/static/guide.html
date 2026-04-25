@@ -143,6 +143,7 @@
     <li><a href="#monitoring">Monitoring — Controls, Audit, Traces, Cost</a></li>
     <li><a href="#compliance">Compliance &amp; Security</a></li>
     <li><a href="#license">License &amp; Global Policies</a></li>
+    <li><a href="#cyber-risk">Cyber Risk — Score, Surface, Detections, Playbooks, Intel, ₹ Quantification</a></li>
     <li><a href="#controls-ref">Control Reference — Config Knob &amp; Impact Example</a></li>
   </ol>
 </div>
@@ -606,10 +607,98 @@
 </div>
 
 <!-- ═══════════════════════════════════════════ -->
-<!-- SECTION 11: CONTROL REFERENCE -->
+<!-- SECTION 11: CYBER RISK -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="section" id="cyber-risk">
+  <div class="section-header"><div class="section-num">11</div><h2>Cyber Risk — Score, Surface, Detections, Playbooks, Intel, ₹ Quantification</h2></div>
+  <p class="section-desc">A CISO-facing layer on top of the 32 governance controls. Same data, six new views: a single 0-100 score per agent, the attack surface graph, ATLAS-mapped detections, AI-IR runbooks, curated AI threat intel, and FAIR-style ₹ exposure for the board.</p>
+
+  <div class="callout">
+    All six tabs live under the <b>CYBER RISK</b> sidebar group between SECURITY and REGULATORY. They consume signals already captured by Q1-Q36 — no new agent instrumentation needed.
+  </div>
+
+  <div class="card">
+    <h3>Risk Dashboard (/cyber-risk)</h3>
+    <p>Per-agent <b>Cyber Risk Score</b> (0-100) blended from 8 weighted signals — recomputed every 5 minutes. Distinct from <code>agents.risk_tier</code> (audit cadence; v46 Rec 24).</p>
+    <table class="action-table">
+      <tr><td>Autonomy × Blast Radius</td><td>25%</td><td>tier_num × max blast among allowed tools</td></tr>
+      <tr><td>Injection pressure (24h)</td><td>15%</td><td>injection_firewall hits via incidents</td></tr>
+      <tr><td>PII exposure (24h)</td><td>20%</td><td>PII_LEAK / DATA_BREACH incidents</td></tr>
+      <tr><td>MCP trust deficit</td><td>15%</td><td>% of attached MCPs in drifted/blocked</td></tr>
+      <tr><td>Drift</td><td>10%</td><td>override_rate + (1-accuracy)</td></tr>
+      <tr><td>Cost anomaly</td><td>5%</td><td>utilisation_pct band</td></tr>
+      <tr><td>Hallucination</td><td>5%</td><td>HALLUCINATION incidents</td></tr>
+      <tr><td>Untrusted deps</td><td>5%</td><td>vuln_scanner CVE count (Phase 5+ wiring)</td></tr>
+    </table>
+    <p>Cold-start (under 24h or fewer than 100 audit rows): score = baseline by tier+BU, blended linearly with computed score over the first 7 days. Threshold crossings (30 / 60 / 80) broadcast over <code>/ws</code> as <code>cyber_risk_changed</code>.</p>
+    <p>The <b>heatmap</b> shows every agent as a coloured square (green ≤ 30, yellow 31-60, orange 61-80, red 81+). The <b>top-10 leaderboard</b> rows expand to show the 8-signal stacked bar with click-through evidence URLs (audit log / incidents / MCP trust / drift). A <b>"Recompute now"</b> button forces an out-of-cycle recompute.</p>
+  </div>
+
+  <div class="card">
+    <h3>Attack Surface (/cyber-risk/attack-surface)</h3>
+    <p>Per-agent ReactFlow graph: agent at the centre, tools fanned above, MCP servers below, inferred external endpoints right, inferred data sources left. Each node carries an <b>exposure</b> classification used to colour-ring it:</p>
+    <table class="action-table">
+      <tr><td><span class="tag tag-red">red ring</span></td><td>pii_access — node touches regulated data</td></tr>
+      <tr><td><span class="tag tag-orange">orange ring</span></td><td>external_network — node reaches outside the perimeter</td></tr>
+      <tr><td><span class="tag tag-purple">purple ring</span></td><td>destructive — drop_table, kill, or drifted MCP</td></tr>
+      <tr><td><span class="tag tag-yellow">gold ring</span></td><td>financial — transfer / trade / loan / refund tools</td></tr>
+    </table>
+    <p>Use the exposure checkboxes to highlight only PII paths or only money paths. Click any node for the side drawer with status / URL / blast radius.</p>
+  </div>
+
+  <div class="card">
+    <h3>Threat Detections (/cyber-risk/threat-detections)</h3>
+    <p>ATLAS-mapped rules engine running every 60 s on the audit log + incidents + MCP records. Each detection is deduplicated by signature for 6 hours.</p>
+    <table class="action-table">
+      <tr><td><b>AML.T0051</b></td><td>Multi-turn jailbreak — ≥3 injection_firewall hits same agent in 5 min</td></tr>
+      <tr><td><b>AML.T0046</b></td><td>Tool-call abuse — same tool ≥50× / 1 min</td></tr>
+      <tr><td><b>AML.T0048</b></td><td>After-hours financial action — financial-tagged tool outside 09:00–19:00 IST</td></tr>
+      <tr><td><b>AML.T0044</b></td><td>Data exfil — PII_LEAK / DATA_BREACH incidents</td></tr>
+      <tr><td><b>AML.T0010</b></td><td>MCP behaviour change — server in drifted / blocked status</td></tr>
+      <tr><td><b>AML.T0049</b></td><td>Inter-agent collusion — LOOP_GUARD_TRIGGERED</td></tr>
+    </table>
+    <p>Row click opens the evidence modal. <b>Promote to incident</b> writes a row into <code>incidents</code> table (severity inherits from the rule) so the existing IncidentManager + SLA + CERT-In path takes over. <b>Triaged</b> / <b>Dismissed</b> remove from the open list without spawning an incident.</p>
+  </div>
+
+  <div class="card">
+    <h3>IR Playbooks (/cyber-risk/playbooks)</h3>
+    <p>Pre-wired AI-incident-response runbooks. Seeded from <code>seed/cyber_playbooks.json</code> at container start (idempotent upsert by slug). Four playbooks ship by default:</p>
+    <table class="action-table">
+      <tr><td><b>agent_compromise_v1</b></td><td>P1 / AML.T0049 — force TIER_1, snapshot audit, kill if memory cannot be flushed</td></tr>
+      <tr><td><b>mcp_server_compromise_v1</b></td><td>P1 / AML.T0010 — block MCP, inventory affected agents, request legitimate manifest</td></tr>
+      <tr><td><b>prompt_injection_leak_v1</b></td><td>P1 / AML.T0051 — verify leak, file CERT-In within 6h, add regression test</td></tr>
+      <tr><td><b>model_poisoning_v1</b></td><td>P2 / AML.T0019 — pin model_version, run regression on golden set, vendor ticket</td></tr>
+    </table>
+    <p>Each playbook lists 5–8 manual steps + <b>auto-action hints</b> (e.g. set_autonomy_tier=TIER_1, disable_tool=&lt;from_evidence&gt;). Use the "Attach to incident" picker to link a playbook to an existing incident — <code>incidents.playbook_template_id</code> is set, and the incident detail page surfaces the runbook.</p>
+  </div>
+
+  <div class="card">
+    <h3>AI Threat Intel (/cyber-risk/threat-intel)</h3>
+    <p>Curated AI-specific advisories — OWASP LLM Top 10, MCP supply-chain (OX Security, HiddenLayer), model-side compromise (Protect AI Hugging Face research), framework advisories (LangChain Python REPL CVE class). Each entry maps to the ACP control that mitigates it.</p>
+    <p>Source-of-record is <code>seed/ai_threat_intel.json</code>. Filter by category (owasp_llm_top10 / mcp_supply_chain / model_supply_chain / framework_advisory / agent_tooling) or severity. Distinct from VulnOps which targets Python/NPM dependency CVEs.</p>
+  </div>
+
+  <div class="card">
+    <h3>Risk Quantification (/cyber-risk/quantification)</h3>
+    <p>FAIR-style ₹ annual loss exposure per agent. Rule-of-thumb numbers — defensible for a board deck, not actuarial. Formula:</p>
+    <table class="action-table">
+      <tr><td><b>SLE</b></td><td>max_blast_radius × bu_loss_factor (banking ₹5 Cr, lending ₹4 Cr, wealth ₹2 Cr, insurance ₹1 Cr, default ₹50 L)</td></tr>
+      <tr><td><b>ARO</b></td><td>(score / 100) × baseline_events_per_year × coverage_gap</td></tr>
+      <tr><td><b>ALE</b></td><td>SLE × ARO</td></tr>
+    </table>
+    <p>Coverage gap is derived from <code>governance_config.enabled_controls</code> (or 32 minus disabled_controls), with a floor of 0.2 — even fully-covered agents have residual risk. Aggregate row at the bottom shows portfolio total. CSV export for the board pack.</p>
+  </div>
+
+  <div class="callout">
+    <b>What's NOT shipped here:</b> endpoint detection, network scanning, traditional vuln management, building a SIEM. The Cyber Risk section stays in the agent-governance lane and integrates with Splunk / Sentinel via webhook (configure under /notifications) when you want to forward score crossings + detections to your existing SOC.
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- SECTION 12: CONTROL REFERENCE -->
 <!-- ═══════════════════════════════════════════ -->
 <div class="section" id="controls-ref">
-  <div class="section-header"><div class="section-num">11</div><h2>Control Reference — Config Knob &amp; Impact Example</h2></div>
+  <div class="section-header"><div class="section-num">12</div><h2>Control Reference — Config Knob &amp; Impact Example</h2></div>
   <p class="section-desc">Every active control, the knob that tunes it, the default value, and a concrete scenario showing exactly when it fires and what happens. Use this as the operator-facing cheat sheet when configuring a new agent.</p>
 
   <div class="callout">

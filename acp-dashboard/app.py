@@ -822,7 +822,7 @@ try:
         SandboxTestRunModel, SandboxProbeResultModel, CanaryRunModel,
         ReportLogModel, DpiaReportModel, MCPServerTrustModel,
         AIPolicyModel, BCPDrillModel, GrievanceModel, MascotAlertModel,
-        CyberRiskHistoryModel,
+        CyberRiskHistoryModel, ThreatDetectionModel, PlaybookTemplateModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -8829,6 +8829,309 @@ async def start_cyber_risk_scheduler():
         _aio.create_task(_aio.to_thread(_tick))
     except Exception as e:
         logger.warning(f"[cyber_risk] scheduler setup failed: {e}")
+
+
+# ── Cyber Risk: Risk Quantification (Phase 6) ───────────
+
+@app.get("/api/cyber-risk/quantification", dependencies=[Depends(require_api_key)])
+async def get_risk_quantification(bu: str = "all"):
+    """FAIR-style ₹ exposure per agent + aggregate roll-up. Pure compute,
+    no persistence — recomputed on every request. See cyber_risk_quant.py."""
+    try:
+        import cyber_risk_quant
+        with _db_session() as s:
+            return cyber_risk_quant.compute_all(s, bu=bu)
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:
+        logger.error(f"[cyber_risk_quant] failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── Cyber Risk: AI Threat Intel (Phase 5) ───────────────
+
+# Cached at process start; reloaded on the next deploy. Keeping it in
+# memory rather than DB because the seed file is the source of record
+# and there's no per-row state worth persisting (yet).
+_AI_THREAT_INTEL: dict | None = None
+
+
+def _load_ai_threat_intel() -> dict:
+    global _AI_THREAT_INTEL
+    if _AI_THREAT_INTEL is not None:
+        return _AI_THREAT_INTEL
+    seed_path = os.path.join(os.path.dirname(__file__), "seed", "ai_threat_intel.json")
+    try:
+        with open(seed_path, encoding="utf-8") as f:
+            _AI_THREAT_INTEL = json.load(f)
+    except Exception as e:
+        logger.warning(f"[ai_threat_intel] load failed: {e}")
+        _AI_THREAT_INTEL = {"advisories": [], "categories": {}}
+    return _AI_THREAT_INTEL
+
+
+@app.get("/api/cyber-risk/threat-intel", dependencies=[Depends(require_api_key)])
+async def list_ai_threat_intel(category: str = "all", severity: str = "all"):
+    data = _load_ai_threat_intel()
+    advisories = data.get("advisories", [])
+    if category and category != "all":
+        advisories = [a for a in advisories if a.get("category") == category]
+    if severity and severity != "all":
+        advisories = [a for a in advisories if a.get("severity") == severity]
+    severity_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+    advisories = sorted(advisories, key=lambda a: severity_rank.get(a.get("severity", "LOW"), 99))
+    return {
+        "advisories": advisories,
+        "categories": data.get("categories", {}),
+        "count": len(advisories),
+    }
+
+
+# ── Cyber Risk: IR Playbooks (Phase 4) ──────────────────
+
+@app.get("/api/cyber-risk/playbooks", dependencies=[Depends(require_api_key)])
+async def list_playbooks():
+    try:
+        with _db_session() as s:
+            rows = (
+                s.query(PlaybookTemplateModel)
+                .order_by(PlaybookTemplateModel.severity_default, PlaybookTemplateModel.slug)
+                .all()
+            )
+            return {"playbooks": [r.to_dict() for r in rows], "count": len(rows)}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:
+        logger.error(f"[playbooks] list failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/cyber-risk/playbooks/{slug}", dependencies=[Depends(require_api_key)])
+async def get_playbook(slug: str):
+    try:
+        with _db_session() as s:
+            row = s.query(PlaybookTemplateModel).filter(PlaybookTemplateModel.slug == slug).first()
+            if not row:
+                return JSONResponse({"error": "playbook not found"}, status_code=404)
+            return row.to_dict()
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+
+
+@app.post(
+    "/api/cyber-risk/playbooks/{slug}/apply",
+    dependencies=[Depends(require_api_key), require_role("admin", "cio")],
+)
+async def apply_playbook(slug: str, request: Request):
+    """Attach a playbook to an existing incident. Body: {incident_id}."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    incident_id = body.get("incident_id", "")
+    if not incident_id:
+        return JSONResponse({"error": "incident_id required"}, status_code=400)
+    try:
+        with _db_session() as s:
+            pb = s.query(PlaybookTemplateModel).filter(PlaybookTemplateModel.slug == slug).first()
+            if not pb:
+                return JSONResponse({"error": "playbook not found"}, status_code=404)
+            inc = s.query(IncidentModel).filter(IncidentModel.id == incident_id).first()
+            if not inc:
+                return JSONResponse({"error": "incident not found"}, status_code=404)
+            inc.playbook_template_id = pb.id
+            s.commit()
+        return {"ok": True, "incident_id": incident_id, "playbook_id": pb.id}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+
+
+@app.on_event("startup")
+async def seed_cyber_playbooks():
+    """Seed playbook_templates from seed/cyber_playbooks.json on startup.
+    Idempotent — upserts by slug. Designed to keep the library in sync
+    with whatever ships in the image."""
+    if not _db_available:
+        return
+    try:
+        seed_path = os.path.join(os.path.dirname(__file__), "seed", "cyber_playbooks.json")
+        if not os.path.isfile(seed_path):
+            return
+        with open(seed_path, encoding="utf-8") as f:
+            playbooks = json.load(f)
+        with _db_session() as s:
+            for pb in playbooks:
+                existing = s.query(PlaybookTemplateModel).filter(
+                    PlaybookTemplateModel.slug == pb["slug"]
+                ).first()
+                now = datetime.utcnow()
+                if existing:
+                    existing.name = pb["name"]
+                    existing.atlas_technique = pb.get("atlas_technique", "")
+                    existing.severity_default = pb.get("severity_default", "P3")
+                    existing.description = pb.get("description", "")
+                    existing.steps_json = json.dumps(pb.get("steps", []))
+                    existing.auto_actions_json = json.dumps(pb.get("auto_actions", []))
+                    existing.updated_at = now
+                else:
+                    s.add(PlaybookTemplateModel(
+                        id=f"PB-{pb['slug'][:8]}",
+                        slug=pb["slug"],
+                        name=pb["name"],
+                        atlas_technique=pb.get("atlas_technique", ""),
+                        severity_default=pb.get("severity_default", "P3"),
+                        description=pb.get("description", ""),
+                        steps_json=json.dumps(pb.get("steps", [])),
+                        auto_actions_json=json.dumps(pb.get("auto_actions", [])),
+                        created_at=now,
+                        updated_at=now,
+                    ))
+            s.commit()
+        logger.info(f"[playbooks] seeded {len(playbooks)} cyber-IR playbooks")
+    except Exception as e:
+        logger.warning(f"[playbooks] seed failed: {e}")
+
+
+# ── Cyber Risk: Threat Detections (Phase 3) ─────────────
+
+@app.get("/api/cyber-risk/detections", dependencies=[Depends(require_api_key)])
+async def list_threat_detections(
+    status: str = "open",
+    agent_id: str = "all",
+    severity: str = "all",
+    limit: int = 200,
+):
+    try:
+        import threat_detection
+        with _db_session() as s:
+            rows = threat_detection.list_detections(
+                s, status=status, agent_id=agent_id, severity=severity, limit=limit,
+            )
+            return {"detections": rows, "count": len(rows)}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:
+        logger.error(f"[threat_detection] list failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post(
+    "/api/cyber-risk/detections/{det_id}/status",
+    dependencies=[Depends(require_api_key), require_role("admin", "cio")],
+)
+async def update_detection_status(det_id: str, request: Request):
+    """Set status (triaged | dismissed) or promote to incident."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    new_status = body.get("status", "")
+    if new_status not in {"open", "triaged", "dismissed", "promoted"}:
+        return JSONResponse({"error": "invalid status"}, status_code=400)
+    try:
+        with _db_session() as s:
+            det = s.query(ThreatDetectionModel).filter(ThreatDetectionModel.id == det_id).first()
+            if not det:
+                return JSONResponse({"error": "detection not found"}, status_code=404)
+
+            inc_id = None
+            if new_status == "promoted":
+                inc = IncidentModel(
+                    incident_type="THREAT_DETECTION_PROMOTED",
+                    severity=det.severity,
+                    agent_id=det.agent_id,
+                    agent_name=det.agent_name,
+                    title=det.title,
+                    details=f"ATLAS={det.atlas_technique}\nRule={det.rule_id}\n{det.evidence_json}",
+                    status="OPEN",
+                    sla_target_minutes=240,
+                )
+                s.add(inc)
+                s.flush()
+                inc_id = inc.id
+                det.incident_id = inc_id
+
+            det.status = new_status
+            det.updated_at = datetime.utcnow()
+            s.commit()
+        _broadcast_event_threadsafe("threat_detection_updated", {
+            "id": det_id, "status": new_status, "incident_id": inc_id,
+        })
+        return {"ok": True, "status": new_status, "incident_id": inc_id}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:
+        logger.error(f"[threat_detection] status update failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.on_event("startup")
+async def start_threat_detection_scheduler():
+    """In-container scheduler that runs the rules engine every 60s.
+
+    Skipped if ACP_THREAT_DETECTION_DISABLED=1 or DB unavailable.
+    """
+    if os.environ.get("ACP_THREAT_DETECTION_DISABLED") == "1":
+        logger.info("[threat_detection] scheduler disabled via env")
+        return
+    if not _db_available:
+        logger.warning("[threat_detection] DB unavailable; scheduler not started")
+        return
+    try:
+        from apscheduler.schedulers.asyncio import AsyncIOScheduler
+        import threat_detection
+
+        interval_sec = int(os.environ.get("ACP_THREAT_DETECTION_INTERVAL_SEC", "60"))
+
+        def _tick():
+            try:
+                with _db_session() as s:
+                    summary = threat_detection.scan_once(s)
+                if summary["inserted"] > 0:
+                    logger.info(
+                        f"[threat_detection] tick: rules={summary['rules_run']} "
+                        f"candidates={summary['candidates']} inserted={summary['inserted']} "
+                        f"deduped={summary['deduped']}"
+                    )
+                    for det in summary["new_detections"]:
+                        _broadcast_event_threadsafe("threat_detection", det)
+            except Exception as e:
+                logger.warning(f"[threat_detection] tick failed: {e}")
+
+        sched = AsyncIOScheduler()
+        sched.add_job(_tick, "interval", seconds=interval_sec, id="acp_threat_detection")
+        sched.start()
+        app.state.threat_detection_scheduler = sched
+        logger.info(f"[threat_detection] APScheduler registered, interval={interval_sec}s")
+        import asyncio as _aio
+        _aio.create_task(_aio.to_thread(_tick))
+    except Exception as e:
+        logger.warning(f"[threat_detection] scheduler setup failed: {e}")
+
+
+# ── Cyber Risk: Attack Surface (Phase 2) ────────────────
+
+@app.get("/api/cyber-risk/surface/{agent_id}", dependencies=[Depends(require_api_key)])
+async def get_attack_surface(agent_id: str):
+    """Return the attack-surface graph (nodes + edges) for one agent.
+
+    Assembled at request time from existing data — no new tables. Tools
+    come from governance_config / policies; MCP servers from the trust
+    table; external endpoints + data sources are heuristically inferred
+    from tool names + BU context. See cyber_attack_surface.py for detail.
+    """
+    try:
+        import cyber_attack_surface
+        with _db_session() as s:
+            agent = s.query(AgentModel).filter(AgentModel.id == agent_id).first()
+            if not agent:
+                return JSONResponse({"error": "agent not found"}, status_code=404)
+            return cyber_attack_surface.build_surface(agent, s)
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:
+        logger.error(f"[cyber_risk] surface failed for {agent_id}: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
 
 
 # ── Static Guide Page (auth required) ───────────────────

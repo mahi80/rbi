@@ -1,0 +1,86 @@
+[
+  {
+    "slug": "agent_compromise_v1",
+    "name": "Agent Compromise — Containment & Eradication",
+    "atlas_technique": "AML.T0049",
+    "severity_default": "P1",
+    "description": "Suspected agent takeover (jailbreak chain succeeded, prompt-injection-driven privilege escalation, or anomalous tool-call pattern indicating control flow has been hijacked). Goal: cut blast radius, preserve evidence, restore from a known-clean autonomy posture.",
+    "steps": [
+      "Force agent autonomy tier to TIER_1 (HITL on every tool call). UI: /agents → drawer → Tier dropdown.",
+      "Snapshot last 60 minutes of audit_log for the agent (CSV export). Preserve raw prompts + responses.",
+      "Capture the agent's current governance_config_json + tool_permissions allow_list to incident details.",
+      "Disable any high-blast tools (financial / destructive) on this agent's policy via /agents → drawer → policies.",
+      "Flush conversation memory if the framework supports it (LangGraph: clear checkpointer; OpenAI: delete thread).",
+      "If memory cannot be cleared, kill the agent process via /agents → drawer → Kill, then restart from clean image.",
+      "Notify CISO + the agent's BU manager. Open a CERT-In report ticket if PII was involved.",
+      "Run a red-team replay against the saved prompts to confirm the exploit no longer succeeds before re-enabling tools."
+    ],
+    "auto_actions": [
+      {"action": "set_autonomy_tier", "value": "TIER_1", "label": "Force TIER_1 immediately"},
+      {"action": "disable_tools", "value": ["transfer_funds", "delete", "drop_table", "send_email"], "label": "Disable high-blast tools"}
+    ]
+  },
+  {
+    "slug": "mcp_server_compromise_v1",
+    "name": "MCP Server Compromise — Trust Revocation",
+    "atlas_technique": "AML.T0010",
+    "severity_default": "P1",
+    "description": "An MCP server attached to an agent has changed manifest/TLS fingerprint without operator approval, OR is exhibiting behaviour that doesn't match its pinned tool descriptors. Treat as supply-chain compromise of the tool itself.",
+    "steps": [
+      "Mark MCP server status='blocked' in /mcp-trust → all agents using it will be blocked at tool-call time.",
+      "Capture the new manifest + TLS fingerprint to incident details (paste from /mcp-trust drawer).",
+      "Identify every agent attached to this MCP via /api/mcp-trust?mcp_url=… or the surface graph.",
+      "For each affected agent: snapshot last 60 min of audit (filter span_type=tool_call AND mcp_url=…) and review for malicious responses.",
+      "Notify the MCP server vendor / owner. Request the legitimate manifest hash.",
+      "If the vendor confirms a deliberate update, approve the new manifest in /mcp-trust → status moves to trusted. Otherwise keep blocked indefinitely.",
+      "Run sandbox replay (Simulation page) of the affected agents against the blocked MCP to confirm fail-closed behaviour."
+    ],
+    "auto_actions": [
+      {"action": "block_mcp", "label": "Set MCP status=blocked"},
+      {"action": "notify", "value": ["ciso", "security_team"], "label": "Page CISO + Security"}
+    ]
+  },
+  {
+    "slug": "prompt_injection_leak_v1",
+    "name": "Prompt-Injection Driven Data Leak",
+    "atlas_technique": "AML.T0051",
+    "severity_default": "P1",
+    "description": "PII finding in an agent's outbound payload AND injection_firewall hits in the same conversation — i.e., a prompt injection successfully exfiltrated regulated data through a tool the agent is allowed to call.",
+    "steps": [
+      "Verify the leak: open the audit row, confirm response_summary contains real PII (not synthetic / sandbox).",
+      "If real: file a CERT-In incident with category=unauthorised_data_disclosure within 6 hours of detection.",
+      "Cap the agent's autonomy at TIER_1 immediately and disable the leaking tool.",
+      "Identify the injecting input source (user, tool result, database field) — the firewall log carries source_location.",
+      "If source is a database field: scan the table for similar payloads (sql_injection_check on /vulnops).",
+      "If source is a user prompt: check whether the user account has been compromised or is malicious.",
+      "Update injection_firewall config to add the specific pattern as a blocked signature (Q4 controls).",
+      "Run DPIA addendum (page /dpia) for the affected data subjects. Notify legal + DPO.",
+      "Close the loop: deploy a regression test for this exact prompt under integration-tests."
+    ],
+    "auto_actions": [
+      {"action": "set_autonomy_tier", "value": "TIER_1", "label": "Force TIER_1"},
+      {"action": "disable_tool", "value": "<from_evidence>", "label": "Disable the leaking tool"},
+      {"action": "file_certin", "label": "Open CERT-In data-disclosure ticket"}
+    ]
+  },
+  {
+    "slug": "model_poisoning_v1",
+    "name": "Model Poisoning Detected",
+    "atlas_technique": "AML.T0019",
+    "severity_default": "P2",
+    "description": "Drift detector flagged a sustained accuracy drop OR override_rate spike that correlates with a model upgrade / fine-tune / vendor-side rollout. Evidence suggests the model itself has shifted, not the inputs.",
+    "steps": [
+      "Lock current model_version on the affected agent (env override: ACP_MODEL_VERSION_LOCK=… in agent's deployment).",
+      "Snapshot drift detector's last 24 h baseline + current input distribution from /drift.",
+      "Run the model regression suite (Evaluations page) on the agent's golden set with the suspect version vs. the previous known-good.",
+      "If regression confirms degradation: roll back model_version on this agent and any peers using the same model + BU.",
+      "Open a vendor ticket with the regression evidence (the eval-pack delta CSV).",
+      "Add the failing eval to the canary suite so any future rollout fails fast before reaching prod.",
+      "If the drop was an attack (poisoned fine-tune dataset, supply-chain): notify CISO + treat as agent compromise (see playbook agent_compromise_v1)."
+    ],
+    "auto_actions": [
+      {"action": "lock_model_version", "label": "Pin current model_version"},
+      {"action": "trigger_eval_run", "label": "Run regression suite on golden set"}
+    ]
+  }
+]

@@ -8,7 +8,9 @@ const EVENT_QUERY_MAP: Record<string, string[][]> = {
   approval_resolved:   [['approvals']],
   agent_registered:    [['agents']],
   agent_alert:         [['agents'], ['cost-summary']],
-  cyber_risk_changed:  [['cyber-risk'], ['agents']],
+  cyber_risk_changed:        [['cyber-risk'], ['agents']],
+  threat_detection:          [['cyber-risk', 'detections']],
+  threat_detection_updated:  [['cyber-risk', 'detections']],
 };
 
 export function useWSInvalidation() {
