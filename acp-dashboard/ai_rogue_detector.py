@@ -35,6 +35,24 @@ from typing import Any
 logger = logging.getLogger("acp.ai_rogue_detector")
 
 
+# ── v55.5 — multi-BU helpers ─────────────────────────────────────────────
+
+def _agent_bu(agent_or_id, session=None) -> str:
+    """Resolve `bu` on an alert. Accepts an AgentModel instance or an
+    agent_id string (in which case `session` must be provided). Returns
+    "" if the agent isn't found or has no BU set."""
+    if hasattr(agent_or_id, "bu"):
+        return (agent_or_id.bu or "")
+    if session is None or not agent_or_id:
+        return ""
+    try:
+        from db import AgentModel
+        a = session.get(AgentModel, agent_or_id)
+        return (a.bu if a else "") or ""
+    except Exception:
+        return ""
+
+
 # ── Severity scaling helpers ─────────────────────────────────────────────
 
 def _heartbeat_severity(gap_seconds: float) -> str:
@@ -109,6 +127,7 @@ def detect_heartbeat_silence(session, *, now: datetime | None = None) -> list[di
                 "signature": f"heartbeat_silence:{a.id}",
                 "context": {
                     "agent_id": a.id, "agent_name": a.name,
+                    "bu": _agent_bu(a),
                     "gap_seconds": int(gap_s),
                     "last_heartbeat": a.last_heartbeat.isoformat(),
                 },
@@ -158,6 +177,7 @@ def detect_fresh_incidents(session, *, now: datetime | None = None) -> list[dict
                     "severity": inc.severity,
                     "agent_id": inc.agent_id,
                     "agent_name": inc.agent_name,
+                    "bu": (inc.bu or "") or _agent_bu(inc.agent_id, session),
                     "title": inc.title,
                     "created_at": inc.created_at.isoformat() if inc.created_at else None,
                 },
@@ -252,6 +272,7 @@ def detect_control_spike(
                 "signature": f"control_spike:{r.agent_id}:{r.incident_type}",
                 "context": {
                     "agent_id": r.agent_id,
+                    "bu": _agent_bu(r.agent_id, session),
                     "incident_type": r.incident_type,
                     "current_count": int(r.n),
                     "baseline_count": int(base),
@@ -345,6 +366,7 @@ def detect_budget_runaway(
                 "context": {
                     "agent_id": agent_id,
                     "agent_name": agent_name,
+                    "bu": _agent_bu(agent),
                     "recent_60m_usd": round(float(recent_cost), 4),
                     "baseline_hourly_usd": round(base_hourly, 4),
                     "ratio": round(ratio, 2),
@@ -448,6 +470,7 @@ def detect_undeclared_subagent(
                     "context": {
                         "agent_id": parent.id,
                         "agent_name": parent.name,
+                        "bu": _agent_bu(parent),
                         "tool_name": tool_name,
                         "looks_like_agent_id": matched_other,
                         "declared_sub_agents": declared_names,
@@ -523,6 +546,7 @@ def detect_threat_detections_open(
                     "severity": det.severity,
                     "agent_id": det.agent_id,
                     "agent_name": det.agent_name,
+                    "bu": _agent_bu(det.agent_id, session),
                 },
             })
         return out
@@ -573,6 +597,7 @@ def detect_critical_cyber_risk_score(
                 "context": {
                     "agent_id": a.id,
                     "agent_name": a.name,
+                    "bu": _agent_bu(a),
                     "cyber_risk_score": a.cyber_risk_score,
                     "updated_at": (
                         a.cyber_risk_score_updated_at.isoformat()
@@ -644,6 +669,7 @@ def detect_cyber_risk_score_jump(
                 "context": {
                     "agent_id": agent.id,
                     "agent_name": agent.name,
+                    "bu": _agent_bu(agent),
                     "score_low": int(b.lo),
                     "score_high": int(b.hi),
                     "delta": int(delta),
@@ -853,6 +879,7 @@ def generate_morning_digest(session, *, now: datetime | None = None) -> dict | N
                 MascotAlertModel.issue_type,
                 MascotAlertModel.severity,
                 MascotAlertModel.acknowledged_at,
+                MascotAlertModel.context_json,
             )
             .filter(MascotAlertModel.created_at >= window_start)
             .filter(MascotAlertModel.created_at < now)
@@ -865,27 +892,42 @@ def generate_morning_digest(session, *, now: datetime | None = None) -> dict | N
         acked = sum(1 for r in rows if r.acknowledged_at is not None)
         by_severity: dict[str, int] = {}
         by_issue: dict[str, int] = {}
+        # v55.5 — by_bu rollup so the digest line tells the operator
+        # which BUs absorbed the noise. context.bu is set by every
+        # detector now; "" buckets into "other".
+        by_bu: dict[str, int] = {}
         for r in rows:
             by_severity[r.severity] = by_severity.get(r.severity, 0) + 1
             by_issue[r.issue_type] = by_issue.get(r.issue_type, 0) + 1
+            try:
+                ctx = __import__("json").loads(r.context_json or "{}")
+                bu = (ctx.get("bu") or "other").strip() or "other"
+            except Exception:
+                bu = "other"
+            by_bu[bu] = by_bu.get(bu, 0) + 1
         critical_high = (by_severity.get("CRITICAL", 0)
                          + by_severity.get("HIGH", 0))
 
         # Top 3 issue types for the message
         top = sorted(by_issue.items(), key=lambda kv: -kv[1])[:3]
         top_str = ", ".join(f"{k} ×{v}" for k, v in top) or "nothing notable"
+        top_bus = sorted(by_bu.items(), key=lambda kv: -kv[1])[:3]
+        bu_str = ", ".join(f"{k} ×{v}" for k, v in top_bus) if top_bus else ""
 
         bucket_label = window_start.strftime("%b %d %H:%M UTC")
+        msg = (
+            f"Since {bucket_label} I emitted {total} alert(s) "
+            f"({critical_high} critical/high). You acknowledged {acked}. "
+            f"Top: {top_str}."
+        )
+        if bu_str:
+            msg += f" By BU: {bu_str}."
         return {
             "severity": "INFO",
             "issue_type": "morning_digest",
             "agent_id": None,
             "title": f"Mythos digest — last {DIGEST_WINDOW_HOURS}h",
-            "message": (
-                f"Since {bucket_label} I emitted {total} alert(s) "
-                f"({critical_high} critical/high). You acknowledged {acked}. "
-                f"Top: {top_str}."
-            ),
+            "message": msg,
             "action_cta": [
                 {"label": "Open governance map", "href": "/governance-map"},
             ],
@@ -897,6 +939,7 @@ def generate_morning_digest(session, *, now: datetime | None = None) -> dict | N
                 "acked_alerts": acked,
                 "by_severity": by_severity,
                 "by_issue_type": by_issue,
+                "by_bu": by_bu,
             },
         }
     except Exception as e:  # noqa: BLE001
