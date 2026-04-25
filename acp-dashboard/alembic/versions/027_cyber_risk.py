@@ -1,7 +1,7 @@
 """cyber_risk — per-agent 0-100 score + 90-day history.
 
-Revision ID: 026
-Revises: 025
+Revision ID: 027
+Revises: 026
 Create Date: 2026-04-25
 
 Phase 1 of the Cyber Risk dashboard section. Adds three columns to the
@@ -21,8 +21,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision: str = "026"
-down_revision: Union[str, None] = "025"
+revision: str = "027"
+down_revision: Union[str, None] = "026"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
