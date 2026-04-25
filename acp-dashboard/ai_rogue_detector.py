@@ -459,6 +459,203 @@ def detect_undeclared_subagent(
         return []
 
 
+# ── v55.3 — cyber-risk bridges ───────────────────────────────────────────
+#
+# The v55 cyber-risk module (cyber_risk.py + threat_detection.py) was
+# running its own surface in parallel — Mythos couldn't see it. These
+# three bridges put cyber-risk events into the mascot's Watch tab so
+# the mascot stays consistent with the SOC-analyst posture: one place
+# where everything that matters surfaces.
+
+CYBER_RISK_CRITICAL_THRESHOLD = 81
+CYBER_RISK_JUMP_POINTS = 20
+CYBER_RISK_JUMP_WINDOW_MIN = 60
+
+
+def detect_threat_detections_open(
+    session, *, now: datetime | None = None, window_minutes: int = 15,
+) -> list[dict]:
+    """Surface unresolved P1/P2 ATLAS-mapped detections from
+    threat_detections (v55.0 Phase 3) in the mascot's Watch tab.
+
+    The threat_detection scheduler writes these every 60s with its own
+    6h dedup. Mythos surfaces only the high-severity, still-open ones
+    — operators can triage in /cyber-risk/threat-detections (deep link
+    on the alert) or pause the agent inline.
+    """
+    try:
+        from db import ThreatDetectionModel
+        now = now or datetime.utcnow()
+        since = now - timedelta(minutes=window_minutes)
+        rows = (
+            session.query(ThreatDetectionModel)
+            .filter(ThreatDetectionModel.created_at >= since)
+            .filter(ThreatDetectionModel.severity.in_(("P1", "P2")))
+            .filter(ThreatDetectionModel.status == "open")
+            .order_by(ThreatDetectionModel.created_at.desc())
+            .all()
+        )
+        out: list[dict] = []
+        for det in rows:
+            sev = "CRITICAL" if det.severity == "P1" else "HIGH"
+            atlas = det.atlas_technique or "AML"
+            agent_label = det.agent_name or det.agent_id or "platform"
+            actions = [
+                {"label": "Open detection", "href": "/cyber-risk/threat-detections"},
+            ]
+            if det.agent_id:
+                actions.extend([
+                    {"label": "Pause", "action": "pause_agent", "agent_id": det.agent_id},
+                    {"label": "Open agent", "href": f"/agents/{det.agent_id}/monitor"},
+                ])
+            out.append({
+                "severity": sev,
+                "issue_type": "threat_detection_open",
+                "agent_id": det.agent_id,
+                "title": f"{atlas} {det.severity} on {agent_label}",
+                "message": det.title or f"{atlas} threat detected on {agent_label}.",
+                "action_cta": actions[:3],
+                "signature": f"threat_detection_open:{det.id}",
+                "context": {
+                    "detection_id": det.id,
+                    "rule_id": det.rule_id,
+                    "atlas_technique": det.atlas_technique,
+                    "severity": det.severity,
+                    "agent_id": det.agent_id,
+                    "agent_name": det.agent_name,
+                },
+            })
+        return out
+    except Exception as e:  # noqa: BLE001
+        logger.warning("threat_detection bridge detector failed: %s", e)
+        return []
+
+
+def detect_critical_cyber_risk_score(
+    session, *, now: datetime | None = None, recent_window_minutes: int = 30,
+) -> list[dict]:
+    """Agents whose cyber_risk_score is in the CRITICAL band (≥81)
+    AND was recomputed in the last 30 min. The score itself is
+    threshold-crossed by the cyber_risk scheduler; this surfaces the
+    sustained CRITICAL state to Mythos so it doesn't sit on the
+    /cyber-risk leaderboard alone."""
+    try:
+        from db import AgentModel
+        now = now or datetime.utcnow()
+        since = now - timedelta(minutes=recent_window_minutes)
+        rows = (
+            session.query(AgentModel)
+            .filter(AgentModel.is_test_agent == False)  # noqa: E712
+            .filter(AgentModel.cyber_risk_score >= CYBER_RISK_CRITICAL_THRESHOLD)
+            .filter(AgentModel.cyber_risk_score_updated_at.isnot(None))
+            .filter(AgentModel.cyber_risk_score_updated_at >= since)
+            .all()
+        )
+        out: list[dict] = []
+        for a in rows:
+            actions = [
+                {"label": "Open risk breakdown", "href": f"/cyber-risk?agent_id={a.id}"},
+                {"label": "Pause", "action": "pause_agent", "agent_id": a.id},
+                {"label": "Kill", "action": "kill_agent", "agent_id": a.id},
+            ]
+            out.append({
+                "severity": "CRITICAL",
+                "issue_type": "cyber_risk_critical",
+                "agent_id": a.id,
+                "title": f"{a.name} cyber-risk CRITICAL ({a.cyber_risk_score}/100)",
+                "message": (
+                    f"{a.name} sits at score {a.cyber_risk_score}/100 — CRITICAL "
+                    f"tier. Open the risk breakdown to see which component is "
+                    f"driving it."
+                ),
+                "action_cta": actions,
+                "signature": f"cyber_risk_critical:{a.id}",
+                "context": {
+                    "agent_id": a.id,
+                    "agent_name": a.name,
+                    "cyber_risk_score": a.cyber_risk_score,
+                    "updated_at": (
+                        a.cyber_risk_score_updated_at.isoformat()
+                        if a.cyber_risk_score_updated_at else None
+                    ),
+                },
+            })
+        return out
+    except Exception as e:  # noqa: BLE001
+        logger.warning("cyber_risk_critical detector failed: %s", e)
+        return []
+
+
+def detect_cyber_risk_score_jump(
+    session, *, now: datetime | None = None,
+    jump_points: int = CYBER_RISK_JUMP_POINTS,
+    window_minutes: int = CYBER_RISK_JUMP_WINDOW_MIN,
+) -> list[dict]:
+    """Agents whose cyber_risk_score jumped ≥ jump_points in the last
+    window_minutes. Reads cyber_risk_history (90-day rolling). Catches
+    fast-moving deteriorations even when neither endpoint of the jump
+    is itself CRITICAL — e.g. an agent going from 30 → 65 in an hour
+    is a strong signal something just changed."""
+    try:
+        from sqlalchemy import func
+        from db import AgentModel, CyberRiskHistoryModel
+        now = now or datetime.utcnow()
+        since = now - timedelta(minutes=window_minutes)
+
+        # Per-agent: min and max score in the window.
+        bands = (
+            session.query(
+                CyberRiskHistoryModel.agent_id,
+                func.min(CyberRiskHistoryModel.score).label("lo"),
+                func.max(CyberRiskHistoryModel.score).label("hi"),
+            )
+            .filter(CyberRiskHistoryModel.computed_at >= since)
+            .group_by(CyberRiskHistoryModel.agent_id)
+            .all()
+        )
+        out: list[dict] = []
+        for b in bands:
+            delta = (b.hi or 0) - (b.lo or 0)
+            if delta < jump_points:
+                continue
+            agent = session.get(AgentModel, b.agent_id)
+            if not agent or agent.is_test_agent:
+                continue
+            # Don't double-fire if the agent is already CRITICAL (the
+            # cyber_risk_critical detector handles those).
+            if (agent.cyber_risk_score or 0) >= CYBER_RISK_CRITICAL_THRESHOLD:
+                continue
+            sev = "HIGH" if delta >= 30 else "MEDIUM"
+            out.append({
+                "severity": sev,
+                "issue_type": "cyber_risk_jump",
+                "agent_id": agent.id,
+                "title": f"{agent.name} cyber-risk jumped {delta} pts",
+                "message": (
+                    f"{agent.name} climbed from {b.lo} → {b.hi} ({delta} pts) "
+                    f"in the last {window_minutes} min. Worth a look before "
+                    f"it tips into the CRITICAL band."
+                ),
+                "action_cta": [
+                    {"label": "Open trend", "href": f"/cyber-risk?agent_id={agent.id}"},
+                    {"label": "Pause", "action": "pause_agent", "agent_id": agent.id},
+                ],
+                "signature": f"cyber_risk_jump:{agent.id}:{(now.replace(minute=0, second=0, microsecond=0)).isoformat()}",
+                "context": {
+                    "agent_id": agent.id,
+                    "agent_name": agent.name,
+                    "score_low": int(b.lo),
+                    "score_high": int(b.hi),
+                    "delta": int(delta),
+                    "window_minutes": window_minutes,
+                },
+            })
+        return out
+    except Exception as e:  # noqa: BLE001
+        logger.warning("cyber_risk_jump detector failed: %s", e)
+        return []
+
+
 # ── Entry point ──────────────────────────────────────────────────────────
 
 def scan_all(session, *, now: datetime | None = None) -> list[dict]:
@@ -467,6 +664,9 @@ def scan_all(session, *, now: datetime | None = None) -> list[dict]:
     Detectors fail-quiet so a single broken query never disables the
     others. Order is stable so deduplication keys map cleanly across
     consecutive ticks.
+
+    v55.3 — added 3 cyber-risk bridge detectors so the cyber-risk
+    surface flows into Mythos's Watch tab instead of running parallel.
     """
     now = now or datetime.utcnow()
     alerts: list[dict] = []
@@ -475,6 +675,9 @@ def scan_all(session, *, now: datetime | None = None) -> list[dict]:
     alerts.extend(detect_control_spike(session, now=now))
     alerts.extend(detect_budget_runaway(session, now=now))
     alerts.extend(detect_undeclared_subagent(session, now=now))
+    alerts.extend(detect_threat_detections_open(session, now=now))
+    alerts.extend(detect_critical_cyber_risk_score(session, now=now))
+    alerts.extend(detect_cyber_risk_score_jump(session, now=now))
     return alerts
 
 
