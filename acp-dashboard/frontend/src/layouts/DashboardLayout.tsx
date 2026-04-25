@@ -9,6 +9,8 @@ import {
   FormOutlined, SolutionOutlined, UserOutlined, LogoutOutlined,
   LockOutlined, AlertOutlined, BookOutlined, FileTextOutlined, SecurityScanOutlined,
   ReadOutlined, ThunderboltOutlined,
+  RadarChartOutlined, NodeIndexOutlined, FireOutlined, MedicineBoxOutlined,
+  SignalFilled, FundOutlined,
 } from '@ant-design/icons';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
@@ -109,6 +111,14 @@ const menuItems = [
     { key: '/vulnops', icon: <LockOutlined />, label: 'VulnOps' },
     { key: '/mcp-trust', icon: <SafetyCertificateOutlined />, label: 'MCP Server Trust' },
   ]},
+  { key: 'grp-cyber-risk', icon: <RadarChartOutlined />, label: 'CYBER RISK', children: [
+    { key: '/cyber-risk', icon: <SignalFilled />, label: 'Risk Dashboard' },
+    { key: '/cyber-risk/attack-surface', icon: <NodeIndexOutlined />, label: 'Attack Surface' },
+    { key: '/cyber-risk/threat-detections', icon: <FireOutlined />, label: 'Threat Detections' },
+    { key: '/cyber-risk/playbooks', icon: <MedicineBoxOutlined />, label: 'IR Playbooks' },
+    { key: '/cyber-risk/threat-intel', icon: <BookOutlined />, label: 'AI Threat Intel' },
+    { key: '/cyber-risk/quantification', icon: <FundOutlined />, label: 'Risk Quantification' },
+  ]},
   { key: 'grp-regulatory', icon: <FileTextOutlined />, label: 'REGULATORY', children: [
     { key: '/reports', icon: <FileTextOutlined />, label: 'Reports' },
     { key: '/dpia', icon: <SecurityScanOutlined />, label: 'DPIA' },
@@ -142,6 +152,12 @@ const GROUP_BY_PATH: Record<string, string> = {
   '/dlp': 'grp-security', '/incidents': 'grp-security',
   '/ai-registry': 'grp-security', '/vulnops': 'grp-security',
   '/mcp-trust': 'grp-security',
+  '/cyber-risk': 'grp-cyber-risk',
+  '/cyber-risk/attack-surface': 'grp-cyber-risk',
+  '/cyber-risk/threat-detections': 'grp-cyber-risk',
+  '/cyber-risk/playbooks': 'grp-cyber-risk',
+  '/cyber-risk/threat-intel': 'grp-cyber-risk',
+  '/cyber-risk/quantification': 'grp-cyber-risk',
   '/reports': 'grp-regulatory', '/dpia': 'grp-regulatory',
   '/ai-policy': 'grp-regulatory', '/grievances': 'grp-regulatory',
   '/bcp-drills': 'grp-regulatory',

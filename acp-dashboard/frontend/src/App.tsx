@@ -47,6 +47,13 @@ const AIPolicy = lazy(() => import('./pages/AIPolicy'));
 const Grievances = lazy(() => import('./pages/Grievances'));
 const BCPDrills = lazy(() => import('./pages/BCPDrills'));
 
+// Phase 1 of the Cyber Risk dashboard section. The other five tabs
+// (AttackSurface / ThreatDetections / IRPlaybooks / AIThreatIntel /
+// RiskQuantification) are scheduled for Phases 2-6 — registered now as
+// placeholders so the sidebar surface ships intact.
+const RiskDashboard = lazy(() => import('./pages/cyber-risk/RiskDashboard'));
+const CyberRiskComingSoon = lazy(() => import('./pages/cyber-risk/ComingSoon'));
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -124,6 +131,12 @@ export default function App() {
               <Route path="ai-policy" element={<Suspense fallback={<Loading />}><AIPolicy /></Suspense>} />
               <Route path="grievances" element={<Suspense fallback={<Loading />}><Grievances /></Suspense>} />
               <Route path="bcp-drills" element={<Suspense fallback={<Loading />}><BCPDrills /></Suspense>} />
+              <Route path="cyber-risk" element={<Suspense fallback={<Loading />}><RiskDashboard /></Suspense>} />
+              <Route path="cyber-risk/attack-surface" element={<Suspense fallback={<Loading />}><CyberRiskComingSoon /></Suspense>} />
+              <Route path="cyber-risk/threat-detections" element={<Suspense fallback={<Loading />}><CyberRiskComingSoon /></Suspense>} />
+              <Route path="cyber-risk/playbooks" element={<Suspense fallback={<Loading />}><CyberRiskComingSoon /></Suspense>} />
+              <Route path="cyber-risk/threat-intel" element={<Suspense fallback={<Loading />}><CyberRiskComingSoon /></Suspense>} />
+              <Route path="cyber-risk/quantification" element={<Suspense fallback={<Loading />}><CyberRiskComingSoon /></Suspense>} />
             </Route>
           </Routes>
         </BrowserRouter>

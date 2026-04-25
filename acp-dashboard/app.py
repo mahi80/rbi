@@ -822,6 +822,7 @@ try:
         SandboxTestRunModel, SandboxProbeResultModel, CanaryRunModel,
         ReportLogModel, DpiaReportModel, MCPServerTrustModel,
         AIPolicyModel, BCPDrillModel, GrievanceModel, MascotAlertModel,
+        CyberRiskHistoryModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -8638,6 +8639,196 @@ async def start_rogue_scanner():
         )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[ACP] rogue scanner setup failed: {e}")
+
+
+# ── Cyber Risk Score (Phase 1) ──────────────────────────
+#
+# Per-agent 0-100 score blended from 8 runtime signals. Recomputed every
+# 5 min by APScheduler; threshold crossings (30/60/80) broadcast over /ws
+# so dashboards refresh in place. See cyber_risk.py for the scoring model.
+
+@app.get("/api/cyber-risk/score/{agent_id}", dependencies=[Depends(require_api_key)])
+async def get_cyber_risk_score(agent_id: str, history: int = 30):
+    """Return the current Cyber Risk Score + component breakdown + trend."""
+    try:
+        import cyber_risk
+        with _db_session() as s:
+            agent = s.query(AgentModel).filter(AgentModel.id == agent_id).first()
+            if not agent:
+                return JSONResponse({"error": "agent not found"}, status_code=404)
+            breakdown = cyber_risk.compute_score(agent, s)
+            breakdown["trend"] = cyber_risk.get_history(agent_id, s, limit=history)
+            return breakdown
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:
+        logger.error(f"[cyber_risk] score lookup failed for {agent_id}: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/cyber-risk/scores", dependencies=[Depends(require_api_key)])
+async def list_cyber_risk_scores(
+    bu: str = "all",
+    process_name: str = "all",
+    agent_id: str = "all",
+    sort: str = "score_desc",
+    limit: int = 200,
+):
+    """List cyber risk scores across agents — powers the heatmap + leaderboard.
+
+    Hierarchy filters mirror the existing /api/audit endpoint so the
+    HierarchyFilterBar component works unchanged. Returns persisted scores
+    (last recompute) plus a stable org-wide aggregate."""
+    try:
+        with _db_session() as s:
+            q = s.query(AgentModel).filter(AgentModel.is_test_agent.is_(False))
+            if bu and bu != "all":
+                q = q.filter(AgentModel.bu == bu)
+            if agent_id and agent_id != "all":
+                q = q.filter(AgentModel.id == agent_id)
+            if process_name and process_name != "all":
+                # Mirror get_audit_log: use denormalized TraceSpanModel
+                # column since ProcessModel can be sparse for older agents.
+                span_q = s.query(TraceSpanModel.agent_id).filter(
+                    TraceSpanModel.process_name == process_name,
+                ).distinct()
+                if bu and bu != "all":
+                    span_q = span_q.filter(TraceSpanModel.bu == bu)
+                q = q.filter(AgentModel.id.in_(span_q))
+
+            agents = q.limit(limit).all()
+            rows = []
+            for a in agents:
+                if a.cyber_risk_score is None:
+                    continue
+                try:
+                    components = (
+                        json.loads(a.cyber_risk_components_json)
+                        if a.cyber_risk_components_json else []
+                    )
+                except Exception:
+                    components = []
+                rows.append({
+                    "agent_id": a.id,
+                    "agent_code": a.agent_code or "",
+                    "agent_name": a.name,
+                    "bu": a.bu or "",
+                    "autonomy_tier": a.autonomy_tier or "TIER_2",
+                    "score": a.cyber_risk_score,
+                    "tier": (
+                        "CRITICAL" if a.cyber_risk_score >= 81
+                        else "HIGH" if a.cyber_risk_score >= 61
+                        else "MEDIUM" if a.cyber_risk_score >= 31
+                        else "LOW"
+                    ),
+                    "components": components,
+                    "updated_at": (
+                        a.cyber_risk_score_updated_at.isoformat()
+                        if a.cyber_risk_score_updated_at else None
+                    ),
+                })
+
+            reverse = sort != "score_asc"
+            rows.sort(key=lambda r: r["score"], reverse=reverse)
+
+            agg = {
+                "count": len(rows),
+                "avg": round(sum(r["score"] for r in rows) / len(rows), 1) if rows else 0,
+                "max": max((r["score"] for r in rows), default=0),
+                "critical": sum(1 for r in rows if r["score"] >= 81),
+                "high": sum(1 for r in rows if 61 <= r["score"] < 81),
+                "medium": sum(1 for r in rows if 31 <= r["score"] < 61),
+                "low": sum(1 for r in rows if r["score"] < 31),
+            }
+            return {"agents": rows, "aggregate": agg}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:
+        logger.error(f"[cyber_risk] list scores failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post(
+    "/api/cyber-risk/recompute/{agent_id}",
+    dependencies=[Depends(require_api_key), require_role("admin", "cio")],
+)
+async def recompute_cyber_risk_score(agent_id: str):
+    """Force a recompute for a single agent. Useful after operator changes
+    (e.g., autonomy tier change) when the operator doesn't want to wait
+    for the 5-min scheduler tick."""
+    try:
+        import cyber_risk
+        with _db_session() as s:
+            agent = s.query(AgentModel).filter(AgentModel.id == agent_id).first()
+            if not agent:
+                return JSONResponse({"error": "agent not found"}, status_code=404)
+            prev = agent.cyber_risk_score
+            breakdown = cyber_risk.compute_score(agent, s)
+            cyber_risk.persist_score(agent, breakdown, s)
+            s.commit()
+        # Always emit, even when there's no threshold crossing — operators
+        # who triggered the recompute expect the UI to invalidate.
+        _broadcast_event_threadsafe("cyber_risk_changed", {
+            "agent_id": agent_id,
+            "from": prev,
+            "to": breakdown["score"],
+            "manual": True,
+        })
+        return {"ok": True, "score": breakdown["score"], "breakdown": breakdown}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:
+        logger.error(f"[cyber_risk] manual recompute failed for {agent_id}: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.on_event("startup")
+async def start_cyber_risk_scheduler():
+    """In-container scheduler that recomputes the Cyber Risk Score every
+    5 min for every non-test agent. Mirrors the canary + vuln-refresh
+    schedulers (see _start_canary_scheduler / start_vuln_db_scheduler).
+
+    Skipped if ACP_CYBER_RISK_DISABLED=1 or DB is unavailable.
+    """
+    if os.environ.get("ACP_CYBER_RISK_DISABLED") == "1":
+        logger.info("[cyber_risk] scheduler disabled via env")
+        return
+    if not _db_available:
+        logger.warning("[cyber_risk] DB unavailable; scheduler not started")
+        return
+    try:
+        from apscheduler.schedulers.asyncio import AsyncIOScheduler
+        import cyber_risk
+
+        interval_min = int(os.environ.get("ACP_CYBER_RISK_INTERVAL_MIN", "5"))
+
+        def _tick():
+            try:
+                with _db_session() as s:
+                    summary = cyber_risk.recompute_all(s)
+                logger.info(
+                    f"[cyber_risk] recompute tick: total={summary['total']} "
+                    f"scored={summary['scored']} errors={summary['errors']} "
+                    f"crossings={len(summary['crossings'])}"
+                )
+                for c in summary["crossings"]:
+                    _broadcast_event_threadsafe("cyber_risk_changed", c)
+            except Exception as e:
+                logger.warning(f"[cyber_risk] tick failed: {e}")
+
+        sched = AsyncIOScheduler()
+        sched.add_job(_tick, "interval", minutes=interval_min, id="acp_cyber_risk")
+        sched.start()
+        app.state.cyber_risk_scheduler = sched
+        logger.info(
+            f"[cyber_risk] APScheduler registered, interval={interval_min}min"
+        )
+        # Fire once on startup so dashboards have data before the first
+        # interval tick — mirrors the vuln_refresh boot pattern.
+        import asyncio as _aio
+        _aio.create_task(_aio.to_thread(_tick))
+    except Exception as e:
+        logger.warning(f"[cyber_risk] scheduler setup failed: {e}")
 
 
 # ── Static Guide Page (auth required) ───────────────────

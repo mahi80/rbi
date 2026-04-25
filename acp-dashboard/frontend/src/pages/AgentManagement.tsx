@@ -12,6 +12,8 @@ import {
 } from '@ant-design/icons';
 import { useAgents, useDeleteAgent, useCleanupAgents, useAgentAction, useKillAgent } from '../api/hooks/useAgents';
 import { useTemplates, useApplyTemplate, useUnlinkTemplate } from '../api/hooks/useTemplates';
+import { useAgentCyberRisk, recomputeCyberRisk } from '../api/hooks/useCyberRisk';
+import RiskScoreBreakdown from './cyber-risk/RiskScoreBreakdown';
 import { StatusBadge, RiskBadge, TierBadge } from '../components/StatusBadge';
 import BUFilter from '../components/BUFilter';
 import WorkflowFlow from '../components/WorkflowFlow';
@@ -22,6 +24,35 @@ import type { Agent, SubAgent } from '../api/types';
 import dayjs from 'dayjs';
 
 const { Title, Text } = Typography;
+
+function CyberRiskTab({ agentId }: { agentId: string }) {
+  const { data, isLoading, refetch } = useAgentCyberRisk(agentId);
+  const [recomputing, setRecomputing] = useState(false);
+
+  const handleRecompute = async () => {
+    setRecomputing(true);
+    try {
+      await recomputeCyberRisk(agentId);
+      await refetch();
+      message.success('Cyber risk recomputed');
+    } catch (e) {
+      message.error('Recompute failed');
+    } finally {
+      setRecomputing(false);
+    }
+  };
+
+  return (
+    <div>
+      <RiskScoreBreakdown breakdown={data} loading={isLoading} />
+      <div style={{ marginTop: 12 }}>
+        <Button size="small" loading={recomputing} onClick={handleRecompute}>
+          Recompute now
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 function AgentControlPanel({ agentId, govConfig }: { agentId: string; govConfig: Record<string, unknown> }) {
   const existingDisabled = (govConfig?.disabled_controls as string[]) || [];
@@ -385,6 +416,10 @@ export default function AgentManagement() {
                 </Button>
               </div>
             )}
+
+            {/* Cyber Risk Score — Phase 1 */}
+            <Divider>Cyber Risk Score</Divider>
+            <CyberRiskTab agentId={selected.id} />
 
             {/* Governance Controls — toggle on/off per agent */}
             <AgentControlPanel agentId={selected.id} govConfig={selected.governance_config_json || {}} />

@@ -104,6 +104,14 @@ class AgentModel(Base):
     risk_tier = Column(String(16), default="MEDIUM", nullable=False, index=True)
     risk_tier_rationale = Column(Text, default="")
 
+    # Cyber Risk Score — Phase 1 of Cyber Risk dashboard. Real-time 0-100
+    # blended from 8 runtime signals (autonomy×blast, injection 24h, PII,
+    # MCP trust, drift, cost, hallucination, untrusted deps). Distinct from
+    # `risk_tier` above which is audit cadence. NULL = not yet computed.
+    cyber_risk_score = Column(Integer, nullable=True, index=True)
+    cyber_risk_score_updated_at = Column(DateTime, nullable=True)
+    cyber_risk_components_json = Column(Text, nullable=True)
+
     @property
     def policies(self) -> list:
         try:
@@ -183,6 +191,46 @@ class AgentModel(Base):
             "is_test_agent": bool(self.is_test_agent),
             "canary_enabled": bool(self.canary_enabled),
             "last_canary_at": self.last_canary_at.isoformat() if self.last_canary_at else None,
+            "cyber_risk_score": self.cyber_risk_score,
+            "cyber_risk_score_updated_at": (
+                self.cyber_risk_score_updated_at.isoformat()
+                if self.cyber_risk_score_updated_at else None
+            ),
+            "cyber_risk_components": (
+                json.loads(self.cyber_risk_components_json)
+                if self.cyber_risk_components_json else None
+            ),
+        }
+
+
+class CyberRiskHistoryModel(Base):
+    """One row per Cyber Risk Score recompute. Powers the trend sparkline.
+
+    Recomputes happen every 5 min via APScheduler (see app.py). Retention
+    is 90 days; pruning runs daily as part of the same scheduled job.
+    """
+    __tablename__ = "cyber_risk_history"
+
+    id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:16])
+    agent_id = Column(String(64), nullable=False, index=True)
+    score = Column(Integer, nullable=False)
+    components_json = Column(Text, nullable=False, default="{}")
+    computed_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+    @property
+    def components(self) -> dict:
+        try:
+            return json.loads(self.components_json) if self.components_json else {}
+        except Exception:
+            return {}
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "agent_id": self.agent_id,
+            "score": self.score,
+            "components": self.components,
+            "computed_at": self.computed_at.isoformat() if self.computed_at else None,
         }
 
 
