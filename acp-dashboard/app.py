@@ -8514,18 +8514,23 @@ def _persist_rogue_alerts(alerts: list[dict]) -> int:
 
 
 _ROGUE_LOCK_KEY = "acp:rogue_scanner:leader"
+_CYBER_RISK_LOCK_KEY = "acp:cyber_risk:leader"
+_THREAT_DETECTION_LOCK_KEY = "acp:threat_detection:leader"
 
 
-def _try_become_or_remain_rogue_leader() -> bool:
-    """Per-tick leader election for the rogue scanner.
+def _try_become_or_remain_leader(lock_key: str, ttl_seconds: int,
+                                  *, label: str = "") -> bool:
+    """Per-tick leader election (generalised in v55.2).
 
-    v54.2 — replaces the v54.0 startup-only check. Each tick we try to
-    SET NX the leader key. If it succeeds, we're the new leader. If it
-    fails, we read the current holder; if it's us (pid match) we extend
-    the TTL and continue. Otherwise we skip the tick. This way a fast
-    deploy where the previous leader's lock outlives its container
-    doesn't strand the scanner — within one tick interval the surviving
-    worker takes over.
+    Each tick we SET NX the leader key. If it succeeds, we're the new
+    leader. If it fails, we read the current holder; if it's us (pid
+    match) we extend the TTL and continue. Otherwise we skip the tick.
+    This way a fast deploy where the previous leader's lock outlives its
+    container doesn't strand the scanner — within one tick interval the
+    surviving worker takes over.
+
+    No-op (returns True) when ACP_REDIS_URL is unset (single-worker dev
+    mode) or the Redis call raises (single-worker fallback).
     """
     try:
         import redis as _redis
@@ -8534,20 +8539,30 @@ def _try_become_or_remain_rogue_leader() -> bool:
             return True  # single-worker dev mode
         client = _redis.from_url(url, ssl_cert_reqs=None)
         pid_str = f"pid={os.getpid()}"
-        ttl_seconds = ROGUE_SCANNER_INTERVAL_SEC * 4 + 30
-        if client.set(_ROGUE_LOCK_KEY, pid_str, nx=True, ex=ttl_seconds):
-            logger.info(f"[ACP] rogue-scanner became leader ({pid_str})")
+        if client.set(lock_key, pid_str, nx=True, ex=ttl_seconds):
+            tag = label or lock_key
+            logger.info(f"[ACP] {tag} became leader ({pid_str})")
             return True
-        current = client.get(_ROGUE_LOCK_KEY)
+        current = client.get(lock_key)
         if isinstance(current, bytes):
             current = current.decode("utf-8", errors="replace")
         if current == pid_str:
-            client.expire(_ROGUE_LOCK_KEY, ttl_seconds)
+            client.expire(lock_key, ttl_seconds)
             return True
         return False
     except Exception as e:  # noqa: BLE001
-        logger.warning(f"[ACP] rogue leader-lock check failed ({e!r}); single-worker fallback")
+        logger.warning(f"[ACP] leader-lock {lock_key} check failed ({e!r}); single-worker fallback")
         return True
+
+
+def _try_become_or_remain_rogue_leader() -> bool:
+    """Backwards-compat wrapper around the generalised helper. Used by
+    the rogue scanner + morning-digest ticks."""
+    return _try_become_or_remain_leader(
+        _ROGUE_LOCK_KEY,
+        ROGUE_SCANNER_INTERVAL_SEC * 4 + 30,
+        label="rogue-scanner",
+    )
 
 
 @app.on_event("startup")
@@ -8785,8 +8800,10 @@ async def recompute_cyber_risk_score(agent_id: str):
 @app.on_event("startup")
 async def start_cyber_risk_scheduler():
     """In-container scheduler that recomputes the Cyber Risk Score every
-    5 min for every non-test agent. Mirrors the canary + vuln-refresh
-    schedulers (see _start_canary_scheduler / start_vuln_db_scheduler).
+    5 min for every non-test agent. v55.2 — every worker registers a
+    scheduler; per-tick Redis SETNX leader election decides who actually
+    runs the recompute, so a fast deploy can't strand the scheduler the
+    way v55.1 could.
 
     Skipped if ACP_CYBER_RISK_DISABLED=1 or DB is unavailable.
     """
@@ -8801,8 +8818,13 @@ async def start_cyber_risk_scheduler():
         import cyber_risk
 
         interval_min = int(os.environ.get("ACP_CYBER_RISK_INTERVAL_MIN", "5"))
+        ttl_seconds = interval_min * 60 * 4 + 30
 
         def _tick():
+            if not _try_become_or_remain_leader(
+                _CYBER_RISK_LOCK_KEY, ttl_seconds, label="cyber-risk",
+            ):
+                return  # another worker is leader this tick
             try:
                 with _db_session() as s:
                     summary = cyber_risk.recompute_all(s)
@@ -8817,16 +8839,15 @@ async def start_cyber_risk_scheduler():
                 logger.warning(f"[cyber_risk] tick failed: {e}")
 
         sched = AsyncIOScheduler()
-        sched.add_job(_tick, "interval", minutes=interval_min, id="acp_cyber_risk")
+        sched.add_job(
+            _tick, "interval", minutes=interval_min, id="acp_cyber_risk",
+            next_run_time=datetime.utcnow() + timedelta(seconds=10),
+        )
         sched.start()
         app.state.cyber_risk_scheduler = sched
         logger.info(
             f"[cyber_risk] APScheduler registered, interval={interval_min}min"
         )
-        # Fire once on startup so dashboards have data before the first
-        # interval tick — mirrors the vuln_refresh boot pattern.
-        import asyncio as _aio
-        _aio.create_task(_aio.to_thread(_tick))
     except Exception as e:
         logger.warning(f"[cyber_risk] scheduler setup failed: {e}")
 
@@ -9068,6 +9089,11 @@ async def update_detection_status(det_id: str, request: Request):
 @app.on_event("startup")
 async def start_threat_detection_scheduler():
     """In-container scheduler that runs the rules engine every 60s.
+    v55.2 — every worker registers a scheduler; per-tick Redis SETNX
+    leader election decides who actually runs scan_once. The startup
+    blast (`_aio.create_task(_aio.to_thread(_tick))`) is removed so a
+    multi-worker container doesn't write the same detection rows twice
+    on boot.
 
     Skipped if ACP_THREAT_DETECTION_DISABLED=1 or DB unavailable.
     """
@@ -9082,8 +9108,13 @@ async def start_threat_detection_scheduler():
         import threat_detection
 
         interval_sec = int(os.environ.get("ACP_THREAT_DETECTION_INTERVAL_SEC", "60"))
+        ttl_seconds = interval_sec * 4 + 30
 
         def _tick():
+            if not _try_become_or_remain_leader(
+                _THREAT_DETECTION_LOCK_KEY, ttl_seconds, label="threat-detection",
+            ):
+                return  # another worker is leader this tick
             try:
                 with _db_session() as s:
                     summary = threat_detection.scan_once(s)
@@ -9099,12 +9130,13 @@ async def start_threat_detection_scheduler():
                 logger.warning(f"[threat_detection] tick failed: {e}")
 
         sched = AsyncIOScheduler()
-        sched.add_job(_tick, "interval", seconds=interval_sec, id="acp_threat_detection")
+        sched.add_job(
+            _tick, "interval", seconds=interval_sec, id="acp_threat_detection",
+            next_run_time=datetime.utcnow() + timedelta(seconds=5),
+        )
         sched.start()
         app.state.threat_detection_scheduler = sched
         logger.info(f"[threat_detection] APScheduler registered, interval={interval_sec}s")
-        import asyncio as _aio
-        _aio.create_task(_aio.to_thread(_tick))
     except Exception as e:
         logger.warning(f"[threat_detection] scheduler setup failed: {e}")
 

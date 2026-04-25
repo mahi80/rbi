@@ -29,7 +29,6 @@ error. A single broken query never crashes the scanner tick.
 from __future__ import annotations
 
 import logging
-import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -481,34 +480,11 @@ def scan_all(session, *, now: datetime | None = None) -> list[dict]:
 
 # ── v54.1 — memory + narrative ──────────────────────────────────────────
 
-# PII patterns sanitized BEFORE any SLM narration. Conservative —
-# emails / phone-like sequences / long digit runs / credit-card-ish
-# numerics. Keeps "this agent burned $5.20" intact while masking
-# accidental leaks (e.g. an agent named after a customer).
-#
-# Order matters: more specific patterns run first so the catch-all phone
-# pattern doesn't gobble a 16-digit credit card.
-_PII_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[email]"),
-    # Card: 13-19 digits with optional spaces or hyphens between groups.
-    (re.compile(r"\b(?:\d[ -]?){12,18}\d\b"), "[card]"),
-    # PAN (Indian alphanumeric) before generic number runs.
-    (re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"), "[pan]"),
-    # Aadhaar = exactly 12 digits, no separators.
-    (re.compile(r"\b\d{12}\b"), "[aadhaar]"),
-    # Phone last — catches 9-15-digit runs with optional separators.
-    (re.compile(r"\+?\d[\d\s\-().]{7,13}\d"), "[phone]"),
-]
-
-
-def _redact_message(text: str) -> str:
-    """Apply Q25 PII patterns to a message string. Idempotent."""
-    if not text:
-        return text
-    out = text
-    for pattern, repl in _PII_PATTERNS:
-        out = pattern.sub(repl, out)
-    return out
+# v55.2 — patterns + redactor moved to acp-dashboard/_pii_redact.py so
+# threat_detection.py can reuse them. The local _redact_message alias
+# is kept for backwards compat with the existing call sites in this
+# file (search for _redact_message below — same behaviour).
+from _pii_redact import PII_PATTERNS as _PII_PATTERNS, redact_message as _redact_message  # noqa: F401
 
 
 _ORDINAL_NAMES = {1: "1st", 2: "2nd", 3: "3rd"}

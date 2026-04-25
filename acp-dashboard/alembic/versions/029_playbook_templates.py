@@ -22,28 +22,41 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.create_table(
-        "playbook_templates",
-        sa.Column("id", sa.String(64), primary_key=True),
-        sa.Column("slug", sa.String(64), unique=True, nullable=False, index=True),
-        sa.Column("name", sa.String(255), nullable=False),
-        sa.Column("atlas_technique", sa.String(32), default=""),
-        sa.Column("severity_default", sa.String(8), default="P3"),
-        sa.Column("description", sa.Text, default=""),
-        sa.Column("steps_json", sa.Text, default="[]"),
-        sa.Column("auto_actions_json", sa.Text, default="[]"),
-        sa.Column("created_at", sa.DateTime, nullable=False),
-        sa.Column("updated_at", sa.DateTime, nullable=False),
-    )
-    op.add_column(
-        "incidents",
-        sa.Column("playbook_template_id", sa.String(64), nullable=True),
-    )
-    op.create_index(
-        "ix_incidents_playbook_template_id",
-        "incidents",
-        ["playbook_template_id"],
-    )
+    # v55.2 — idempotent guards. Inspector check before each DDL so
+    # re-running on a populated DB is a no-op.
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    table_names = inspector.get_table_names()
+
+    if "playbook_templates" not in table_names:
+        op.create_table(
+            "playbook_templates",
+            sa.Column("id", sa.String(64), primary_key=True),
+            sa.Column("slug", sa.String(64), unique=True, nullable=False, index=True),
+            sa.Column("name", sa.String(255), nullable=False),
+            sa.Column("atlas_technique", sa.String(32), default=""),
+            sa.Column("severity_default", sa.String(8), default="P3"),
+            sa.Column("description", sa.Text, default=""),
+            sa.Column("steps_json", sa.Text, default="[]"),
+            sa.Column("auto_actions_json", sa.Text, default="[]"),
+            sa.Column("created_at", sa.DateTime, nullable=False),
+            sa.Column("updated_at", sa.DateTime, nullable=False),
+        )
+
+    if "incidents" in table_names:
+        existing_cols = {c["name"] for c in inspector.get_columns("incidents")}
+        if "playbook_template_id" not in existing_cols:
+            op.add_column(
+                "incidents",
+                sa.Column("playbook_template_id", sa.String(64), nullable=True),
+            )
+        existing_indexes = {ix["name"] for ix in inspector.get_indexes("incidents")}
+        if "ix_incidents_playbook_template_id" not in existing_indexes:
+            op.create_index(
+                "ix_incidents_playbook_template_id",
+                "incidents",
+                ["playbook_template_id"],
+            )
 
 
 def downgrade() -> None:

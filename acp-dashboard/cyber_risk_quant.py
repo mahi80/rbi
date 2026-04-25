@@ -77,9 +77,24 @@ def _coverage_gap(agent: AgentModel) -> float:
     return 0.2 + 0.8 * gap  # floor at 0.2, ceiling at 1.0
 
 
-def compute_quant(agent: AgentModel) -> dict:
-    """Pure compute — no DB write. Returns a row dict ready for the UI."""
-    score = agent.cyber_risk_score or 0
+def compute_quant(agent: AgentModel, session: Session | None = None) -> dict:
+    """Pure compute — no DB write. Returns a row dict ready for the UI.
+
+    v55.2 — when ``agent.cyber_risk_score`` is NULL (cold-start agent
+    that hasn't been recomputed yet by the 5-min scheduler) and a
+    ``session`` is supplied, fall back to a fresh ``compute_score`` so
+    the ALE doesn't silently report ₹0. The fresh score is NOT
+    persisted; the scheduler does that on its own cadence.
+    """
+    score = agent.cyber_risk_score
+    if score is None and session is not None:
+        try:
+            from cyber_risk import compute_score
+            score = compute_score(agent, session).get("score", 0)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[cyber_risk_quant] fresh score compute failed for {agent.id}: {e}")
+            score = 0
+    score = score or 0
     blast = _max_blast_for_agent(agent)
     sle = blast * _bu_loss_factor(agent.bu)
     coverage_gap = _coverage_gap(agent)
@@ -113,7 +128,7 @@ def compute_all(session: Session, bu: str = "all") -> dict:
     if bu and bu != "all":
         q = q.filter(AgentModel.bu == bu)
     agents = q.all()
-    rows = [compute_quant(a) for a in agents]
+    rows = [compute_quant(a, session=session) for a in agents]
     rows.sort(key=lambda r: r["ale_inr_per_year"], reverse=True)
     aggregate = {
         "total_agents": len(rows),
