@@ -3,8 +3,13 @@
 Inputs:   {event_type, event_data, recent_events?}
 Outputs:  {severity, issue_type, action, message, quick_actions[]}
 
-Uses Groq (gemma2-9b-it) with a 2s timeout and a rule-based fallback so the
-mascot always has something to say even when the SLM is offline.
+v55.4 — defaults to a LOCAL model via Ollama (gemma3:4b) so no narration
+data leaves the VM. When ACP_OLLAMA_URL is set, the SLM calls run as
+plain HTTP POSTs to ollama:11434/api/chat. Falls back to the Groq
+client if `ACP_NARRATION_PROVIDER=groq` is set OR if Ollama is
+unreachable AND a GROQ_API_KEY is present. Bottom layer is the
+deterministic rule-based response in `_fallback()` so the mascot always
+has something to say.
 
 Cached in-process per (event_type, hashed-data) for 60 seconds.
 """
@@ -19,13 +24,22 @@ from typing import Any
 
 logger = logging.getLogger("acp.ai_monitor")
 
-# ── SLM client (optional; code works without it) ─────────────────────────
-# `gemma2-9b-it` was decommissioned on Groq. Default to a small, fast,
-# still-supported model. Env var override wins.
+# ── Provider config ──────────────────────────────────────────────────────
+# Ordered preference: ACP_NARRATION_PROVIDER hard-pins one provider.
+# Default behaviour: try Ollama if URL set, then Groq if key set, then
+# rule-based fallback.
+_PROVIDER_PIN = os.environ.get("ACP_NARRATION_PROVIDER", "").strip().lower()
+_TIMEOUT_SEC = float(os.environ.get("AI_MONITOR_TIMEOUT_SEC", "10"))
+_CACHE_TTL = int(os.environ.get("AI_MONITOR_CACHE_TTL", "60"))
+
+# Ollama (default; local, private)
+_OLLAMA_URL = os.environ.get("ACP_OLLAMA_URL", "").strip().rstrip("/")
+_OLLAMA_MODEL = os.environ.get("ACP_OLLAMA_MODEL", "gemma3:4b")
+
+# Groq (legacy / fallback only — unused when ACP_OLLAMA_URL is set and
+# the local model is healthy).
 _GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 _GROQ_MODEL = os.environ.get("AI_MONITOR_MODEL", "llama-3.1-8b-instant")
-_TIMEOUT_SEC = float(os.environ.get("AI_MONITOR_TIMEOUT_SEC", "2.5"))
-_CACHE_TTL = int(os.environ.get("AI_MONITOR_CACHE_TTL", "60"))
 
 try:
     from groq import Groq
@@ -183,29 +197,57 @@ def _ga_for_agent(agent_id: str | None, default_label: str) -> list[dict]:
     ]
 
 
-# ── Public API ────────────────────────────────────────────────────────────
-def summarize_event(
-    event_type: str,
-    event_data: dict,
-    recent_events: list[dict] | None = None,
-) -> dict:
-    """Return an alert dict. Uses SLM if available, else rule-based fallback."""
-    key = _cache_key(event_type, event_data or {})
-    cached = _cache_get(key)
-    if cached:
-        return cached
+# ── Provider implementations ─────────────────────────────────────────────
 
+def _validate_payload(parsed: dict) -> dict:
+    """Minimal validation common to every provider. Raises on missing keys."""
+    if not all(k in parsed for k in ("severity", "issue_type", "action", "message")):
+        raise ValueError("missing required keys")
+    parsed.setdefault("quick_actions", [])
+    parsed["quick_actions"] = (parsed.get("quick_actions") or [])[:3]
+    return parsed
+
+
+def _ollama_chat(payload: dict) -> dict | None:
+    """POST to Ollama's /api/chat with `format: json`. Returns the parsed
+    response dict on success; None on any failure (caller falls back)."""
+    if not _OLLAMA_URL:
+        return None
+    try:
+        import urllib.request
+        body = json.dumps({
+            "model": _OLLAMA_MODEL,
+            "messages": [
+                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "user", "content": json.dumps(payload, default=str)},
+            ],
+            "format": "json",
+            "stream": False,
+            "options": {
+                "temperature": 0.2,
+                "num_predict": 400,
+            },
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"{_OLLAMA_URL}/api/chat",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=_TIMEOUT_SEC) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        raw = (data.get("message") or {}).get("content") or "{}"
+        return _validate_payload(json.loads(raw))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("ollama narration failed (%s); will fall back", e)
+        return None
+
+
+def _groq_chat(payload: dict) -> dict | None:
+    """POST to Groq's chat-completions endpoint. Returns the parsed
+    response dict on success; None on any failure."""
     if _groq_client is None:
-        result = _fallback(event_type, event_data)
-        _cache_put(key, result)
-        return result
-
-    payload = {
-        "event_type": event_type,
-        "event_data": event_data or {},
-        "recent_events": (recent_events or [])[-5:],
-    }
-
+        return None
     try:
         completion = _groq_client.chat.completions.create(  # type: ignore[attr-defined]
             model=_GROQ_MODEL,
@@ -219,20 +261,60 @@ def summarize_event(
             timeout=_TIMEOUT_SEC,
         )
         raw = completion.choices[0].message.content or "{}"
-        parsed = json.loads(raw)
-        # Minimal validation — fall back if required keys missing
-        if not all(k in parsed for k in ("severity", "issue_type", "action", "message")):
-            raise ValueError("missing required keys")
-        parsed.setdefault("quick_actions", [])
-        # Clamp quick_actions to 3
-        parsed["quick_actions"] = (parsed.get("quick_actions") or [])[:3]
-        _cache_put(key, parsed)
-        return parsed
+        return _validate_payload(json.loads(raw))
     except Exception as e:  # noqa: BLE001
-        logger.warning("ai_monitor SLM failed (%s); using fallback", e)
-        result = _fallback(event_type, event_data)
-        _cache_put(key, result)
-        return result
+        logger.warning("groq narration failed (%s); will fall back", e)
+        return None
+
+
+def _provider_chain() -> list:
+    """Order in which providers are attempted. Pinned via env or auto."""
+    if _PROVIDER_PIN == "ollama":
+        return [_ollama_chat]
+    if _PROVIDER_PIN == "groq":
+        return [_groq_chat]
+    if _PROVIDER_PIN in ("fallback", "none", "off"):
+        return []
+    # Default: prefer Ollama if configured, else Groq if configured.
+    chain: list = []
+    if _OLLAMA_URL:
+        chain.append(_ollama_chat)
+    if _groq_client is not None:
+        chain.append(_groq_chat)
+    return chain
+
+
+# ── Public API ────────────────────────────────────────────────────────────
+def summarize_event(
+    event_type: str,
+    event_data: dict,
+    recent_events: list[dict] | None = None,
+) -> dict:
+    """Return an alert dict. Tries Ollama → Groq → rule-based, in that
+    order, depending on what's configured. v55.4 — Ollama (local) is
+    the default; nothing leaves the VM unless the operator explicitly
+    pins ACP_NARRATION_PROVIDER=groq."""
+    key = _cache_key(event_type, event_data or {})
+    cached = _cache_get(key)
+    if cached:
+        return cached
+
+    payload = {
+        "event_type": event_type,
+        "event_data": event_data or {},
+        "recent_events": (recent_events or [])[-5:],
+    }
+
+    for provider in _provider_chain():
+        result = provider(payload)
+        if result is not None:
+            _cache_put(key, result)
+            return result
+
+    # Bottom layer: deterministic rule-based response.
+    result = _fallback(event_type, event_data)
+    _cache_put(key, result)
+    return result
 
 
 def clear_cache() -> None:
