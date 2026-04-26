@@ -12,6 +12,46 @@ agent = govern(agent, "my-agent", bu="lending", budget=5.0)
 
 ---
 
+## Why ACP — vs Credo AI / Holistic AI / IBM watsonx.governance / OneTrust / Fiddler / Arize / Lakera
+
+The AI governance category split into three architectural camps in 2025–2026:
+
+- **Cloud SaaS dashboards** (Credo AI, Holistic AI, IBM watsonx.governance, OneTrust) — log in, configure policies, run quarterly audits, export PDF reports. Governance happens **after** the AI agent ran. Data leaves your VPC to be assessed.
+- **ML/LLM observability platforms** (Arize, Fiddler) — deep traces, evaluations, drift monitoring; great for "what did my AI do yesterday" but reactive, not enforcing. Arize Phoenix is the open-source half.
+- **Point-solution security tools** (Lakera, Protect AI, HiddenLayer) — laser-focused on one threat class (prompt injection / model security). Not full governance — they slot **inside** an enforcement layer.
+- **Runtime governance, in your data center** (ACP, Bifrost) — controls fire **inside** the request pipeline, sub-100 ms decisions, no data leaves the customer perimeter. Bifrost uses a proxy/gateway pattern; ACP uses an in-process SDK decorator (`govern()`) and ships with all of the above bundled (Q25 PIIScanner / Q29 InjectionFirewall / Q23 RedTeam / Q4 Tracing / Q10 DriftDetection).
+
+ACP's specific wedges:
+
+| Wedge | What it means | Why competitors don't have it |
+|---|---|---|
+| **Q — autonomous SOC mascot** | A virtual SOC analyst that watches every agent on a 30 s cadence, correlates multi-signal incidents, self-evolves via genetic algorithm, semantic memory across alerts, real-time onboarding guidance, threat-intel-aware chat | Cloud SaaS dashboards have no equivalent — they're configuration consoles, not autonomous agents. You manually click "run audit" on theirs. |
+| **Runtime enforcement at SDK layer** | `govern()` decorator fires inside the request path; sub-100 ms control decisions; in-process, no proxy infra needed | Credo AI's January 2026 SDK is for assessment + policy mapping, not runtime blocking. Bifrost is the only real architectural cousin. |
+| **MCP supply-chain depth** | Q36 MCPServerTrust does TOFU pinning + manifest-drift detection + live ingestion of MCP CVE feeds (LiteLLM, GPT-Researcher, HiddenLayer advisories) | MCP standard is only ~12 months old; most competitors haven't shipped MCP coverage at this depth yet |
+| **Self-deployed / on-prem** | Full Docker compose, runs in customer VPC, local Gemma SLM option, no data leaves the perimeter | All listed competitors are SaaS-only. RBI-regulated entities can't ship customer data to US-hosted SLMs — this is a hard requirement, not a preference. |
+| **Bundled vulnerability scanning** | AEGIS scanner detects CVEs in agent dependencies + typosquat detection + auto-quarantine flow | SaaS competitors send you to Snyk / Dependabot — fragmented audit trail |
+| **RBI FREE-AI deep mapping** | All 26 RBI Recommendations mapped to specific Q-controls; CISO-grade narration; DPDPA-aware PII handling | Credo / Holistic are US/EU-focused. They'd need 18+ months and an India presence to catch up. |
+| **Per-call audit + deterministic replay** | Q4 traces every LLM call with full reproducibility; Q14 fairness checks logged with evidence; redaction events auditable | SaaS competitors do batch audit reports, not per-call traces |
+| **Velocity** | Bootstrapped, lean, ships multiple times per day | Enterprise SaaS competitors gate releases through QA + sales enablement + support training; ship quarterly |
+
+### The 30-second elevator pitch against Credo AI
+
+> Credo AI tells your board what to govern — quarterly policy audits, EU AI Act packs, board reports. ACP **enforces** it at runtime, in your data center, with an autonomous agent that watches every call your AI agents make. Sub-100 ms decisions, RBI FREE-AI-aware out of the box, ships with vulnerability scanning bundled. We're not a dashboard you log into — we're an AI that polices your AI.
+
+### Where ACP is **not** the right fit
+
+Honest cuts so a buyer can self-qualify:
+- **Pure US/EU regulated entity that already trusts US cloud** → Credo AI's brand recognition + Forrester Wave leadership wins. Use ACP only if you need on-prem.
+- **Buyer is a CRO/CISO who wants quarterly board reports more than runtime control** → Credo AI's Measurable Trust narrative is more polished today. ACP wins on technical depth, not deck polish.
+- **Need NYC Local Law 144 bias audits as your primary use case** → Holistic AI is purpose-built for that single regulation.
+- **Already standardised on OneTrust for GDPR / privacy** → OneTrust AI Governance bundles into your existing footprint with zero new procurement.
+- **Need deep ML observability — feature drift, embedding-space monitoring, custom evals** → Arize / Fiddler are purpose-built. ACP covers Q10 DriftDetection + Q4 Tracing for governance needs, but Arize's depth on ML telemetry is unmatched. Pair them: Arize for what your AI did, ACP for stopping it from doing the wrong thing.
+- **Just need a prompt-injection guardrail at the API layer** → Lakera Guard is purpose-built and battle-tested for that single threat class. ACP's Q29 InjectionFirewall covers injection plus 32 other controls in one package — but if injection is your *only* concern, Lakera's specialisation may win.
+
+ACP wins decisively when the buyer is: **an Indian regulated entity (bank / NBFC / insurance / mutual fund) that needs runtime enforcement of RBI FREE-AI on production AI agents without data leaving their VPC.** Everywhere else, evaluate honestly.
+
+---
+
 ## 🛠 Operating the live system
 
 The platform runs as `acpgovernance/acp:v58.4-monolith` on `vm-mirofish` (Azure RG-ACP-DASHBOARD), exposed at `https://dashboard.acpgovernance.com`. Every commit on `main` is a candidate deploy — the `acp-deploy.sh` script on the VM pulls, rebuilds, swaps, and health-checks in ~90 s.
