@@ -68,6 +68,27 @@ Honest cuts so a buyer can self-qualify:
 
 ACP wins decisively when the buyer is: **an Indian regulated entity (bank / NBFC / insurance / mutual fund) that needs runtime enforcement of RBI FREE-AI on production AI agents without data leaving their VPC.** Everywhere else, evaluate honestly.
 
+### Pitch-deck takeaways from the Forrester Wave Q3 2025 read
+
+1. **Top-5 to study head-to-head**: Credo AI, IBM watsonx.governance, Collibra, Holistic AI, Monitaur. These are the analyst-vetted leaders/strong-performers — not the longer category list.
+2. **Monitaur is the underrated one** — Forrester scored them highest in vision + pricing transparency + AI accelerators. If you're targeting a specific buyer, study how Monitaur prices first; they may be the actual price floor in a bake-off.
+3. **Galileo Agent Control** (open-source) is the new entrant in your runtime-governance camp — closest architectural cousin to ACP outside Bifrost. Worth a focused competitive teardown so you know how to position against it before they accumulate logos.
+4. **Lakera-via-Check-Point** changes the prompt-injection point-solution lane. They now have enterprise firewall distribution; if your buyer is a Check Point shop, lead with governance breadth (33 controls) rather than injection alone (Q29 vs Lakera Guard is a fair fight at best).
+5. **Everest Group** has no dedicated AI Governance Products PEAK Matrix in 2025; their AI assessments cover services-side firms (Capgemini, Deloitte, SDG, Omilia). **Forrester is the right analyst benchmark** for this category.
+
+### Sources (web-verified, 2026-04-27)
+
+- [Forrester Wave™: AI Governance Solutions, Q3 2025](https://www.forrester.com/report/the-forrester-wave-tm-ai-governance-solutions-q3-2025/RES184849)
+- [Credo AI named Leader (BusinessWire)](https://www.businesswire.com/news/home/20250825500906/en/Credo-AI-Named-a-Leader-in-2025-AI-Governance-Solutions-Report)
+- [Credo AI Forrester Wave page](https://www.credo.ai/forrester-wave)
+- [Collibra Strong Performer announcement](https://www.collibra.com/resources/collibra-strong-performer-forrester-wave-ai-governance-platforms-q3-2025)
+- [IBM watsonx.governance Forrester recognition](https://www.ibm.com/new/announcements/governing-ai-with-confidence-our-journey-with-watsonx-governance)
+- [Check Point acquires Lakera (Sept 2025)](https://www.checkpoint.com/press-releases/check-point-acquires-lakera-to-deliver-end-to-end-ai-security-for-enterprises/)
+- [Holistic AI governance platform](https://www.holisticai.com/ai-governance-platform)
+- [Monitaur AI governance](https://www.monitaur.ai/)
+- [Galileo Agent Control (open-source AI agent control plane)](https://galileo.ai/blog/announcing-agent-control)
+- [Saidot AI Governance Platform](https://www.saidot.ai/product)
+
 ---
 
 ## 🛠 Operating the live system
