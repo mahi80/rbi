@@ -12,14 +12,31 @@ agent = govern(agent, "my-agent", bu="lending", budget=5.0)
 
 ---
 
-## Why ACP — vs Credo AI / Holistic AI / IBM watsonx.governance / OneTrust / Fiddler / Arize / Lakera
+## Why ACP — vs the analyst-vetted competitive set
 
-The AI governance category split into three architectural camps in 2025–2026:
+### The Forrester Wave™: AI Governance Solutions, Q3 2025 (publicly confirmed positions)
 
-- **Cloud SaaS dashboards** (Credo AI, Holistic AI, IBM watsonx.governance, OneTrust) — log in, configure policies, run quarterly audits, export PDF reports. Governance happens **after** the AI agent ran. Data leaves your VPC to be assessed.
+| Vendor | Position | What they're best at |
+|---|---|---|
+| **Credo AI** | Leader | AI policy management, regulatory compliance audit, governance-as-strategy for the boardroom. $41.3M raised, Mastercard customer. The brand a CISO has heard of. |
+| **IBM watsonx.governance** | Leader | Enterprise reach via IBM consulting + Red Hat distribution. The "nobody got fired for buying IBM" play. |
+| **Monitaur** | Strong Performer + Customer Favorite | Vision + pricing transparency + AI accelerators (highest possible scores). Underrated. |
+| **Collibra** | Strong Performer | Bridges data governance + AI governance — dual Forrester Wave recognition (Leader in Data Governance Wave too). |
+| **Holistic AI** | Strong Performer | Bias auditing, NYC LL144 compliance, technical assurance + red teaming. |
+
+The other 5 of 10 evaluated vendors aren't publicly disclosed (Contenders / Challengers who didn't issue press releases). Notable category competitors **not** confirmed in the Forrester Wave but worth knowing:
+
+- **Saidot** (Finnish, OECD-listed AI governance platform, on Azure Marketplace)
+- **Fairly AI**, **Modulos** — smaller AI governance vendors
+- **Galileo** — recently launched "Agent Control," an open-source AI agent control plane. Architecturally the closest cousin to ACP outside Bifrost.
+- **OneTrust AI Governance** — bundles into existing GRC/privacy footprint; distribution wedge you can't beat if customer already runs OneTrust for GDPR.
+
+### The category split into four architectural camps in 2025–2026
+
+- **Cloud SaaS dashboards** (Credo AI, IBM watsonx.governance, Collibra, Holistic AI, Monitaur, OneTrust, Saidot) — log in, configure policies, run quarterly audits, export PDF reports. Governance happens **after** the AI agent ran. Data leaves your VPC to be assessed.
 - **ML/LLM observability platforms** (Arize, Fiddler) — deep traces, evaluations, drift monitoring; great for "what did my AI do yesterday" but reactive, not enforcing. Arize Phoenix is the open-source half.
 - **Point-solution security tools** (Lakera [acquired by Check Point Sept 2025], Protect AI, HiddenLayer) — laser-focused on one threat class (prompt injection / model security). Not full governance — they slot **inside** an enforcement layer. Lakera-via-Check-Point now has enterprise firewall distribution; bigger threat than the standalone startup era.
-- **Runtime governance, in your data center** (ACP, Bifrost) — controls fire **inside** the request pipeline, sub-100 ms decisions, no data leaves the customer perimeter. Bifrost uses a proxy/gateway pattern; ACP uses an in-process SDK decorator (`govern()`) and ships with all of the above bundled (Q25 PIIScanner / Q29 InjectionFirewall / Q23 RedTeam / Q4 Tracing / Q10 DriftDetection).
+- **Runtime governance, in your data center** (ACP, Bifrost, Galileo Agent Control) — controls fire **inside** the request pipeline, sub-100 ms decisions, no data leaves the customer perimeter. Bifrost uses a proxy/gateway pattern; ACP uses an in-process SDK decorator (`govern()`) and ships with all of the above bundled (Q25 PIIScanner / Q29 InjectionFirewall / Q23 RedTeam / Q4 Tracing / Q10 DriftDetection).
 
 ACP's specific wedges:
 
