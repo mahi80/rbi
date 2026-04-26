@@ -50,6 +50,11 @@ except Exception:  # noqa: BLE001
 # was removed from /root/acp-google.env when the SLM moved to Gemma).
 _OLLAMA_URL = (os.environ.get("ACP_OLLAMA_URL") or "").strip().rstrip("/")
 _OLLAMA_MODEL = os.environ.get("ACP_OLLAMA_MODEL", "gemma3:4b").strip()
+# v59.3.2: Ollama with 4B model + 47 KB context window can take 30-60 s
+# on a B2s VM. The Groq cloud timeout (8 s) is way too short for local
+# inference. Separate env var so we don't slow down Groq if it's the
+# active backend.
+_OLLAMA_TIMEOUT_SEC = float(os.environ.get("ACP_OLLAMA_TIMEOUT_SEC", "60.0"))
 
 # ── Schema catalog (loaded once) ─────────────────────────────────────────
 _SCHEMA_PATH = Path(__file__).parent / "ai_schema.yaml"
@@ -702,7 +707,7 @@ def _ollama_chat(system: str, user: str, max_tokens: int, want_json: bool) -> st
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=_TIMEOUT_SEC) as resp:
+        with urllib.request.urlopen(req, timeout=_OLLAMA_TIMEOUT_SEC) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return ((data.get("message") or {}).get("content") or "").strip()
     except Exception as e:  # noqa: BLE001
