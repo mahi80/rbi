@@ -887,12 +887,28 @@ def _heuristic_intent(text: str) -> dict:
     if any(kw in low for kw in _OPERATOR_KEYWORDS) or re.search(r"\bq\d{1,2}\b", low):
         out["intent"] = "operator_question"
         return out
+    # v59.3.8: definitional / explanatory questions go to operator_question
+    # (guide-aware narration), NOT sql_question (data query). Earlier the
+    # SQL_TRIGGERS list grabbed everything starting with "what is the" or
+    # mentioning "incident" — dragging "What is Incident Management?" into
+    # the SQL builder, which can't answer it. Routing rule: if the question
+    # is shaped like an explanation request, prefer the guide path.
+    _DEFINITIONAL_TRIGGERS = (
+        "what is ", "what's ", "what are ",
+        "how does ", "how do ", "how can i use ", "how to use ",
+        "explain ", "describe ", "tell me about ", "tell me what ",
+        "what does ",
+    )
+    if any(w in low for w in _DEFINITIONAL_TRIGGERS):
+        out["intent"] = "operator_question"
+        return out
+    # SQL builder — kept narrow now. Drops "what is the" / "what are the" /
+    # "incident(s)" since those usually want explanations, not COUNTs.
     _SQL_TRIGGERS = (
         "how many", "how much", "count",
         "list", "show me", "show all", "show the",
         "which agents", "which agent", "which bu", "which incidents",
-        "what is the", "what are the", "what are all",
-        "breach", "over budget", "pending", "incidents", "incident",
+        "breach", "over budget", "pending",
     )
     if any(w in low for w in _SQL_TRIGGERS):
         out["intent"] = "sql_question"
