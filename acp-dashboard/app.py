@@ -3973,6 +3973,129 @@ async def toggle_agent_control(agent_id: str, control_name: str, request: Reques
     }
 
 
+@app.post("/api/agents/{agent_id}/relax", dependencies=[require_role("admin", "cio")])
+async def relax_agent_controls(agent_id: str, request: Request):
+    """v58.0 — operator-approved relaxation of an agent's controls.
+
+    Body shape (from the Mythos Watch-tab "Approve all" / "Approve
+    specific" buttons)::
+
+        {"proposals": [
+          {"control": "Q11", "action": "advisory_mode", "evidence": {...}},
+          {"control": "Q6",  "action": "autonomy_tier_downgrade",
+           "from": "TIER_1", "to": "TIER_2"},
+          {"control": "Q11", "action": "cost_budget_halve",
+           "from": 1.0, "to": 0.5},
+        ]}
+
+    Defence in depth: every proposal is re-validated against the sacred
+    set INSIDE this handler before any AgentModel field is touched —
+    even if the frontend skips client-side filtering, PII / Compliance
+    / Injection / Hallucination / (financial) Fairness controls can't
+    reach disabled_controls via this path.
+
+    Audit: one ``RELAX_CONTROL`` AuditModel row per applied proposal,
+    plus the existing config-update side effects, so re-tightening is
+    one click away on the agent's config page.
+    """
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    operator = (user or {}).get("email") or "unknown"
+    user_role = (user or {}).get("role") or ""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    incoming = list(body.get("proposals") or [])
+    if not incoming:
+        return JSONResponse({"error": "no proposals provided"}, status_code=400)
+
+    try:
+        from mascot_control_advisor import validate_proposals
+        with _db_session() as s:
+            agent = s.get(AgentModel, agent_id)
+            if not agent:
+                return JSONResponse({"error": "Agent not found"}, status_code=404)
+
+            clean, rejected = validate_proposals(agent, incoming)
+            applied: list[dict] = []
+            failed: list[dict] = []
+
+            for p in clean:
+                act = p.get("action")
+                q = (p.get("control") or "").upper()
+                try:
+                    if act == "advisory_mode":
+                        gc = agent.governance_config or {}
+                        if not isinstance(gc, dict):
+                            gc = {}
+                        disabled = list(gc.get("disabled_controls") or [])
+                        if q and q not in disabled:
+                            disabled.append(q)
+                        gc["disabled_controls"] = disabled
+                        agent.governance_config = gc
+                        applied.append(p)
+                    elif act == "autonomy_tier_downgrade":
+                        target = (p.get("to") or "").upper()
+                        if target != "TIER_2":
+                            failed.append({**p, "reason": "only TIER_2 target permitted"})
+                            continue
+                        agent.autonomy_tier = "TIER_2"
+                        applied.append(p)
+                    elif act == "cost_budget_halve":
+                        new_budget = float(p.get("to") or 0.0)
+                        if new_budget <= 0:
+                            failed.append({**p, "reason": "non-positive budget"})
+                            continue
+                        agent.cost_budget = new_budget
+                        applied.append(p)
+                    else:
+                        failed.append({**p, "reason": f"unknown action {act!r}"})
+                        continue
+
+                    s.add(AuditModel(
+                        agent_id=agent.id,
+                        tool_name="RELAX_CONTROL",
+                        bu=agent.bu or "",
+                        user_role=user_role,
+                        allowed=True,
+                        reason=f"operator-approved relaxation by {operator}",
+                        query_text=f"{act}:{q}",
+                        response_summary=(
+                            f"applied {act} on {q}"
+                            + (f" ({p.get('from')}→{p.get('to')})"
+                               if p.get("from") is not None else "")
+                        ),
+                        args_json=json.dumps(p),
+                    ))
+                except Exception as e:  # noqa: BLE001
+                    failed.append({**p, "reason": str(e)[:120]})
+
+            s.commit()
+
+            # Sync via agent_store so any in-memory caches refresh.
+            try:
+                agent_store.get(agent_id)
+            except Exception:
+                pass
+
+        logger.info(
+            f"[ACP] relax_agent_controls: agent={agent_id} operator={operator} "
+            f"applied={len(applied)} rejected={len(rejected)} failed={len(failed)}"
+        )
+        return JSONResponse({
+            "ok": True,
+            "agent_id": agent_id,
+            "applied": applied,
+            "rejected": rejected,
+            "failed": failed,
+        })
+    except Exception as e:  # noqa: BLE001
+        logger.exception("relax_agent_controls failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
 @app.post("/api/agents/{agent_id}/governance-config", dependencies=[Depends(require_api_key)])
 async def update_agent_governance_config(agent_id: str, request: Request):
     try:

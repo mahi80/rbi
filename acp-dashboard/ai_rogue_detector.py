@@ -799,6 +799,159 @@ def detect_cyber_risk_score_jump(
         return []
 
 
+def _in_relaxation_cooling_off(
+    session, *, agent_id: str, now: datetime, days: int = 14,
+) -> bool:
+    """True when the operator dismissed a relaxation alert for this
+    agent in the last ``days``. The detector skips agents in cooling-off
+    so a Reject sticks for a fortnight before Mythos asks again.
+    """
+    try:
+        from db import MascotAlertFeedbackModel
+        cutoff = now - timedelta(days=days)
+        existing = (
+            session.query(MascotAlertFeedbackModel.id)
+            .filter(MascotAlertFeedbackModel.agent_id == agent_id)
+            .filter(MascotAlertFeedbackModel.issue_type == "relaxation_opportunity")
+            .filter(MascotAlertFeedbackModel.event_type == "dismiss")
+            .filter(MascotAlertFeedbackModel.created_at >= cutoff)
+            .first()
+        )
+        return existing is not None
+    except Exception as e:  # noqa: BLE001
+        logger.debug("cooling-off check failed (%s)", e)
+        return False
+
+
+def detect_relaxation_opportunity(
+    session, *, now: datetime | None = None,
+) -> list[dict]:
+    """v58.0 — propose relaxing stringent controls on calm agents.
+
+    For each non-test agent with ≥30 calm days, ``mascot_control_advisor``
+    builds candidate proposals (per-control advisory mode, autonomy
+    TIER_1→TIER_2, cost-budget halving). When at least one honest
+    proposal exists, emits ONE INFO-severity Watch-tab alert per agent
+    per ISO week.
+
+    Cooling-off: a Reject (dismiss) feedback row on a previous
+    relaxation alert keeps the agent out of the candidate set for 14 days.
+
+    Mythos vision invariants (no fabrication, operator-gated): the
+    message reproduces the evidence numbers verbatim from the proposals,
+    and the action buttons require an operator-authenticated POST to
+    /api/agents/{id}/relax — no auto-apply path exists.
+    """
+    try:
+        from db import AgentModel
+        from mascot_control_advisor import (
+            CALM_STREAK_DAYS,
+            build_relaxation_proposals,
+            compute_calm_streak,
+            validate_proposals,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.debug("relaxation_opportunity skipped (%s)", e)
+        return []
+    try:
+        now = now or datetime.utcnow()
+        iso_year, iso_week, _ = now.isocalendar()
+        week_key = f"{iso_year}-W{iso_week:02d}"
+
+        agents = (
+            session.query(AgentModel)
+            .filter(AgentModel.is_test_agent == False)  # noqa: E712
+            .all()
+        )
+        out: list[dict] = []
+        for a in agents:
+            if _in_relaxation_cooling_off(session, agent_id=a.id, now=now):
+                continue
+            streak = compute_calm_streak(a, session, now=now)
+            if not streak.get("is_calm"):
+                continue
+            proposals = build_relaxation_proposals(
+                a, session, now=now, streak=streak,
+            )
+            clean, _rejected = validate_proposals(a, proposals)
+            if not clean:
+                continue
+
+            evidence_lines: list[str] = []
+            for p in clean[:5]:  # cap message length
+                act = p.get("action")
+                q = p.get("control", "?")
+                if act == "advisory_mode":
+                    n = p.get("evidence", {}).get("firings_30d", 0)
+                    evidence_lines.append(
+                        f"{q} fired {n}× in {CALM_STREAK_DAYS} days"
+                    )
+                elif act == "autonomy_tier_downgrade":
+                    rate = p.get("evidence", {}).get("override_rate", 0.0)
+                    evidence_lines.append(
+                        f"{q} {p.get('from')} with override_rate={rate:.1%}"
+                    )
+                elif act == "cost_budget_halve":
+                    util = p.get("evidence", {}).get("recent_utilization_pct", 0)
+                    evidence_lines.append(
+                        f"{q} cost-budget at {util}% utilisation"
+                    )
+
+            evidence_str = "; ".join(evidence_lines) or "no qualifying signals"
+            calm_days = int(streak.get("agent_age_days") or 0)
+
+            actions = [
+                {
+                    "label": "Approve all",
+                    "action": "post_report",
+                    "endpoint": f"/api/agents/{a.id}/relax",
+                    "body": {"proposals": clean},
+                },
+                {
+                    "label": "Approve specific",
+                    "action": "open_relax_modal",
+                    "agent_id": a.id,
+                },
+                {
+                    "label": "Open agent config",
+                    "href": f"/agents/{a.id}/config",
+                },
+            ]
+            out.append({
+                "severity": "INFO",
+                "issue_type": "relaxation_opportunity",
+                "agent_id": a.id,
+                "title": (
+                    f"Relax {len(clean)} control(s) on {a.name}? "
+                    f"(clean for {calm_days}+ days)"
+                ),
+                "message": (
+                    f"{a.name} has been quiet for {calm_days} days. "
+                    f"I can relax {len(clean)} control(s) with operator approval: "
+                    f"{evidence_str}. Reject to keep current posture."
+                ),
+                "action_cta": actions,
+                "signature": f"relaxation:{a.id}:{week_key}",
+                "context": {
+                    "agent_id": a.id,
+                    "agent_name": a.name,
+                    "bu": _agent_bu(a),
+                    "process_name": _agent_process_name(a, session),
+                    "sub_agent_name": None,
+                    "proposals": clean,
+                    "calm_streak": {
+                        k: v for k, v in streak.items() if k != "reason_not_calm"
+                    },
+                    "week_key": week_key,
+                    "n_proposals": len(clean),
+                },
+            })
+        return out
+    except Exception as e:  # noqa: BLE001
+        logger.warning("relaxation_opportunity detector failed: %s", e)
+        return []
+
+
 def detect_threat_intel_pulse(
     session, *, now: datetime | None = None,
     max_items_per_agent: int = 3,
@@ -910,6 +1063,8 @@ def scan_all(session, *, now: datetime | None = None) -> list[dict]:
     alerts.extend(detect_cyber_risk_score_jump(session, now=now))
     # v57.0 — daily AI threat-intel pulse per non-test agent.
     alerts.extend(detect_threat_intel_pulse(session, now=now))
+    # v58.0 — weekly relaxation opportunity per calm-streak agent.
+    alerts.extend(detect_relaxation_opportunity(session, now=now))
     return alerts
 
 

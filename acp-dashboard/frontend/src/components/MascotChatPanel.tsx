@@ -13,7 +13,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Input, Button, Table, Tag, Tooltip, message as antdMessage } from 'antd';
+import { Input, Button, Table, Tag, Tooltip, Modal, Checkbox, message as antdMessage } from 'antd';
 import {
   SendOutlined, FileTextOutlined, DatabaseOutlined, CloseOutlined,
   BulbOutlined, EyeOutlined, MessageOutlined, BellOutlined,
@@ -102,6 +102,9 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
     pollMs: 30000,
   });
   const unseenCount = useMemo(() => alerts.filter((a) => !a.seen).length, [alerts]);
+
+  // v58.0 — relaxation approval modal state.
+  const [relaxModal, setRelaxModal] = useState<RelaxModalState | null>(null);
 
   // Mount / unmount for exit animation
   useEffect(() => {
@@ -485,6 +488,24 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
                 onClose();
                 return;
               }
+              if (a.action === 'open_relax_modal') {
+                const ctx = (alert?.context || {}) as {
+                  proposals?: RelaxProposal[];
+                  agent_name?: string;
+                };
+                const proposals = Array.isArray(ctx.proposals) ? ctx.proposals : [];
+                if (proposals.length === 0 || !alert?.agent_id) {
+                  antdMessage.error('No proposals on this alert');
+                  return;
+                }
+                setRelaxModal({
+                  alertId: alert.id,
+                  agentId: alert.agent_id,
+                  agentName: ctx.agent_name || alert.agent_id,
+                  proposals,
+                });
+                return;
+              }
               const res = await runAction(a, alert?.id);
               if (res.ok) {
                 antdMessage.success(`${a.label} done`);
@@ -495,6 +516,14 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
             }}
           />
         )}
+        <RelaxApprovalModal
+          state={relaxModal}
+          onClose={() => setRelaxModal(null)}
+          onApplied={(alertId) => {
+            ack(alertId);
+            setRelaxModal(null);
+          }}
+        />
       </div>
     </div>
   );
@@ -707,6 +736,7 @@ function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelPro
 
       {filteredAlerts.map((alert) => {
         const isDigest = alert.issue_type === 'morning_digest';
+        const isRelax = alert.issue_type === 'relaxation_opportunity';
         const tint = SEVERITY_TINT[alert.severity] || SEVERITY_TINT.INFO;
         const nthToday = (alert.context as { nth_today?: number } | null)?.nth_today;
         return (
@@ -715,9 +745,11 @@ function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelPro
             style={{
               background: isDigest
                 ? 'linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%)'
-                : '#fff',
-              border: `1px solid ${tint.border}`,
-              borderLeft: `4px solid ${tint.ribbon}`,
+                : isRelax
+                  ? 'linear-gradient(135deg, #fef3c7 0%, #fef9c3 100%)'
+                  : '#fff',
+              border: `1px solid ${isRelax ? '#fbbf24' : tint.border}`,
+              borderLeft: `4px solid ${isRelax ? '#d97706' : tint.ribbon}`,
               borderRadius: 12,
               marginBottom: 10,
               boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)',
@@ -732,6 +764,14 @@ function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelPro
                     padding: '2px 6px', borderRadius: 4,
                   }}>
                     📰 DIGEST
+                  </span>
+                ) : isRelax ? (
+                  <span style={{
+                    background: '#d97706', color: '#fff',
+                    fontSize: 9, fontWeight: 700, letterSpacing: 0.4,
+                    padding: '2px 6px', borderRadius: 4,
+                  }}>
+                    💡 LEARN
                   </span>
                 ) : (
                   <span style={{
@@ -797,5 +837,135 @@ function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelPro
         }
       `}</style>
     </div>
+  );
+}
+
+
+// ── v58.0 — Relax approval modal ────────────────────────────────────────
+
+interface RelaxProposal {
+  control: string;
+  action: 'advisory_mode' | 'autonomy_tier_downgrade' | 'cost_budget_halve';
+  from?: string | number;
+  to?: string | number;
+  evidence?: Record<string, unknown>;
+}
+
+interface RelaxModalState {
+  alertId: string;
+  agentId: string;
+  agentName: string;
+  proposals: RelaxProposal[];
+}
+
+interface RelaxApprovalModalProps {
+  state: RelaxModalState | null;
+  onClose: () => void;
+  onApplied: (alertId: string) => void;
+}
+
+function describeProposal(p: RelaxProposal): string {
+  if (p.action === 'advisory_mode') {
+    const ev = p.evidence || {};
+    const n = (ev.firings_30d as number) ?? 0;
+    const w = (ev.window_days as number) ?? 30;
+    return `${p.control} → advisory mode (fired ${n}× in ${w} days)`;
+  }
+  if (p.action === 'autonomy_tier_downgrade') {
+    return `${p.control} ${p.from ?? '?'} → ${p.to ?? '?'}`;
+  }
+  if (p.action === 'cost_budget_halve') {
+    const ev = p.evidence || {};
+    const util = (ev.recent_utilization_pct as number) ?? 0;
+    return `${p.control} budget $${p.from ?? '?'} → $${p.to ?? '?'} (utilisation ${util}%)`;
+  }
+  return `${p.control} → ${p.action}`;
+}
+
+function RelaxApprovalModal({ state, onClose, onApplied }: RelaxApprovalModalProps) {
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (state) {
+      setSelected(new Set(state.proposals.map((_, i) => i)));
+    } else {
+      setSelected(new Set());
+    }
+  }, [state]);
+
+  if (!state) return null;
+
+  const toggle = (i: number) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(i)) next.delete(i);
+      else next.add(i);
+      return next;
+    });
+  };
+
+  const submit = async () => {
+    const picked = state.proposals.filter((_, i) => selected.has(i));
+    if (picked.length === 0) {
+      antdMessage.warning('Pick at least one to approve');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await api.post<{ applied: unknown[]; rejected: unknown[]; failed: unknown[] }>(
+        `/api/agents/${state.agentId}/relax`,
+        { proposals: picked },
+      );
+      const applied = res.data.applied?.length ?? 0;
+      const failed = res.data.failed?.length ?? 0;
+      const rejected = res.data.rejected?.length ?? 0;
+      if (applied) antdMessage.success(`${applied} relaxation(s) applied`);
+      if (failed) antdMessage.warning(`${failed} failed`);
+      if (rejected) antdMessage.error(`${rejected} rejected (sacred-set guard)`);
+      onApplied(state.alertId);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'request failed';
+      antdMessage.error(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={true}
+      title={`Relax controls on ${state.agentName}`}
+      onCancel={onClose}
+      onOk={submit}
+      okText={`Apply ${selected.size} relaxation(s)`}
+      okButtonProps={{ disabled: selected.size === 0, loading: submitting }}
+      cancelText="Cancel"
+      width={520}
+    >
+      <div style={{ fontSize: 12, color: '#64748b', marginBottom: 12 }}>
+        Pick which relaxations to apply. Sacred controls (PII, Injection,
+        Hallucination, Compliance, Fairness on financial BUs) are never offered.
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {state.proposals.map((p, i) => (
+          <label
+            key={i}
+            style={{
+              display: 'flex', alignItems: 'flex-start', gap: 8,
+              padding: '8px 10px', borderRadius: 8,
+              border: `1px solid ${selected.has(i) ? '#fbbf24' : '#e2e8f0'}`,
+              background: selected.has(i) ? '#fffbeb' : '#fff',
+              cursor: 'pointer',
+            }}
+          >
+            <Checkbox checked={selected.has(i)} onChange={() => toggle(i)} />
+            <span style={{ fontSize: 12, color: '#0f172a', lineHeight: 1.4 }}>
+              {describeProposal(p)}
+            </span>
+          </label>
+        ))}
+      </div>
+    </Modal>
   );
 }
