@@ -50,7 +50,27 @@ except Exception as e:  # noqa: BLE001
     logger.warning("Could not load ai_schema.yaml: %s", e)
 
 # ── Operator guide (loaded once) — runtime toggling, costs, FAQ ─────────
-_GUIDE_PATH = Path(__file__).parent / "ai_guide.md"
+# v58.9 — load Q's knowledge from the SDK-bundled location first
+# (acp.q_knowledge.GUIDE_PATH, shipped in acp-sdk-v0.4.0+) so a
+# client-premises pip install of acp-sdk carries the full guide.
+# Falls back to the dashboard's local copy when the SDK bundling
+# isn't reachable (older SDK install, dev tree, etc.) so behaviour
+# is identical for everything ≤ v58.8.
+_LOCAL_GUIDE_PATH = Path(__file__).parent / "ai_guide.md"
+
+
+def _resolve_guide_path() -> Path:
+    """Prefer the SDK-bundled guide; fall back to the dashboard's local copy."""
+    try:
+        from acp.q_knowledge import GUIDE_PATH as _SDK_GUIDE_PATH
+        if _SDK_GUIDE_PATH.exists():
+            return _SDK_GUIDE_PATH
+    except Exception:
+        pass
+    return _LOCAL_GUIDE_PATH
+
+
+_GUIDE_PATH = _resolve_guide_path()
 _guide_text = ""
 try:
     _guide_text = _GUIDE_PATH.read_text(encoding="utf-8") if _GUIDE_PATH.exists() else ""

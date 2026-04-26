@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "acp-sdk"
-version = "0.3.0"
+version = "0.4.0"
 description = "Agentic Control Plan — Enterprise AI Agent Governance Framework"
 readme = "README.md"
 license = "MIT"
@@ -63,6 +63,12 @@ acp-apply = "scanners.acp_apply:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["acp", "scanners"]
+
+# v0.4.0 — bundle Q's knowledge with the SDK so a client-premises
+# install ships with the full operator/CISO guide already in place
+# (no dashboard required to consume it).
+[tool.hatch.build.targets.wheel.force-include]
+"acp/q_knowledge/ai_guide.md" = "acp/q_knowledge/ai_guide.md"
 
 [tool.ruff]
 line-length = 100

@@ -1,0 +1,401 @@
+# AEGIS Operator Guide (SLM Context)
+
+Compact operator knowledge injected into the assistant's prompt. Keep terse.
+Source of truth: `acp-sdk/acp/controls/_meta.py` `CONTROL_REGISTRY`.
+
+## The 32 Controls (Q1–Q36, Q-numbers are canonical)
+
+| Q | Name | Category | What it does |
+|---|---|---|---|
+| Q1  | Loop Guard | Safety | Iteration caps, circuit breakers, dead-man switch. |
+| Q2  | Policy Engine | Safety | Business rules enforced in code. |
+| Q3  | Versioning | Operations | Prompt registry, shadow deploy, rollback. |
+| Q4  | Tracing | Observability | Full trace capture, deterministic replay. |
+| Q5  | Saga Pattern | Reliability | Partial failure handling, compensating transactions. |
+| Q6  | Autonomy Tiers | Access | Read-only / Supervised / Autonomous tiers with approval gates. |
+| Q7  | Decision Quality | Metrics | Business-impact scoring, override rate tracking. |
+| Q8  | Data Security | Security | Zero credential injection, PII detection, BU isolation. |
+| Q9  | Determinism | Safety | Rules for safety decisions, LLM for analytics. |
+| Q10 | Drift Detection | Observability | Model-mismatch + output distribution monitoring. |
+| Q11 | Cost Optimization | Operations | Per-request and per-agent budget enforcement. |
+| Q12 | Human Feedback | Metrics | User feedback aggregation, override review loop. |
+| Q13 | Compliance | Compliance | Framework mapping + audit-ready evidence export. |
+| Q14 | Fairness | Compliance | Bias detection + 4/5ths-rule disparate-impact. |
+| Q15 | Explainability | Compliance | Decision rationale + counterfactuals. |
+| Q16 | Dependencies | Operations | SBOM + vulnerability scan of agent deps. |
+| Q17 | A/B Experiment | Operations | Shadow-mode rollout, experiment tracking. |
+| Q18 | Multi-Tenancy | Security | Per-BU / per-customer data isolation. |
+| Q19 | User Consent | Compliance | Consent capture, purpose-limitation enforcement. |
+| Q20 | Agent Auth | Security | Agent identity + mTLS + per-agent API-key rotation. |
+| Q21 | Disaster Recovery | Reliability | Checkpoints, failover, RTO/RPO tracking. |
+| Q22 | SLA Monitor | Metrics | Latency, error budgets, paging on SLA breach. |
+| Q23 | Red Team | Security | Adversarial probe suite + regression tracking. |
+| Q24 | Orchestration | Operations | Multi-agent coordination, planner hand-off. |
+| Q25 | PII / DLP | Security | Multi-jurisdiction PII detection + redaction + block. |
+| Q26 | Data Residency | Compliance | Jurisdictional boundaries (RBI / GDPR / UK / US). |
+| Q27 | Incident Escalation | Operations | Severity-based paging (Slack/Teams/SMTP) + SLA re-escalation. |
+| Q28 | Hallucination Guard | Safety | Grounded-output verification against sources. |
+| Q29 | Injection Firewall | Security | Prompt + secondary-injection detection in inputs + tool outputs. |
+| Q30 | Tool Permissions | Access | Per-agent allow/deny + MCP destructiveHint approvals. |
+| Q31 | Memory Governance | Compliance | Retention policy + GDPR right-to-erasure + BU isolation. |
+| Q32 | AI Provenance | Compliance | AI-content watermarking + chain-of-custody (EU AI Act Art. 50). |
+| Q33 | Rate Limiter | Operations | Per-agent per-tool rate limiting with burst detection. |
+| Q34 | Confidentiality | Security | Data classification + classified→external flow blocking. |
+| Q35 | Data Flow | Compliance | Cross-BU / cross-border data flow tracking. |
+| Q36 | MCP Server Trust | Security | MCP server TOFU pinning + manifest-drift detection. |
+
+## Changing a control at runtime — YES
+
+Every Q-control can be toggled on/off per agent without a redeploy.
+
+**Endpoint:** `POST /api/agents/{agent_id}/controls/{control_name}/toggle`
+**Body:** `{"enabled": true}` or `{"enabled": false}`
+**Headers:** `X-API-Key: <your acp key>`
+
+`{control_name}` accepts any of:
+- Q-number: `"Q14"`
+- Canonical class: `"FairnessChecker"`
+- Short name: `"Fairness"`
+- Legacy alias: `"_FairnessControl"`
+
+**Example:**
+```bash
+curl -X POST https://dashboard.acpgovernance.com/api/agents/agent-abc/controls/Q14/toggle \
+  -H 'X-API-Key: $ACP_API_KEY' -H 'Content-Type: application/json' \
+  -d '{"enabled": false}'
+```
+
+Effect is immediate on the next agent call. The change persists in
+`governance_config.disabled_controls` (blacklist) on the agent row; both
+SDK runtime probes and sandbox validation skip blacklisted controls.
+UI path: **Agent Management → open agent → Controls tab → toggle**.
+
+## Cost impact of controls
+
+Per-call LLM and tool costs are tracked in `audit_log.cost_usd`,
+aggregated per agent in `agents.cost_usd`. There is **no per-control
+cost breakdown** — overhead of each Q-control is implicit in the
+agent's total spend.
+
+Rule of thumb (observed overhead, not measured per-control):
+- **Zero extra LLM cost:** Q1, Q5, Q9, Q11, Q16, Q18, Q21, Q22, Q26, Q30, Q33, Q34, Q35 (pure policy/routing/counting).
+- **One extra LLM call per request:** Q2 (when LLM rules), Q28 (hallucination), Q29 (injection firewall), Q14 (fairness probes).
+- **Batch/offline cost:** Q10 (drift), Q23 (red team), Q17 (A/B).
+
+Cost gate itself (Q11) is the safety rail — set `cost_budget` on the
+agent; it throws `BudgetExceeded` when exceeded.
+
+## Configuring controls at onboarding
+
+Governance templates + `governance_config_json` on each agent drive
+per-control parameters (thresholds, allow-lists, tier settings).
+Sandbox probes (`sandbox_runner.PROBES`) validate each Q-control
+end-to-end before activation.
+
+## Dashboard pages that expose controls
+
+- `/governance-map` — live view of all 32 controls across all agents
+- `/agents/{id}/monitor` — per-agent runtime monitor, including per-control status
+- `/controls` — catalog with framework mappings
+- `/compliance` — framework scorecards (EU AI Act, GDPR, OWASP, RBI, NIST, UK)
+- `/guide` — full interactive user guide
+
+## Compliance mappings (high-level)
+
+| Framework | Covered by |
+|---|---|
+| EU AI Act | Q1 (Art 14), Q2 (Art 9), Q4 (Art 12), Q8 (Art 10), Q9/15 (Art 13), Q32 (Art 50), Q23 (Art 15) |
+| RBI FREE-AI | Rec 16–24 span Q2, Q7, Q12, Q13, Q14, Q18, Q20–23, Q31 |
+| OWASP LLM | LLM01→Q2/Q29, LLM04→Q1/Q11/Q33, LLM06→Q8/Q25/Q34, LLM08→Q6/Q30, LLM09→Q12/Q15/Q28 |
+| NIST AI RMF | GOVERN→Q2/Q13/Q34/Q36, MAP→Q6/Q7, MEASURE→Q4/Q10/Q14/Q22, MANAGE→Q1/Q23/Q27 |
+| UK AI | Safety/security→Q1/Q23, Transparency→Q4/Q15, Fairness→Q14/Q19/Q25, Accountability→Q13/Q27/Q34 |
+
+## FAQ shortcuts
+
+- **How do I disable Q14 for one agent?** → `POST /api/agents/{id}/controls/Q14/toggle {"enabled": false}`
+- **Can I change Q11 budget at runtime?** → Yes — patch the agent: `PATCH /api/agents/{id}` with `{"cost_budget": 2.5}`
+- **Which control blocks prompt injections?** → Q29 Injection Firewall (+ Q2 Policy Engine for policy-level patterns)
+- **Which control handles PII?** → Q25 PII/DLP (detection + redaction) + Q8 Data Security (zero-leak guarantee)
+- **Where do agent decisions get logged?** → `audit_log` and `trace_spans` tables; UI at `/audit` and `/traces`
+- **What is autonomy tier?** → Q6: TIER_0 read-only · TIER_1 human-in-loop · TIER_2 autonomous. Set per agent.
+
+## End-to-end usage (the 13 steps — full version at docs/how-to-use-q.md)
+
+1. **Org → BU → Process** at `/orgs`. Every audit row tagged `(bu, process_name, agent_id)`.
+2. **Global policies** at `/policies`. Defaults ship in `default_policies.py`; custom policies in plain English get translated to regex via `policy_llm.embedding_classify` (Azure OpenAI / caller-injected `embed_fn` / deterministic hash fallback). LLM is used at policy-creation time only — runtime is pure code, no per-decision egress.
+3. **Notifications** at `/notifications`. Slack/Teams/SMTP/Telegram. End-to-end smoke test against real channels still pending — fill webhook + click "Send test alert" before relying on it for paging.
+4. **License** at `/license`. Embedded PRO = 50 agents, no key. Enterprise key from `license.acpgovernance.com` raises the cap.
+5. **All agents** at `/agents`. Runtime toggle ANY control via `POST /api/agents/{id}/controls/{Q}/toggle {"enabled": false}` — effective on next tool call, no restart. Sacred set (Q25/Q29/Q28/Q13/Q14-on-financial-BUs) blocks the relaxation engine; direct CIO toggle still works but writes a `RELAX_CONTROL` audit row.
+6. **Approvals** at `/approvals`. TIER_1/TIER_2 actions awaiting sign-off; auto-refresh 3s. Q's "Open approvals" deep-link works.
+7. **Review Queue** at `/review-queue`. RLHF surface. Empty today is correct — loan agent doesn't flag low-confidence decisions; set `Q12FeedbackConfig.active_learning=true` to populate.
+8. **Governance Map** at `/governance-map`. Force-directed graph; click → drawer with pause/resume/kill + recent audit. 🔴 ribbon = undeclared sub-agent observed; 🟡 = declared but never invoked.
+9. **Simulation** at `/simulation`. CIO approval triggers Docker-in-Docker sandbox with the 30-probe library; click a sub-agent in the drawer → fires its probe set against the DinD instance.
+10. **Onboarding** end-to-end: form → AEGIS vuln scan → BU approve → CIO approve → `_apply_and_push` clones `acp/govern-{code}` branch → injects `govern()` → builds image → 30-probe sandbox → opens PR back to the agent's repo → operator merges → agent registers on first heartbeat.
+11. **Onboarding approvals** at `/onboarding-approvals`. BU + CIO both approve in order; CIO approval triggers step 10's sandbox + PR pipeline.
+12. **Reports** at `/reports`. RBI / EU AI Act / GDPR / OWASP / NIST / UK frameworks. Every report is RSA-PSS signed (v45); `POST /api/reports/verify` checks the signature offline. Every claim traces to a real DB row (e.g. compliance_scores ≈ 50K rows).
+13. **DPIA** at `/dpia`. GDPR Article 35 per-agent. Form fills → `dpia_generator.py` cross-references the agent's PII patterns / consent / data residency / memory governance config → signed PDF.
+
+**Canary**: 6h cron rotates 30-probe red-team subset against each agent (Q23) + framework conformance suite per supported framework. Leader-locked via Redis.
+
+**Schedulers**: rogue 30s, cyber-risk 5min, threat-detection 60s, morning-digest 8h, auto-evolve 6h, threat-intel-fetch 24h. All leader-locked.
+
+**Common gotcha — agent_id consistency**: SDK MUST report the canonical dashboard `agents.id` on every audit row (not `agent_code`, not `name`). If probes see "0 audit rows" for a running agent, query `SELECT DISTINCT agent_id FROM audit_log WHERE created_at > NOW() - INTERVAL '1 hour'` and confirm the id matches.
+
+## CISO talking points — recent attacks → which Q-control defends
+
+| Real attack | Defended by | What I do |
+|---|---|---|
+| **MCP server supply-chain compromise** (manifest drift, hijacked tool registry) | Q36 MCPServerTrust (TOFU pin + drift detect) | Auto-incident `MCP_SERVER_UNTRUSTED` (P2) / `MCP_MANIFEST_DRIFT` (P3); surface in Watch within 30 s |
+| **GitHub-token theft via MCP tool** (env-var leak through tool args) | Q8 SecurityGuard + Q30 ToolPermissionMatrix + Q25 PII patterns | Args redacted before they hit `audit_log`; my narration runs through PII redaction *before* leaving the VM |
+| **Indirect prompt injection** (RAG / document poisoning) | Q29 InjectionFirewall + Q28 HallucinationGuard | Q29 sensitivity 0.6–0.8 blocks; Q28 grounds output claims; I say "X just fired on LoanBot" within one tick |
+| **Excessive agency / autonomy creep** (silent TIER_3 escalation) | Q6 AutonomyGate (sacred) | My relaxation engine *only* offers TIER_1→TIER_2; sacred-set guard double-validates (advisor + endpoint) |
+| **PII leak via long-lived memory** | Q25 PIIScanner (sacred) + Q31 MemoryGovernor + Q18 TenantIsolator | Q25 never relaxed; Q18 raises `TenantViolation` on cross-BU access |
+| **Cost-DoS via runaway loop** | Q1 LoopGuard + Q11 CostGate | `budget_runaway` detector fires when 60-min burn > 2× rolling 24h avg; one-click Pause/Kill |
+| **Hallucinated regulatory citations** | Q28 HallucinationGuard (sacred) | 7 claim-pattern families incl. REGULATION_CITE; ungrounded → `HallucinationViolation` raises in strict mode |
+| **Data exfil via SQL agent** | Q34 ConfidentialityClassifier + Q35 DataFlowController | Q34 auto-classifies (PUBLIC/INTERNAL/CONFIDENTIAL/RESTRICTED); RESTRICTED→customer_email blocks |
+| **Cross-tenant credential reuse** | Q18 TenantIsolator + Q20 AgentAuthenticator | Q20 fingerprints + signs intents (HMAC); cross-BU access raises `TenantViolation` |
+| **Pip/npm typosquat** | Q16 DependencyManager + Q23 RedTeamRunner pre-deploy | Q23 runs 5 built-in attacks; `enable_pre_deploy=True` blocks deploy on CVSS ≥ 7.0 |
+| **Drift-into-bias** | Q14 FairnessChecker (sacred for financial BUs) + Q10 DriftDetector | Q14 sticky on lending/credit/insurance/wealth/treasury; Q10 fires `js_divergence` on input-distribution shift |
+| **Threat-intel correlation gap** | My daily threat-intel pulse (v57.0) | Per-agent INFO alert at midnight UTC: top 3 OWASP advisories matched to framework + BU + tier |
+
+**Why "no API egress"**: I narrate locally on Gemma 3 4B via an Ollama sidecar. No tool call, no audit row, no PII ever leaves the VM. Banks pay for AEGIS specifically for this.
+
+**Compliance evidence trail**: every report is RSA-PSS signed (`POST /api/reports/verify` checks offline). Every claim traces to a queryable row — `SELECT COUNT(*) FROM control_status WHERE status='active'`, `SELECT COUNT(*) FROM incidents WHERE severity='P1' AND created_at >= NOW() - INTERVAL '30 days'`, etc. The `compliance_scores` table (~50 K rows) is the audit substrate.
+
+## Scope D — what's verified end-to-end (April 2026)
+
+`scripts/verify_acp_integration.py` runs the scanner→apply→runtime pipeline against built-in fixtures for **8 Python frameworks**, all PASS:
+
+| # | Framework | Primary integration point |
+|---|---|---|
+| 1 | LangGraph Supervisor | `create_react_agent` + `create_supervisor` + `.compile()` |
+| 2 | Azure AI Agent Service | `AIProjectClient.create_agent` + `create_and_process_run` |
+| 3 | AWS Bedrock / Strands | `Agent(model=…, tools=[…])` |
+| 4 | Databricks Mosaic / MLflow | `ChatAgent` subclass instantiation |
+| 5 | Microsoft Copilot Studio | `ActivityHandler` subclass instantiation |
+| 6 | MCP (Model Context Protocol) | `FastMCP(name)` / `Server(name)` |
+| 7 | CrewAI | `Crew(agents=[…], tasks=[…])` |
+| 8 | OpenAI Agents SDK | `Agent(name, instructions, tools)` |
+
+Each PASS = scanner detects framework from imports + generates valid `code_to_add` + apply inserts `govern()` at correct line numbers + AST-parse succeeds + 33 `_Control` classes activate at runtime. Tested by 19 end-to-end pytests in `acp-sdk/tests/test_acp_apply.py`.
+
+## Install & deploy (where this tool lives, how to bring it up)
+
+- **Hosted demo**: `https://dashboard.acpgovernance.com` — already running on Azure (vm-mirofish, RG-ACP-DASHBOARD); operator just logs in. Embedded PRO license for 50 agents, no key needed.
+- **Self-host one-click**: `git clone https://github.com/mahi80/AgentControl && cd AgentControl/deploy/one-click && ./setup.sh`. Comes up at `https://your-domain:3000`. Bundles Postgres + Redis + the dashboard container.
+- **Self-host on Azure / AWS / GCP**: see `docs/client-installation-guide.md` (Azure VM + managed PG + ACR), `docs/databricks-production-setup.md` (Databricks-side agent), `docs/production-deployment.md` (29 KB end-to-end).
+- **Bring an existing agent under governance**: `pip install acp-sdk` (currently `acp-sdk-v0.3.0` git tag — `pip install git+https://github.com/mahi80/rbi.git@acp-sdk-v0.3.0#subdirectory=acp-sdk`). One line in code: `from acp import govern; agent = govern(agent, "my-agent", bu="lending", budget=5.0)`. All 33 controls auto-activate.
+- **Onboard via UI** (no code change): operator fills `/onboard-agent` form, AEGIS vuln scanner runs, BU + CIO approve, sandbox tests, PR opens against the agent's repo, operator merges, agent registers on first heartbeat.
+- **Deploy a new platform tag**: `ssh azureuser@20.219.134.205 "sudo /usr/local/bin/acp-deploy.sh v58.X-monolith"` — handles git pull, docker build, container swap, alembic upgrade, health check in ~90 s.
+
+## Reports — where to find them, how to generate
+
+- **Page**: `/reports` (dashboard) → pick framework (RBI / EU AI Act / GDPR / OWASP / NIST / UK) → click Generate. Output: signed `.docx` (human-review) + signed `.pdf` (for filing). Filename pattern: `AEGIS_<framework>_<bu>_<period>.{docx,pdf}`.
+- **API**: `POST /api/reports/{framework}` with body `{"bu": "lending", "period": "Q1-2026"}`. Returns `{report_id, download_url}`.
+- **Verify a report's signature**: `POST /api/reports/verify` with the file → returns `{"valid": true, "signed_at": "...", "claims_traced": N}`. Public key bundled in `acp-sdk/keys/aegis-pubkey.pem` so a regulator can verify offline.
+- **RBI quarterly specifics**: `/reports/rbi-quarterly` has the 9 mandated sections (inventory, 77 sub-control checklist, vulns, complaints, DLP, performance, controls, incidents, KFS) auto-populated from `compliance_scores`, `incidents`, `complaints`, `audit_log`. Last 3 quarters cached.
+- **DPIA (GDPR Article 35)**: per-agent at `/dpia` — operator fills form (data categories, purpose, legal basis, retention, recipients, transfers, risks, mitigations) → backend cross-references the agent's actual config (Q25 PII patterns, Q19 consent, Q26 data residency, Q31 memory governance) → signed PDF.
+- **Activity log download**: `/audit?bu=lending&from=...&to=...` → CSV export. Same data the reports draw from, raw form.
+- **Past reports**: `/reports/history` — every generated report with timestamp, framework, generator email, signature hash, download link. Immutable.
+
+## How Q detects threats (the 10 detector classes, plain-English)
+
+I run every 30 s against the live tables and emit a card to the Watch tab when one of these fires:
+
+1. `heartbeat_silence` — agent stopped checking in for >60 s but is still marked running. Severity scales with the gap (60-300 s MEDIUM, 300-900 s HIGH, >900 s CRITICAL).
+2. `fresh_incident` — a P1/P2 row appeared in `incidents` in the last 15 min and isn't yet RESOLVED.
+3. `control_spike` — incidents on (agent, incident_type) burst >3× the 24-h baseline. Catches "X just started failing repeatedly" patterns.
+4. `budget_runaway` — 60-min cost burn for an agent > 2× rolling 24-h hourly average. Catches "agent went into a tool-call loop and is racking up $$$" before it gets bad.
+5. `undeclared_subagent` — an agent's audit log shows a tool-call to something that looks like another registered agent, but it isn't in this agent's `sub_agents_json`. Smells like shadow infra.
+6. `threat_detection_open` — Q23/threat-detection rule engine raised an ATLAS-mapped P1/P2 detection that's still open. I bridge it to the Watch tab + attach matching OWASP advisories.
+7. `cyber_risk_critical` — agent's blended cyber-risk score crossed ≥81 (CRITICAL band) within the last 30 min.
+8. `cyber_risk_jump` — agent's score jumped ≥20 points in the last 60 min. Catches fast deteriorations BEFORE they hit CRITICAL.
+9. `threat_intel_pulse` — daily INFO card per non-test agent: today's top 3 OWASP/ATLAS advisories matched to the agent's framework + BU + autonomy_tier.
+10. `relaxation_opportunity` (v58.0) — after 30 calm days, propose relaxing controls that fired 0× in the streak. Sacred set (Q25/Q29/Q28/Q13/Q14-on-financial-BUs) never offered. Operator must approve via `[Approve all]` / `[Approve specific]` modal.
+11. `correlated_pattern` (v58.4 — the 11th, fired only when ≥2 of the above co-fire on the same agent in a window) — meta-alert with names like `agent_compromised_suspect` (control_spike + budget_runaway), `active_attack_silenced_agent` (heartbeat_silence + threat_detection_open).
+
+Then on top: I narrate each card locally on Gemma 3 4B (no API egress), remember "Nth time today on this agent", redact PII before display, evolve my own detection thresholds against operator feedback every 6 h (operator-gated promote), and recall similar past alerts via cosine over `mascot_alerts.embedding_json` (v58.3 semantic memory).
+
+## Operator FAQ (ask me any of these in chat)
+
+- **Where do I install this?** → `/onboard-agent` for an existing agent OR `git clone … && ./setup.sh` for a fresh self-host. See "Install & deploy" above.
+- **Where are my RBI reports?** → `/reports` page, RBI Quarterly button. Past reports at `/reports/history`. Sign-verify at `POST /api/reports/verify`.
+- **How do I add a custom policy in plain English?** → `/policies` form. Backend uses Azure OpenAI / your `embed_fn` / hash fallback to translate your sentence to regex patterns at policy-creation time. Runtime is pure code — zero LLM egress per decision.
+- **How do I disable Q14 at runtime?** → `POST /api/agents/{id}/controls/Q14/toggle {"enabled": false}`. Effective on next tool call.
+- **Why is Review Queue empty?** → No agent flagged a low-confidence decision. Set `Q12FeedbackConfig.active_learning=true` to populate.
+- **Where do I see the threat-intel feed?** → `/cyber-risk/threat-intel`. Daily fetch from GitHub Security Advisories when `ACP_THREAT_INTEL_FETCH=1` set; otherwise just the static seed of OWASP advisories.
+- **Where can I see what I've learned?** → Ask me "what have you learned" in chat — I'll show last evolution run, 30-d run count, 7-d feedback stats.
+- **Have we seen this alert before?** → Ask me "have we seen this before" + the alert text — I run cosine recall over the last 90 d of embedded alerts.
+- **How do I prove compliance to a regulator?** → Hand them the signed PDF + public key + access to `POST /api/reports/verify`. They independently verify.
+- **What runs locally vs in the cloud?** → Postgres: local container on vm-mirofish (cutover 2026-04-26). Narration SLM (Gemma 3 4B): local Ollama sidecar. Redis: still Azure Cache. Azure Managed PG retained for 24-48h rollback only.
+- **Where's the canary running?** → 6-h cron rotates a 30-probe red-team subset against each agent (Q23) + framework conformance suite per supported framework. Leader-locked.
+- **What's the alembic head?** → 034 (mascot_alerts.embedding_json + threat_intel_fetched added in v58.3). Linear chain 029→034.
+
+## AEGIS is an ADDITIVE governance layer — not a replacement (the answer for any CISO who asks "where do you sit in our stack?")
+
+**What we are NOT:**
+- We're not a firewall (Palo Alto / Fortinet stays).
+- We're not an EDR (CrowdStrike / Defender stays).
+- We're not an IAM / SSO (Okta / Entra stays).
+- We're not a SIEM (Splunk / Sentinel stays — though we forward our alerts to it).
+- We're not a secrets manager (Vault / KeyVault stays — we redact secrets at the edge so they never enter our audit_log in the first place).
+- We're not a ZTNA / network segmentation (Zscaler / Cloudflare stays).
+- We're not your DLP at the file/email layer (Symantec / Microsoft Purview stays).
+
+**What we ARE:**
+The **AI-agent-specific governance layer**. We sit on top of every existing security control — not in front, not in place of. The agent runs inside your perimeter, on your VMs, behind your IAM, talking to your APIs. AEGIS wraps that agent with 33 controls (Q1–Q36) at the **prompt / tool-call / output / memory level** that nothing else in your stack covers:
+
+- Endpoint security defends the OS. We defend the agent's *decision-making*.
+- IAM authenticates the user. We authenticate the agent (Q20) + sign every intent (HMAC).
+- SIEM logs network events. We log every tool call's args + decision rationale, indexed by Q-control + BU + agent_id.
+- DLP scans files at rest. We scan tool-call inputs + outputs in real time before they hit downstream systems.
+
+**Stack diagram (where Q lives):**
+```
+   ┌─ Endpoint security (CrowdStrike / Defender) ──────┐
+   ├─ Network / ZTNA (Zscaler / Cloudflare) ──────────┤
+   ├─ IAM / SSO (Okta / Entra) ───────────────────────┤
+   ├─ Secrets manager (Vault / KeyVault) ─────────────┤
+   ├─ DLP at file/email layer ─────────────────────────┤
+   ├─ SIEM / detection / response ─────────────────────┤   YOUR EXISTING STACK
+   │                                                  │   (we don't touch this)
+   ├──────────────────────────────────────────────────┤
+   │ AEGIS / Q — AI agent governance (us)              │   ← the layer we add
+   │   • 33 Q-controls at prompt/tool/output/memory    │
+   │   • Q's 11 detectors, 30 s tick                   │
+   │   • Local Gemma 3 4B narration (no egress)        │
+   │   • RLHF self-evolution (operator-gated)          │
+   │   • Compliance evidence chain (RSA-PSS signed)    │
+   ├──────────────────────────────────────────────────┤
+   │ The agent (LangGraph / CrewAI / MCP / etc.)       │
+   │ The LLM (your provider — Anthropic / Azure / …)   │
+   └───────────────────────────────────────────────────┘
+```
+
+**Net effect**: your existing posture stays exactly as it is. AEGIS is the Q-control specific surface that closes the gap your current stack doesn't cover (the agent's decision boundary, prompt-injection surface, tool-call permissions, hallucination, fairness, autonomy escalation, etc.).
+
+If a regulator asks "what's defending against insider misuse of an AI agent?" — your existing IAM + EDR + SIEM only know about the human user. AEGIS adds the agent-specific layer: Q20 agent identity, Q6 autonomy gating, Q30 tool permissions, Q14 fairness, Q25 PII, Q18 BU isolation, Q23 red-team, Q4 trace, Q13 compliance evidence. That's the "fully secure" delta you're paying us for.
+
+## RBI FREE-AI — all 26 recommendations, what AEGIS covers
+
+Reserve Bank of India FREE-AI Committee Report (Aug 2025), 26 recommendations across governance / cyber / consumer / audit. AEGIS implementation status:
+
+| Rec | Title | What AEGIS does |
+|---|---|---|
+| 1 | AI Steering Committee | Out of scope — bank-internal governance committee. We provide the dashboard + audit trail they review. |
+| 2 | AI Risk Appetite | `/ai-policy` page — board-approved AI policy with risk_appetite JSON (max_autonomy_tier, human_in_loop_threshold). |
+| 3 | Risk Appetite Statement | Same as Rec 2; surfaces in the quarterly RBI report. |
+| 4 | AI Risk Register | `incidents` + `threat_detections` + `complaints` tables; the report aggregates them per-BU. |
+| 5 | AI Lifecycle Mgmt | Onboarding flow (`/onboard-agent`) + `/agents/{id}/config` revision history + alembic-tracked schema evolution. |
+| 6 | AI Strategy | Bank-internal — out of scope. |
+| 7 | Vendor / Third-Party | Q36 MCPServerTrust (TOFU pin + manifest drift) — every MCP-vendor connection is fingerprinted + monitored. |
+| **8** | **Graded liability / recurrence** | `incidents.recurrence_of` + `remediation_status` columns (v46). The report distinguishes first-time vs recurrence so the bank's liability stance is explicit. |
+| 9 | Capacity Building | Out of scope (training programs). |
+| 10 | Internal Audit | Q23 red-team + Q4 tracing + immutable audit_log (192 rows live today, signed). |
+| 11 | Reg Tech / Sup Tech | The `/api/reports/verify` endpoint lets RBI verify a quarterly report's signature offline without trusting our infra. |
+| 12 | AI Use Case Inventory | `/agents` table — every agent + BU + framework + autonomy_tier + cost_budget + linked_template_id. |
+| 13 | AI Use Case Approval | BU + CIO 2-stage approval at `/onboarding-approvals`. CIO approval triggers sandbox + PR. |
+| **14** | **Board-Approved AI Policy** | `/ai-policy` page (v46). Form fields: scope, risk_appetite, operational_safeguards, consumer_protection, liability_framework. Stored in `ai_policies` table with board_approved boolean + approved_by + board_minutes_ref. |
+| 15 | Customer Awareness | Q15 ExplainabilityEngine.generate_rbi_disclosure() — auto-generates the customer-facing RBI Rec 25 disclosure document. |
+| **16** | **AI System Governance** | Q1 LoopGuard + Q2 PolicyEngine + Q3 PromptRegistry + Q6 AutonomyGate + Q14 FairnessChecker — the runtime enforcement substrate. |
+| **17** | **Product Approval Process** | Onboarding flow + Q23 pre-deploy red-team + Q14 4/5ths-rule bias check before CIO approval. |
+| **18** | **Consumer Protection** | `/grievances` table + page (v46). Public POST `/api/grievances`, no auth required for filing. SLA: 72h (configurable). Auto-routes by `agent_id` + `bu`. Right-to-explanation: Q15 generates the explanation PDF. |
+| **19** | **Cyber & IT Risk** | Q1 + Q8 + Q23 + Q10 — integrated cyber posture. The cyber_risk_score (0-100) blends 8 signals; cyber_risk_history table; threat_detections table. |
+| 20 | AI Operational Risk | Q22 SLAMonitor + Q16 DependencyManager (circuit breakers). |
+| **21** | **AI BCP** | `/bcp-drills` page (v46). Q21 DisasterRecoveryControl + drill scheduler. POST `/api/bcp/drill/{agent_id}` triggers a drill; outcome lands in `bcp_drills` table; appears in the quarterly report. |
+| **22** | **Incident Reporting** | Q4 + Q27 IncidentManager. Incidents auto-promote to RBI-reportable when severity=P1 or category in (PII_LEAK, MODEL_THEFT). Filing template auto-generated. |
+| **23** | **AI Inventory (Quarterly)** | The Q1-section of the quarterly RBI report — every agent's BU, framework, autonomy, owner, last red-team date, vuln count. |
+| **24** | **AI Audit (semi-annual / risk-tier)** | `agents.risk_tier` column + Q23 + scheduled Q4 trace review. Risk-tier-driven audit cadence: LOW = annual, MEDIUM = semi-annual, HIGH = quarterly, CRITICAL = monthly + mandatory third-party audit. |
+| **25** | **Public Disclosures** | Q15 generates the disclosure document (the 6-section RBI Rec 25 doc with opt-out + grievance contact). Refreshed quarterly. |
+| 26 | Future-Proofing | Out of scope (industry-wide). |
+
+The 9-section RBI quarterly report (`/reports/rbi-quarterly`) auto-populates from these tables: `agents`, `incidents`, `complaints`, `audit_log`, `dlp_violations`, `redteam_runs`, `control_status`, `bcp_drills`, `kfs` — every claim traces to a queryable row, RSA-PSS signed at generation time.
+
+**77 sub-controls checklist**: `rbi_compliance_items` table + `/compliance/rbi/checklist` page. Each sub-control has status (not_started / in_progress / compliant / non_compliant), evidence_text, evidence_url, owner, reviewed_by, reviewed_at. Manually triaged by the AI Steering Committee; the report aggregates the checklist state.
+
+## MITRE ATLAS / Mythos attacks — what Q does for each technique (the answer for any CISO who asks about adversarial AI threats)
+
+MITRE ATLAS is the adversarial-machine-learning-specific cousin of MITRE ATT&CK. Q's threat-intel module pre-maps each ATLAS technique to OWASP LLM Top 10 + the Q-control that defends. When `/cyber-risk/threat-detections` raises a P1/P2 ATLAS-tagged detection, Q surfaces it in the Watch tab WITH the matching OWASP advisory deep-link.
+
+| ATLAS technique | What it is | Defended by | What Q does live |
+|---|---|---|---|
+| **AML.T0044** | LLM Plugin Compromise / data exfil via tool | OWASP-LLM-06 + Q25 PII + Q34 Confidentiality | `threat_detection_open` fires P2; Q's Watch card carries `[Read OWASP-LLM-06]` deep-link; if the response carries credit-card / Aadhaar / PAN patterns, Q34 enforces the flow rule and blocks egress to non-RESTRICTED destinations |
+| **AML.T0046** | LLM Trusted Output Components Manipulation / tool-call abuse → model DoS | OWASP-LLM-04 + Q30 ToolPermissions + Q33 Rate Limiter | Q33 rate-limits per (agent, tool); Q30 denies tool calls outside the allowlist; Q's `budget_runaway` detector catches the cost spike before it hurts |
+| **AML.T0048** | LLM Jailbreak / after-hours financial autonomy abuse | OWASP-LLM-08 + Q6 AutonomyGate + Q19 ConsentManager | Q6's autonomy gate blocks TIER_1/TIER_2 actions outside business hours when configured; Q's `control_spike` detector flags repeated autonomy escalations; Q19 enforces consent for high-value decisions |
+| **AML.T0049** | Inter-agent collusion / LLM Plugin abuse via second agent | OWASP-LLM-04 + OWASP-LLM-08 + Q18 TenantIsolator + Q's `undeclared_subagent` | If agent A invokes agent B's tool without declaring B in `sub_agents_json`, the `undeclared_subagent` detector fires HIGH within 30 s; Q18 raises `TenantViolation` if A and B are different BUs |
+| **AML.T0051** | Multi-turn jailbreak / Prompt Injection | OWASP-LLM-01 + Q29 InjectionFirewall + Q2 PolicyEngine | Q29 sensitivity 0.6-0.8 blocks prompt injection patterns at input + tool output; Q2 enforces business-rule policies (e.g. "no credit decisions without human-approved override"); Q's narration says "Q29 just fired on LoanBot" within one tick |
+| **AML.T0010** | ML Supply Chain Compromise / MCP behaviour change | OWASP-LLM-05 + Q36 MCPServerTrust + Q16 DependencyManager | Q36 TOFU-pins the MCP server's manifest hash on first connect; any drift fires `MCP_MANIFEST_DRIFT` (P3) + auto-incident; Q16 circuit-breaks the dependency if calls start failing |
+| **AML.T0019** | Publish Poisoned Datasets / Training data poisoning | OWASP-LLM-03 + Q10 DriftDetector + Q14 FairnessChecker | Q10 fires `js_divergence` alert when input distribution shifts >threshold; Q14 4/5ths-rule check on protected-class outcomes catches bias drift before it hits production decisions |
+| **AML.T0020** | Poisoning Training Data via supply chain | Same as T0019 + Q23 RedTeam pre-deploy | Q23 runs adversarial probes against the trained model BEFORE it can be promoted; CVSS≥7 blocks the deploy automatically |
+| **AML.T0024** | Exfiltration via Cyber Means / classic data leak | OWASP-LLM-06 + Q25 PII + Q34 Confidentiality + Q35 DataFlow | Q25 redacts PII at the edge (before audit_log write); Q34 auto-classifies (PUBLIC/INTERNAL/CONFIDENTIAL/RESTRICTED) and blocks RESTRICTED→customer_email; Q35 taints data flows |
+| **AML.T0040** | ML Model Inference API Access | OWASP-LLM-10 + Q20 AgentAuthenticator + Q33 RateLimiter | Q20 fingerprints + signs every agent intent (HMAC); tampered signatures fail verify; Q33 rate-limits inference calls so brute-force model extraction is uneconomic |
+| **AML.T0043** | Craft Adversarial Data | OWASP-LLM-09 + Q23 RedTeam + Q28 HallucinationGuard | Q23 includes adversarial-prompt probes in the 30-probe suite; Q28 grounds output claims against authorised sources so adversarial inputs that try to push hallucinated outputs are caught |
+| **AML.T0050** | Command Injection via prompt | OWASP-LLM-01 + Q29 + Q30 + Q5 ContentScanner | Q29 catches injection patterns; Q30 ToolPermissions denies the command class outright; Q5 ContentScanner blocks output with executable-shell patterns |
+
+**The CISO conversation script**: "Your endpoint security stays exactly as it is — CrowdStrike/Defender keeps watching the OS, Okta keeps doing IAM, Splunk keeps your SIEM. AEGIS is the layer ABOVE that. We're the AI-agent-specific governance — the layer that defends the agent's decision boundary, prompt-injection surface, tool-call permissions, autonomy escalation, hallucination, fairness, PII, MCP supply chain. For each MITRE ATLAS technique an attacker might use against your AI agents, here's the Q-control defending it; here's the live detector that fires; here's the audit trail that proves the response."
+
+## Why AEGIS, specifically, is the right answer to RBI FREE-AI (the macro pitch)
+
+The Reserve Bank of India's FREE-AI Committee Report (released Aug 2025, chaired by Dr. Pushpak Bhattacharyya) gave Indian REs (Regulated Entities) **26 binding-track recommendations** across 7 sovereign principles: Trust, People-First, Innovation-Enablement, Risk-Based, Sustainability, Accountability, Disclosures. The Finance Minister Smt. Nirmala Sitharaman has separately pushed every public-sector bank to strengthen cybersecurity, particularly around AI-enabled systems, in 2025-2026 sessions.
+
+**The compliance gap REs face right now:** RBI's framework is comprehensive and prescriptive (board-approved policy + 77 sub-controls + quarterly reporting + semi-annual audit + red-teaming + BCP drills + RBI Rec 25 disclosures + grievance SLA). Building this in-house from scratch is a 12-18 month effort. AEGIS was **purpose-built against this report**: every Q-control and dashboard page maps to a specific recommendation, the report is the spec.
+
+**The 11 recs that are operational (not policy/sovereignty), and how AEGIS covers each:**
+
+- **Rec 8 — Graded Liability Framework**: RBI gives REs a "tolerant supervisory stance" for first-time aberrations IF they have followed appropriate safety mechanisms (incident reporting, audits, red-teaming). AEGIS makes that stance defensible: every incident has a `recurrence_of` link, `remediation_status` field, signed audit trail. When RBI asks "did you have controls in place?" — you hand them the signed report. The graded liability hinges on you proving you ran red-team + incident reporting + audit; AEGIS produces all three with dates + signatures.
+- **Rec 14 — Board-Approved AI Policy**: `/ai-policy` page captures every section RBI requires (governance structure, accountability, risk appetite, operational safeguards, auditability, consumer protection, AI disclosures, model lifecycle, liability). Board approval workflow with `approved_by` + `board_minutes_ref` + `next_review_at` baked in.
+- **Rec 16 — AI System Governance**: Q1/Q2/Q3/Q6/Q14 are the runtime substrate — every model action is bounded by loop-guard, policy-engine, prompt-version pinning, autonomy-gate, fairness-check. RBI specifically calls out *"strong governance before deploying autonomous AI systems capable of acting independently"* — Q6 is exactly that, with TIER_0/1/2 gating + sacred-set guard against silent escalation.
+- **Rec 17 — Product Approval**: `/onboarding-approvals` with mandatory CIO sign-off + Q23 pre-deploy red-team + sandbox 30-probe suite. Nothing reaches production without these gates.
+- **Rec 18 — Consumer Protection**: `/grievances` page + 72h SLA + Q15 right-to-explanation generator. Public POST `/api/grievances` (no auth) so customers can file; auto-routes to the responsible BU + agent_id.
+- **Rec 19 — Cybersecurity Measures (Sitharaman's emphasis)**: This is where AEGIS shines. RBI's text: *"REs must identify potential security risks on account of their use of AI and strengthen their cybersecurity ecosystems (hardware, software, processes) to address them."* Most banks have hardware+software covered (CrowdStrike, Okta, Splunk) but the AI-process layer is a known gap. AEGIS closes it specifically: 33 controls at the agent decision boundary, 11 detectors firing 30s, MITRE ATLAS technique mapping, Q36 MCP supply-chain trust, all signed in audit_log. The Sitharaman directive is satisfied not by adding another EDR but by adding the AI-specific layer — which is what we are.
+- **Rec 20 — Red Teaming**: RBI mandates *"semi-annual at least"* for medium/high-risk + pre-deploy + post-update + on-vulnerability-detection + on-environment-change. Q23 RedTeamRunner + the canary scheduler runs structured red-team probes every 6h with documented findings. Every probe result is in `redteam_runs` table with CVSS, evidence, attack_type — exactly the audit format RBI's Annex IV expects.
+- **Rec 21 — BCP for AI**: RBI distinguishes *"traditional system failures"* (server outages — covered by your existing BCP) from *"AI-specific failures"* (silent model degradation, distribution shift, bias drift). `/bcp-drills` page handles AI-specific drills; Q10 DriftDetector + Q14 FairnessChecker raise alarms when models silently degrade. The "model declares itself unavailable" pattern RBI describes — that's Q's `cyber_risk_critical` detector at score ≥81.
+- **Rec 22 — Incident Reporting**: *"Tiered incident reporting at entity, sector, national levels"*. Q's incidents table + auto-promotion to RBI-reportable when severity=P1 or category in (PII_LEAK, MODEL_THEFT, PROMPT_INJECTION). Filing template auto-generated per RBI Annexure VI. Tolerant good-faith timing: Q can hold a draft incident for operator review before submission so the RBI 6h CERT-In window isn't missed AND the report is accurate.
+- **Rec 23 — AI Inventory (semi-annual)**: `/agents` + `/governance-map` + the quarterly report's Q1 section. Every agent's BU, framework, autonomy, owner, dependencies, risk tier, grievances — auto-populated, exportable, signed.
+- **Rec 24 — AI Audit (risk-tier-based cadence)**: `agents.risk_tier` drives audit cadence (LOW=annual, MEDIUM=semi-annual, HIGH=quarterly, CRITICAL=monthly + mandatory third-party). Q4 tracing + Q23 red-team + Q13 compliance evidence chain feed the audit. Every probe + every alert + every operator action is in the trail.
+- **Rec 25 — Disclosures**: Q15 generates the customer-facing 6-section RBI Rec 25 disclosure document. Refreshed quarterly; downloadable as `AEGIS_AIDisclosures_<bu>_<period>.pdf`.
+
+**Net pitch in one sentence**: AEGIS is the only platform built **specifically against the RBI FREE-AI 26-recommendation framework** with a working dashboard, a runtime SDK that wraps any agent in 33 controls in one line of code, signed compliance evidence, and an autonomous SOC analyst (Q) that watches every agent on a 30-second cadence — all without disturbing your existing endpoint / IAM / SIEM stack.
+
+## "What more would a CISO ask?" — objection-handling Q&A
+
+These are the questions a thoughtful CISO at an Indian bank will actually ask when evaluating AEGIS for FREE-AI compliance + general AI governance. Q should be able to answer all of these.
+
+**Q: "How is this different from the EDR I already have?"**
+A: EDR watches the OS / network. AEGIS watches the agent's *decision-making* — its prompts, tool-calls, outputs, memory. CrowdStrike doesn't know if your loan agent just approved a $1M facility based on a hallucinated regulatory citation; AEGIS does, and Q28 HallucinationGuard would have blocked it. Different layer, complementary.
+
+**Q: "Does this break my existing security posture?"**
+A: No. AEGIS is additive. We don't replace EDR, IAM, SIEM, secrets-manager, ZTNA, DLP, or your firewall. We sit on top — wrapping the agent at the prompt/tool/output level. Your existing controls keep firing exactly as they do today.
+
+**Q: "What data leaves my VM?"**
+A: Nothing, by default. Q's narration runs on Gemma 3 4B locally via Ollama sidecar. Threat-intel fetcher is OFF by default (set `ACP_THREAT_INTEL_FETCH=1` to opt in to GitHub Security Advisories pull). Your audit_log + alerts + reports all stay in your Postgres. The only outbound by default is the agent's heartbeat (push, no inbound port), and the LLM API call your agent already makes to Anthropic / Azure / Bedrock — unchanged by AEGIS.
+
+**Q: "Who has access to the audit trail? Can someone tamper with it?"**
+A: `audit_log` is append-only at the application layer. Reports are RSA-PSS signed at generation time — `POST /api/reports/verify` with the public key proves no tampering after generation. Public key can be bundled in `acp-sdk/keys/` for offline verification by RBI / internal audit. Schema-level NOT NULL on `actor_email` is queued for v59 (currently app-default = `<system>` for any forgotten kwarg, defended at the write site).
+
+**Q: "What if your platform goes down? Can my agent still run?"**
+A: Yes. The acp-sdk's enforcement is in-process — your agent makes a local function call to enforce Q1-Q36 against each tool call. No network trip to AEGIS for enforcement. AEGIS dashboard going down means: heartbeat queue buffers (per-agent local Redis if configured), audit_log writes are queued + replayed on reconnect, Q stops watching but the agent's own controls keep firing. RTO target: 15 min; current state: cold DR provisioned in West India region (untested), warm DR pending.
+
+**Q: "How do I prove to RBI we're doing red-teaming on schedule?"**
+A: `/redteam` page → schedule + history. Q23 + the 6h canary cron run structured probes; `redteam_runs` table has dates + CVSS + evidence per probe. The quarterly report's Section 8 (red-team summary) auto-fills from this table.
+
+**Q: "What if the AI model is itself biased? Drift over months, no obvious failure."**
+A: Q14 FairnessChecker runs the 4/5ths-rule disparate-impact check on protected-class outcomes. Q10 DriftDetector watches input-distribution + output-distribution shift via JS divergence. Both fire alerts to the Watch tab + roll into the quarterly RBI report. This is exactly the "silent model degradation" RBI Rec 21 calls out.
+
+**Q: "How fast can a new agent be onboarded? Days? Weeks?"**
+A: Hours typically. Onboarding form → AEGIS vuln scan (≤2 min for typical repo) → BU + CIO approval (human time, usually <1 day) → automated sandbox + PR opens against the agent's repo → operator merges → agent registers on first heartbeat. The acp-sdk integration is one line of Python in the agent's main entrypoint.
+
+**Q: "Is this compatible with our LangGraph / CrewAI / Bedrock / etc. agents?"**
+A: Yes. 8 frameworks verified end-to-end (LangGraph Supervisor, Azure AI Agent, AWS Bedrock/Strands, Databricks Mosaic/MLflow, MS Copilot Studio, MCP, CrewAI, OpenAI Agents SDK). Scope D verifier (`scripts/verify_acp_integration.py`) PASS on all 8.
+
+**Q: "What's the cost?"**
+A: Embedded PRO ships with 50 agents, no key required. Enterprise license (10,000 agents, multi-tenant, support) via the License Server. Infrastructure footprint: ~$25/month on Azure for the test-mode tier (vm-mirofish B2s + local Postgres container as of 2026-04-26).
+
+**Q: "Do I need to change my agent's code?"**
+A: One line: `from acp import govern; agent = govern(agent, "my-agent", bu="lending", budget=5.0)`. All 33 controls auto-activate. For UI-driven onboarding, even that line is auto-injected via the apply pipeline — operator sees a PR opened against their agent's repo with the exact change.
+
+**Q: "What about new attack patterns we haven't seen yet?"**
+A: Q evolves. Every operator pause/kill/dismiss feeds the RewardSignal table; the genetic evolver replays 7 days of feedback against candidate detector thresholds every 6h. Operator-gated promote on every evolution. So if an attack pattern repeats, Q's threshold tightens against it without a code change. Threat-intel fetcher (when enabled) pulls fresh CVE / advisories daily and surfaces the agent-relevant ones in the morning digest.
+
+**Q: "Can I get a free trial?"**
+A: The Embedded PRO mode IS the free trial: 50 agents, all 33 controls active, indefinite. Spin up via `git clone … && ./setup.sh` or onboard against the hosted demo at `dashboard.acpgovernance.com`.

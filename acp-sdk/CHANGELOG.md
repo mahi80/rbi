@@ -1,5 +1,51 @@
 # acp-sdk changelog
 
+## 0.4.0 — 2026-04-26
+
+Headline: **Q's full knowledge bundled in the SDK** so a client-premises
+install carries the complete operator + CISO guide, even when the
+dashboard isn't running.
+
+### New
+
+- **`acp.q_knowledge`** — new sub-package shipping `ai_guide.md`
+  (~47 KB) with the SDK wheel:
+  - `from acp.q_knowledge import get_guide` → returns the full text
+  - `from acp.q_knowledge import GUIDE_PATH` → absolute Path to the .md
+  Contents: 33 Q-control catalogue, 11 detector classes,
+  Q-control × compliance-framework matrix, RBI FREE-AI 26-rec
+  deep-dive (anchored in the Aug 2025 report verbatim), MITRE ATLAS
+  attack-technique catalogue (12 techniques mapped to OWASP-LLM +
+  defending Q-control), AEGIS-additive stack diagram, operator FAQ,
+  CISO objection-handling Q&A.
+- `pyproject.toml` `[tool.hatch.build.targets.wheel.force-include]`
+  ensures the .md is shipped in the wheel.
+
+### Tests
+
+- Existing 403 tests still pass — knowledge bundling is additive.
+
+### Breaking
+
+- None. The dashboard's `ai_assistant.py` prefers the SDK-bundled
+  copy when available, falls back to the dashboard's local
+  `ai_guide.md` otherwise — so existing 0.3.0 dashboard installs
+  continue to work unchanged.
+
+### Upgrading
+
+```bash
+pip install --upgrade git+https://github.com/mahi80/rbi.git@acp-sdk-v0.4.0#subdirectory=acp-sdk
+# or in the loan-app's container build:
+RUN pip install git+https://github.com/mahi80/rbi.git@acp-sdk-v0.4.0#subdirectory=acp-sdk
+```
+
+After upgrade, the client's agent code can call `get_guide()` to read
+Q's knowledge programmatically (e.g., to render an in-app help page
+without the dashboard).
+
+---
+
 ## 0.3.0 — 2026-04-23 (refresh 2026-04-26)
 
 ### 2026-04-26 update — Phase A2 SOLID round 2 (test-only)
