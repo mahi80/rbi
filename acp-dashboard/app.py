@@ -9781,8 +9781,21 @@ async def list_ai_threat_intel(category: str = "all", severity: str = "all"):
         advisories = [a for a in advisories if a.get("category") == category]
     if severity and severity != "all":
         advisories = [a for a in advisories if a.get("severity") == severity]
+    # v59.3: sort by severity first (CRITICAL → HIGH → MEDIUM → LOW), then by
+    # published date DESC (newest first within each severity bucket). Operator
+    # feedback: "should be sorted based on date" — was severity-only before.
     severity_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
-    advisories = sorted(advisories, key=lambda a: severity_rank.get(a.get("severity", "LOW"), 99))
+    advisories = sorted(
+        advisories,
+        key=lambda a: (
+            severity_rank.get(a.get("severity", "LOW"), 99),
+            # Negate by reversing the date string sort: ISO dates sort
+            # lexicographically, so we use a tuple that sorts newer-first.
+            # "" → empty string sorts before any date; we want missing dates
+            # last within their severity bucket, so map to "0000-00-00".
+            tuple(-int(p) for p in (a.get("published") or "0000-00-00").split("-")),
+        ),
+    )
     return {
         "advisories": advisories,
         "categories": data.get("categories", {}),

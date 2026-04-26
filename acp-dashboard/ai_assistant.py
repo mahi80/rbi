@@ -77,6 +77,61 @@ try:
 except Exception as e:  # noqa: BLE001
     logger.warning("Could not load ai_guide.md: %s", e)
 
+
+# ── v59.3: Q's threat intel awareness ────────────────────────────────────
+# Load seed/ai_threat_intel.json at module init and synthesise a compact
+# markdown table (id + severity + title + published + ACP control). Append
+# to _guide_text so Q can cite specific CVEs / OWASP IDs / vendor advisories
+# when the operator asks "any MCP threats?" / "what's the latest?" — without
+# us having to add a separate intent. Table format makes it grep-friendly
+# inside the SLM's context window.
+def _load_threat_intel_for_q() -> str:
+    intel_path = Path(__file__).parent / "seed" / "ai_threat_intel.json"
+    if not intel_path.exists():
+        return ""
+    try:
+        import json as _json
+        data = _json.loads(intel_path.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not load ai_threat_intel.json: %s", e)
+        return ""
+    advisories = data.get("advisories", [])
+    if not advisories:
+        return ""
+    severity_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+    advisories = sorted(
+        advisories,
+        key=lambda a: (
+            severity_rank.get(a.get("severity", "LOW"), 99),
+            tuple(-int(p) for p in (a.get("published") or "0000-00-00").split("-")),
+        ),
+    )
+    lines = [
+        "",
+        "## Q's Threat Intel Library (v59.3)",
+        "",
+        "Curated advisories Q can cite when operators ask about threats / CVEs / "
+        "supply-chain risks. Every entry maps to the ACP control that mitigates it. "
+        "Sorted by severity then newest-first.",
+        "",
+        "| Severity | ID | Title | Published | ACP Control |",
+        "|---|---|---|---|---|",
+    ]
+    for a in advisories:
+        lines.append(
+            f"| {a.get('severity', '?')} | {a.get('id', '?')} | "
+            f"{(a.get('title') or '')[:80]} | {a.get('published', '?')} | "
+            f"{a.get('acp_control', '—')} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+_threat_intel_md = _load_threat_intel_for_q()
+if _threat_intel_md and _guide_text:
+    # Append after the guide so Q's primary knowledge stays first in context.
+    _guide_text = _guide_text + "\n" + _threat_intel_md
+
 # ── Read-only DB engine (lazy) ────────────────────────────────────────────
 _reader_engine: Any = None
 
