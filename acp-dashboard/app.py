@@ -822,6 +822,7 @@ try:
         SandboxTestRunModel, SandboxProbeResultModel, CanaryRunModel,
         ReportLogModel, DpiaReportModel, MCPServerTrustModel,
         AIPolicyModel, BCPDrillModel, GrievanceModel, MascotAlertModel,
+        MascotAlertFeedbackModel,
         CyberRiskHistoryModel, ThreatDetectionModel, PlaybookTemplateModel,
     )
     from sqlalchemy.orm import Session as SASession
@@ -8452,6 +8453,90 @@ async def mark_rogue_alerts_seen(request: Request):
         return JSONResponse({"error": str(e)[:200]}, status_code=500)
 
 
+# ── v56.0 — Mythos feedback capture (RewardSignal upstream) ──────────────
+
+
+@app.post("/ai/rogue-alerts/{alert_id}/feedback")
+async def record_rogue_alert_feedback(alert_id: str, request: Request):
+    """Log an operator interaction with a Mythos alert.
+
+    Called by the Watch tab BEFORE the action endpoint (pause/kill) or
+    BEFORE acknowledging a dismiss, so the row carries the operator's
+    actual intent. Body: ``{"event_type": "pause"|"kill"|"dismiss", "notes"?}``.
+
+    Idempotent per (alert_id, event_type) — frontend retries are safe.
+    """
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    if not user:
+        return JSONResponse({"error": "auth required"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    event_type = str(body.get("event_type") or "").strip().lower()
+    notes = str(body.get("notes") or "")[:1000]
+    try:
+        from mascot_feedback import record_feedback, VALID_EVENT_TYPES
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"error": f"mascot_feedback unavailable: {e}"}, status_code=500)
+    if event_type not in VALID_EVENT_TYPES:
+        return JSONResponse(
+            {"error": f"invalid event_type {event_type!r}",
+             "valid": sorted(VALID_EVENT_TYPES)},
+            status_code=400,
+        )
+    try:
+        with _db_session() as s:
+            row = record_feedback(
+                s, alert_id=alert_id, event_type=event_type,
+                operator_email=(user or {}).get("email") or None,
+                notes=notes,
+            )
+            return JSONResponse({"ok": True, "feedback": row})
+    except Exception as e:  # noqa: BLE001
+        logger.exception("record_rogue_alert_feedback failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+@app.get("/ai/mascot/feedback")
+async def list_mascot_feedback(
+    request: Request,
+    since_hours: int = 168,  # default 7 days
+    limit: int = 200,
+):
+    """Read the Mythos feedback log as RewardSignal-shaped dicts.
+
+    Default window is 7 days (matches the v56.2 evolver fitness window).
+    Use ``since_hours=24`` for the morning-digest scope. Plus a small
+    `stats` summary so the UI can show "this week: +40, -3, 0.42 avg
+    reward" without a second round-trip.
+    """
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    if not user:
+        return JSONResponse({"error": "auth required"}, status_code=401)
+    since_hours = max(1, min(int(since_hours), 24 * 30))  # cap at 30 days
+    limit = max(1, min(int(limit), 2_000))
+    try:
+        from mascot_feedback import to_reward_signals, stats_window
+        since = datetime.utcnow() - timedelta(hours=since_hours)
+        with _db_session() as s:
+            signals = to_reward_signals(s, since=since, limit=limit)
+            stats = stats_window(s, since=since)
+        return JSONResponse({
+            "signals": signals,
+            "count": len(signals),
+            "stats": stats,
+            "since_hours": since_hours,
+        })
+    except Exception as e:  # noqa: BLE001
+        logger.exception("list_mascot_feedback failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
 def _persist_rogue_alerts(alerts: list[dict]) -> int:
     """Insert new alerts; skip ones whose signature already has an
     unacknowledged row newer than ROGUE_DEDUP_WINDOW_MIN.
@@ -8613,6 +8698,11 @@ async def start_rogue_scanner():
             rogue-scanner leader lock — only one worker per cluster
             emits a digest per bucket. Bucket-keyed signature in the
             mascot_alerts table double-protects against duplicate emit.
+
+            v56.0 — also runs the mascot_alert_feedback sweep_expired
+            pass on the same tick (cheap, idempotent, dedupes by
+            (alert_id, 'expired')). Lets the v56.2 evolver count
+            "operator never reacted" as a mild negative signal.
             """
             if not _try_become_or_remain_rogue_leader():
                 return
@@ -8621,14 +8711,23 @@ async def start_rogue_scanner():
                     digest = generate_morning_digest(s)
                 if digest is None:
                     logger.info("[ACP] morning digest tick — no activity in window, skipping")
-                    return
-                inserted = _persist_rogue_alerts([digest])
-                app.state.rogue_last_digest_at = datetime.utcnow()
-                if inserted:
-                    logger.info(
-                        f"[ACP] morning digest emitted (window starting "
-                        f"{digest['context'].get('window_start')})"
-                    )
+                else:
+                    inserted = _persist_rogue_alerts([digest])
+                    app.state.rogue_last_digest_at = datetime.utcnow()
+                    if inserted:
+                        logger.info(
+                            f"[ACP] morning digest emitted (window starting "
+                            f"{digest['context'].get('window_start')})"
+                        )
+                # v56.0 — sweep expired feedback rows after the digest
+                try:
+                    from mascot_feedback import sweep_expired
+                    with _db_session() as s2:
+                        n_expired = sweep_expired(s2)
+                    if n_expired:
+                        logger.info(f"[ACP] mascot_feedback sweep marked {n_expired} alert(s) expired")
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"[ACP] feedback sweep failed: {e}")
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"[ACP] morning digest tick failed: {e}")
 

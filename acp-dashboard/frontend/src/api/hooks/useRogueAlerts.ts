@@ -14,9 +14,10 @@ interface UseRogueAlertsResult {
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
-  ack: (id: string) => Promise<void>;
+  ack: (id: string, eventType?: 'dismiss' | 'ack') => Promise<void>;
   markAllSeen: () => Promise<void>;
-  runAction: (action: AiQuickAction) => Promise<{ ok: boolean; message?: string }>;
+  runAction: (action: AiQuickAction, alertId?: string) => Promise<{ ok: boolean; message?: string }>;
+  recordFeedback: (alertId: string, eventType: string) => Promise<void>;
 }
 
 /**
@@ -62,14 +63,25 @@ export function useRogueAlerts(opts: UseRogueAlertsOptions = {}): UseRogueAlerts
     };
   }, [enabled, pollMs, refresh]);
 
-  const ack = useCallback(async (id: string) => {
+  const recordFeedback = useCallback(async (alertId: string, eventType: string) => {
+    try {
+      await api.post(`/ai/rogue-alerts/${alertId}/feedback`, { event_type: eventType });
+    } catch {
+      // Best-effort — never block the UI for a reward-signal log.
+    }
+  }, []);
+
+  const ack = useCallback(async (id: string, eventType: 'dismiss' | 'ack' = 'dismiss') => {
+    // v56.0 — log the feedback FIRST so the row carries the operator's
+    // intent (dismiss vs ack vs an action that auto-acked). Best-effort.
+    await recordFeedback(id, eventType);
     try {
       await api.post(`/ai/rogue-alerts/${id}/ack`);
       setAlerts((prev) => prev.filter((a) => a.id !== id));
     } catch (err: any) {
       setError(err?.message || 'ack failed');
     }
-  }, []);
+  }, [recordFeedback]);
 
   const markAllSeen = useCallback(async () => {
     try {
@@ -81,9 +93,15 @@ export function useRogueAlerts(opts: UseRogueAlertsOptions = {}): UseRogueAlerts
   }, []);
 
   const runAction = useCallback(
-    async (action: AiQuickAction): Promise<{ ok: boolean; message?: string }> => {
+    async (action: AiQuickAction, alertId?: string): Promise<{ ok: boolean; message?: string }> => {
       if (action.action && action.agent_id) {
         const verb = action.action.replace(/_agent$/, '');
+        // v56.0 — log the operator's intent BEFORE firing the action,
+        // so the reward-signal upstream captures intent regardless of
+        // whether the action endpoint succeeds. Best-effort.
+        if (alertId && (verb === 'pause' || verb === 'kill')) {
+          await recordFeedback(alertId, verb);
+        }
         try {
           await api.post(`/api/agents/${action.agent_id}/${verb}`);
           return { ok: true };
@@ -101,8 +119,8 @@ export function useRogueAlerts(opts: UseRogueAlertsOptions = {}): UseRogueAlerts
       }
       return { ok: false, message: 'unhandled action' };
     },
-    [],
+    [recordFeedback],
   );
 
-  return { alerts, scanner, loading, error, refresh, ack, markAllSeen, runAction };
+  return { alerts, scanner, loading, error, refresh, ack, markAllSeen, runAction, recordFeedback };
 }

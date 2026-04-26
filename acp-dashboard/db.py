@@ -1551,6 +1551,56 @@ class MascotAlertModel(Base):
         }
 
 
+class MascotAlertFeedbackModel(Base):
+    """v56.0 — operator-interaction log for Mythos alerts.
+
+    One row per operator action on a Watch-tab card (or per 24h-expired
+    sweep). Mirrors the shape that `acp_evolve.rlhf.RewardModel`
+    consumes via its `add_signals_from_feedback` entry point — see
+    `mascot_feedback.to_reward_signals()` for the conversion.
+
+    The eventual evolution loop (v56.2) reads from this table
+    (last 7 days) to score candidate genomes against actual operator
+    behavior.
+    """
+
+    __tablename__ = "mascot_alert_feedback"
+
+    id = Column(
+        String(64), primary_key=True,
+        default=lambda: f"maf_{uuid.uuid4().hex[:16]}",
+    )
+    alert_id = Column(String(64), nullable=False, index=True)
+    # pause | kill | dismiss | expired (reserved: ack, override, rating)
+    event_type = Column(String(32), nullable=False, index=True)
+    operator_email = Column(String(255), nullable=True)
+    agent_id = Column(String(128), nullable=True, index=True)
+    issue_type = Column(String(64), nullable=True, index=True)
+    severity = Column(String(16), nullable=True)
+    bu = Column(String(64), nullable=True, index=True)
+    time_to_action_seconds = Column(Integer, nullable=True)
+    notes = Column(Text, nullable=False, default="")
+    created_at = Column(
+        DateTime, nullable=False,
+        default=datetime.utcnow, index=True,
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "alert_id": self.alert_id,
+            "event_type": self.event_type,
+            "operator_email": self.operator_email,
+            "agent_id": self.agent_id,
+            "issue_type": self.issue_type,
+            "severity": self.severity,
+            "bu": self.bu,
+            "time_to_action_seconds": self.time_to_action_seconds,
+            "notes": self.notes or "",
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 def _loads(raw: str | None) -> dict | list:
     """Defensive json.loads for Text columns holding JSON — used by v46 models."""
     if not raw:

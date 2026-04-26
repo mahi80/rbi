@@ -485,7 +485,7 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
                 onClose();
                 return;
               }
-              const res = await runAction(a);
+              const res = await runAction(a, alert?.id);
               if (res.ok) {
                 antdMessage.success(`${a.label} done`);
                 if (alert) ack(alert.id);
