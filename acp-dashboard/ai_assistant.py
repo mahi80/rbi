@@ -716,54 +716,53 @@ def _ollama_chat(system: str, user: str, max_tokens: int, want_json: bool) -> st
 
 
 def _slm_json(system: str, user: str, max_tokens: int = 400) -> dict:
-    raw = _ollama_chat(system, user, max_tokens, want_json=True)
-    if raw:
+    # v59.3.5: Groq first when available — cloud inference is ~50x faster
+    # than local Gemma 3 4B for big-context queries. Ollama is the fallback
+    # when GROQ_API_KEY isn't set or Groq returns nothing (network blip etc.).
+    if _groq_client is not None:
         try:
+            completion = _groq_client.chat.completions.create(  # type: ignore[attr-defined]
+                model=_GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                temperature=0.1,
+                max_tokens=max_tokens,
+                response_format={"type": "json_object"},
+                timeout=_TIMEOUT_SEC,
+            )
+            raw = completion.choices[0].message.content or "{}"
             return json.loads(raw)
-        except Exception:
-            pass  # fall through to Groq
-    if _groq_client is None:
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Groq JSON call failed (%s); trying Ollama fallback", e)
+    raw = _ollama_chat(system, user, max_tokens, want_json=True)
+    if not raw:
         return {}
     try:
-        completion = _groq_client.chat.completions.create(  # type: ignore[attr-defined]
-            model=_GROQ_MODEL,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            temperature=0.1,
-            max_tokens=max_tokens,
-            response_format={"type": "json_object"},
-            timeout=_TIMEOUT_SEC,
-        )
-        raw = completion.choices[0].message.content or "{}"
         return json.loads(raw)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("SLM JSON call failed: %s", e)
+    except Exception:
         return {}
 
 
 def _slm_text(system: str, user: str, max_tokens: int = 300) -> str:
-    raw = _ollama_chat(system, user, max_tokens, want_json=False)
-    if raw:
-        return raw
-    if _groq_client is None:
-        return ""
-    try:
-        completion = _groq_client.chat.completions.create(  # type: ignore[attr-defined]
-            model=_GROQ_MODEL,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            temperature=0.3,
-            max_tokens=max_tokens,
-            timeout=_TIMEOUT_SEC,
-        )
-        return (completion.choices[0].message.content or "").strip()
-    except Exception as e:  # noqa: BLE001
-        logger.warning("SLM text call failed: %s", e)
-        return ""
+    # v59.3.5: Groq first when available; Ollama fallback otherwise.
+    if _groq_client is not None:
+        try:
+            completion = _groq_client.chat.completions.create(  # type: ignore[attr-defined]
+                model=_GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                temperature=0.3,
+                max_tokens=max_tokens,
+                timeout=_TIMEOUT_SEC,
+            )
+            return (completion.choices[0].message.content or "").strip()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Groq text call failed (%s); trying Ollama fallback", e)
+    return _ollama_chat(system, user, max_tokens, want_json=False)
 
 
 # ── Heuristic fallback for intent (works without SLM) ─────────────────────
