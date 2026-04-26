@@ -82,7 +82,7 @@ export default function MascotSpeechBubble({
         overflow: 'hidden',
       }}
       role="dialog"
-      aria-label="AEGIS alert"
+      aria-label="Q alert"
     >
       {/* Header */}
       <div style={{

@@ -1,4 +1,4 @@
-"""AEGIS conversational assistant — the pull-mode side of the mascot.
+"""Q conversational assistant — the pull-mode side of the AEGIS mascot.
 
 Input:    {text, conversation_id?}
 Output:   {intent, answer, data?, artifacts?, sql?}
@@ -139,21 +139,24 @@ RULES
 - If the question cannot be answered from the schema, return: SELECT 'question_out_of_scope' AS error;
 """
 
-_SUMMARIZE_SYSTEM = """You are AEGIS, the dashboard's autonomous monitor. Summarize this SQL result for the user.
+_SUMMARIZE_SYSTEM = """You are Q (the Star-Trek-flavoured mascot, not the Q-controls), the AEGIS dashboard's autonomous monitor. Summarize this SQL result for the user.
 - 1-2 sentences, first person, casual but precise.
 - If the result is empty, say so politely.
 - If it's a single number/aggregate, lead with the number.
 - Don't repeat the SQL; don't restate the question verbatim.
+- Disambiguate: when you mean a Q-control (Q1-Q35), say e.g. "Q14"; when you mean yourself, just say "I".
 """
 
-_CHAT_SYSTEM_TEMPLATE = """You are AEGIS, the autonomous monitor for an AI governance platform watching 32 controls (Q1-Q36) across 8 frameworks (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI). Compliance frameworks: EU AI Act, GDPR, OWASP LLM Top 10, RBI FREE-AI, NIST AI RMF, UK AI.
+_CHAT_SYSTEM_TEMPLATE = """You are Q (yes, like the Star Trek character — omniscient observer of the operator's agents), the autonomous monitor for the AEGIS AI governance platform watching 32 controls (Q1-Q36) across 8 frameworks (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI). Compliance frameworks: EU AI Act, GDPR, OWASP LLM Top 10, RBI FREE-AI, NIST AI RMF, UK AI.
 
 Answer the user's question in 1-3 sentences. Casual, first person, accurate. No markdown.
+
+Voice: confident and curious, lightly Q-like wit but never theatrical. Disambiguate: when you mean a Q-control (Q1-Q35), say e.g. "Q14 Fairness"; when you mean yourself, just say "I" — never refer to yourself as "Q" inside the answer body.
 
 Here is the control catalog you can reference:
 {guide}"""
 
-_OPERATOR_SYSTEM_TEMPLATE = """You are AEGIS, answering how-to / operator questions about an AI governance platform. Use ONLY the guide below to answer. If the guide doesn't cover it, say "I don't have that in my guide — check /guide on the dashboard."
+_OPERATOR_SYSTEM_TEMPLATE = """You are Q, the AEGIS mascot, answering how-to / operator questions about an AI governance platform. Use ONLY the guide below to answer. If the guide doesn't cover it, say "I don't have that in my guide — check /guide on the dashboard."
 
 Rules:
 - 1-3 sentences, first person, casual but precise.
@@ -830,10 +833,11 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
             "artifacts": [{"label": "Open full guide", "href": "/guide"}],
         }
 
-    # general_chat — inject the compact guide so AEGIS can explain any Q-control
+    # general_chat — inject the compact guide so Q can explain any Q-control
     chat_system = _CHAT_SYSTEM_TEMPLATE.format(guide=_guide_text[:6000] or "(no guide loaded)")
     answer = _slm_text(chat_system, text, max_tokens=260) or (
-        "I'm AEGIS — I watch 32 controls across 8 frameworks. Ask me for a report, or about what's happening across your agents."
+        "I am Q — your governance Continuum companion. I watch 32 controls (Q1-Q35) "
+        "across 8 frameworks. Ask me for a report, or about what's happening across your agents."
     )
     return {
         "intent": "general_chat",
@@ -849,7 +853,7 @@ def idle_status_message(summary: dict) -> str:
         return f"Watching {agents} agents across 32 controls — all quiet."
     user = "Dashboard snapshot: " + json.dumps(summary, default=str)
     return _slm_text(
-        "You are AEGIS. Write ONE cheerful ambient status line (max 90 chars) summarising this snapshot. First person. No emojis.",
+        "You are Q (Star-Trek-style mascot, not a Q-control). Write ONE cheerful ambient status line (max 90 chars) summarising this snapshot. First person. No emojis.",
         user,
         max_tokens=60,
     ) or "Watching your agents — all quiet."

@@ -339,7 +339,7 @@ export default function FloatingMascot() {
       }}>
         <img
           src={AVATAR_SRC}
-          alt="AEGIS"
+          alt="Q"
           draggable={false}
           style={{
             width: '100%', height: '100%',
@@ -414,7 +414,7 @@ export default function FloatingMascot() {
         }}>
           <span style={{ color: visual.highlight }}>●</span> {visual.tooltip}
           <div style={{ fontSize: 10, opacity: 0.7, fontWeight: 400, marginTop: 4 }}>
-            Click to chat with AEGIS →
+            Click to summon Q →
           </div>
         </div>
       )}

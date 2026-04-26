@@ -8414,7 +8414,7 @@ async def ai_idle_status():
     asks the SLM for a one-liner, or falls back to a deterministic message.
     """
     if not _AI_ENABLED:
-        return JSONResponse({"message": "AEGIS is resting."})
+        return JSONResponse({"message": "Q is resting."})
     summary: dict = {"total_agents": 0, "pending_approvals": 0, "controls_active": 32}
     try:
         if _db_available:

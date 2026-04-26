@@ -215,7 +215,7 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
         transition: 'opacity 200ms ease, transform 200ms cubic-bezier(0.18, 0.89, 0.32, 1.28)',
       }}
       role="dialog"
-      aria-label="AEGIS chat"
+      aria-label="Q chat"
     >
       <div style={{
         height: '100%',
@@ -247,7 +247,7 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
               boxShadow: '0 2px 8px rgba(0,0,0,0.12) inset',
             }}>🛡</div>
             <div>
-              <div style={{ fontSize: 16, fontWeight: 700, letterSpacing: 0.2 }}>AEGIS</div>
+              <div style={{ fontSize: 16, fontWeight: 700, letterSpacing: 0.2 }}>Q</div>
               <div style={{ fontSize: 11, opacity: 0.9, display: 'flex', alignItems: 'center', gap: 6, marginTop: 1 }}>
                 <span style={{
                   width: 6, height: 6, borderRadius: '50%', background: '#bbf7d0',
@@ -277,8 +277,8 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button
               onClick={() => setShowHelp(!showHelp)}
-              aria-label={showHelp ? 'Hide capabilities' : 'Show what AEGIS can do'}
-              title={showHelp ? 'Hide ideas' : 'What can I ask?'}
+              aria-label={showHelp ? 'Hide capabilities' : 'Show what Q can do'}
+              title={showHelp ? 'Hide ideas' : 'What can I ask Q?'}
               style={{
                 background: showHelp ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.18)',
                 border: 'none', cursor: 'pointer',
@@ -338,9 +338,9 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
               padding: '14px 16px', borderRadius: 20, marginBottom: 14,
             }}>
               <div style={{ fontWeight: 700, color: '#0f172a', marginBottom: 4, fontSize: 14 }}>
-                👋 Hi, I'm AEGIS.
+                👋 I am Q.
               </div>
-              I watch 32 controls across 8 frameworks. Here's what I can help with — tap an example or type your own.
+              The Continuum sent me to watch 32 controls across 8 frameworks. Tap an example or type your own — I am rather good at this.
             </div>
           )}
 
@@ -568,7 +568,7 @@ function ThinkingDots() {
     const id = setInterval(() => setTick((t) => (t + 1) % 4), 350);
     return () => clearInterval(id);
   }, []);
-  return <span style={{ color: '#94a3b8' }}>AEGIS is thinking{'.'.repeat(tick)}</span>;
+  return <span style={{ color: '#94a3b8' }}>Q is thinking{'.'.repeat(tick)}</span>;
 }
 
 interface FilterChipProps {

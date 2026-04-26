@@ -1,4 +1,4 @@
-"""AEGIS monitor SLM — turns raw control/agent events into user-facing alerts.
+"""Q monitor SLM (AEGIS mascot, push-mode) — turns raw control/agent events into user-facing alerts.
 
 Inputs:   {event_type, event_data, recent_events?}
 Outputs:  {severity, issue_type, action, message, quick_actions[]}
