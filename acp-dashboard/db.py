@@ -1601,6 +1601,62 @@ class MascotAlertFeedbackModel(Base):
         }
 
 
+class MascotConfigModel(Base):
+    """v56.1 — versioned, evolvable genome for Mythos detectors.
+
+    Every detector constant (severity cutoffs, ratio thresholds,
+    cyber-risk component weights, threat-rule floors, SLM system
+    prompt) lives here. Exactly one row has ``is_active=True`` at any
+    time; ``mascot_genome.get_active_genome()`` reads that row,
+    cached for 30 s (one scan tick).
+
+    v56.2's evolver writes candidate rows here with non-null
+    ``evolution_run_id``; an explicit promote step flips the active
+    row.
+    """
+
+    __tablename__ = "mascot_config"
+
+    id = Column(
+        String(64), primary_key=True,
+        default=lambda: f"mc_{uuid.uuid4().hex[:16]}",
+    )
+    version = Column(Integer, nullable=False, unique=True, index=True)
+    genome_json = Column(Text, nullable=False, default="{}")
+    is_active = Column(Boolean, nullable=False, default=False, index=True)
+    evolution_run_id = Column(String(64), nullable=True, index=True)
+    notes = Column(Text, nullable=False, default="")
+    created_at = Column(
+        DateTime, nullable=False, default=datetime.utcnow, index=True,
+    )
+    promoted_at = Column(DateTime, nullable=True)
+    promoted_by = Column(String(255), nullable=True)
+
+    @property
+    def genome(self) -> dict:
+        try:
+            return json.loads(self.genome_json) if self.genome_json else {}
+        except Exception:
+            return {}
+
+    @genome.setter
+    def genome(self, val: dict) -> None:
+        self.genome_json = json.dumps(val)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "version": self.version,
+            "is_active": bool(self.is_active),
+            "evolution_run_id": self.evolution_run_id,
+            "notes": self.notes or "",
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "promoted_at": self.promoted_at.isoformat() if self.promoted_at else None,
+            "promoted_by": self.promoted_by,
+            "genome": self.genome,
+        }
+
+
 def _loads(raw: str | None) -> dict | list:
     """Defensive json.loads for Text columns holding JSON — used by v46 models."""
     if not raw:

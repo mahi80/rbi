@@ -37,13 +37,21 @@ from db import (
 
 logger = logging.getLogger("acp.dashboard.cyber_risk")
 
+# v56.1 — genome lookup; safe fallback when mascot_genome isn't importable.
+try:
+    from mascot_genome import get_value as _g
+except Exception:  # noqa: BLE001
+    def _g(key: str, default: Any = None) -> Any:  # type: ignore[no-redef]
+        return default
+
 
 # ── Tunables ────────────────────────────────────────────────────────────
 
-# Weights must sum to 1.0. Any change shifts every agent's score, so
-# treat tweaks here as a versioned migration — historical scores are
-# stored in cyber_risk_history with the components_json that produced them.
-COMPONENT_WEIGHTS: dict[str, float] = {
+# Static defaults that mirror the v0 seed in the active genome. Used as
+# the fallback layer when `mascot_genome` returns a missing key. The
+# scoring path reads through `_component_weights()` so the live genome
+# wins on every call.
+_DEFAULT_COMPONENT_WEIGHTS: dict[str, float] = {
     "autonomy_blast": 0.25,
     "injection_24h":  0.15,
     "pii_exposure":   0.20,
@@ -53,6 +61,26 @@ COMPONENT_WEIGHTS: dict[str, float] = {
     "hallucination":  0.05,
     "untrusted_deps": 0.05,
 }
+
+
+def _component_weights() -> dict[str, float]:
+    """Live weights — pulled from active genome each call. Falls back
+    per-key to the hardcoded default."""
+    return {
+        "autonomy_blast": float(_g("weight_autonomy_blast", _DEFAULT_COMPONENT_WEIGHTS["autonomy_blast"])),
+        "injection_24h":  float(_g("weight_injection_24h",  _DEFAULT_COMPONENT_WEIGHTS["injection_24h"])),
+        "pii_exposure":   float(_g("weight_pii_exposure",   _DEFAULT_COMPONENT_WEIGHTS["pii_exposure"])),
+        "mcp_trust":      float(_g("weight_mcp_trust",      _DEFAULT_COMPONENT_WEIGHTS["mcp_trust"])),
+        "drift":          float(_g("weight_drift",          _DEFAULT_COMPONENT_WEIGHTS["drift"])),
+        "cost_anomaly":   float(_g("weight_cost_anomaly",   _DEFAULT_COMPONENT_WEIGHTS["cost_anomaly"])),
+        "hallucination":  float(_g("weight_hallucination",  _DEFAULT_COMPONENT_WEIGHTS["hallucination"])),
+        "untrusted_deps": float(_g("weight_untrusted_deps", _DEFAULT_COMPONENT_WEIGHTS["untrusted_deps"])),
+    }
+
+
+# Module-level alias kept for tests that import COMPONENT_WEIGHTS directly.
+# Production scoring uses `_component_weights()` inside compute_score().
+COMPONENT_WEIGHTS: dict[str, float] = _DEFAULT_COMPONENT_WEIGHTS
 assert abs(sum(COMPONENT_WEIGHTS.values()) - 1.0) < 1e-9, "COMPONENT_WEIGHTS must sum to 1.0"
 
 
@@ -101,9 +129,10 @@ def _baseline_score(tier: str, bu: Optional[str]) -> int:
 
 def _is_cold_start(agent: AgentModel, audit_count_24h: int) -> bool:
     age = datetime.utcnow() - (agent.created_at or datetime.utcnow())
+    audit_threshold = int(_g("cold_start_audit_threshold", COLD_START_AUDIT_THRESHOLD))
     return (
         age < timedelta(hours=COLD_START_AGE_HOURS)
-        or audit_count_24h < COLD_START_AUDIT_THRESHOLD
+        or audit_count_24h < audit_threshold
     )
 
 
@@ -209,8 +238,14 @@ def _evidence_url(agent_id: str, span: str) -> str:
     return f"/audit?agent_id={agent_id}&span={span}"
 
 
-def _component(cid: str, raw: Any, sub: int, evidence: str = "") -> dict:
-    weight = COMPONENT_WEIGHTS[cid]
+def _component(cid: str, raw: Any, sub: int, evidence: str = "",
+               weights: dict[str, float] | None = None) -> dict:
+    # v56.1 — pulls from genome via _component_weights() unless caller
+    # passes a pre-resolved dict (compute_score does this once per call
+    # to avoid 8 redundant genome lookups).
+    if weights is None:
+        weights = _component_weights()
+    weight = float(weights.get(cid, _DEFAULT_COMPONENT_WEIGHTS.get(cid, 0.0)))
     return {
         "id": cid,
         "weight": weight,
@@ -278,27 +313,29 @@ def compute_score(agent: AgentModel, session: Session) -> dict:
         AuditModel.sandbox_run_id.is_(None),
     ).scalar() or 0
 
+    # v56.1 — read live weights once per compute_score() call.
+    _w = _component_weights()
     components = [
         _component("autonomy_blast", ab_meta, sub_ab,
-                   _evidence_url(agent.id, "tool_permissions")),
+                   _evidence_url(agent.id, "tool_permissions"), weights=_w),
         _component("injection_24h", inj_count, _inject_subscore(inj_count),
-                   f"/incidents?agent_id={agent.id}&type=INJECTION"),
+                   f"/incidents?agent_id={agent.id}&type=INJECTION", weights=_w),
         _component("pii_exposure", pii_count, _pii_subscore(pii_count),
-                   f"/incidents?agent_id={agent.id}&type=PII_LEAK"),
+                   f"/incidents?agent_id={agent.id}&type=PII_LEAK", weights=_w),
         _component("mcp_trust",
                    {"bad": mcp_bad, "total": mcp_total, "pct": round(mcp_pct, 1)},
                    _mcp_subscore(mcp_pct),
-                   f"/mcp-trust?agent_id={agent.id}"),
+                   f"/mcp-trust?agent_id={agent.id}", weights=_w),
         _component("drift",
                    {"override_rate": agent.override_rate, "accuracy": agent.accuracy},
                    sub_drift,
-                   f"/drift?agent_id={agent.id}"),
+                   f"/drift?agent_id={agent.id}", weights=_w),
         _component("cost_anomaly", round(util, 1), _cost_subscore(util),
-                   f"/cost?agent_id={agent.id}"),
+                   f"/cost?agent_id={agent.id}", weights=_w),
         _component("hallucination", hall_count, _hallucination_subscore(hall_count),
-                   _evidence_url(agent.id, "hallucination")),
+                   _evidence_url(agent.id, "hallucination"), weights=_w),
         _component("untrusted_deps", cve_count, _deps_subscore(cve_count),
-                   "/vulnops"),
+                   "/vulnops", weights=_w),
     ]
     computed = max(0, min(100, int(round(sum(c["contribution"] for c in components)))))
 
@@ -306,7 +343,8 @@ def compute_score(agent: AgentModel, session: Session) -> dict:
     if cold:
         baseline = _baseline_score(agent.autonomy_tier or "TIER_2", agent.bu)
         age_days = (now - (agent.created_at or now)).total_seconds() / 86400.0
-        blend = max(0.0, min(1.0, 1.0 - (age_days / COLD_START_BLEND_DAYS)))
+        blend_days = float(_g("cold_start_blend_days", COLD_START_BLEND_DAYS))
+        blend = max(0.0, min(1.0, 1.0 - (age_days / blend_days)))
         score = int(round(baseline * blend + computed * (1.0 - blend)))
     else:
         score = computed

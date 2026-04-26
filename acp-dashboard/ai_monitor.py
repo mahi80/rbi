@@ -47,7 +47,7 @@ try:
 except Exception:  # noqa: BLE001
     _groq_client = None
 
-_SYSTEM_PROMPT = """You are AEGIS, an autonomous AI governance monitor watching 32 controls (Q1-Q35).
+_SYSTEM_PROMPT_FALLBACK = """You are AEGIS, an autonomous AI governance monitor watching 32 controls (Q1-Q35).
 Given a control event, respond with TERSE JSON only — no preamble, no markdown, no code fences.
 
 Schema:
@@ -69,6 +69,27 @@ Rules:
 - LOW: info-level status, approvals granted
 - Max 3 quick_actions
 - Keep message under 180 characters"""
+
+
+# v56.1 — _SYSTEM_PROMPT now reads from the active mascot_config genome
+# (key="slm_system_prompt") on every call. The fallback above is used
+# only when the genome is unreachable. v56.2's evolver will eventually
+# mutate the prompt itself; for now mascot_evolver.mutable_keys()
+# excludes it so the seed-row prompt stays stable.
+def _system_prompt() -> str:
+    try:
+        from mascot_genome import get_value as _g
+        val = _g("slm_system_prompt", _SYSTEM_PROMPT_FALLBACK)
+        if isinstance(val, str) and val.strip():
+            return val
+    except Exception:
+        pass
+    return _SYSTEM_PROMPT_FALLBACK
+
+
+# Module-level alias kept for any importer that still reads the constant
+# (currently nothing does outside this module).
+_SYSTEM_PROMPT = _SYSTEM_PROMPT_FALLBACK
 
 # In-process cache: {key: (expires_at, response_dict)}
 _cache: dict[str, tuple[float, dict]] = {}
@@ -218,7 +239,7 @@ def _ollama_chat(payload: dict) -> dict | None:
         body = json.dumps({
             "model": _OLLAMA_MODEL,
             "messages": [
-                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "system", "content": _system_prompt()},
                 {"role": "user", "content": json.dumps(payload, default=str)},
             ],
             "format": "json",
@@ -252,7 +273,7 @@ def _groq_chat(payload: dict) -> dict | None:
         completion = _groq_client.chat.completions.create(  # type: ignore[attr-defined]
             model=_GROQ_MODEL,
             messages=[
-                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "system", "content": _system_prompt()},
                 {"role": "user", "content": json.dumps(payload, default=str)},
             ],
             temperature=0.2,

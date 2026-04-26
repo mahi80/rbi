@@ -41,10 +41,17 @@ from db import (
 logger = logging.getLogger("acp.dashboard.threat_detection")
 
 
+# v56.1 — historical defaults; live values come from mascot_genome.
 DEDUP_WINDOW_HOURS = 6
 SCANNER_INTERVAL_SEC = 60
 LOOKBACK_MINUTES = 5  # window each tick scans (overlap with dedup is fine)
 TTL_DAYS = 90        # delete non-promoted detections older than this each tick
+
+try:
+    from mascot_genome import get_value as _g
+except Exception:  # noqa: BLE001
+    def _g(key: str, default=None):  # type: ignore[no-redef]
+        return default
 
 
 # ── Rule registry ───────────────────────────────────────────────────────
@@ -98,8 +105,8 @@ def _multi_turn_jailbreak(session: Session, since: datetime) -> list[dict]:
     } for r in rows if r.agent_id]
 
 
-TOOL_CALL_ABUSE_FLOOR = 50            # never alert below this absolute rate
-TOOL_CALL_ABUSE_RATIO = 5.0           # ratio over agent's 24h baseline
+TOOL_CALL_ABUSE_FLOOR = 50            # historical default; see _g()
+TOOL_CALL_ABUSE_RATIO = 5.0           # historical default; see _g()
 
 
 @rule("tool_call_abuse", "AML.T0046", "P2")
@@ -145,7 +152,7 @@ def _tool_call_abuse(session: Session, since: datetime) -> list[dict]:
             AuditModel.sandbox_run_id.is_(None),
         )
         .group_by(AuditModel.agent_id, AuditModel.tool_name)
-        .having(func.count(AuditModel.id) >= TOOL_CALL_ABUSE_FLOOR)
+        .having(func.count(AuditModel.id) >= int(_g("tool_call_abuse_floor", TOOL_CALL_ABUSE_FLOOR)))
         .all()
     )
     out = []
@@ -153,7 +160,9 @@ def _tool_call_abuse(session: Session, since: datetime) -> list[dict]:
         if not r.agent_id:
             continue
         baseline = baseline_per_min.get(r.agent_id, 0.0)
-        threshold = max(TOOL_CALL_ABUSE_FLOOR, TOOL_CALL_ABUSE_RATIO * baseline)
+        floor = float(_g("tool_call_abuse_floor", TOOL_CALL_ABUSE_FLOOR))
+        ratio_g = float(_g("tool_call_abuse_ratio", TOOL_CALL_ABUSE_RATIO))
+        threshold = max(floor, ratio_g * baseline)
         if r.hits < threshold:
             continue
         ag = session.query(AgentModel).filter(AgentModel.id == r.agent_id).first()
@@ -307,18 +316,25 @@ def _signature(rule_id: str, dedup_key: str) -> str:
     return hashlib.sha256(f"{rule_id}|{dedup_key}".encode()).hexdigest()[:32]
 
 
-def scan_once(session: Session, lookback_minutes: int = LOOKBACK_MINUTES) -> dict:
+def scan_once(session: Session, lookback_minutes: int | None = None) -> dict:
     """Run every registered rule and persist any new detections.
 
     v55.2 — every persisted row's title + evidence_json is run through
     `_pii_redact.redact_message` before insert (matches the v54.1
     Mythos pattern). And after the commit we prune detections older
     than TTL_DAYS that haven't been promoted to incidents.
+
+    v56.1 — lookback / dedup_window / ttl all read from the active
+    mascot_config genome each tick (caller can still override
+    lookback_minutes for tests).
     """
     from _pii_redact import redact_message
     now = datetime.utcnow()
+    if lookback_minutes is None:
+        lookback_minutes = int(_g("threat_lookback_minutes", LOOKBACK_MINUTES))
+    dedup_window_hours = int(_g("threat_dedup_window_hours", DEDUP_WINDOW_HOURS))
     since = now - timedelta(minutes=lookback_minutes)
-    dedup_cutoff = now - timedelta(hours=DEDUP_WINDOW_HOURS)
+    dedup_cutoff = now - timedelta(hours=dedup_window_hours)
 
     summary = {"rules_run": 0, "candidates": 0, "inserted": 0, "deduped": 0,
                "errors": 0, "ttl_pruned": 0}
@@ -387,7 +403,8 @@ def scan_once(session: Session, lookback_minutes: int = LOOKBACK_MINUTES) -> dic
     # haven't been promoted to an incident. Promoted ones stay forever
     # so the audit trail to the linked incident survives.
     try:
-        ttl_cutoff = now - timedelta(days=TTL_DAYS)
+        ttl_days = int(_g("threat_ttl_days", TTL_DAYS))
+        ttl_cutoff = now - timedelta(days=ttl_days)
         pruned = (
             session.query(ThreatDetectionModel)
             .filter(

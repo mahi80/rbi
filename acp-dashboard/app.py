@@ -822,7 +822,7 @@ try:
         SandboxTestRunModel, SandboxProbeResultModel, CanaryRunModel,
         ReportLogModel, DpiaReportModel, MCPServerTrustModel,
         AIPolicyModel, BCPDrillModel, GrievanceModel, MascotAlertModel,
-        MascotAlertFeedbackModel,
+        MascotAlertFeedbackModel, MascotConfigModel,
         CyberRiskHistoryModel, ThreatDetectionModel, PlaybookTemplateModel,
     )
     from sqlalchemy.orm import Session as SASession
@@ -8497,6 +8497,110 @@ async def record_rogue_alert_feedback(alert_id: str, request: Request):
             return JSONResponse({"ok": True, "feedback": row})
     except Exception as e:  # noqa: BLE001
         logger.exception("record_rogue_alert_feedback failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+# ── v56.1 — Mascot genome (versioned config) ─────────────────────────────
+
+
+@app.get("/ai/mascot/genome")
+async def get_mascot_genome(request: Request):
+    """Return the active mascot_config row + all known genome keys merged
+    with DEFAULT_GENOME so the operator can see what's actually live."""
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    if not user:
+        return JSONResponse({"error": "auth required"}, status_code=401)
+    try:
+        from mascot_genome import get_active_genome, DEFAULT_GENOME
+        with _db_session() as s:
+            row = (
+                s.query(MascotConfigModel)
+                .filter(MascotConfigModel.is_active.is_(True))
+                .order_by(MascotConfigModel.version.desc())
+                .first()
+            )
+            active = get_active_genome(refresh=True)
+            return JSONResponse({
+                "active_row": row.to_dict() if row else None,
+                "live_genome": active,
+                "default_genome_keys": list(DEFAULT_GENOME.keys()),
+            })
+    except Exception as e:  # noqa: BLE001
+        logger.exception("get_mascot_genome failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+@app.get("/ai/mascot/genome/history")
+async def list_mascot_genome_history(request: Request, limit: int = 20):
+    """Last N mascot_config rows newest-first (full history of genome
+    versions for the operator to audit / pick a rollback target)."""
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    if not user:
+        return JSONResponse({"error": "auth required"}, status_code=401)
+    limit = max(1, min(int(limit), 200))
+    try:
+        with _db_session() as s:
+            rows = (
+                s.query(MascotConfigModel)
+                .order_by(MascotConfigModel.version.desc())
+                .limit(limit)
+                .all()
+            )
+            return JSONResponse({
+                "history": [r.to_dict() for r in rows],
+                "count": len(rows),
+            })
+    except Exception as e:  # noqa: BLE001
+        logger.exception("list_mascot_genome_history failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+@app.post(
+    "/ai/mascot/genome/{version}/promote",
+    dependencies=[require_role("admin", "cio")],
+)
+async def promote_mascot_genome(version: int, request: Request):
+    """Activate a specific genome version. Flips the previous active row
+    to is_active=False inside one transaction and invalidates the
+    in-process cache so the next scan tick uses the new genome.
+
+    Admin/CIO only — this directly affects all detector behavior."""
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    promoter_email = (user or {}).get("email") or "unknown"
+    try:
+        from mascot_genome import invalidate as _invalidate_cache
+        with _db_session() as s:
+            target = (
+                s.query(MascotConfigModel)
+                .filter(MascotConfigModel.version == int(version))
+                .first()
+            )
+            if not target:
+                return JSONResponse({"error": f"genome version {version} not found"},
+                                    status_code=404)
+            # Demote any currently-active rows (should be exactly one).
+            (s.query(MascotConfigModel)
+             .filter(MascotConfigModel.is_active.is_(True))
+             .update({MascotConfigModel.is_active: False},
+                     synchronize_session=False))
+            target.is_active = True
+            target.promoted_at = datetime.utcnow()
+            target.promoted_by = promoter_email
+            s.commit()
+            promoted = target.to_dict()
+        _invalidate_cache()
+        logger.info(
+            f"[ACP] mascot_genome promoted: v{version} by {promoter_email}"
+        )
+        return JSONResponse({"ok": True, "promoted": promoted})
+    except Exception as e:  # noqa: BLE001
+        logger.exception("promote_mascot_genome failed: %s", e)
         return JSONResponse({"error": str(e)[:200]}, status_code=500)
 
 

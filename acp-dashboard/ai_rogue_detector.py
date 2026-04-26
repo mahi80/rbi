@@ -34,6 +34,17 @@ from typing import Any
 
 logger = logging.getLogger("acp.ai_rogue_detector")
 
+# v56.1 — every hardcoded detector constant becomes a genome lookup.
+# `_g()` falls through to the second arg (the historical default) when
+# mascot_genome can't be imported (e.g. during early test fixture setup
+# before the module path is wired). Production path always reads from
+# the active mascot_config row, cached for 30 s.
+try:
+    from mascot_genome import get_value as _g
+except Exception:  # noqa: BLE001
+    def _g(key: str, default: Any = None) -> Any:  # type: ignore[no-redef]
+        return default
+
 
 # ── v55.5 + v55.6 — multi-dimensional helpers ────────────────────────────
 
@@ -99,25 +110,25 @@ def _agent_process_name(agent_or_id, session=None) -> str:
 # ── Severity scaling helpers ─────────────────────────────────────────────
 
 def _heartbeat_severity(gap_seconds: float) -> str:
-    if gap_seconds > 900:
+    if gap_seconds > _g("heartbeat_severity_critical_cutoff_sec", 900):
         return "CRITICAL"
-    if gap_seconds > 300:
+    if gap_seconds > _g("heartbeat_severity_high_cutoff_sec", 300):
         return "HIGH"
     return "MEDIUM"
 
 
 def _spike_severity(ratio: float) -> str:
-    if ratio >= 5.0:
+    if ratio >= _g("spike_severity_critical_ratio", 5.0):
         return "CRITICAL"
-    if ratio >= 3.0:
+    if ratio >= _g("spike_severity_high_ratio", 3.0):
         return "HIGH"
     return "MEDIUM"
 
 
 def _budget_severity(ratio: float) -> str:
-    if ratio >= 4.0:
+    if ratio >= _g("budget_severity_critical_ratio", 4.0):
         return "CRITICAL"
-    if ratio >= 3.0:
+    if ratio >= _g("budget_severity_high_ratio", 3.0):
         return "HIGH"
     return "MEDIUM"
 
@@ -239,9 +250,9 @@ def detect_control_spike(
     session,
     *,
     now: datetime | None = None,
-    window_minutes: int = 10,
-    ratio_threshold: float = 3.0,
-    min_count: int = 3,
+    window_minutes: int | None = None,
+    ratio_threshold: float | None = None,
+    min_count: int | None = None,
 ) -> list[dict]:
     """Incident bursts on (agent_id, incident_type) > 3x baseline 24h ago.
 
@@ -256,6 +267,13 @@ def detect_control_spike(
         from sqlalchemy import func
         from db import IncidentModel
         now = now or datetime.utcnow()
+        # v56.1 — pull from genome when caller didn't override.
+        if window_minutes is None:
+            window_minutes = int(_g("control_spike_window_minutes", 10))
+        if ratio_threshold is None:
+            ratio_threshold = float(_g("control_spike_ratio_threshold", 3.0))
+        if min_count is None:
+            min_count = int(_g("control_spike_min_count", 3))
         win = timedelta(minutes=window_minutes)
 
         # Current window
@@ -339,8 +357,8 @@ def detect_budget_runaway(
     session,
     *,
     now: datetime | None = None,
-    ratio_threshold: float = 2.0,
-    min_recent_usd: float = 0.10,
+    ratio_threshold: float | None = None,
+    min_recent_usd: float | None = None,
 ) -> list[dict]:
     """Cost burn last 60 min > 2x rolling 24h hourly average.
 
@@ -353,6 +371,11 @@ def detect_budget_runaway(
         from sqlalchemy import func
         from db import AgentModel, TraceSpanModel
         now = now or datetime.utcnow()
+        # v56.1 — pull from genome when caller didn't override.
+        if ratio_threshold is None:
+            ratio_threshold = float(_g("budget_runaway_ratio_threshold", 2.0))
+        if min_recent_usd is None:
+            min_recent_usd = float(_g("budget_runaway_min_recent_usd", 0.10))
         recent_since = now - timedelta(minutes=60)
         baseline_since = now - timedelta(hours=24)
 
@@ -433,7 +456,7 @@ def detect_undeclared_subagent(
     session,
     *,
     now: datetime | None = None,
-    window_minutes: int = 10,
+    window_minutes: int | None = None,
 ) -> list[dict]:
     """Audit-log tool calls naming another agent that isn't in sub_agents_json.
 
@@ -446,6 +469,8 @@ def detect_undeclared_subagent(
     try:
         from db import AgentModel, AuditModel
         now = now or datetime.utcnow()
+        if window_minutes is None:
+            window_minutes = int(_g("undeclared_subagent_window_minutes", 10))
         since = now - timedelta(minutes=window_minutes)
 
         agents = (
@@ -544,13 +569,13 @@ def detect_undeclared_subagent(
 # the mascot stays consistent with the SOC-analyst posture: one place
 # where everything that matters surfaces.
 
-CYBER_RISK_CRITICAL_THRESHOLD = 81
-CYBER_RISK_JUMP_POINTS = 20
-CYBER_RISK_JUMP_WINDOW_MIN = 60
+CYBER_RISK_CRITICAL_THRESHOLD = 81  # historical default — see _g()
+CYBER_RISK_JUMP_POINTS = 20         # historical default — see _g()
+CYBER_RISK_JUMP_WINDOW_MIN = 60     # historical default — see _g()
 
 
 def detect_threat_detections_open(
-    session, *, now: datetime | None = None, window_minutes: int = 15,
+    session, *, now: datetime | None = None, window_minutes: int | None = None,
 ) -> list[dict]:
     """Surface unresolved P1/P2 ATLAS-mapped detections from
     threat_detections (v55.0 Phase 3) in the mascot's Watch tab.
@@ -563,6 +588,8 @@ def detect_threat_detections_open(
     try:
         from db import ThreatDetectionModel
         now = now or datetime.utcnow()
+        if window_minutes is None:
+            window_minutes = int(_g("threat_detection_window_minutes", 15))
         since = now - timedelta(minutes=window_minutes)
         rows = (
             session.query(ThreatDetectionModel)
@@ -612,7 +639,7 @@ def detect_threat_detections_open(
 
 
 def detect_critical_cyber_risk_score(
-    session, *, now: datetime | None = None, recent_window_minutes: int = 30,
+    session, *, now: datetime | None = None, recent_window_minutes: int | None = None,
 ) -> list[dict]:
     """Agents whose cyber_risk_score is in the CRITICAL band (≥81)
     AND was recomputed in the last 30 min. The score itself is
@@ -622,11 +649,14 @@ def detect_critical_cyber_risk_score(
     try:
         from db import AgentModel
         now = now or datetime.utcnow()
+        if recent_window_minutes is None:
+            recent_window_minutes = int(_g("critical_cyber_risk_recent_window_minutes", 30))
+        critical_threshold = int(_g("cyber_risk_critical_threshold", CYBER_RISK_CRITICAL_THRESHOLD))
         since = now - timedelta(minutes=recent_window_minutes)
         rows = (
             session.query(AgentModel)
             .filter(AgentModel.is_test_agent == False)  # noqa: E712
-            .filter(AgentModel.cyber_risk_score >= CYBER_RISK_CRITICAL_THRESHOLD)
+            .filter(AgentModel.cyber_risk_score >= critical_threshold)
             .filter(AgentModel.cyber_risk_score_updated_at.isnot(None))
             .filter(AgentModel.cyber_risk_score_updated_at >= since)
             .all()
@@ -671,8 +701,8 @@ def detect_critical_cyber_risk_score(
 
 def detect_cyber_risk_score_jump(
     session, *, now: datetime | None = None,
-    jump_points: int = CYBER_RISK_JUMP_POINTS,
-    window_minutes: int = CYBER_RISK_JUMP_WINDOW_MIN,
+    jump_points: int | None = None,
+    window_minutes: int | None = None,
 ) -> list[dict]:
     """Agents whose cyber_risk_score jumped ≥ jump_points in the last
     window_minutes. Reads cyber_risk_history (90-day rolling). Catches
@@ -683,6 +713,11 @@ def detect_cyber_risk_score_jump(
         from sqlalchemy import func
         from db import AgentModel, CyberRiskHistoryModel
         now = now or datetime.utcnow()
+        if jump_points is None:
+            jump_points = int(_g("cyber_risk_jump_points", CYBER_RISK_JUMP_POINTS))
+        if window_minutes is None:
+            window_minutes = int(_g("cyber_risk_jump_window_minutes", CYBER_RISK_JUMP_WINDOW_MIN))
+        critical_threshold = int(_g("cyber_risk_critical_threshold", CYBER_RISK_CRITICAL_THRESHOLD))
         since = now - timedelta(minutes=window_minutes)
 
         # Per-agent: min and max score in the window.
@@ -706,7 +741,7 @@ def detect_cyber_risk_score_jump(
                 continue
             # Don't double-fire if the agent is already CRITICAL (the
             # cyber_risk_critical detector handles those).
-            if (agent.cyber_risk_score or 0) >= CYBER_RISK_CRITICAL_THRESHOLD:
+            if (agent.cyber_risk_score or 0) >= critical_threshold:
                 continue
             sev = "HIGH" if delta >= 30 else "MEDIUM"
             out.append({
