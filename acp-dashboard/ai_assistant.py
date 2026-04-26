@@ -54,7 +54,7 @@ _OLLAMA_MODEL = os.environ.get("ACP_OLLAMA_MODEL", "gemma3:4b").strip()
 # on a B2s VM. The Groq cloud timeout (8 s) is way too short for local
 # inference. Separate env var so we don't slow down Groq if it's the
 # active backend.
-_OLLAMA_TIMEOUT_SEC = float(os.environ.get("ACP_OLLAMA_TIMEOUT_SEC", "60.0"))
+_OLLAMA_TIMEOUT_SEC = float(os.environ.get("ACP_OLLAMA_TIMEOUT_SEC", "90.0"))
 
 # ── Schema catalog (loaded once) ─────────────────────────────────────────
 _SCHEMA_PATH = Path(__file__).parent / "ai_schema.yaml"
@@ -1149,7 +1149,10 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
 
     # general_chat — inject the compact guide so Q can explain any Q-control
     chat_system = _CHAT_SYSTEM_TEMPLATE.format(guide=_guide_text[:40000] or "(no guide loaded)")
-    answer = _slm_text(chat_system, text, max_tokens=260) or (
+    # v59.3.2: cap chat tokens at 150 — Gemma 3 4B on B2s does ~470 ms/token,
+    # so 150 tokens ≈ 70 s, fits under the 90 s Ollama timeout. Operator can
+    # ask follow-ups for more depth instead of one giant answer.
+    answer = _slm_text(chat_system, text, max_tokens=150) or (
         "I am Q — your governance Continuum companion. I watch 33 controls (Q1-Q36) "
         "across 8 frameworks. (My SLM is offline right now — set ACP_OLLAMA_URL or "
         "GROQ_API_KEY to give me my voice back.)"
