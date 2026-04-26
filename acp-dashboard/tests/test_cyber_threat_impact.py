@@ -330,6 +330,29 @@ def test_scan_pauses_on_critical_when_flag_on(session, monkeypatch):
     assert len(audits) == 1
 
 
+def test_scan_pauses_on_dedup_when_flag_flipped_mid_cycle(session, monkeypatch):
+    """v59.5.3 regression: if a previous scan wrote an alert with flag OFF,
+    a subsequent scan with flag ON must STILL auto-pause (not dedup-skip)."""
+    a = _make_agent(session, framework="langchain")
+    fake = [_adv("DEDUP-PAUSE", severity="CRITICAL", affects_frameworks=["langchain"])]
+    cti._load_advisories = lambda: fake  # type: ignore[assignment]
+    # First pass: flag OFF, alert written, no pause
+    monkeypatch.delenv("ACP_THREAT_AUTO_PAUSE", raising=False)
+    out1 = cti.scan_all_agents(session)
+    assert out1["alerts_written"] == 1
+    assert out1["auto_paused"] == 0
+    session.refresh(a)
+    assert a.paused_at is None
+    # Second pass: flag ON, alert dedups but pause MUST fire
+    monkeypatch.setenv("ACP_THREAT_AUTO_PAUSE", "1")
+    out2 = cti.scan_all_agents(session)
+    assert out2["alerts_written"] == 0  # deduped
+    assert out2["deduped"] == 1
+    assert out2["auto_paused"] == 1     # ← the fix
+    session.refresh(a)
+    assert a.paused_at is not None
+
+
 def test_scan_does_not_pause_on_high_severity(session, monkeypatch):
     """Only CRITICAL advisories trigger auto-pause. HIGH/MEDIUM are alert-only."""
     monkeypatch.setenv("ACP_THREAT_AUTO_PAUSE", "1")

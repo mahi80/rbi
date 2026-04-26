@@ -234,35 +234,46 @@ def scan_all_agents(session: Session) -> dict[str, int]:
                 acp_threat_impact_matches_total.labels(
                     severity=adv.get("severity", "?")).inc()
             sig = alert_signature(adv.get("id", "?"), agent.id)
-            if _recent_alert_exists(session, sig):
-                deduped += 1
-                continue
+            already_alerted = _recent_alert_exists(session, sig)
+
             row = _build_alert_row(adv, agent.id, agent.bu or "", reason)
-            session.add(MascotAlertModel(
-                id=uuid.uuid4().hex[:16],
-                **row,
-            ))
-            if _metrics_on:
-                acp_threat_impact_alerts_written_total.labels(
-                    severity=row["severity"]).inc()
-            session.add(AuditModel(
-                agent_id=agent.id,
-                tool_name="THREAT_IMPACT_DETECTED",
-                bu=str(agent.bu or "")[:64],
-                user_role="system",
-                allowed=True,
-                reason=f"advisory={adv.get('id')}; match={reason}"[:2000],
-                query_text=f"scanner=v59.5; advisory_severity={adv.get('severity')}"[:2000],
-                response_summary=f"alert_severity={row['severity']}; signature={sig}"[:2000],
-                args_json=row["context_json"],
-                span_type="threat_impact_scan",
-            ))
-            alerts_written += 1
+            if already_alerted:
+                deduped += 1
+                # v59.5.3 fix: don't `continue` here — we still need to
+                # consider auto-pause below. Earlier the continue meant a
+                # CRITICAL match that was already alert-deduped never
+                # reached the pause check (e.g., flag flipped ON between
+                # ticks: first tick wrote alert with flag OFF, second
+                # tick deduped + skipped pause). Now we just skip the
+                # alert/audit writes but still evaluate pause.
+            else:
+                session.add(MascotAlertModel(
+                    id=uuid.uuid4().hex[:16],
+                    **row,
+                ))
+                if _metrics_on:
+                    acp_threat_impact_alerts_written_total.labels(
+                        severity=row["severity"]).inc()
+                session.add(AuditModel(
+                    agent_id=agent.id,
+                    tool_name="THREAT_IMPACT_DETECTED",
+                    bu=str(agent.bu or "")[:64],
+                    user_role="system",
+                    allowed=True,
+                    reason=f"advisory={adv.get('id')}; match={reason}"[:2000],
+                    query_text=f"scanner=v59.5; advisory_severity={adv.get('severity')}"[:2000],
+                    response_summary=f"alert_severity={row['severity']}; signature={sig}"[:2000],
+                    args_json=row["context_json"],
+                    span_type="threat_impact_scan",
+                ))
+                alerts_written += 1
 
             # v59.5: auto-pause on CRITICAL match if the operator has
             # opted in via ACP_THREAT_AUTO_PAUSE=1. Only one pause per
             # agent per scan — if this agent already got paused on a prior
             # advisory in this loop, pause_agent() returns False (no-op).
+            # v59.5.3: this block now runs even when the alert deduped,
+            # so flag-flip-mid-cycle still pauses correctly.
             if (
                 auto_pause_on
                 and adv.get("severity") == "CRITICAL"
