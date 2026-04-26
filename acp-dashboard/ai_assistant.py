@@ -977,7 +977,7 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
                 "artifacts": [{"label": "Open guide", "href": "/guide"}],
             }
         answer = _slm_text(
-            _OPERATOR_SYSTEM_TEMPLATE.format(guide=_guide_text[:9000]),
+            _OPERATOR_SYSTEM_TEMPLATE.format(guide=_guide_text[:12000]),
             text,
             max_tokens=260,
         ) or "I don't have that in my guide — check /guide on the dashboard."
@@ -988,7 +988,7 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
         }
 
     # general_chat — inject the compact guide so Q can explain any Q-control
-    chat_system = _CHAT_SYSTEM_TEMPLATE.format(guide=_guide_text[:6000] or "(no guide loaded)")
+    chat_system = _CHAT_SYSTEM_TEMPLATE.format(guide=_guide_text[:9000] or "(no guide loaded)")
     answer = _slm_text(chat_system, text, max_tokens=260) or (
         "I am Q — your governance Continuum companion. I watch 32 controls (Q1-Q35) "
         "across 8 frameworks. Ask me for a report, or about what's happening across your agents."

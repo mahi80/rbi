@@ -118,3 +118,25 @@ end-to-end before activation.
 - **Which control handles PII?** → Q25 PII/DLP (detection + redaction) + Q8 Data Security (zero-leak guarantee)
 - **Where do agent decisions get logged?** → `audit_log` and `trace_spans` tables; UI at `/audit` and `/traces`
 - **What is autonomy tier?** → Q6: TIER_0 read-only · TIER_1 human-in-loop · TIER_2 autonomous. Set per agent.
+
+## End-to-end usage (the 13 steps — full version at docs/how-to-use-q.md)
+
+1. **Org → BU → Process** at `/orgs`. Every audit row tagged `(bu, process_name, agent_id)`.
+2. **Global policies** at `/policies`. Defaults ship in `default_policies.py`; custom policies in plain English get translated to regex via `policy_llm.embedding_classify` (Azure OpenAI / caller-injected `embed_fn` / deterministic hash fallback). LLM is used at policy-creation time only — runtime is pure code, no per-decision egress.
+3. **Notifications** at `/notifications`. Slack/Teams/SMTP/Telegram. End-to-end smoke test against real channels still pending — fill webhook + click "Send test alert" before relying on it for paging.
+4. **License** at `/license`. Embedded PRO = 50 agents, no key. Enterprise key from `license.acpgovernance.com` raises the cap.
+5. **All agents** at `/agents`. Runtime toggle ANY control via `POST /api/agents/{id}/controls/{Q}/toggle {"enabled": false}` — effective on next tool call, no restart. Sacred set (Q25/Q29/Q28/Q13/Q14-on-financial-BUs) blocks the relaxation engine; direct CIO toggle still works but writes a `RELAX_CONTROL` audit row.
+6. **Approvals** at `/approvals`. TIER_1/TIER_2 actions awaiting sign-off; auto-refresh 3s. Q's "Open approvals" deep-link works.
+7. **Review Queue** at `/review-queue`. RLHF surface. Empty today is correct — loan agent doesn't flag low-confidence decisions; set `Q12FeedbackConfig.active_learning=true` to populate.
+8. **Governance Map** at `/governance-map`. Force-directed graph; click → drawer with pause/resume/kill + recent audit. 🔴 ribbon = undeclared sub-agent observed; 🟡 = declared but never invoked.
+9. **Simulation** at `/simulation`. CIO approval triggers Docker-in-Docker sandbox with the 30-probe library; click a sub-agent in the drawer → fires its probe set against the DinD instance.
+10. **Onboarding** end-to-end: form → AEGIS vuln scan → BU approve → CIO approve → `_apply_and_push` clones `acp/govern-{code}` branch → injects `govern()` → builds image → 30-probe sandbox → opens PR back to the agent's repo → operator merges → agent registers on first heartbeat.
+11. **Onboarding approvals** at `/onboarding-approvals`. BU + CIO both approve in order; CIO approval triggers step 10's sandbox + PR pipeline.
+12. **Reports** at `/reports`. RBI / EU AI Act / GDPR / OWASP / NIST / UK frameworks. Every report is RSA-PSS signed (v45); `POST /api/reports/verify` checks the signature offline. Every claim traces to a real DB row (e.g. compliance_scores ≈ 50K rows).
+13. **DPIA** at `/dpia`. GDPR Article 35 per-agent. Form fills → `dpia_generator.py` cross-references the agent's PII patterns / consent / data residency / memory governance config → signed PDF.
+
+**Canary**: 6h cron rotates 30-probe red-team subset against each agent (Q23) + framework conformance suite per supported framework. Leader-locked via Redis.
+
+**Schedulers**: rogue 30s, cyber-risk 5min, threat-detection 60s, morning-digest 8h, auto-evolve 6h, threat-intel-fetch 24h. All leader-locked.
+
+**Common gotcha — agent_id consistency**: SDK MUST report the canonical dashboard `agents.id` on every audit row (not `agent_code`, not `name`). If probes see "0 audit rows" for a running agent, query `SELECT DISTINCT agent_id FROM audit_log WHERE created_at > NOW() - INTERVAL '1 hour'` and confirm the id matches.
