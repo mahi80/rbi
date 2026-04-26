@@ -9520,6 +9520,42 @@ async def start_rogue_scanner():
             id="acp_threat_intel_fetch",
             next_run_time=datetime.utcnow() + timedelta(minutes=15),
         )
+
+        # v59.4: Threat-Impact Scan — every hour, opt-in via
+        # ACP_THREAT_IMPACT_SCAN=1. Cross-references each non-test agent
+        # against the curated threat intel library + writes deduped HIGH
+        # MascotAlert rows on impact. Detection only in v59.4; v59.5 adds
+        # the optional auto-pause behaviour behind ACP_THREAT_AUTO_PAUSE.
+        def _threat_impact_scan_tick():
+            try:
+                import cyber_threat_impact
+                if not cyber_threat_impact.is_scan_enabled():
+                    return
+                if not _try_become_or_remain_leader(
+                    "acp:threat_impact_scan:leader",
+                    3600 + 60,
+                    label="threat-impact-scanner",
+                ):
+                    return
+                with _db_session() as s:
+                    summary = cyber_threat_impact.scan_all_agents(s)
+                logger.info(
+                    f"[threat_impact] hourly scan: "
+                    f"agents={summary.get('agents', 0)} "
+                    f"advisories={summary.get('advisories', 0)} "
+                    f"matches={summary.get('matches', 0)} "
+                    f"alerts_written={summary.get('alerts_written', 0)} "
+                    f"deduped={summary.get('deduped', 0)}"
+                )
+                app.state.rogue_last_threat_impact_at = datetime.utcnow()
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[threat_impact] tick failed: {e}")
+        sched.add_job(
+            _threat_impact_scan_tick, "interval", hours=1,
+            id="acp_threat_impact_scan",
+            next_run_time=datetime.utcnow() + timedelta(minutes=5),
+        )
+
         sched.start()
         app.state.rogue_scanner = sched
         app.state.rogue_last_scan_at = None
@@ -9527,6 +9563,7 @@ async def start_rogue_scanner():
         app.state.rogue_last_digest_at = None
         app.state.rogue_last_auto_evolve_at = None
         app.state.rogue_last_threat_intel_at = None
+        app.state.rogue_last_threat_impact_at = None
         logger.info(
             f"[ACP] rogue scanner registered, interval={ROGUE_SCANNER_INTERVAL_SEC}s; "
             f"morning digest interval={DIGEST_WINDOW_HOURS}h, next at {next_digest.isoformat()}; "
@@ -9771,6 +9808,29 @@ def _load_ai_threat_intel() -> dict:
         logger.warning(f"[ai_threat_intel] load failed: {e}")
         _AI_THREAT_INTEL = {"advisories": [], "categories": {}}
     return _AI_THREAT_INTEL
+
+
+# ── v59.4: Threat-Impact Detector — on-demand scan endpoint ────────────
+#
+# Scheduled hourly tick lives in the AsyncIOScheduler block (gated by
+# ACP_THREAT_IMPACT_SCAN=1). This endpoint lets a CIO/admin trigger an
+# immediate scan from the dashboard — useful right after a new advisory
+# lands, or when an MCP server is added to an agent.
+
+@app.post("/api/cyber-risk/threat-impact-scan", dependencies=[Depends(require_api_key)])
+async def trigger_threat_impact_scan():
+    """Run cyber_threat_impact.scan_all_agents now. Returns counters.
+    Idempotent — alerts dedupe within a 24 h window."""
+    try:
+        import cyber_threat_impact
+        with _db_session() as s:
+            summary = cyber_threat_impact.scan_all_agents(s)
+        return {"ok": True, "summary": summary, "scanner_version": "v59.4"}
+    except RuntimeError:
+        return JSONResponse({"ok": False, "error": "database unavailable"}, status_code=503)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[threat_impact] manual scan failed: {e}", exc_info=True)
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
 
 
 @app.get("/api/cyber-risk/threat-intel", dependencies=[Depends(require_api_key)])

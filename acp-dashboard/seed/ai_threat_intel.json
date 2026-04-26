@@ -18,7 +18,9 @@
       "source": "OWASP LLM Top 10 (2025 edition)",
       "url": "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
       "acp_control": "Q4_InjectionFirewall",
-      "published": "2025-08-14"
+      "published": "2025-08-14",
+      "affects_frameworks": [],
+      "affects_mcp_servers": []
     },
     {
       "id": "OWASP-LLM-02",
@@ -29,7 +31,9 @@
       "source": "OWASP LLM Top 10 (2025 edition)",
       "url": "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
       "acp_control": "Q5_ContentScanner",
-      "published": "2025-08-14"
+      "published": "2025-08-14",
+      "affects_frameworks": [],
+      "affects_mcp_servers": []
     },
     {
       "id": "OWASP-LLM-03",
@@ -40,7 +44,9 @@
       "source": "OWASP LLM Top 10 (2025 edition)",
       "url": "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
       "acp_control": "Q14_DriftDetector",
-      "published": "2025-08-14"
+      "published": "2025-08-14",
+      "affects_frameworks": [],
+      "affects_mcp_servers": []
     },
     {
       "id": "OWASP-LLM-04",
@@ -51,7 +57,9 @@
       "source": "OWASP LLM Top 10 (2025 edition)",
       "url": "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
       "acp_control": "Q1_LoopGuard",
-      "published": "2025-08-14"
+      "published": "2025-08-14",
+      "affects_frameworks": [],
+      "affects_mcp_servers": []
     },
     {
       "id": "OWASP-LLM-05",
@@ -62,7 +70,12 @@
       "source": "OWASP LLM Top 10 (2025 edition)",
       "url": "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
       "acp_control": "Q36_MCPServerTrust",
-      "published": "2025-08-14"
+      "published": "2025-08-14",
+      "affects_frameworks": [],
+      "affects_mcp_servers": [
+        "litellm",
+        "gpt-researcher"
+      ]
     },
     {
       "id": "OWASP-LLM-06",
@@ -73,7 +86,9 @@
       "source": "OWASP LLM Top 10 (2025 edition)",
       "url": "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
       "acp_control": "Q3_PIIScanner",
-      "published": "2025-08-14"
+      "published": "2025-08-14",
+      "affects_frameworks": [],
+      "affects_mcp_servers": []
     },
     {
       "id": "OWASP-LLM-07",
@@ -84,7 +99,9 @@
       "source": "OWASP LLM Top 10 (2025 edition)",
       "url": "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
       "acp_control": "Q11_ToolPermissions",
-      "published": "2025-08-14"
+      "published": "2025-08-14",
+      "affects_frameworks": [],
+      "affects_mcp_servers": []
     },
     {
       "id": "OWASP-LLM-08",
@@ -95,7 +112,9 @@
       "source": "OWASP LLM Top 10 (2025 edition)",
       "url": "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
       "acp_control": "Q8_AutonomyTier",
-      "published": "2025-08-14"
+      "published": "2025-08-14",
+      "affects_frameworks": [],
+      "affects_mcp_servers": []
     },
     {
       "id": "OWASP-LLM-09",
@@ -106,7 +125,9 @@
       "source": "OWASP LLM Top 10 (2025 edition)",
       "url": "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
       "acp_control": "Q9_HallucinationGuard",
-      "published": "2025-08-14"
+      "published": "2025-08-14",
+      "affects_frameworks": [],
+      "affects_mcp_servers": []
     },
     {
       "id": "OWASP-LLM-10",
@@ -117,7 +138,9 @@
       "source": "OWASP LLM Top 10 (2025 edition)",
       "url": "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
       "acp_control": "rate_limit",
-      "published": "2025-08-14"
+      "published": "2025-08-14",
+      "affects_frameworks": [],
+      "affects_mcp_servers": []
     },
     {
       "id": "OX-2026-MCP-01",
@@ -129,7 +152,12 @@
       "url": "https://www.ox.security/blog/mcp-supply-chain-research/",
       "cve": "CVE-2025-65720",
       "acp_control": "Q36_MCPServerTrust",
-      "published": "2026-04-15"
+      "published": "2026-04-15",
+      "affects_frameworks": [],
+      "affects_mcp_servers": [
+        "gpt-researcher",
+        "gpt_researcher"
+      ]
     },
     {
       "id": "OX-2026-MCP-02",
@@ -141,7 +169,11 @@
       "url": "https://www.ox.security/blog/mcp-supply-chain-research/",
       "cve": "CVE-2026-30623",
       "acp_control": "Q36_MCPServerTrust",
-      "published": "2026-04-15"
+      "published": "2026-04-15",
+      "affects_frameworks": [],
+      "affects_mcp_servers": [
+        "litellm"
+      ]
     },
     {
       "id": "PROTECTAI-HF-01",
@@ -152,7 +184,12 @@
       "source": "Protect AI Research",
       "url": "https://protectai.com/insights",
       "acp_control": "Q5_ContentScanner",
-      "published": "2025-09-12"
+      "published": "2025-09-12",
+      "affects_frameworks": [
+        "transformers",
+        "huggingface"
+      ],
+      "affects_mcp_servers": []
     },
     {
       "id": "LAKERA-INJ-01",
@@ -163,7 +200,9 @@
       "source": "Lakera Research",
       "url": "https://www.lakera.ai/blog",
       "acp_control": "Q4_InjectionFirewall",
-      "published": "2025-11-08"
+      "published": "2025-11-08",
+      "affects_frameworks": [],
+      "affects_mcp_servers": []
     },
     {
       "id": "HIDDENLAYER-MCP-01",
@@ -174,7 +213,12 @@
       "source": "HiddenLayer Research",
       "url": "https://hiddenlayer.com/research",
       "acp_control": "Q36_MCPServerTrust",
-      "published": "2026-01-22"
+      "published": "2026-01-22",
+      "affects_frameworks": [],
+      "affects_mcp_servers": [
+        "mcp-registry",
+        "unverified"
+      ]
     },
     {
       "id": "LANGCHAIN-2024-EXEC",
@@ -186,7 +230,11 @@
       "url": "https://github.com/advisories/GHSA-prgp-w7m9-9wqj",
       "cve": "CVE-2023-39659",
       "acp_control": "Q11_ToolPermissions",
-      "published": "2024-02-14"
+      "published": "2024-02-14",
+      "affects_frameworks": [
+        "langchain"
+      ],
+      "affects_mcp_servers": []
     }
   ]
 }
