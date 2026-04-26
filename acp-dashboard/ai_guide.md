@@ -99,6 +99,45 @@ end-to-end before activation.
 - `/controls` — catalog with framework mappings
 - `/compliance` — framework scorecards (EU AI Act, GDPR, OWASP, RBI, NIST, UK)
 - `/guide` — full interactive user guide
+- `/ai-registry` — EU AI Act Article 13 + RBI Rec 16 register of every AI system (risk tier, autonomy, controls, model card)
+- `/cyber-risk/threat-intel` — curated CVE library (OWASP-LLM, MCP supply-chain, vendor advisories), each mapped to the Q-control that mitigates it
+- `/cyber-risk/attack-surface?agent_id=X` — per-agent blast-radius graph (tools / MCP servers / external endpoints / data sources)
+- `/vulnops` — VulnOps page (see VulnOps section below)
+- `/incidents` — Incident Management page (see Incident Management section below)
+
+## VulnOps — Continuous Vulnerability Management
+
+Per-agent vulnerability scanner that runs on every onboarding (and on-demand). Detects CVEs in agent dependencies (Python wheels, Node packages), AI-specific risks (model-card spoofing, prompt-injection libraries, typosquatted SDK names), and tracks remediation. Quarantine pulls a flagged agent OUT of production until cleared.
+
+Key endpoints:
+- `GET /api/vulnops/stats` — dashboard counters (agents scanned, CVEs found, quarantine count)
+- `POST /api/vulnops/scan` — trigger fresh scan for an agent
+- `GET /api/vulnops/quarantine` — list quarantined agents
+- `POST /api/vulnops/quarantine/{agent_id}/release` — release after remediation
+- `GET /api/vulnops/typosquats` — typosquat detections
+
+Frontend page: `/vulnops`. Operator scenario: a banking agent imports `requests-oauthlib` but the scanner finds it pinned to a version with a known CVE-2024-XXXX → flagged HIGH → operator clicks "Quarantine" → agent stops accepting requests → developer bumps the dep → operator clicks "Re-scan" → if clean, "Release".
+
+## AI System Registry
+
+EU AI Act Article 13 + RBI Rec 16 compliance — every AI system the org runs is enumerated with: agent code, BU, framework, EU AI Act risk tier (Unacceptable / High / Limited / Minimal), autonomy tier, active controls count, registration date. Each row drills into a Model Card showing governance config, policy linkage, and audit trail.
+
+Frontend page: `/ai-registry`. Operator scenario: regulator asks "show me your AI register" → operator opens `/ai-registry` → exports the table as PDF (or CSV) → hands it over with model cards attached. The register also feeds DPIA reports — every High-risk system needs a DPIA on file (Q19 surface).
+
+## Incident Management
+
+When Q's rogue detector or any of the 10 detector classes fires, an Incident row is opened with: severity, agent_id, signal that triggered it, evidence, remediation status. The CIO acknowledges, assigns remediation, and closes — full audit trail for the regulator.
+
+Key endpoints:
+- `GET /api/incidents` — list with filters (severity, agent, status)
+- `POST /api/incidents` — manually open one (rare; usually auto-opened)
+- Incident → Playbook attachment via `POST /api/cyber-risk/playbooks/{slug}/apply` (the IR Playbooks under /cyber-risk give standard remediation runbooks)
+
+Frontend page: `/incidents`. Operator scenario: Q detects an agent making calls to a known-bad MCP server (matched against `cyber-risk/threat-intel`) → opens HIGH incident → CIO sees in /incidents → applies "MCP Compromise" playbook → playbook steps walk through quarantine, rotate secrets, audit recent calls, notify affected users → CIO closes the incident with a remediation note.
+
+## DLP — Data Loss Prevention
+
+ACP's DLP is a composite of three controls working together: Q8 Data Security (blocks credential injection + scans tool inputs/outputs for PII at runtime), Q25 PIIScanner (the dedicated regex+entropy classifier for PAN, Aadhaar, account numbers, email, phone), and Q31 Memory Governance (decides whether PII goes to agent memory: 'block' / 'redact' / 'allow' — financial BU is blocked from 'allow' by Q's onboarding advisor). Operator scenario: agent processes a customer support ticket containing an Aadhaar number → Q25 flags it → Q8 redacts before the LLM call → Q31 redacts again before storing in memory → audit_log shows the redaction event with the hash, never the raw value.
 
 ## Compliance mappings (high-level)
 
