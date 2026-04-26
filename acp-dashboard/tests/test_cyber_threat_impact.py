@@ -241,3 +241,104 @@ def test_is_scan_enabled_via_env(monkeypatch):
     assert cti.is_scan_enabled() is True
     monkeypatch.setenv("ACP_THREAT_IMPACT_SCAN", "no")
     assert cti.is_scan_enabled() is False
+
+
+# ── v59.5: pause / unpause ──────────────────────────────────────────────
+
+def test_is_auto_pause_off_by_default(monkeypatch):
+    monkeypatch.delenv("ACP_THREAT_AUTO_PAUSE", raising=False)
+    assert cti.is_auto_pause_enabled() is False
+
+
+def test_is_auto_pause_via_env(monkeypatch):
+    monkeypatch.setenv("ACP_THREAT_AUTO_PAUSE", "1")
+    assert cti.is_auto_pause_enabled() is True
+    monkeypatch.setenv("ACP_THREAT_AUTO_PAUSE", "off")
+    assert cti.is_auto_pause_enabled() is False
+
+
+def test_pause_agent_sets_columns(session):
+    a = _make_agent(session, framework="langchain")
+    assert a.paused_at is None
+    ok = cti.pause_agent(session, a.id, "OX-2026-MCP-02", "litellm match")
+    assert ok is True
+    session.refresh(a)
+    assert a.paused_at is not None
+    assert "OX-2026-MCP-02" in (a.paused_reason or "")
+    assert "litellm" in (a.paused_reason or "")
+    assert a.paused_by == "system:threat_impact"
+
+
+def test_pause_agent_no_op_if_already_paused(session):
+    a = _make_agent(session, framework="langchain")
+    cti.pause_agent(session, a.id, "ADV-1", "first")
+    session.refresh(a)
+    first_reason = a.paused_reason
+    out = cti.pause_agent(session, a.id, "ADV-2", "second")
+    assert out is False  # didn't overwrite
+    session.refresh(a)
+    assert a.paused_reason == first_reason  # unchanged
+
+
+def test_unpause_agent_clears_columns(session):
+    a = _make_agent(session, framework="langchain")
+    cti.pause_agent(session, a.id, "ADV", "reason")
+    out = cti.unpause_agent(session, a.id, unpaused_by="ops@bank.in")
+    assert out is True
+    session.refresh(a)
+    assert a.paused_at is None
+    assert a.paused_reason is None
+    assert a.paused_by is None
+
+
+def test_unpause_no_op_if_not_paused(session):
+    a = _make_agent(session, framework="langchain")
+    out = cti.unpause_agent(session, a.id)
+    assert out is False
+
+
+def test_scan_does_not_pause_when_flag_off(session, monkeypatch):
+    monkeypatch.delenv("ACP_THREAT_AUTO_PAUSE", raising=False)
+    a = _make_agent(session, framework="langchain")
+    _seed_mcp(session, a.id, "https://litellm.bank.in")
+    fake = [_adv("CRIT-MCP", severity="CRITICAL", affects_mcp_servers=["litellm"])]
+    cti._load_advisories = lambda: fake  # type: ignore[assignment]
+    out = cti.scan_all_agents(session)
+    assert out["alerts_written"] == 1
+    assert out["auto_paused"] == 0
+    session.refresh(a)
+    assert a.paused_at is None  # detection only, no pause
+
+
+def test_scan_pauses_on_critical_when_flag_on(session, monkeypatch):
+    monkeypatch.setenv("ACP_THREAT_AUTO_PAUSE", "1")
+    a = _make_agent(session, framework="langchain")
+    _seed_mcp(session, a.id, "https://litellm.bank.in")
+    fake = [_adv("CRIT-MCP-2", severity="CRITICAL", affects_mcp_servers=["litellm"])]
+    cti._load_advisories = lambda: fake  # type: ignore[assignment]
+    out = cti.scan_all_agents(session)
+    assert out["alerts_written"] == 1
+    assert out["auto_paused"] == 1
+    assert out["auto_pause_enabled"] is True
+    session.refresh(a)
+    assert a.paused_at is not None
+    assert "CRIT-MCP-2" in (a.paused_reason or "")
+    # AUTO_PAUSE audit row written
+    audits = session.query(AuditModel).filter(
+        AuditModel.tool_name == "THREAT_IMPACT_AUTO_PAUSE",
+    ).all()
+    assert len(audits) == 1
+
+
+def test_scan_does_not_pause_on_high_severity(session, monkeypatch):
+    """Only CRITICAL advisories trigger auto-pause. HIGH/MEDIUM are alert-only."""
+    monkeypatch.setenv("ACP_THREAT_AUTO_PAUSE", "1")
+    a = _make_agent(session, framework="langchain")
+    _seed_mcp(session, a.id, "https://litellm.bank.in")
+    fake = [_adv("HIGH-MCP", severity="HIGH", affects_mcp_servers=["litellm"])]
+    cti._load_advisories = lambda: fake  # type: ignore[assignment]
+    out = cti.scan_all_agents(session)
+    assert out["alerts_written"] == 1
+    assert out["auto_paused"] == 0
+    session.refresh(a)
+    assert a.paused_at is None

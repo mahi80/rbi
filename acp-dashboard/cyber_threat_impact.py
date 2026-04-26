@@ -186,6 +186,8 @@ def scan_all_agents(session: Session) -> dict[str, int]:
     matches = 0
     alerts_written = 0
     deduped = 0
+    paused_count = 0
+    auto_pause_on = is_auto_pause_enabled()
 
     for agent in agents:
         mcp_rows = session.query(MCPServerTrustModel).filter(
@@ -213,14 +215,37 @@ def scan_all_agents(session: Session) -> dict[str, int]:
                 user_role="system",
                 allowed=True,
                 reason=f"advisory={adv.get('id')}; match={reason}"[:2000],
-                query_text=f"scanner=v59.4; advisory_severity={adv.get('severity')}"[:2000],
+                query_text=f"scanner=v59.5; advisory_severity={adv.get('severity')}"[:2000],
                 response_summary=f"alert_severity={row['severity']}; signature={sig}"[:2000],
                 args_json=row["context_json"],
                 span_type="threat_impact_scan",
             ))
             alerts_written += 1
 
-    if alerts_written:
+            # v59.5: auto-pause on CRITICAL match if the operator has
+            # opted in via ACP_THREAT_AUTO_PAUSE=1. Only one pause per
+            # agent per scan — if this agent already got paused on a prior
+            # advisory in this loop, pause_agent() returns False (no-op).
+            if (
+                auto_pause_on
+                and adv.get("severity") == "CRITICAL"
+                and pause_agent(session, agent.id, adv.get("id", "?"), reason)
+            ):
+                paused_count += 1
+                session.add(AuditModel(
+                    agent_id=agent.id,
+                    tool_name="THREAT_IMPACT_AUTO_PAUSE",
+                    bu=str(agent.bu or "")[:64],
+                    user_role="system",
+                    allowed=False,
+                    reason=f"AUTO-PAUSED on {adv.get('id')} ({reason})"[:2000],
+                    query_text="scanner=v59.5; ACP_THREAT_AUTO_PAUSE=1"[:2000],
+                    response_summary=f"agent paused; unpause via /api/agents/{agent.id}/unpause"[:2000],
+                    args_json=row["context_json"],
+                    span_type="threat_impact_scan",
+                ))
+
+    if alerts_written or paused_count:
         session.commit()
 
     return {
@@ -229,6 +254,8 @@ def scan_all_agents(session: Session) -> dict[str, int]:
         "matches": matches,
         "alerts_written": alerts_written,
         "deduped": deduped,
+        "auto_paused": paused_count,
+        "auto_pause_enabled": auto_pause_on,
     }
 
 
@@ -239,3 +266,65 @@ def is_scan_enabled() -> bool:
     return os.environ.get("ACP_THREAT_IMPACT_SCAN", "").strip().lower() in {
         "1", "true", "yes", "on",
     }
+
+
+def is_auto_pause_enabled() -> bool:
+    """v59.5 — second-stage flag. When ON, scan_all_agents auto-pauses
+    every agent with at least one CRITICAL advisory match. Default OFF
+    because a false-positive pause on a financial agent is a customer
+    incident — the operator opts in only after they've eyeballed a few
+    detection cycles in v59.4 mode and trust the matcher.
+
+    Pause = AgentModel.paused_at is set; the heartbeat + audit-batch
+    endpoints return 423 Locked so the SDK stops doing real LLM work.
+    Operator clears via POST /api/agents/{id}/unpause."""
+    return os.environ.get("ACP_THREAT_AUTO_PAUSE", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
+def pause_agent(
+    session: Session,
+    agent_id: str,
+    advisory_id: str,
+    match_reason: str,
+    *,
+    paused_by: str = "system:threat_impact",
+) -> bool:
+    """Set AgentModel.paused_at + paused_reason + paused_by. Returns True
+    on first pause (caller writes the matching MascotAlert + audit row),
+    False if the agent was already paused (no-op so the hourly tick doesn't
+    overwrite an operator-supplied pause reason)."""
+    from db import AgentModel
+    agent = session.query(AgentModel).filter(AgentModel.id == agent_id).first()
+    if agent is None:
+        return False
+    if agent.paused_at is not None:
+        return False  # already paused — don't overwrite
+    agent.paused_at = datetime.utcnow()
+    agent.paused_reason = (
+        f"Auto-paused by Q on advisory {advisory_id}. {match_reason} "
+        f"Unpause via POST /api/agents/{agent_id}/unpause once mitigated."
+    )[:1000]
+    agent.paused_by = paused_by[:64]
+    session.flush()
+    return True
+
+
+def unpause_agent(
+    session: Session,
+    agent_id: str,
+    *,
+    unpaused_by: str = "operator",
+) -> bool:
+    """Clear pause state. Returns True if the agent was paused (caller
+    writes the audit row), False if it wasn't paused (no-op)."""
+    from db import AgentModel
+    agent = session.query(AgentModel).filter(AgentModel.id == agent_id).first()
+    if agent is None or agent.paused_at is None:
+        return False
+    agent.paused_at = None
+    agent.paused_reason = None
+    agent.paused_by = None
+    session.flush()
+    return True

@@ -83,6 +83,15 @@ class AgentModel(Base):
     pending_approvals = Column(Integer, default=0)
     last_heartbeat = Column(DateTime, nullable=True)
 
+    # v59.5: auto-pause state — NULL = active. Set by the threat-impact
+    # detector when a CRITICAL advisory matches AND ACP_THREAT_AUTO_PAUSE=1,
+    # OR by an operator from the unpause endpoint (clears these to NULL).
+    # Heartbeat + audit-batch endpoints return 423 Locked when paused_at is
+    # not NULL so the SDK stops doing real LLM work.
+    paused_at = Column(DateTime, nullable=True)
+    paused_reason = Column(Text, nullable=True)
+    paused_by = Column(String(64), nullable=True)
+
     # Timestamps
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

@@ -5515,6 +5515,29 @@ async def agent_heartbeat(agent_id: str, request: Request):
     except Exception:
         body = {}
 
+    # v59.5: pause-gate. If Q has auto-paused this agent (or an operator
+    # paused it manually), reject heartbeats with 423 Locked. The SDK is
+    # expected to stop calling the LLM until the dashboard returns 200
+    # again. Reason + actor are surfaced so the SDK / operator can act.
+    if _db_available:
+        try:
+            with _db_session() as s:
+                pa = s.query(AgentModel.paused_at, AgentModel.paused_reason,
+                             AgentModel.paused_by).filter(
+                    AgentModel.id == agent_id).first()
+            if pa and pa[0] is not None:
+                from starlette.responses import JSONResponse
+                return JSONResponse(status_code=423, content={
+                    "status": "paused",
+                    "agent_id": agent_id,
+                    "paused_at": pa[0].isoformat() if pa[0] else None,
+                    "paused_reason": pa[1] or "",
+                    "paused_by": pa[2] or "",
+                    "hint": "POST /api/agents/{id}/unpause once mitigated",
+                })
+        except Exception as exc:
+            logger.warning(f"[heartbeat] pause-gate check failed: {exc}")
+
     # Redis buffering path (Option A scalability): write to Redis instead
     # of DB. Background thread flushes to DB every 30s. Falls back to
     # direct DB write if Redis unavailable or for first-time agents
@@ -9825,11 +9848,83 @@ async def trigger_threat_impact_scan():
         import cyber_threat_impact
         with _db_session() as s:
             summary = cyber_threat_impact.scan_all_agents(s)
-        return {"ok": True, "summary": summary, "scanner_version": "v59.4"}
+        return {"ok": True, "summary": summary, "scanner_version": "v59.5"}
     except RuntimeError:
         return JSONResponse({"ok": False, "error": "database unavailable"}, status_code=503)
     except Exception as e:  # noqa: BLE001
         logger.error(f"[threat_impact] manual scan failed: {e}", exc_info=True)
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
+
+
+# ── v59.5: pause / unpause endpoints ────────────────────────────────────
+
+@app.get("/api/agents/{agent_id}/pause-state", dependencies=[Depends(require_api_key)])
+async def get_agent_pause_state(agent_id: str):
+    """Cheap read for the dashboard banner + SDK status poll."""
+    try:
+        with _db_session() as s:
+            row = s.query(AgentModel.paused_at, AgentModel.paused_reason,
+                          AgentModel.paused_by).filter(
+                AgentModel.id == agent_id).first()
+        if not row:
+            return JSONResponse({"error": "agent not found"}, status_code=404)
+        return {
+            "agent_id": agent_id,
+            "paused": row[0] is not None,
+            "paused_at": row[0].isoformat() if row[0] else None,
+            "paused_reason": row[1] or "",
+            "paused_by": row[2] or "",
+        }
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+
+
+@app.post("/api/agents/{agent_id}/unpause", dependencies=[require_role("admin", "cio")])
+async def unpause_agent_endpoint(agent_id: str, request: Request):
+    """Operator-driven release after threat-impact auto-pause. Admin/CIO
+    only. Writes audit row showing who released the pause + when."""
+    user, role = _get_user_role(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    rationale = str(body.get("rationale", ""))[:500]
+    try:
+        import cyber_threat_impact
+        with _db_session() as s:
+            agent = s.query(AgentModel).filter(AgentModel.id == agent_id).first()
+            if agent is None:
+                return JSONResponse({"error": "agent not found"}, status_code=404)
+            prior_reason = agent.paused_reason or ""
+            unpaused = cyber_threat_impact.unpause_agent(
+                s, agent_id,
+                unpaused_by=str(user.get("email", "anonymous"))[:64],
+            )
+            if not unpaused:
+                return {"ok": True, "agent_id": agent_id, "was_already_active": True}
+            s.add(AuditModel(
+                agent_id=agent_id,
+                tool_name="THREAT_IMPACT_UNPAUSE",
+                bu=str(agent.bu or "")[:64],
+                user_role=str(role)[:32],
+                allowed=True,
+                reason=f"Operator unpause; rationale: {rationale or '(none provided)'}"[:2000],
+                query_text=str(user.get("email", "anonymous"))[:2000],
+                response_summary=f"Cleared prior pause: {prior_reason[:1500]}"[:2000],
+                args_json=json.dumps({
+                    "agent_id": agent_id,
+                    "unpaused_by": user.get("email", "anonymous"),
+                    "rationale": rationale,
+                    "prior_reason": prior_reason,
+                }, default=str),
+                span_type="threat_impact_scan",
+            ))
+            s.commit()
+        return {"ok": True, "agent_id": agent_id, "unpaused_by": user.get("email")}
+    except RuntimeError:
+        return JSONResponse({"ok": False, "error": "database unavailable"}, status_code=503)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[threat_impact] unpause failed: {e}", exc_info=True)
         return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
 
 
