@@ -41,6 +41,16 @@ try:
 except Exception:  # noqa: BLE001
     _groq_client = None
 
+# ── v59.3.1: local Ollama / Gemma backend ────────────────────────────────
+# When ACP_OLLAMA_URL is set (prod has it pointing at the local Gemma 3 4B
+# container), the SLM helpers below try Ollama FIRST. Groq is the
+# fallback for environments where Ollama isn't reachable. This matches
+# the ai_monitor.py provider chain — same env vars, same model, no narration
+# data leaves the VM. Restores Q's chat capability on prod (GROQ_API_KEY
+# was removed from /root/acp-google.env when the SLM moved to Gemma).
+_OLLAMA_URL = (os.environ.get("ACP_OLLAMA_URL") or "").strip().rstrip("/")
+_OLLAMA_MODEL = os.environ.get("ACP_OLLAMA_MODEL", "gemma3:4b").strip()
+
 # ── Schema catalog (loaded once) ─────────────────────────────────────────
 _SCHEMA_PATH = Path(__file__).parent / "ai_schema.yaml"
 _schema_text = ""
@@ -660,7 +670,53 @@ def _jsonable(v: Any) -> Any:
 
 
 # ── SLM wrappers ──────────────────────────────────────────────────────────
+# v59.3.1: each wrapper tries Ollama first (local Gemma), then Groq. Either
+# returning a non-empty result wins; both empty → caller's fallback string.
+
+def _ollama_chat(system: str, user: str, max_tokens: int, want_json: bool) -> str:
+    """POST to local Ollama /api/chat. Returns the message content as a string,
+    or "" on any failure. ``want_json`` adds ``format: json`` so the response
+    parses cleanly downstream."""
+    if not _OLLAMA_URL:
+        return ""
+    try:
+        import urllib.request
+        body_d: dict[str, Any] = {
+            "model": _OLLAMA_MODEL,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "stream": False,
+            "options": {
+                "temperature": 0.1 if want_json else 0.3,
+                "num_predict": max_tokens,
+            },
+        }
+        if want_json:
+            body_d["format"] = "json"
+        body = json.dumps(body_d).encode("utf-8")
+        req = urllib.request.Request(
+            f"{_OLLAMA_URL}/api/chat",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=_TIMEOUT_SEC) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return ((data.get("message") or {}).get("content") or "").strip()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Ollama call failed (%s); trying Groq fallback", e)
+        return ""
+
+
 def _slm_json(system: str, user: str, max_tokens: int = 400) -> dict:
+    raw = _ollama_chat(system, user, max_tokens, want_json=True)
+    if raw:
+        try:
+            return json.loads(raw)
+        except Exception:
+            pass  # fall through to Groq
     if _groq_client is None:
         return {}
     try:
@@ -683,6 +739,9 @@ def _slm_json(system: str, user: str, max_tokens: int = 400) -> dict:
 
 
 def _slm_text(system: str, user: str, max_tokens: int = 300) -> str:
+    raw = _ollama_chat(system, user, max_tokens, want_json=False)
+    if raw:
+        return raw
     if _groq_client is None:
         return ""
     try:
@@ -1086,8 +1145,9 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
     # general_chat — inject the compact guide so Q can explain any Q-control
     chat_system = _CHAT_SYSTEM_TEMPLATE.format(guide=_guide_text[:40000] or "(no guide loaded)")
     answer = _slm_text(chat_system, text, max_tokens=260) or (
-        "I am Q — your governance Continuum companion. I watch 32 controls (Q1-Q35) "
-        "across 8 frameworks. Ask me for a report, or about what's happening across your agents."
+        "I am Q — your governance Continuum companion. I watch 33 controls (Q1-Q36) "
+        "across 8 frameworks. (My SLM is offline right now — set ACP_OLLAMA_URL or "
+        "GROQ_API_KEY to give me my voice back.)"
     )
     return {
         "intent": "general_chat",
@@ -1097,13 +1157,19 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
 
 
 def idle_status_message(summary: dict) -> str:
-    """Generate a short ambient idle message from a dashboard-summary dict."""
-    if _groq_client is None:
-        agents = summary.get("total_agents", 0)
-        return f"Watching {agents} agents across 32 controls — all quiet."
+    """Generate a short ambient idle message from a dashboard-summary dict.
+
+    v59.3.1: don't early-return on missing Groq — _slm_text now tries Ollama
+    first, so a prod with ACP_OLLAMA_URL set still gets a narrated line even
+    when Groq is absent.
+    """
     user = "Dashboard snapshot: " + json.dumps(summary, default=str)
-    return _slm_text(
+    narrated = _slm_text(
         "You are Q (Star-Trek-style mascot, not a Q-control). Write ONE cheerful ambient status line (max 90 chars) summarising this snapshot. First person. No emojis.",
         user,
         max_tokens=60,
-    ) or "Watching your agents — all quiet."
+    )
+    if narrated:
+        return narrated
+    agents = summary.get("total_agents", 0)
+    return f"Watching {agents} agents across 33 controls — all quiet."
