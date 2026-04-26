@@ -1,6 +1,6 @@
 # ACP Governance Platform — Client Installation Guide
 
-> Version 0.4.0 | April 2026 | 32 active controls | 8 verified frameworks
+> Version 0.4.0 | April 2026 | 33 active controls (Q1-Q36) | 8 verified frameworks
 
 ---
 
@@ -128,7 +128,7 @@ Open in a browser:
 http://YOUR_SERVER_IP:3000
 ```
 
-The dashboard starts in **Embedded PRO** mode (50 agents, 32 controls) — no license key required for initial access.
+The dashboard starts in **Embedded PRO** mode (50 agents, 33 controls) — no license key required for initial access.
 
 ### Step 6: Activate your license (from the UI)
 

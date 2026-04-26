@@ -51,7 +51,7 @@ Pulled from `dashboard.acpgovernance.com` at the time of writing (2026-04-26 ~15
 | Evolution runs | 1 |
 | Mascot alerts emitted last 24h | 2 |
 | Operator feedback signals captured | 1 (v56.0+ RLHF reward signal) |
-| Incidents (P1+P2) last 30 days | **0** (loan agent is in a 32-day calm streak — the natural canary for v58's relaxation engine) |
+| Incidents (P1+P2) last 30 days | **0** (loan agent is calm — registered 2026-04-20, so the 30-day relaxation gate unlocks on 2026-05-20; until then the agent is a clean fixture for the threat-intel pulse, semantic memory, and correlation paths but not for the relaxation canary) |
 | Threat detections last 30 days | 0 |
 | Alembic head | 032 (mascot_config seeded) |
 

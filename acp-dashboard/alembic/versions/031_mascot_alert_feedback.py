@@ -72,16 +72,25 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """v58.5 — replaced bare ``except Exception: pass`` with an
+    inspector-driven existence check (mirrors the ``upgrade()`` pattern
+    a few lines above). The bare-except could silently swallow a real
+    drop failure and leave the FK live while the migration chain
+    advanced past it; the inspector check is explicit + reversible."""
+    from sqlalchemy import inspect
     bind = op.get_bind()
     if bind.dialect.name == "postgresql":
-        try:
+        inspector = inspect(bind)
+        existing_fks = {
+            fk["name"]
+            for fk in inspector.get_foreign_keys("mascot_alert_feedback")
+        }
+        if "fk_mascot_alert_feedback_alert" in existing_fks:
             op.drop_constraint(
                 "fk_mascot_alert_feedback_alert",
                 "mascot_alert_feedback",
                 type_="foreignkey",
             )
-        except Exception:
-            pass
     op.drop_index("ix_mascot_alert_feedback_alert_event",
                   table_name="mascot_alert_feedback")
     op.drop_table("mascot_alert_feedback")

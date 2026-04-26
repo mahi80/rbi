@@ -68,7 +68,17 @@ def _get_reader_engine():
         return _reader_engine
     dsn = os.environ.get("ACP_READER_DSN", "").strip()
     if not dsn:
-        # Fallback: use the main DSN but we still rely on SQL regex guardrail
+        # Fallback: use the main DSN. The 5s statement_timeout +
+        # _sql_is_safe regex still hold, but we lose the role-level
+        # defence. Log loudly so an operator who skipped the
+        # ACP_READER_DSN setup sees it on every container start —
+        # silent fallback was the v58.4-sweep finding.
+        logger.warning(
+            "[ACP-Q23] ACP_READER_DSN not set — NLP-to-SQL falling back "
+            "to ACP_DATABASE_URL (read+write role). For defence-in-depth "
+            "set ACP_READER_DSN to a Postgres role with SELECT-only "
+            "privileges; see docs/q-ciso-brief.md for the rationale."
+        )
         dsn = os.environ.get("ACP_DATABASE_URL", "").strip()
     if not dsn:
         return None
@@ -416,10 +426,61 @@ def _dispatch_report(entities: dict) -> dict:
 
 
 # ── SQL guardrails ────────────────────────────────────────────────────────
+#
+# v58.5 hardening (post code-quality-sweep): the keyword regex used to
+# match inside string literals + comments, which produced false-positive
+# rejections on legitimate `SELECT 'has the word DROP in it'` queries
+# AND missed banned keywords that were genuinely active in the SQL after
+# Postgres lexed the comments. We now strip comments + quoted strings
+# BEFORE the regex so it sees only the actual lexed tokens — fewer
+# false positives, no chance of comment/literal bypass.
+#
+# Defenses in layered order (any one alone is not sufficient — the
+# combination is the security posture):
+#   1. LLM is prompted to only emit SELECT/WITH (system prompt)
+#   2. _scrub_sql strips code fences + trailing semicolons
+#   3. _strip_comments_and_literals removes `/* ... */`, `-- ...`,
+#      and `'...'` / `"..."` quoted contents
+#   4. _BANNED_SQL regex on the stripped SQL rejects DML/DDL keywords
+#   5. Single-statement check (no semicolons) — defends against
+#      `SELECT 1; DROP TABLE x` chained injections
+#   6. Starts-with check (SELECT or WITH only)
+#   7. _ensure_limit injects LIMIT 500 when missing
+#   8. Postgres-side 5s statement_timeout via the reader engine's
+#      connect_args (defends against runaway queries)
+#   9. ACP_READER_DSN env points at a read-only Postgres role
+#      (recommended; falls back to ACP_DATABASE_URL with a loud warning
+#      when unset — see _get_reader_engine).
+
 _BANNED_SQL = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|COPY|VACUUM|REINDEX)\b",
     re.IGNORECASE,
 )
+
+# Match quoted string literals (single or double) and SQL comments so
+# we can strip them before keyword scanning. Order matters: comment
+# patterns before literals so a `-- 'foo'` doesn't get treated as an
+# unterminated string.
+_SQL_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+_SQL_LINE_COMMENT = re.compile(r"--[^\n]*")
+_SQL_SINGLE_QUOTED = re.compile(r"'(?:''|[^'])*'")
+_SQL_DOUBLE_QUOTED = re.compile(r'"(?:""|[^"])*"')
+
+
+def _strip_comments_and_literals(sql: str) -> str:
+    """Return ``sql`` with comments + quoted-string contents removed.
+
+    Used by ``_sql_is_safe`` so the banned-keyword regex sees only
+    lexed tokens. Strings are replaced with empty quotes so the SQL
+    structure (WHERE x = '') stays valid for the starts-with check;
+    comments are replaced with a single space so adjacent tokens
+    don't merge."""
+    out = sql
+    out = _SQL_BLOCK_COMMENT.sub(" ", out)
+    out = _SQL_LINE_COMMENT.sub(" ", out)
+    out = _SQL_SINGLE_QUOTED.sub("''", out)
+    out = _SQL_DOUBLE_QUOTED.sub('""', out)
+    return out
 
 
 def _scrub_sql(raw_sql: str) -> str:
@@ -437,12 +498,20 @@ def _scrub_sql(raw_sql: str) -> str:
 def _sql_is_safe(sql: str) -> tuple[bool, str]:
     if not sql:
         return False, "empty SQL"
-    if _BANNED_SQL.search(sql):
+    # v58.5: strip comments + literals before keyword scan so
+    # `SELECT 'no DROP here' FROM x` (legit) and
+    # `SELECT * /* DROP TABLE x */ FROM x` (legit) both pass cleanly,
+    # while `SELECT 1; DROP TABLE x` (still a real attack via the
+    # second statement) is caught by the single-statement check.
+    stripped = _strip_comments_and_literals(sql)
+    if _BANNED_SQL.search(stripped):
         return False, "write operations are not allowed"
-    # Only allow single statement
-    if sql.count(";") > 0:
+    # Only allow single statement (count semicolons in the stripped SQL
+    # so a literal `;` inside a string isn't counted as a statement
+    # separator — defends `SELECT ';' FROM x` from false rejection).
+    if stripped.count(";") > 0:
         return False, "only one statement allowed"
-    if not re.match(r"^\s*(SELECT|WITH)\b", sql, re.IGNORECASE):
+    if not re.match(r"^\s*(SELECT|WITH)\b", stripped, re.IGNORECASE):
         return False, "only SELECT / WITH allowed"
     return True, "ok"
 

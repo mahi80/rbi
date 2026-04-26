@@ -494,9 +494,14 @@ class OnboardingAuditTrailModel(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     request_id = Column(String(32), index=True, nullable=False)
     action = Column(String(64), nullable=False)  # SUBMITTED/SCANNED/BU_APPROVED/BU_REJECTED/CIO_APPROVED/CIO_REJECTED/APPLIED/REGISTERED/BUDGET_EXTENDED
-    actor_email = Column(String(255))
-    actor_role = Column(String(32))  # developer/bu_head/cio/system
-    actor_provider = Column(String(32))  # google/microsoft/saml/local
+    # v58.5 — defaults at app layer so a forgotten kwarg lands a
+    # readable sentinel instead of NULL. Schema-level NOT NULL flip is
+    # deferred to v59 (needs a backfill migration; live row count is
+    # tiny but the change-control template should match other audit
+    # tables).
+    actor_email = Column(String(255), default="<system>")
+    actor_role = Column(String(32), default="system")  # developer/bu_head/cio/system
+    actor_provider = Column(String(32), default="system")  # google/microsoft/saml/local
     timestamp = Column(DateTime, default=datetime.utcnow, nullable=False)
     details_json = Column(Text, default="{}")  # Full snapshot of request state
     comments = Column(Text, default="")
