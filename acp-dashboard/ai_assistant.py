@@ -1255,8 +1255,13 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
                 "answer": "I don't have my operator guide loaded — check /guide on the dashboard.",
                 "artifacts": [{"label": "Open guide", "href": "/guide"}],
             }
+        # v59.3.7: cap at 35 KB. Groq free-tier is 12000 TPM; the full 51 KB
+        # guide pushes us to ~13.5 K tokens and triggers 413 rate_limit_exceeded.
+        # 35 KB ≈ 10 K tokens leaves headroom for the user msg + response.
+        # The trimmed tail is the CISO talking-points / RBI Rec table / MITRE
+        # ATLAS — operator chat doesn't need those (they live on /guide).
         answer = _slm_text(
-            _OPERATOR_SYSTEM_TEMPLATE.format(guide=_guide_text[:50000]),
+            _OPERATOR_SYSTEM_TEMPLATE.format(guide=_guide_text[:35000]),
             text,
             max_tokens=260,
         ) or "I don't have that in my guide — check /guide on the dashboard."
@@ -1266,8 +1271,9 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
             "artifacts": [{"label": "Open full guide", "href": "/guide"}],
         }
 
-    # general_chat — inject the compact guide so Q can explain any Q-control
-    chat_system = _CHAT_SYSTEM_TEMPLATE.format(guide=_guide_text[:40000] or "(no guide loaded)")
+    # general_chat — inject the compact guide so Q can explain any Q-control.
+    # v59.3.7: 30 KB cap (was 40 KB) for Groq free-tier TPM safety.
+    chat_system = _CHAT_SYSTEM_TEMPLATE.format(guide=_guide_text[:30000] or "(no guide loaded)")
     # v59.3.2: cap chat tokens at 150 — Gemma 3 4B on B2s does ~470 ms/token,
     # so 150 tokens ≈ 70 s, fits under the 90 s Ollama timeout. Operator can
     # ask follow-ups for more depth instead of one giant answer.
