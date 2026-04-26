@@ -543,6 +543,23 @@ _OPERATOR_KEYWORDS = (
     "configure", "turn on", "turn off",
 )
 
+# v56.3 — questions about Mythos's own learning history.
+_LEARNED_KEYWORDS = (
+    "what have you learned",
+    "what did you learn",
+    "what have u learned",
+    "what did u learn",
+    "how have you evolved",
+    "have you evolved",
+    "tell me what you've learned",
+    "what's new",
+    "evolution history",
+    "your learning",
+    "any learnings",
+    "what you learnt",
+    "what have you learnt",
+)
+
 
 def _heuristic_intent(text: str) -> dict:
     low = text.lower()
@@ -589,6 +606,11 @@ def _heuristic_intent(text: str) -> dict:
                 out["agent_id"] = mm.group(1)
                 break
         return out
+    # v56.3 — "what have you learned?" gets its own intent so we can
+    # answer with the live evolution + feedback stats.
+    if any(kw in low for kw in _LEARNED_KEYWORDS):
+        out["intent"] = "learned_question"
+        return out
     if any(kw in low for kw in _OPERATOR_KEYWORDS) or re.search(r"\bq\d{1,2}\b", low):
         out["intent"] = "operator_question"
         return out
@@ -603,6 +625,103 @@ def _heuristic_intent(text: str) -> dict:
         out["intent"] = "sql_question"
         return out
     return out
+
+
+# ── v56.3 — "What have you learned?" dispatcher ──────────────────────────
+
+def _dispatch_learned() -> dict:
+    """Build the chat answer for ``intent=learned_question``. Reads
+    the same data the ``/ai/mascot/learning-summary`` endpoint exposes
+    and shapes it into a friendly two-paragraph reply.
+
+    Fail-quiet: any DB hiccup falls back to a generic "I'm still warming
+    up" message so the chat stays alive."""
+    try:
+        from datetime import datetime as _dt, timedelta as _td
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from db import EvolutionRunModel, MascotConfigModel
+        from mascot_feedback import stats_window
+        engine = _get_reader_engine()
+        if engine is None:
+            return {
+                "intent": "learned_question",
+                "answer": "I can't reach my evolution history right now — try again in a sec.",
+                "artifacts": [],
+            }
+        Session = sessionmaker(bind=engine, future=True)
+        with Session() as s:
+            last_run = (
+                s.query(EvolutionRunModel)
+                .filter(EvolutionRunModel.agent_name == "mascot")
+                .order_by(EvolutionRunModel.id.desc())
+                .first()
+            )
+            since_30d = _dt.utcnow() - _td(days=30)
+            n_runs_30d = (
+                s.query(EvolutionRunModel.id)
+                .filter(EvolutionRunModel.agent_name == "mascot")
+                .filter(EvolutionRunModel.started_at >= since_30d)
+                .count()
+            )
+            since_7d = _dt.utcnow() - _td(days=7)
+            fb_stats = stats_window(s, since=since_7d)
+            active = (
+                s.query(MascotConfigModel)
+                .filter(MascotConfigModel.is_active.is_(True))
+                .order_by(MascotConfigModel.version.desc())
+                .first()
+            )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_dispatch_learned failed: %s", e)
+        return {
+            "intent": "learned_question",
+            "answer": "I'm still warming up — no evolution history yet. Ask me again later.",
+            "artifacts": [],
+        }
+
+    parts: list[str] = []
+    if active and active.version > 0:
+        promoted = "auto-promoted" if (active.promoted_by or "").startswith("auto") else "operator-approved"
+        parts.append(
+            f"I'm running on genome v{active.version} ({promoted})."
+        )
+    else:
+        parts.append("I'm still on the seed genome — no evolution promoted yet.")
+
+    if last_run and last_run.started_at:
+        age = _dt.utcnow() - last_run.started_at
+        days = int(age.total_seconds() // 86400)
+        hours = int((age.total_seconds() % 86400) // 3600)
+        ago = (
+            f"{days}d {hours}h ago" if days else
+            f"{hours}h ago" if hours else "just now"
+        )
+        parts.append(
+            f"Last evolution run was {ago} (trigger: {last_run.trigger}); "
+            f"best fitness {last_run.best_fitness:.3f}, "
+            f"{last_run.safety_violations} safety violation(s) caught."
+        )
+    if n_runs_30d:
+        parts.append(f"I've run {n_runs_30d} evolution(s) in the last 30 days.")
+
+    if fb_stats and fb_stats.get("total"):
+        avg = fb_stats.get("average_reward", 0)
+        parts.append(
+            f"In the last 7 days I learned from {fb_stats['total']} operator signal(s) "
+            f"(+{fb_stats.get('positive_signals', 0)} / -{fb_stats.get('negative_signals', 0)}, "
+            f"avg reward {avg:+.2f})."
+        )
+    else:
+        parts.append("I've had no operator feedback in the last 7 days.")
+
+    return {
+        "intent": "learned_question",
+        "answer": " ".join(parts),
+        "artifacts": [
+            {"label": "View evolution history", "href": "/ai-policy"},
+        ],
+    }
 
 
 # ── Public entrypoint ─────────────────────────────────────────────────────
@@ -689,6 +808,9 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
             },
             "artifacts": [],
         }
+
+    if intent == "learned_question":
+        return _dispatch_learned()
 
     if intent == "operator_question":
         if not _guide_text:

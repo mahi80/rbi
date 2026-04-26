@@ -8776,6 +8776,86 @@ async def promote_mascot_genome(version: int, request: Request):
         return JSONResponse({"error": str(e)[:200]}, status_code=500)
 
 
+@app.get("/ai/mascot/learning-summary")
+async def mascot_learning_summary(request: Request):
+    """v58.1 (alive Mythos v56.3) — what has Mythos learned recently?
+
+    Returns the most recent EvolutionRunModel summary (when last
+    evolved + how it changed), 30-day evolution count, 7-day
+    feedback-signal stats. Powers two surfaces:
+
+    1. The "evolved Xd ago" badge in the AEGIS chat header.
+    2. The chat assistant's answer to "what have you learned?" /
+       "how have you evolved?" questions (intent=learned_question).
+    """
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    if not user:
+        return JSONResponse({"error": "auth required"}, status_code=401)
+    try:
+        from mascot_feedback import stats_window
+        with _db_session() as s:
+            last_run = (
+                s.query(EvolutionRunModel)
+                .filter(EvolutionRunModel.agent_name == "mascot")
+                .order_by(EvolutionRunModel.id.desc())
+                .first()
+            )
+            since_30d = datetime.utcnow() - timedelta(days=30)
+            n_runs_30d = (
+                s.query(EvolutionRunModel.id)
+                .filter(EvolutionRunModel.agent_name == "mascot")
+                .filter(EvolutionRunModel.started_at >= since_30d)
+                .count()
+            )
+            since_7d = datetime.utcnow() - timedelta(days=7)
+            fb_stats = stats_window(s, since=since_7d)
+
+            # Active genome version + when promoted (if ever).
+            active = (
+                s.query(MascotConfigModel)
+                .filter(MascotConfigModel.is_active.is_(True))
+                .order_by(MascotConfigModel.version.desc())
+                .first()
+            )
+            active_summary = None
+            if active:
+                active_summary = {
+                    "version": active.version,
+                    "promoted_at": (
+                        active.promoted_at.isoformat()
+                        if active.promoted_at else None
+                    ),
+                    "promoted_by": active.promoted_by or "",
+                    "evolution_run_id": active.evolution_run_id,
+                }
+
+            last_run_summary = None
+            if last_run:
+                last_run_summary = {
+                    "id": last_run.id,
+                    "trigger": last_run.trigger,
+                    "best_fitness": last_run.best_fitness,
+                    "variants_evaluated": last_run.variants_evaluated,
+                    "safety_violations": last_run.safety_violations,
+                    "started_at": (
+                        last_run.started_at.isoformat()
+                        if last_run.started_at else None
+                    ),
+                }
+
+        return JSONResponse({
+            "active_genome": active_summary,
+            "last_run": last_run_summary,
+            "evolution_runs_30d": int(n_runs_30d),
+            "feedback_7d": fb_stats,
+        })
+    except Exception as e:  # noqa: BLE001
+        logger.exception("mascot_learning_summary failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
 @app.get("/ai/mascot/feedback")
 async def list_mascot_feedback(
     request: Request,

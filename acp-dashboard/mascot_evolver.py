@@ -1,4 +1,4 @@
-"""Mascot evolver — v56.2 alive Mythos phase 3.
+"""Mascot evolver — v56.2 alive Mythos phase 3 (+ v58.1 auto-promote).
 
 Wires `acp_evolve.genetic.GeneticEvolver` against the live mascot
 state. The fitness function REPLAYS the last 7 days of `mascot_alerts`
@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import uuid
 from datetime import datetime, timedelta
 from typing import Any, Callable
@@ -478,6 +479,16 @@ def run_evolution(
         baseline_fitness=baseline_fitness,
     )
 
+    # 7. v58.1 — optional auto-promote (off by default).
+    promoted = _maybe_auto_promote(
+        session,
+        candidate_row=candidate_row,
+        baseline_fitness=baseline_fitness,
+        best_fitness=best_fitness,
+        safety_violations=result.safety_violations,
+        n_keys_changed=len(diff),
+    )
+
     session.commit()
 
     return {
@@ -491,9 +502,91 @@ def run_evolution(
         "safety_violations": result.safety_violations,
         "n_keys_changed": len(diff),
         "diff_top": dict(list(diff.items())[:10]),
-        "promoted": False,
+        "promoted": promoted,
         "history": result.history,
     }
+
+
+# ── v58.1 — Auto-promote toggle ─────────────────────────────────────────
+
+AUTO_PROMOTE_FITNESS_RATIO: float = 1.05  # require >5% lift over baseline
+
+
+def _auto_promote_enabled() -> bool:
+    """``ACP_MASCOT_AUTO_PROMOTE=1`` opts in. Off by default — every prior
+    deploy through v57.0 used operator-gated promotion only, and we keep
+    that as the safe default. Customers turn this on after a few
+    operator-validated cycles when they trust the safety boundary."""
+    return os.environ.get("ACP_MASCOT_AUTO_PROMOTE", "").strip() in ("1", "true", "yes")
+
+
+def _maybe_auto_promote(
+    session: Session,
+    *,
+    candidate_row,
+    baseline_fitness: float,
+    best_fitness: float,
+    safety_violations: int,
+    n_keys_changed: int,
+) -> bool:
+    """Auto-flip ``is_active`` when ALL gates pass:
+
+      1. Env flag ``ACP_MASCOT_AUTO_PROMOTE`` set
+      2. Safety boundary clean (zero violations across the whole run)
+      3. At least one key actually changed (else no point promoting)
+      4. Best fitness > baseline * 1.05 (>5% lift, not just noise)
+
+    Mirrors the operator-gated promote endpoint's behaviour: demotes any
+    prior active row in the same transaction, sets promoted_at +
+    promoted_by="auto:safety+fitness", invalidates the genome cache so
+    the next scan tick reads the new genome.
+
+    Returns True iff a promotion happened. False on any gate miss.
+    """
+    if not _auto_promote_enabled():
+        return False
+    if safety_violations > 0:
+        logger.info(
+            "[auto_promote] skip: %d safety violation(s) across the run",
+            safety_violations,
+        )
+        return False
+    if n_keys_changed == 0:
+        logger.info("[auto_promote] skip: candidate has zero key changes")
+        return False
+    threshold = baseline_fitness * AUTO_PROMOTE_FITNESS_RATIO
+    if best_fitness <= threshold:
+        logger.info(
+            "[auto_promote] skip: fitness %.4f ≤ threshold %.4f (baseline %.4f × %.2f)",
+            best_fitness, threshold, baseline_fitness, AUTO_PROMOTE_FITNESS_RATIO,
+        )
+        return False
+
+    try:
+        from db import MascotConfigModel
+        # Demote any currently-active rows.
+        (session.query(MascotConfigModel)
+         .filter(MascotConfigModel.is_active.is_(True))
+         .update({MascotConfigModel.is_active: False},
+                 synchronize_session=False))
+        candidate_row.is_active = True
+        candidate_row.promoted_at = datetime.utcnow()
+        candidate_row.promoted_by = "auto:safety+fitness"
+        # Invalidate the genome cache so the very next scan tick reads
+        # the new active row instead of the stale 30s-cached prior row.
+        try:
+            from mascot_genome import invalidate as _invalidate_cache
+            _invalidate_cache()
+        except Exception:  # noqa: BLE001
+            pass
+        logger.info(
+            "[auto_promote] promoted v%d (fitness %.4f vs %.4f baseline)",
+            candidate_row.version, best_fitness, baseline_fitness,
+        )
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[auto_promote] failed: %s", e)
+        return False
 
 
 # ── v57.0 — Auto-trigger on feedback delta ──────────────────────────────
@@ -619,4 +712,5 @@ __all__ = [
     "run_evolution",
     "should_auto_evolve",
     "maybe_auto_evolve",
+    "AUTO_PROMOTE_FITNESS_RATIO",
 ]

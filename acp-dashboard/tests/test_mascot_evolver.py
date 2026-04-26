@@ -285,6 +285,116 @@ def test_run_evolution_writes_evolution_run_and_candidate_config(session):
     assert promote_action["endpoint"].endswith(f"/{candidate.version}/promote")
 
 
+# ── v58.1 — auto-promote toggle ─────────────────────────────────────────
+
+
+def test_auto_promote_disabled_by_default(session, monkeypatch):
+    """Without ACP_MASCOT_AUTO_PROMOTE the candidate stays inactive even
+    when fitness easily clears the lift threshold."""
+    monkeypatch.delenv("ACP_MASCOT_AUTO_PROMOTE", raising=False)
+    session.add(MascotConfigModel(
+        id="mc_seed_d1", version=0, is_active=True,
+        genome_json=json.dumps(mascot_genome.DEFAULT_GENOME),
+    ))
+    session.commit()
+
+    promoted = mascot_evolver._maybe_auto_promote(
+        session,
+        candidate_row=MascotConfigModel(
+            id="mc_test", version=99, is_active=False,
+            genome_json="{}",
+        ),
+        baseline_fitness=0.50,
+        best_fitness=0.99,        # huge lift
+        safety_violations=0,
+        n_keys_changed=3,
+    )
+    assert promoted is False
+
+
+def test_auto_promote_off_when_safety_violation(session, monkeypatch):
+    monkeypatch.setenv("ACP_MASCOT_AUTO_PROMOTE", "1")
+    session.add(MascotConfigModel(
+        id="mc_seed_d2", version=0, is_active=True, genome_json="{}",
+    ))
+    session.commit()
+    cand = MascotConfigModel(id="mc_v1", version=1, is_active=False, genome_json="{}")
+    session.add(cand)
+    session.commit()
+
+    promoted = mascot_evolver._maybe_auto_promote(
+        session, candidate_row=cand,
+        baseline_fitness=0.50,
+        best_fitness=0.99,
+        safety_violations=1,        # violation blocks
+        n_keys_changed=3,
+    )
+    assert promoted is False
+    cand_re = session.get(MascotConfigModel, "mc_v1")
+    assert cand_re.is_active is False
+
+
+def test_auto_promote_off_when_no_keys_changed(session, monkeypatch):
+    monkeypatch.setenv("ACP_MASCOT_AUTO_PROMOTE", "1")
+    session.add(MascotConfigModel(
+        id="mc_seed_d3", version=0, is_active=True, genome_json="{}",
+    ))
+    cand = MascotConfigModel(id="mc_v2", version=2, is_active=False, genome_json="{}")
+    session.add(cand)
+    session.commit()
+
+    promoted = mascot_evolver._maybe_auto_promote(
+        session, candidate_row=cand,
+        baseline_fitness=0.50, best_fitness=0.99,
+        safety_violations=0,
+        n_keys_changed=0,           # no diff
+    )
+    assert promoted is False
+
+
+def test_auto_promote_off_when_fitness_within_5pct(session, monkeypatch):
+    """Best fitness must be > baseline * 1.05; tiny noise gains are
+    NOT enough to auto-promote."""
+    monkeypatch.setenv("ACP_MASCOT_AUTO_PROMOTE", "1")
+    session.add(MascotConfigModel(
+        id="mc_seed_d4", version=0, is_active=True, genome_json="{}",
+    ))
+    cand = MascotConfigModel(id="mc_v3", version=3, is_active=False, genome_json="{}")
+    session.add(cand)
+    session.commit()
+
+    promoted = mascot_evolver._maybe_auto_promote(
+        session, candidate_row=cand,
+        baseline_fitness=0.50, best_fitness=0.51,   # +2% only
+        safety_violations=0, n_keys_changed=4,
+    )
+    assert promoted is False
+
+
+def test_auto_promote_fires_when_all_gates_pass(session, monkeypatch):
+    monkeypatch.setenv("ACP_MASCOT_AUTO_PROMOTE", "1")
+    # Seed v0 active so we have something to demote
+    session.add(MascotConfigModel(
+        id="mc_seed_d5", version=0, is_active=True, genome_json="{}",
+    ))
+    cand = MascotConfigModel(id="mc_v4", version=4, is_active=False, genome_json="{}")
+    session.add(cand)
+    session.commit()
+
+    promoted = mascot_evolver._maybe_auto_promote(
+        session, candidate_row=cand,
+        baseline_fitness=0.50, best_fitness=0.60,   # +20% lift
+        safety_violations=0, n_keys_changed=4,
+    )
+    assert promoted is True
+    cand_re = session.get(MascotConfigModel, "mc_v4")
+    assert cand_re.is_active is True
+    assert cand_re.promoted_by == "auto:safety+fitness"
+    # Prior active row demoted
+    seed = session.get(MascotConfigModel, "mc_seed_d5")
+    assert seed.is_active is False
+
+
 def test_run_evolution_with_empty_corpus_does_not_crash(session):
     """No feedback rows in DB → fitness returns neutral, evolution still
     completes without raising. Operator never triggers this in

@@ -106,6 +106,27 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
   // v58.0 — relaxation approval modal state.
   const [relaxModal, setRelaxModal] = useState<RelaxModalState | null>(null);
 
+  // v56.3 / v58.1 — Mythos learning summary for the AEGIS subtitle.
+  const [learning, setLearning] = useState<LearningSummary | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const fetchSummary = async () => {
+      try {
+        const res = await api.get<LearningSummary>('/ai/mascot/learning-summary');
+        if (!cancelled) setLearning(res.data);
+      } catch {
+        // silent — header just falls back to scan-age line
+      }
+    };
+    fetchSummary();
+    const id = setInterval(fetchSummary, 5 * 60 * 1000); // refresh every 5 min
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [open]);
+
   // Mount / unmount for exit animation
   useEffect(() => {
     if (open) {
@@ -238,6 +259,18 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
                   : scanner?.running
                     ? 'watching · scanning…'
                     : 'watching 32 controls · live'}
+                {learningBadge(learning) && (
+                  <Tooltip title={learningTooltip(learning)}>
+                    <span style={{
+                      marginLeft: 6, padding: '1px 6px',
+                      borderRadius: 999,
+                      background: 'rgba(255,255,255,0.20)',
+                      fontSize: 10, fontWeight: 600,
+                    }}>
+                      🧬 {learningBadge(learning)}
+                    </span>
+                  </Tooltip>
+                )}
               </div>
             </div>
           </div>
@@ -838,6 +871,51 @@ function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelPro
       `}</style>
     </div>
   );
+}
+
+
+// ── v56.3 / v58.1 — learning-summary header badge ───────────────────────
+
+interface LearningSummary {
+  active_genome: { version: number; promoted_at: string | null; promoted_by: string } | null;
+  last_run: { id: string; trigger: string; best_fitness: number; started_at: string | null } | null;
+  evolution_runs_30d: number;
+  feedback_7d: { total: number; positive_signals: number; negative_signals: number; average_reward: number };
+}
+
+function learningBadge(s: LearningSummary | null): string | null {
+  if (!s || !s.last_run || !s.last_run.started_at) return null;
+  const ms = Date.now() - new Date(s.last_run.started_at).getTime();
+  if (ms < 0) return null;
+  const days = Math.floor(ms / 86_400_000);
+  const hours = Math.floor((ms % 86_400_000) / 3_600_000);
+  const mins = Math.floor((ms % 3_600_000) / 60_000);
+  if (days > 0) return `evolved ${days}d ago`;
+  if (hours > 0) return `evolved ${hours}h ago`;
+  if (mins > 0) return `evolved ${mins}m ago`;
+  return 'evolved just now';
+}
+
+function learningTooltip(s: LearningSummary | null): string {
+  if (!s) return '';
+  const lines: string[] = [];
+  if (s.active_genome) {
+    lines.push(`Active genome: v${s.active_genome.version} (${s.active_genome.promoted_by || 'seed'})`);
+  }
+  if (s.last_run) {
+    lines.push(
+      `Last run: ${s.last_run.trigger}, fitness ${s.last_run.best_fitness.toFixed(3)}`,
+    );
+  }
+  if (s.evolution_runs_30d) {
+    lines.push(`${s.evolution_runs_30d} run(s) in 30d`);
+  }
+  if (s.feedback_7d?.total) {
+    lines.push(
+      `7d feedback: +${s.feedback_7d.positive_signals} / -${s.feedback_7d.negative_signals}, avg ${s.feedback_7d.average_reward.toFixed(2)}`,
+    );
+  }
+  return lines.join('\n');
 }
 
 
