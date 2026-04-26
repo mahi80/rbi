@@ -2,19 +2,19 @@
 
 **Enterprise AI governance for banking and regulated industries.**
 
-32 active controls | 6 compliance frameworks | 9 framework adapters | One line of code
+33 active controls (Q1–Q36) | 6 compliance frameworks | 9 framework adapters | Q the autonomous SOC mascot | One line of code
 
 ```python
 from acp import govern
 agent = govern(agent, "my-agent", bu="lending", budget=5.0)
-# All 32 governance controls now active (Q1-Q35, 5 reserved slots)
+# All 33 governance controls now active (Q1-Q36; Q26/Q27 reserved for future controls)
 ```
 
 ---
 
-## 🚀 Demo-Day Morning Startup (2026-04-24)
+## 🛠 Operating the live system
 
-> **Tomorrow's demo quick-start.** Run these top-to-bottom. Stops when dashboard health returns 200.
+The platform runs as `acpgovernance/acp:v58.4-monolith` on `vm-mirofish` (Azure RG-ACP-DASHBOARD), exposed at `https://dashboard.acpgovernance.com`. Every commit on `main` is a candidate deploy — the `acp-deploy.sh` script on the VM pulls, rebuilds, swaps, and health-checks in ~90 s.
 
 ### 1. Wake up vm-mirofish (if deallocated overnight)
 
@@ -38,108 +38,49 @@ az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish --command-id RunShel
 
 # Then hit health externally
 curl -sk https://dashboard.acpgovernance.com/api/health -o /dev/null -w "health=%{http_code}\n"
-# Expect: acpgovernance/acp:scope-d-v49 | Up XXX (healthy)
+# Expect: acpgovernance/acp:v58.4-monolith | Up XXX (healthy)
 #         health=200
 ```
 
-**If `acp-google` is stopped or missing**, redeploy with the tag:
+**Standard deploy of any new tag** (v58.x or later) — the script handles git pull, docker build, container swap, alembic upgrade, health-check, and DR sync in one shot:
 
 ```bash
-az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish --command-id RunShellScript --scripts "bash -c '
-  docker stop acp-google 2>/dev/null; docker rm acp-google 2>/dev/null;
-  docker run -d --name acp-google --restart unless-stopped --network acp-net \
-    -p 3000:3000 -p 4000:4000 -p 4001:4001 -p 8080:8080 \
-    -v bd58588412588c0ce3b475f39dea9e5bc9849bded5aeea68781810414168b234:/app/acp-license-server/keys \
-    -v /var/run/docker.sock:/var/run/docker.sock \
-    --env-file /root/acp-google.env \
-    acpgovernance/acp:scope-d-v49;
-  docker network connect loan-origination-agents_loan-network acp-google;
-  sleep 25;
-  curl -sk https://dashboard.acpgovernance.com/api/health -o /dev/null -w \"health=%{http_code}\\n\"
-'"
+ssh -i ~/.ssh/id_rsa azureuser@20.219.134.205 \
+  "sudo /usr/local/bin/acp-deploy.sh <new-tag>-monolith"
+# e.g. acp-deploy.sh v58.5-monolith
 ```
 
-### 3. Pre-demo seed data (so pages aren't empty on stage)
+### 3. Live dashboards to bookmark
 
-Pull the API key from the VM env into a shell variable once, then run the three POSTs:
-
-```bash
-# Get API key into local env (one-shot)
-export ACP_API_KEY=$(az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish \
-  --command-id RunShellScript --scripts 'grep ACP_API_KEY /root/acp-google.env | cut -d= -f2 | tr -d " "' \
-  --query "value[0].message" -o tsv | grep -oP '[a-f0-9]{64,}' | head -1)
-
-# a) Seed an AI Policy (Rec 14)
-curl -sk -X POST -H "X-API-Key: $ACP_API_KEY" -H "Content-Type: application/json" \
-  https://dashboard.acpgovernance.com/api/ai-policy \
-  -d '{
-    "title": "ACME Bank — Board-Approved AI Policy",
-    "version": "v1.0.0",
-    "bu": "lending",
-    "body_md": "Board-approved AI governance for lending decisions per RBI FREE-AI Committee Report (Aug 2025) Recommendation 14. Covers scope, risk appetite, operational safeguards, consumer protection, and liability framework.",
-    "scope": {"products": ["personal_loan", "credit_card"], "regions": ["IN"]},
-    "risk_appetite": {"max_autonomy_tier": "TIER_2", "human_in_loop_threshold": 0.7},
-    "operational_safeguards": ["Q23 pre-deploy red team", "Q36 MCP Server Trust", "Q14 4/5ths-rule bias monitoring"],
-    "consumer_protection": {"grievance_url": "/grievances", "right_to_explanation": true},
-    "liability_framework": "Graded liability per FREE-AI Rec 8 with recurrence tracking"
-  }' | python -m json.tool | head -10
-
-# Approve it so it shows as board_approved on /ai-policy (replace <POLICY_ID> with the id from the create response)
-# curl -sk -X POST -H "X-API-Key: $ACP_API_KEY" -H "Content-Type: application/json" \
-#   https://dashboard.acpgovernance.com/api/ai-policy/<POLICY_ID>/approve \
-#   -d '{"approved_by":"Shri Example Chairperson","approved_role":"board_chair","board_minutes_ref":"Board-Mins/2026-04/AGM-42","next_review_at":"2027-04-23T10:00:00"}'
-
-# b) Seed a consumer grievance (Rec 18) — public endpoint, no API key needed
-curl -sk -X POST -H "Content-Type: application/json" \
-  https://dashboard.acpgovernance.com/api/grievances \
-  -d '{
-    "complainant_name": "Demo Customer",
-    "complainant_email": "demo@example.com",
-    "agent_id": "agent_lending_loan_processing_disbursement_3aacaf",
-    "decision_id": "DEMO-DECISION-001",
-    "category": "explanation",
-    "body": "I was declined for a personal loan on 2026-04-22. Under the DPDP Act and RBI FREE-AI guidelines I am requesting a written explanation of how the AI system arrived at this decision."
-  }' | python -m json.tool
-
-# c) Seed a BCP drill (Rec 21)
-curl -sk -X POST -H "X-API-Key: $ACP_API_KEY" -H "Content-Type: application/json" \
-  https://dashboard.acpgovernance.com/api/bcp/drill/agent_lending_loan_processing_disbursement_3aacaf \
-  -d '{"drill_type":"model_failure","triggered_by":"demo-prep@acme.example","trigger":"manual"}' | python -m json.tool | head -15
-
-# d) Pre-warm the Vuln DB refresh (so you don't wait 50s mid-demo if someone clicks Refresh)
-curl -sk -X POST -H "X-API-Key: $ACP_API_KEY" -H "Content-Type: application/json" \
-  https://dashboard.acpgovernance.com/api/vuln/refresh -d '{}' --max-time 180 | python -m json.tool | head -20
-# Expect: sources include "Curated Builtin", "OSV", "GitHub Advisory"; total_entries ~ 1859
-```
-
-### 4. Live dashboards to bookmark
-
-- [/](https://dashboard.acpgovernance.com/) — Overview (32 controls, agent count, heartbeats)
+- [/](https://dashboard.acpgovernance.com/) — Overview (33 controls, agent count, heartbeats)
 - [/ai-policy](https://dashboard.acpgovernance.com/ai-policy) — Board-Approved AI Policy (Rec 14)
 - [/grievances](https://dashboard.acpgovernance.com/grievances) — Consumer grievance register (Rec 18)
 - [/bcp-drills](https://dashboard.acpgovernance.com/bcp-drills) — AI BCP drills (Rec 21)
-- [/mcp-trust](https://dashboard.acpgovernance.com/mcp-trust) — MCP Server Trust (Q36, v45)
+- [/mcp-trust](https://dashboard.acpgovernance.com/mcp-trust) — MCP Server Trust (Q36)
 - [/vulnops](https://dashboard.acpgovernance.com/vulnops) — Vuln scanner + in-process refresh
 - [/guide.html](https://dashboard.acpgovernance.com/guide.html) — Control reference (hard-refresh Ctrl+Shift+R if stale)
 
-### 5. Rollback lever if v49 hiccups mid-demo
+### 4. Rollback lever (if a fresh deploy misbehaves)
 
-The `scope-d-v48` image is still cached on vm-mirofish. Swap in 25s:
+The previous tag (e.g. `acpgovernance/acp:v58.3-monolith`) is cached on `vm-mirofish` after every deploy. Swap back in ~25 s:
 
 ```bash
-az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish --command-id RunShellScript --scripts "bash -c '
+ssh -i ~/.ssh/id_rsa azureuser@20.219.134.205 "bash -c '
   docker stop acp-google && docker rm acp-google &&
   docker run -d --name acp-google --restart unless-stopped --network acp-net \
     -p 3000:3000 -p 4000:4000 -p 4001:4001 -p 8080:8080 \
     -v bd58588412588c0ce3b475f39dea9e5bc9849bded5aeea68781810414168b234:/app/acp-license-server/keys \
     -v /var/run/docker.sock:/var/run/docker.sock \
     --env-file /root/acp-google.env \
-    acpgovernance/acp:scope-d-v48 &&
+    acpgovernance/acp:v58.3-monolith &&
   docker network connect loan-origination-agents_loan-network acp-google
 '"
 ```
 
-v48 lacks the VulnOps in-dashboard refresh but has everything else (Q36 MCP Trust, full RBI FREE-AI gap-fill, board-approved AI policy).
+### 5. Where to read more
+
+- [`docs/q-ciso-brief.md`](docs/q-ciso-brief.md) — 4-page proof brief mapping recent attack patterns (MCP supply-chain compromise, GitHub-token theft via MCP, indirect prompt injection, etc.) to the Q-control that defends against each.
+- [`docs/scope-d-audit.md`](docs/scope-d-audit.md) — Scope D verifier story (8-framework conformance matrix).
 
 ---
 
@@ -151,13 +92,45 @@ cd AgentControl/deploy/one-click
 ./setup.sh
 ```
 
-Dashboard at `https://your-domain:3000` — 50 agents, 32 active controls, no license needed.
+Dashboard at `https://your-domain:3000` — 50 agents, 33 active controls, no license needed.
+
+---
+
+## Q — the autonomous SOC mascot
+
+**Q** is the Star-Trek-flavoured observer character that lives inside the AEGIS dashboard. Product brand stays AEGIS; Q is the analyst that watches your agents on your behalf. Q narrates locally on a Gemma 3 4B model via an Ollama sidecar — **no external SLM egress** — which is the part banking CISOs care about most.
+
+### What Q watches (10 detector classes, every 30 s)
+
+| Detector | Fires when… |
+|---|---|
+| `heartbeat_silence` | A running agent stops sending heartbeats for >60 s |
+| `fresh_incident` | A P1/P2 `IncidentModel` row appears |
+| `control_spike` | An (agent_id, incident_type) burst >3× the 24-h baseline |
+| `budget_runaway` | 60-min cost burn >2× rolling hourly average |
+| `undeclared_subagent` | Agent invokes a tool that looks like another agent not in `sub_agents_json` |
+| `threat_detection_open` | An ATLAS-mapped detection (Q23/Q36 + 4 rules) goes open |
+| `cyber_risk_critical` | An agent's blended 0–100 cyber-risk score crosses ≥81 |
+| `cyber_risk_jump` | An agent's score jumps ≥20 points inside 60 min |
+| `threat_intel_pulse` | Once a day, surface OWASP/ATLAS advisories matched to the agent's framework + BU + tier |
+| `relaxation_opportunity` | After 30 calm days, propose relaxing controls operator-set at registration (sacred-set guarded, never auto-applied) |
+| `correlated_pattern` | ≥2 detectors fire on the same agent inside a window — meta-alert with named patterns (e.g. `agent_compromised_suspect` = `control_spike` + `budget_runaway`) |
+
+### How Q gets smarter over time
+
+- **RLHF self-evolution** (v56.x) — every operator pause/kill/dismiss on a Q alert becomes a reward signal. Every 6 h, a genetic algorithm replays the last 7 days of alerts vs feedback against candidate detector thresholds, gated by 7 hard safety constraints. Operator-gated promote on every evolution; optional `ACP_MASCOT_AUTO_PROMOTE` env opts into auto-promotion when fitness > baseline × 1.05 with zero safety violations.
+- **Live threat-intel ingestion** (v58.3) — daily fetch from the GitHub Security Advisories REST API filtered to the AI ecosystem (langchain / langgraph / crewai / openai / anthropic / …). Off by default; `ACP_THREAT_INTEL_FETCH=1` opts in. Seed JSON wins on id collisions, fetched advisories supplement.
+- **Multi-signal correlation** (v58.3) — declarative `CorrelationPattern` data; 5 built-in patterns (compromise suspect, attack-silenced agent, ATLAS-technique-landed, multi-control failure, shadow sub-agent + spike). Extend by adding a dataclass entry.
+- **Semantic memory** (v58.3) — `mascot_memory.py` embeds every alert (Ollama `nomic-embed-text` or deterministic SHA-256 hash fallback) and exposes `GET /ai/mascot/recall` so Q can answer "have we seen this before?" via cosine over the last 90 days.
+- **Control-relaxation recommendations** (v58.0) — after 30 calm days, propose downgrading non-sacred controls that fired 0× in the window. **Q25 (PII), Q29 (Injection), Q28 (Hallucination), Q13 (Compliance), and Q14 (Fairness on financial BUs) are sacred** — never offered. Q6 (Autonomy) only TIER_1 → TIER_2, never TIER_3. Operator must `[Approve all]` / `[Approve specific]` / `[Reject]`; every applied relaxation writes a `RELAX_CONTROL` `audit_log` row carrying the full proposal payload so re-tightening is one click.
+
+For the CISO-facing version of all this — recent attack patterns mapped to the Q-control that defends against each, plus read-only verification commands — see [`docs/q-ciso-brief.md`](docs/q-ciso-brief.md).
 
 ---
 
 ## What It Does
 
-ACP wraps any AI agent with runtime governance. The SDK intercepts every tool call and enforces 32 active controls — budget limits, PII scanning, approval gates, bias detection, hallucination checks, and more.
+ACP wraps any AI agent with runtime governance. The SDK intercepts every tool call and enforces 33 active controls (Q1–Q36) — budget limits, PII scanning, approval gates, bias detection, hallucination checks, MCP-server trust, and more.
 
 **Supported frameworks:** LangGraph, CrewAI, Azure AI, AWS Bedrock, Databricks, MCP, A2A, OpenAI Agents, Copilot Studio
 
@@ -204,7 +177,7 @@ flowchart TB
         AGENT["LangGraph / CrewAI / MCP / A2A / Azure / Bedrock / Databricks / Copilot / OpenAI<br/><br/><b>acp-sdk.govern()</b> wraps the compiled graph<br/>32 runtime controls applied in-process<br/>outbound heartbeats every 10s (HTTPS)<br/>batch audit + trace flushes"]
     end
 
-    subgraph DASHBOARD["ACP DASHBOARD CONTAINER — acpgovernance/acp:scope-d-v18"]
+    subgraph DASHBOARD["ACP DASHBOARD CONTAINER — acpgovernance/acp:v58.4-monolith"]
         subgraph FASTAPI["FastAPI · app.py"]
             ALEMBIC["Alembic migrations on boot<br/>(head = 022)"]
             SCHED["APScheduler<br/>6h canary rotation<br/><b>NEW in v18</b> (replaces host cron)"]
@@ -631,7 +604,7 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 ## Project Structure
 
 ```
-├── acp-sdk/              # Python SDK (32 active controls, scanner, apply)
+├── acp-sdk/              # Python SDK (33 active controls, scanner, apply)
 ├── acp-dashboard/        # FastAPI backend + React 19 frontend (32 pages)
 ├── acp-license-server/   # License generation (RSA-4096 + AES-256-GCM)
 ├── clients/niveshai/     # Sample app (LangGraph + Ollama)
@@ -651,7 +624,7 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 
 ## License
 
-**Embedded PRO** (default): 50 agents, 32 active controls, works offline — no key needed.
+**Embedded PRO** (default): 50 agents, 33 active controls, works offline — no key needed.
 
 **Enterprise**: Unlimited agents. Contact msb80@gmail.com.
 
@@ -660,7 +633,7 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 ## Roadmap
 
 ### Completed
-- [x] 32 active controls integrated into SDK runtime (Q1-Q35)
+- [x] 33 active controls integrated into SDK runtime (Q1-Q36)
 - [x] All 9 framework adapters with scanner auto-detection
 - [x] Multi-line function call handling in govern() injection
 - [x] Fernet encryption, RBAC middleware, rate limiting
