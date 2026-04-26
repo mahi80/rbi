@@ -5519,12 +5519,11 @@ async def agent_heartbeat(agent_id: str, request: Request):
     # paused it manually), reject heartbeats with 423 Locked. The SDK is
     # expected to stop calling the LLM until the dashboard returns 200
     # again. Reason + actor are surfaced so the SDK / operator can act.
+    # v59.5.2: 30 s in-process LRU cache so the hot heartbeat path doesn't
+    # do +1 DB query per call. Cache invalidates on unpause endpoint.
     if _db_available:
         try:
-            with _db_session() as s:
-                pa = s.query(AgentModel.paused_at, AgentModel.paused_reason,
-                             AgentModel.paused_by).filter(
-                    AgentModel.id == agent_id).first()
+            pa = _pause_state_cached(agent_id)
             if pa and pa[0] is not None:
                 from starlette.responses import JSONResponse
                 return JSONResponse(status_code=423, content={
@@ -9856,6 +9855,42 @@ async def trigger_threat_impact_scan():
         return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
 
 
+# ── v59.5.2: pause-state cache for the heartbeat hot path ──────────────
+# 30 s TTL. At 1 active agent the savings are nothing; at 1000 agents
+# heartbeating every 10 s the savings are ~600 DB queries / minute.
+# Invalidated explicitly on /unpause; auto-pause writes from inside the
+# scheduler don't need to invalidate (the next heartbeat after the cache
+# entry expires will see the new state — at most 30 s of latency before
+# the SDK is told to stop).
+
+import time as _time
+_pause_state_cache: dict[str, tuple[float, tuple]] = {}
+_PAUSE_CACHE_TTL_SECONDS = float(os.environ.get("ACP_PAUSE_CACHE_TTL", "30"))
+
+
+def _pause_state_cached(agent_id: str) -> tuple | None:
+    """Returns (paused_at, paused_reason, paused_by) tuple or None.
+    Caches both paused and active states so we skip the DB query whether
+    the agent is paused or not."""
+    now = _time.time()
+    cached = _pause_state_cache.get(agent_id)
+    if cached and (now - cached[0]) < _PAUSE_CACHE_TTL_SECONDS:
+        return cached[1]
+    with _db_session() as s:
+        pa = s.query(AgentModel.paused_at, AgentModel.paused_reason,
+                     AgentModel.paused_by).filter(
+            AgentModel.id == agent_id).first()
+    pa_tuple = tuple(pa) if pa else None
+    _pause_state_cache[agent_id] = (now, pa_tuple)
+    return pa_tuple
+
+
+def _invalidate_pause_cache(agent_id: str) -> None:
+    """Drop a single agent's cached entry so the next heartbeat re-queries DB.
+    Called by /unpause to make the release take effect immediately."""
+    _pause_state_cache.pop(agent_id, None)
+
+
 # ── v59.5: pause / unpause endpoints ────────────────────────────────────
 
 @app.get("/api/agents/{agent_id}/pause-state", dependencies=[Depends(require_api_key)])
@@ -9920,6 +9955,14 @@ async def unpause_agent_endpoint(agent_id: str, request: Request):
                 span_type="threat_impact_scan",
             ))
             s.commit()
+        # v59.5.2: invalidate cache so the next heartbeat (within ~10 s) sees
+        # the unpaused state instead of waiting up to 30 s for TTL expiry.
+        _invalidate_pause_cache(agent_id)
+        try:
+            from metrics import acp_threat_impact_unpaused_total
+            acp_threat_impact_unpaused_total.labels(actor_role=str(role)[:32]).inc()
+        except Exception:
+            pass
         return {"ok": True, "agent_id": agent_id, "unpaused_by": user.get("email")}
     except RuntimeError:
         return JSONResponse({"ok": False, "error": "database unavailable"}, status_code=503)

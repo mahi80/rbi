@@ -60,6 +60,42 @@ acp_request_latency = Histogram(
     buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0),
 )
 
+# ── v59.5.2: Threat-Impact Detector metrics ──
+# Counters increment from inside cyber_threat_impact.scan_all_agents();
+# the gauge is refreshed in update_metrics() from a one-row DB query.
+
+acp_threat_impact_matches_total = Counter(
+    "acp_threat_impact_matches_total",
+    "Total number of advisory ↔ agent matches detected by Q",
+    ["severity"],
+)
+acp_threat_impact_alerts_written_total = Counter(
+    "acp_threat_impact_alerts_written_total",
+    "MascotAlert rows written by the threat-impact detector (post-dedup)",
+    ["severity"],
+)
+acp_threat_impact_paused_total = Counter(
+    "acp_threat_impact_paused_total",
+    "Agents auto-paused by Q on a CRITICAL match",
+)
+acp_threat_impact_unpaused_total = Counter(
+    "acp_threat_impact_unpaused_total",
+    "Agents released from pause by an operator",
+    ["actor_role"],
+)
+acp_threat_impact_last_scan_seconds = Gauge(
+    "acp_threat_impact_last_scan_duration_seconds",
+    "Wall-clock duration of the most recent threat-impact scan",
+)
+acp_threat_impact_last_scan_at = Gauge(
+    "acp_threat_impact_last_scan_at_unixtime",
+    "Unix timestamp of the most recent threat-impact scan completion",
+)
+acp_agents_paused = Gauge(
+    "acp_agents_paused",
+    "Number of agents currently in paused state (paused_at IS NOT NULL)",
+)
+
 
 def update_metrics(agent_store: PersistentAgentStore) -> None:
     """Refresh gauge values from the database."""
@@ -68,4 +104,15 @@ def update_metrics(agent_store: PersistentAgentStore) -> None:
     acp_agents_active.set(gm.get("active", 0))
     acp_agents_degraded.set(gm.get("degraded", 0))
     acp_approval_queue.set(gm.get("total_pending", 0))
+    # v59.5.2: refresh paused-agents count cheaply (one COUNT query).
+    # Uses the agent_store's own session factory — no circular import.
+    try:
+        from db import AgentModel
+        with agent_store._Session() as s:  # type: ignore[attr-defined]
+            paused_n = s.query(AgentModel).filter(
+                AgentModel.paused_at.isnot(None)).count()
+        acp_agents_paused.set(paused_n)
+    except Exception:
+        # Stale value is better than crashing the /metrics scrape.
+        pass
     acp_cost_total.set(gm.get("global_cost", 0))

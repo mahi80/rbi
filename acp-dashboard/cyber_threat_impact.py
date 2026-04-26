@@ -171,13 +171,19 @@ def _build_alert_row(
 
 def scan_all_agents(session: Session) -> dict[str, int]:
     """Iterate every non-test agent against every advisory; write deduped
-    HIGH MascotAlerts on impact. Returns counters for the scheduler log."""
+    HIGH MascotAlerts on impact. Returns counters for the scheduler log.
+
+    v59.5.2 additions: wall-clock time-budget cap (default 60 s, configurable
+    via ACP_THREAT_IMPACT_MAX_SECONDS) so a runaway scan can't overlap the
+    next hourly tick. Prometheus metrics emitted from the inner loop."""
+    import time as _t
     from db import AgentModel, MCPServerTrustModel, MascotAlertModel, AuditModel
 
     advisories = _load_advisories()
     if not advisories:
         return {"agents": 0, "advisories": 0, "matches": 0, "alerts_written": 0,
-                "deduped": 0}
+                "deduped": 0, "auto_paused": 0, "elapsed_seconds": 0.0,
+                "aborted_for_budget": False}
 
     agents = session.query(AgentModel).filter(
         AgentModel.is_test_agent == False,  # noqa: E712
@@ -188,8 +194,33 @@ def scan_all_agents(session: Session) -> dict[str, int]:
     deduped = 0
     paused_count = 0
     auto_pause_on = is_auto_pause_enabled()
+    start_t = _t.time()
+    max_seconds = float(os.environ.get("ACP_THREAT_IMPACT_MAX_SECONDS", "60"))
+    aborted = False
+
+    # v59.5.2: try to import the metrics module — best-effort, don't crash
+    # the scan if Prometheus isn't installed in this environment.
+    try:
+        from metrics import (
+            acp_threat_impact_matches_total,
+            acp_threat_impact_alerts_written_total,
+            acp_threat_impact_paused_total,
+            acp_threat_impact_last_scan_seconds,
+            acp_threat_impact_last_scan_at,
+        )
+        _metrics_on = True
+    except Exception:
+        _metrics_on = False
 
     for agent in agents:
+        if (_t.time() - start_t) > max_seconds:
+            logger.warning(
+                "[threat_impact] scan time budget exceeded (%.1fs > %.1fs); "
+                "stopped after %d agents", _t.time() - start_t, max_seconds,
+                len([a for a in agents if a is agent or a.id < agent.id])
+            )
+            aborted = True
+            break
         mcp_rows = session.query(MCPServerTrustModel).filter(
             MCPServerTrustModel.agent_id == agent.id,
         ).all()
@@ -199,6 +230,9 @@ def scan_all_agents(session: Session) -> dict[str, int]:
             if not ok:
                 continue
             matches += 1
+            if _metrics_on:
+                acp_threat_impact_matches_total.labels(
+                    severity=adv.get("severity", "?")).inc()
             sig = alert_signature(adv.get("id", "?"), agent.id)
             if _recent_alert_exists(session, sig):
                 deduped += 1
@@ -208,6 +242,9 @@ def scan_all_agents(session: Session) -> dict[str, int]:
                 id=uuid.uuid4().hex[:16],
                 **row,
             ))
+            if _metrics_on:
+                acp_threat_impact_alerts_written_total.labels(
+                    severity=row["severity"]).inc()
             session.add(AuditModel(
                 agent_id=agent.id,
                 tool_name="THREAT_IMPACT_DETECTED",
@@ -232,6 +269,8 @@ def scan_all_agents(session: Session) -> dict[str, int]:
                 and pause_agent(session, agent.id, adv.get("id", "?"), reason)
             ):
                 paused_count += 1
+                if _metrics_on:
+                    acp_threat_impact_paused_total.inc()
                 session.add(AuditModel(
                     agent_id=agent.id,
                     tool_name="THREAT_IMPACT_AUTO_PAUSE",
@@ -248,6 +287,11 @@ def scan_all_agents(session: Session) -> dict[str, int]:
     if alerts_written or paused_count:
         session.commit()
 
+    elapsed = _t.time() - start_t
+    if _metrics_on:
+        acp_threat_impact_last_scan_seconds.set(elapsed)
+        acp_threat_impact_last_scan_at.set(_t.time())
+
     return {
         "agents": len(agents),
         "advisories": len(advisories),
@@ -256,6 +300,8 @@ def scan_all_agents(session: Session) -> dict[str, int]:
         "deduped": deduped,
         "auto_paused": paused_count,
         "auto_pause_enabled": auto_pause_on,
+        "elapsed_seconds": round(elapsed, 3),
+        "aborted_for_budget": aborted,
     }
 
 

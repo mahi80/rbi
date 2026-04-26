@@ -1,12 +1,15 @@
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Typography, Card, Tag, Space, Button, Row, Col, Table, Tabs, Descriptions, Spin, Empty,
+  Alert, Modal, Input, message,
 } from 'antd';
 import {
   ArrowLeftOutlined, CheckCircleOutlined,
   SafetyCertificateOutlined, ThunderboltOutlined, CodeOutlined,
-  ClockCircleOutlined,
+  ClockCircleOutlined, PauseCircleOutlined,
 } from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import api from '../api/client';
 import { useRuntimeMonitor } from '../api/hooks/useRuntimeMonitor';
 import { StatusBadge, RiskBadge, TierBadge, AllowedBadge } from '../components/StatusBadge';
 import type { RuntimeControlEntry, RuntimeAuditEntry, RuntimeTraceEntry } from '../api/types';
@@ -123,6 +126,63 @@ export default function AgentRuntimeMonitor() {
   const { agent, controls, recent_audit, recent_traces, metrics } = data;
   const displayName = subAgentName || agent?.name || 'Agent';
 
+  // v59.5: pause-state banner. Polls every 15 s so a Q-driven auto-pause
+  // (hourly tick + Watch-tab alert) shows up here within seconds of the
+  // operator landing on this page.
+  const queryClient = useQueryClient();
+  const { data: pauseState } = useQuery<{
+    agent_id: string; paused: boolean;
+    paused_at: string | null; paused_reason: string; paused_by: string;
+  }>({
+    queryKey: ['pause-state', agentId],
+    queryFn: () => api.get(`/api/agents/${agentId}/pause-state`).then(r => r.data),
+    enabled: !!agentId,
+    refetchInterval: 15000,
+    retry: false,
+  });
+
+  const handleUnpause = () => {
+    let rationale = '';
+    Modal.confirm({
+      title: 'Unpause this agent?',
+      content: (
+        <div>
+          <p style={{ marginBottom: 8 }}>
+            Q paused this agent because: <strong>{pauseState?.paused_reason || '(reason unavailable)'}</strong>
+          </p>
+          <p style={{ marginBottom: 8, fontSize: 12 }}>
+            Confirm you've mitigated the underlying issue (patched the
+            framework / replaced the affected MCP server / etc.) before
+            unpausing. Provide a short rationale for the audit trail:
+          </p>
+          <Input.TextArea
+            rows={3}
+            placeholder="e.g. Upgraded LiteLLM to 1.41.2 which patches CVE-2026-30623; verified MCP fingerprint pinned"
+            onChange={e => { rationale = e.target.value; }}
+            autoFocus
+          />
+        </div>
+      ),
+      okText: "Unpause (audited)",
+      okType: "danger",
+      cancelText: "Keep paused",
+      width: 540,
+      onOk: async () => {
+        try {
+          const r = await api.post(`/api/agents/${agentId}/unpause`, { rationale });
+          if (r.data?.ok) {
+            message.success("Agent unpaused — audit row written");
+            queryClient.invalidateQueries({ queryKey: ['pause-state', agentId] });
+          } else {
+            message.error(r.data?.error || "Unpause failed");
+          }
+        } catch (e: any) {
+          message.error(e?.response?.data?.error || "Unpause failed (admin/CIO role required)");
+        }
+      },
+    });
+  };
+
   /* Audit table columns */
   const auditCols = [
     { title: 'Time', dataIndex: 'created_at', width: 80,
@@ -178,6 +238,38 @@ export default function AgentRuntimeMonitor() {
           </span>
         </Space>
       </div>
+
+      {/* v59.5: Pause banner — only renders when Q has auto-paused the agent */}
+      {pauseState?.paused && (
+        <Alert
+          type="error"
+          showIcon
+          icon={<PauseCircleOutlined />}
+          style={{ marginBottom: 12 }}
+          message={
+            <Space wrap>
+              <Text strong>This agent is PAUSED by Q</Text>
+              <Tag color="red">paused_by: {pauseState.paused_by || 'system'}</Tag>
+              {pauseState.paused_at && (
+                <Tag>since {new Date(pauseState.paused_at).toLocaleString()}</Tag>
+              )}
+            </Space>
+          }
+          description={
+            <div style={{ fontSize: 12 }}>
+              <p style={{ margin: '4px 0' }}>{pauseState.paused_reason || '(no reason recorded)'}</p>
+              <Space>
+                <Button danger size="small" onClick={handleUnpause}>
+                  Unpause (admin/CIO)
+                </Button>
+                <Button size="small" type="link" onClick={() => navigate('/cyber-risk/threat-intel')}>
+                  View threat library →
+                </Button>
+              </Space>
+            </div>
+          }
+        />
+      )}
 
       {/* 3-Column Layout */}
       <Row gutter={[12, 12]}>
