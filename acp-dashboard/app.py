@@ -8560,6 +8560,55 @@ async def list_mascot_genome_history(request: Request, limit: int = 20):
 
 
 @app.post(
+    "/ai/mascot/evolve",
+    dependencies=[require_role("admin", "cio")],
+)
+async def trigger_mascot_evolution(request: Request):
+    """v56.2 — manual trigger for one evolution run.
+
+    Synchronous (single-fleet runs are bounded: 20 variants × 10
+    generations × O(corpus) is well under 30 s for fleets up to a
+    few hundred agents). The candidate genome is persisted as a
+    NOT-active row + a digest alert appears in the mascot Watch
+    tab with [Promote vN] buttons. Operator must click Promote to
+    activate.
+
+    Body (optional):
+      generations:     int, default 10
+      population_size: int, default 20
+    """
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    operator = (user or {}).get("email") or "manual"
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    generations = max(1, min(int(body.get("generations") or 10), 50))
+    population_size = max(2, min(int(body.get("population_size") or 20), 100))
+    try:
+        from mascot_evolver import run_evolution
+        with _db_session() as s:
+            summary = run_evolution(
+                s,
+                generations=generations,
+                population_size=population_size,
+                triggered_by=f"manual:{operator}",
+            )
+        logger.info(
+            f"[ACP] mascot_evolution: run={summary['run_id']} "
+            f"baseline={summary['baseline_fitness']:.4f} "
+            f"best={summary['best_fitness']:.4f} "
+            f"changes={summary['n_keys_changed']}"
+        )
+        return JSONResponse({"ok": True, **summary})
+    except Exception as e:  # noqa: BLE001
+        logger.exception("mascot_evolution failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+@app.post(
     "/ai/mascot/genome/{version}/promote",
     dependencies=[require_role("admin", "cio")],
 )
