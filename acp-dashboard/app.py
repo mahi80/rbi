@@ -8884,6 +8884,41 @@ async def start_rogue_scanner():
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"[ACP] morning digest tick failed: {e}")
 
+        # v57.0 — auto-evolution tick: checks the feedback delta + rate
+        # cap and runs run_evolution() if both gates pass. Fires on
+        # the same 6h cadence as the typical evolution interval; the
+        # gates inside maybe_auto_evolve() do the actual filtering so
+        # this is a cheap noop when nothing's accumulated. Operator-
+        # gated promotion is preserved (candidates land is_active=False).
+        AUTO_EVOLVE_TICK_HOURS = int(os.environ.get("ACP_AUTO_EVOLVE_TICK_HOURS", "6"))
+        AUTO_EVOLVE_MIN_NEW = int(os.environ.get("ACP_AUTO_EVOLVE_MIN_NEW_FEEDBACK", "5"))
+        AUTO_EVOLVE_MIN_INTERVAL_H = int(os.environ.get("ACP_AUTO_EVOLVE_MIN_INTERVAL_HOURS", "6"))
+
+        def _auto_evolve_tick() -> None:
+            """Fires every AUTO_EVOLVE_TICK_HOURS. Reuses the same Redis
+            leader lock as the rogue scanner so only one worker per
+            cluster ever calls maybe_auto_evolve."""
+            if not _try_become_or_remain_rogue_leader():
+                return
+            try:
+                from mascot_evolver import maybe_auto_evolve
+                with _db_session() as s:
+                    summary = maybe_auto_evolve(
+                        s,
+                        min_new_feedback=AUTO_EVOLVE_MIN_NEW,
+                        min_interval_hours=AUTO_EVOLVE_MIN_INTERVAL_H,
+                    )
+                if summary is not None:
+                    logger.info(
+                        f"[auto_evolve] fired: run={summary.get('run_id')} "
+                        f"baseline={summary.get('baseline_fitness'):.4f} "
+                        f"best={summary.get('best_fitness'):.4f} "
+                        f"changes={summary.get('n_keys_changed')}"
+                    )
+                    app.state.rogue_last_auto_evolve_at = datetime.utcnow()
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[auto_evolve] tick failed: {e}")
+
         sched = AsyncIOScheduler()
         sched.add_job(
             _tick, "interval", seconds=ROGUE_SCANNER_INTERVAL_SEC, id="acp_rogue",
@@ -8895,14 +8930,27 @@ async def start_rogue_scanner():
             _digest_tick, "interval", hours=DIGEST_WINDOW_HOURS,
             id="acp_morning_digest", next_run_time=next_digest,
         )
+        # v57.0 — auto-evolution tick. First run scheduled 10 min after
+        # startup so the container has settled; subsequent runs every
+        # AUTO_EVOLVE_TICK_HOURS hours. Gates inside maybe_auto_evolve
+        # decide whether work actually happens.
+        sched.add_job(
+            _auto_evolve_tick, "interval", hours=AUTO_EVOLVE_TICK_HOURS,
+            id="acp_mascot_auto_evolve",
+            next_run_time=datetime.utcnow() + timedelta(minutes=10),
+        )
         sched.start()
         app.state.rogue_scanner = sched
         app.state.rogue_last_scan_at = None
         app.state.rogue_last_emit_count = 0
         app.state.rogue_last_digest_at = None
+        app.state.rogue_last_auto_evolve_at = None
         logger.info(
             f"[ACP] rogue scanner registered, interval={ROGUE_SCANNER_INTERVAL_SEC}s; "
-            f"morning digest interval={DIGEST_WINDOW_HOURS}h, next at {next_digest.isoformat()}"
+            f"morning digest interval={DIGEST_WINDOW_HOURS}h, next at {next_digest.isoformat()}; "
+            f"auto-evolve interval={AUTO_EVOLVE_TICK_HOURS}h "
+            f"(gates: ≥{AUTO_EVOLVE_MIN_NEW} new feedback rows AND "
+            f"≥{AUTO_EVOLVE_MIN_INTERVAL_H}h since last run)"
         )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[ACP] rogue scanner setup failed: {e}")

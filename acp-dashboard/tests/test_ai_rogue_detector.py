@@ -304,12 +304,25 @@ def test_scan_all_runs_every_detector(session):
 
 
 def test_scan_all_returns_dicts_with_expected_keys(session):
+    """Sanity — every alert in scan_all output has the canonical
+    keys, regardless of which detectors fired.
+
+    v57.0: scan_all also runs the daily threat-intel pulse, which
+    surfaces an INFO alert for any non-test agent matching the
+    advisory feed. The original test asserted len==1 (heartbeat
+    only); now it accepts ≥1 (heartbeat + intel pulse) and checks
+    the canonical-key invariant on every alert.
+    """
     from ai_rogue_detector import scan_all
     now = datetime(2026, 4, 26, 12, 0, 0)
     _make_agent(session, agent_id="ag_silent", name="Silent", status="running",
                 last_heartbeat=now - timedelta(minutes=20))
     alerts = scan_all(session, now=now)
-    assert len(alerts) == 1
+    assert len(alerts) >= 1
     required = {"severity", "issue_type", "agent_id", "title", "message",
                 "action_cta", "signature", "context"}
-    assert required.issubset(alerts[0].keys())
+    issue_types = {a["issue_type"] for a in alerts}
+    assert "heartbeat_silence" in issue_types
+    for a in alerts:
+        missing = required - set(a.keys())
+        assert not missing, f"alert missing keys {missing}: {a}"

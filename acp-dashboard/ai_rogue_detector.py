@@ -599,14 +599,35 @@ def detect_threat_detections_open(
             .order_by(ThreatDetectionModel.created_at.desc())
             .all()
         )
+        # v57.0 — correlate ATLAS technique with AI Threat Intel
+        # advisories so the operator gets threat AND mitigation
+        # guidance in the same card. Best-effort import — module
+        # missing or seed JSON unavailable falls back to no enrich.
+        try:
+            from mascot_threat_intel import match_atlas, summarise_for_alert
+            _intel_match = match_atlas
+            _intel_summarise = summarise_for_alert
+        except Exception:
+            _intel_match = lambda _a: []  # type: ignore[assignment]
+            _intel_summarise = lambda items, **kw: {"count": 0, "items": []}  # type: ignore[assignment]
+
         out: list[dict] = []
         for det in rows:
             sev = "CRITICAL" if det.severity == "P1" else "HIGH"
             atlas = det.atlas_technique or "AML"
             agent_label = det.agent_name or det.agent_id or "platform"
+            related_intel = _intel_match(det.atlas_technique)
             actions = [
                 {"label": "Open detection", "href": "/cyber-risk/threat-detections"},
             ]
+            # If we found related intel, give the operator a one-click
+            # path to it. Highest-severity advisory wins the deep link.
+            if related_intel:
+                top = related_intel[0]
+                actions.append({
+                    "label": f"Read {top.get('id', 'intel')}",
+                    "href": f"/cyber-risk/threat-intel?id={top.get('id', '')}",
+                })
             if det.agent_id:
                 actions.extend([
                     {"label": "Pause", "action": "pause_agent", "agent_id": det.agent_id},
@@ -630,6 +651,7 @@ def detect_threat_detections_open(
                     "bu": _agent_bu(det.agent_id, session),
                     "process_name": _agent_process_name(det.agent_id, session),
                     "sub_agent_name": None,
+                    "related_intel": _intel_summarise(related_intel, max_items=3),
                 },
             })
         return out
@@ -777,6 +799,89 @@ def detect_cyber_risk_score_jump(
         return []
 
 
+def detect_threat_intel_pulse(
+    session, *, now: datetime | None = None,
+    max_items_per_agent: int = 3,
+) -> list[dict]:
+    """v57.0 — daily AI threat-intel pulse per non-test agent.
+
+    For each agent, joins the static `seed/ai_threat_intel.json` feed
+    with the agent's framework + BU + autonomy_tier and surfaces the
+    top advisories as ONE INFO-severity Watch-tab alert per agent
+    per UTC day (signature `intel_pulse:{agent_id}:{YYYY-MM-DD}` →
+    deduplication is handled by `_persist_rogue_alerts`).
+
+    Skipped when no advisories match (e.g. unknown framework, empty
+    feed). Operator never gets a "we have nothing to say" pulse.
+    """
+    try:
+        from db import AgentModel
+        from mascot_threat_intel import match_agent, summarise_for_alert
+    except Exception as e:  # noqa: BLE001
+        logger.debug("threat_intel_pulse skipped (%s)", e)
+        return []
+    try:
+        now = now or datetime.utcnow()
+        day_key = now.strftime("%Y-%m-%d")
+        agents = (
+            session.query(AgentModel)
+            .filter(AgentModel.is_test_agent == False)  # noqa: E712
+            .all()
+        )
+        out: list[dict] = []
+        for a in agents:
+            advisories = match_agent(a)
+            if not advisories:
+                continue
+            top = advisories[:max_items_per_agent]
+            top_titles = ", ".join(
+                f"{x.get('id', '?')} ({x.get('severity', '?')})"
+                for x in top
+            )
+            top_id = top[0].get("id", "")
+            actions = [
+                {"label": "Open intel", "href": "/cyber-risk/threat-intel"},
+            ]
+            if top_id:
+                actions.append({
+                    "label": f"Read {top_id}",
+                    "href": f"/cyber-risk/threat-intel?id={top_id}",
+                })
+            actions.append({
+                "label": "Open agent",
+                "href": f"/agents/{a.id}/monitor",
+            })
+            out.append({
+                "severity": "INFO",
+                "issue_type": "threat_intel_pulse",
+                "agent_id": a.id,
+                "title": f"AI threat-intel pulse — {a.name}",
+                "message": (
+                    f"Today's relevant advisories for {a.name} "
+                    f"({a.framework or 'unknown'} on {a.bu or 'unknown BU'}): "
+                    f"{top_titles}. Read the top entry; the rest live on "
+                    f"/cyber-risk/threat-intel."
+                ),
+                "action_cta": actions[:3],
+                "signature": f"intel_pulse:{a.id}:{day_key}",
+                "context": {
+                    "agent_id": a.id,
+                    "agent_name": a.name,
+                    "bu": _agent_bu(a),
+                    "process_name": _agent_process_name(a, session),
+                    "sub_agent_name": None,
+                    "framework": a.framework or "",
+                    "autonomy_tier": a.autonomy_tier or "",
+                    "intel": summarise_for_alert(top, max_items=max_items_per_agent),
+                    "day_key": day_key,
+                },
+            })
+        return out
+    except Exception as e:  # noqa: BLE001
+        logger.warning("threat_intel_pulse detector failed: %s", e)
+        return []
+
+
 # ── Entry point ──────────────────────────────────────────────────────────
 
 def scan_all(session, *, now: datetime | None = None) -> list[dict]:
@@ -803,6 +908,8 @@ def scan_all(session, *, now: datetime | None = None) -> list[dict]:
     alerts.extend(detect_threat_detections_open(session, now=now))
     alerts.extend(detect_critical_cyber_risk_score(session, now=now))
     alerts.extend(detect_cyber_risk_score_jump(session, now=now))
+    # v57.0 — daily AI threat-intel pulse per non-test agent.
+    alerts.extend(detect_threat_intel_pulse(session, now=now))
     return alerts
 
 

@@ -496,9 +496,127 @@ def run_evolution(
     }
 
 
+# ── v57.0 — Auto-trigger on feedback delta ──────────────────────────────
+
+def should_auto_evolve(
+    session: Session,
+    *,
+    min_new_feedback: int = 5,
+    min_interval_hours: int = 6,
+) -> tuple[bool, dict]:
+    """Decide whether the auto-evolution scheduler should fire NOW.
+
+    Returns ``(decision, why)`` where ``why`` carries the reasoning so
+    the caller can log it (and the digest message can later cite it).
+
+    The two gates — both must hold:
+      1. **Delta gate** — at least ``min_new_feedback`` rows in
+         ``mascot_alert_feedback`` since the last completed
+         EvolutionRun. If no prior run exists, the gate is met as
+         soon as ``min_new_feedback`` total rows have accumulated.
+      2. **Rate cap** — at least ``min_interval_hours`` since the last
+         run. Stops a flood of operator clicks from triggering 10
+         evolution runs in a row.
+
+    With both gates the mascot evolves on real signal, never on
+    silence, and never more often than makes sense.
+    """
+    from db import EvolutionRunModel, MascotAlertFeedbackModel
+
+    last_run = (
+        session.query(EvolutionRunModel)
+        .filter(EvolutionRunModel.agent_name == "mascot")
+        .order_by(EvolutionRunModel.id.desc())
+        .first()
+    )
+    now = datetime.utcnow()
+    last_run_at = None
+    last_run_id = None
+    if last_run is not None:
+        # EvolutionRunModel doesn't carry a created_at column directly;
+        # we use started_at from the v55 schema.
+        last_run_at = getattr(last_run, "started_at", None) or now
+        last_run_id = last_run.id
+
+    # Rate cap
+    if last_run_at is not None:
+        elapsed_h = (now - last_run_at).total_seconds() / 3600.0
+        if elapsed_h < min_interval_hours:
+            return False, {
+                "reason": "rate_capped",
+                "last_run_id": last_run_id,
+                "elapsed_hours": round(elapsed_h, 2),
+                "min_interval_hours": min_interval_hours,
+            }
+    else:
+        elapsed_h = None
+
+    # Delta gate
+    q = session.query(MascotAlertFeedbackModel)
+    if last_run_at is not None:
+        q = q.filter(MascotAlertFeedbackModel.created_at > last_run_at)
+    new_count = q.count()
+    if new_count < min_new_feedback:
+        return False, {
+            "reason": "insufficient_new_feedback",
+            "last_run_id": last_run_id,
+            "new_feedback_count": new_count,
+            "min_new_feedback": min_new_feedback,
+            "elapsed_hours": elapsed_h,
+        }
+
+    return True, {
+        "reason": "delta_and_rate_passed",
+        "last_run_id": last_run_id,
+        "new_feedback_count": new_count,
+        "elapsed_hours": elapsed_h,
+    }
+
+
+def maybe_auto_evolve(
+    session: Session,
+    *,
+    min_new_feedback: int = 5,
+    min_interval_hours: int = 6,
+    generations: int = 10,
+    population_size: int = 20,
+) -> dict | None:
+    """Single-shot auto-trigger: check the gates, run evolution if
+    they pass, return the run summary or None when skipped. Designed
+    to be called from an APScheduler job in app.py — fail-quiet on
+    any error so a bad evolver tick never crashes the scheduler."""
+    try:
+        ok, why = should_auto_evolve(
+            session,
+            min_new_feedback=min_new_feedback,
+            min_interval_hours=min_interval_hours,
+        )
+        if not ok:
+            logger.debug(
+                "[auto_evolve] skipped: %s",
+                json.dumps({k: v for k, v in why.items() if v is not None}),
+            )
+            return None
+        logger.info(
+            "[auto_evolve] firing: %s new feedback row(s) since last run",
+            why.get("new_feedback_count"),
+        )
+        return run_evolution(
+            session,
+            generations=generations,
+            population_size=population_size,
+            triggered_by="auto:feedback-delta",
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[auto_evolve] failed: %s", e)
+        return None
+
+
 __all__ = [
     "mutable_keys",
     "build_safety_boundary",
     "build_fitness_fn",
     "run_evolution",
+    "should_auto_evolve",
+    "maybe_auto_evolve",
 ]
