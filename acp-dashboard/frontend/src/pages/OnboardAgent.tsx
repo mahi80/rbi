@@ -253,6 +253,12 @@ export default function OnboardAgent() {
   }, [fetchQAdvice, form]);
 
   const applyQRecommendation = useCallback((rec: Record<string, any>) => {
+    // v59.1: special action — navigate to a different page (used by NO_POLICY_EXISTS
+    // to send operator to /ai-policy to draft the policy with the board first).
+    if (rec._action === 'navigate' && typeof rec.url === 'string') {
+      navigate(rec.url);
+      return;
+    }
     for (const [key, value] of Object.entries(rec)) {
       if (key === 'enabled_controls.add') {
         const cur: string[] = form.getFieldValue('enabled_controls') || [];
@@ -262,7 +268,7 @@ export default function OnboardAgent() {
       }
     }
     triggerQRefresh();
-  }, [form, triggerQRefresh]);
+  }, [form, triggerQRefresh, navigate]);
 
   const dismissQAdvice = useCallback((code: string) => {
     setQAck(prev => {
@@ -985,7 +991,9 @@ export default function OnboardAgent() {
                           {Object.keys(a.recommended_change || {}).length > 0 && (
                             <Button size="small" type="primary"
                               onClick={() => applyQRecommendation(a.recommended_change)}>
-                              Apply Q's fix
+                              {a.recommended_change?._action === 'navigate'
+                                ? `Go to ${a.recommended_change.url} →`
+                                : "Apply Q's fix"}
                             </Button>
                           )}
                           <Button size="small" type="text"

@@ -4852,6 +4852,33 @@ async def q_onboarding_advice(request: Request):
         return {"advice": [], "summary": {"total": 0, "block": 0, "warn": 0, "info": 0},
                 "error": "advisor_internal_error"}
 
+    # ── v59.1: hard-prerequisite check — no AI policy on file = no onboarding.
+    # RBI FREE-AI Rec 14: every production agent must reference a board-approved
+    # AI policy. If the org's AIPolicyModel is empty, the CISO/board needs to
+    # create one BEFORE any agent can be onboarded. This is the strict reading
+    # of Rec 14 — softer "framework not picked" stays as a WARN in r004.
+    if "NO_POLICY_EXISTS" not in set(ack_codes) and _db_available:
+        try:
+            with _db_session() as s:
+                policy_count = s.query(AIPolicyModel).count()
+            if policy_count == 0:
+                advice.insert(0, {
+                    "severity": "block",
+                    "field": "compliance_frameworks",
+                    "code": "NO_POLICY_EXISTS",
+                    "message": (
+                        "Your organisation has no board-approved AI policy on file yet. "
+                        "RBI FREE-AI Rec 14 makes this a hard prerequisite — no AI agent "
+                        "can be onboarded until the CISO + governance board create and "
+                        "sign off at least one policy. Open /ai-policy in a new tab, "
+                        "draft the policy with the board, then come back here."
+                    ),
+                    "recommended_change": {"_action": "navigate", "url": "/ai-policy"},
+                    "evidence": {"policy_count": 0},
+                })
+        except Exception as exc:
+            logger.warning(f"[Q-onboarding] policy-existence check failed: {exc}")
+
     blocked = _qoa.has_blocking_advice(advice)
     if blocked or record_flag:
         try:

@@ -100,9 +100,10 @@ def r001_financial_tier3(snapshot: dict[str, Any]) -> list[Advice]:
             field="autonomy_tier",
             code="FIN_TIER3",
             message=(
-                "TIER_3 (autonomous) on a financial BU bypasses Q14 fairness "
-                "sticky and the Q6 autonomy gate. RBI FREE-AI Rec 18 expects "
-                "TIER_2 (supervised) maximum for financial agents."
+                f"TIER_3 means the agent acts on its own with no operator approval — "
+                f"that's a non-starter on a {bu} BU. The Indian regulator (RBI FREE-AI "
+                f"Rec 18) caps financial agents at TIER_2 (supervised: operator confirms "
+                f"each action). Drop to TIER_2 — Q14 fairness and Q6 autonomy gates need it."
             ),
             recommended_change={"autonomy_tier": "TIER_2"},
             evidence={"bu": bu, "autonomy_tier": tier},
@@ -120,9 +121,11 @@ def r002_transaction_low_risk(snapshot: dict[str, Any]) -> list[Advice]:
             field="risk_level",
             code="TXN_LOW",
             message=(
-                "Transaction-class processes are usually MEDIUM minimum. "
-                "RBI Rec 24 audit cadence flips from annual to semi-annual at "
-                "MEDIUM, and Q5 saga-rollback escalates earlier."
+                f"Process name '{process}' looks like a transaction-class flow "
+                f"(payments, disbursements, settlements — real money moves). "
+                f"These usually rate MEDIUM minimum: at MEDIUM the audit cadence "
+                f"is semi-annual instead of annual, and Q5 saga-rollback kicks in "
+                f"earlier. Bump risk_level to MEDIUM."
             ),
             recommended_change={"risk_level": "MEDIUM"},
             evidence={"risk_level": risk, "process_name": process},
@@ -163,15 +166,19 @@ def r004_no_compliance_framework(snapshot: dict[str, Any]) -> list[Advice]:
     if frameworks:
         return []
     bu = snapshot.get("bu")
-    rec = "rbi_free_ai" if _is_financial_bu(bu) else "nist_ai_rmf"
+    is_fin = _is_financial_bu(bu)
+    rec = "rbi_free_ai" if is_fin else "nist_ai_rmf"
+    rec_human = "RBI FREE-AI (Indian regulator's AI guidance)" if is_fin else "NIST AI RMF (US AI risk framework)"
     return [Advice(
         severity=SEVERITY_WARN,
         field="compliance_frameworks",
         code="NO_FRAMEWORK",
         message=(
-            "RBI FREE-AI Rec 14 expects every agent to reference a "
-            "board-approved AI policy. Pick at least one compliance "
-            f"framework — '{rec}' is the right default for this BU."
+            f"Pick at least one compliance framework so audits can trace this "
+            f"agent back to your board-approved AI policy. {rec_human} is the "
+            f"right default for a {bu or 'this'} BU — it's what regulators expect "
+            f"to see referenced. Don't have a board policy yet? Create one at "
+            f"/ai-policy first, then come back here."
         ),
         recommended_change={"compliance_frameworks": [rec]},
         evidence={"bu": bu, "frameworks_count": 0},
@@ -216,9 +223,11 @@ def r006_pii_allow_financial(snapshot: dict[str, Any]) -> list[Advice]:
             field="memory_pii_mode",
             code="PII_ALLOW_FIN",
             message=(
-                "memory_pii_mode='allow' on a financial BU violates RBI Rec 21 "
-                "(data minimization) and DPDPA §8(3). Use 'redact' (mask before "
-                "store) or 'block' (refuse to store)."
+                f"memory_pii_mode='allow' lets the agent store raw PII (PAN, Aadhaar, "
+                f"account numbers) in its memory — that's a DPDPA §8(3) violation on a "
+                f"{bu} BU and breaks RBI's data-minimization rule (Rec 21). Switch to "
+                f"'redact' (mask before store, default for finance) or 'block' (refuse to "
+                f"store at all — strictest)."
             ),
             recommended_change={"memory_pii_mode": "redact"},
             evidence={"bu": bu, "memory_pii_mode": pii_mode},
@@ -239,9 +248,11 @@ def r007_eu_no_watermark(snapshot: dict[str, Any]) -> list[Advice]:
         field="provenance_watermark",
         code="EU_NO_WATERMARK",
         message=(
-            "EU AI Act Article 50 requires AI-generated outputs to be "
-            "watermarked or otherwise marked as machine-readable. Q34 "
-            "ProvenanceTracker depends on this flag being on."
+            "You picked EU AI Act in compliance frameworks, but provenance_watermark "
+            "is off. Article 50 of the EU AI Act requires AI-generated outputs to be "
+            "marked as machine-readable (watermarks or signed metadata) so downstream "
+            "users know the content came from an AI. Q34 ProvenanceTracker won't work "
+            "without this. Turn it on."
         ),
         recommended_change={"provenance_watermark": True},
         evidence={"frameworks": frameworks, "provenance_watermark": watermark},
@@ -261,9 +272,10 @@ def r008_no_crossbu_consent(snapshot: dict[str, Any]) -> list[Advice]:
         field="cross_bu_consent",
         code="NO_CROSSBU_CONSENT",
         message=(
-            "Cross-BU data flow without consent violates RBI Rec 22 (purpose "
-            "limitation) and GDPR Article 6. Recommended ON for any "
-            "financial BU."
+            f"With cross_bu_consent off, this {bu} agent can pull data from other BUs "
+            f"(say, marketing or HR) without explicit consent — that breaks RBI's "
+            f"purpose-limitation rule (Rec 22) and GDPR Article 6. Recommended ON for "
+            f"any financial BU. Operator confirms each cross-BU read at runtime."
         ),
         recommended_change={"cross_bu_consent": True},
         evidence={"bu": bu, "cross_bu_consent": consent},
