@@ -4816,6 +4816,78 @@ python your_agent.py
 """
 
 
+# ── v59.0: Q onboarding advisor — Skynet-style real-time guidance ──────
+#
+# While the operator fills in /onboard, the frontend POSTs the current form
+# snapshot here on a 500 ms debounce. We run a deterministic rules engine
+# (no SLM in the hot path) and return advice cards. An audit row is written
+# only when (a) at least one BLOCK card fires, or (b) the operator clicks
+# "Review with Q" (record=true) — debounced calls otherwise stay silent so
+# audit_log doesn't fill with noise.
+
+@app.post("/api/ai/q/onboarding-advice")
+async def q_onboarding_advice(request: Request):
+    user, role = _get_user_role(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    snapshot = body.get("snapshot")
+    if not isinstance(snapshot, dict):
+        from starlette.responses import JSONResponse
+        return JSONResponse(status_code=400, content={
+            "advice": [],
+            "error": "snapshot must be a JSON object",
+        })
+    ack_codes = body.get("ack_codes") or []
+    if not isinstance(ack_codes, list):
+        ack_codes = []
+    record_flag = bool(body.get("record"))
+
+    try:
+        import q_onboarding_advisor as _qoa
+        advice = _qoa.analyze_form(snapshot, ack_codes=set(ack_codes))
+    except Exception as exc:
+        logger.warning(f"[Q-onboarding] advisor crashed: {exc}")
+        return {"advice": [], "summary": {"total": 0, "block": 0, "warn": 0, "info": 0},
+                "error": "advisor_internal_error"}
+
+    blocked = _qoa.has_blocking_advice(advice)
+    if blocked or record_flag:
+        try:
+            if _db_available:
+                with _db_session() as s:
+                    s.add(AuditModel(
+                        agent_id="<onboarding>",
+                        tool_name="Q_ONBOARDING_ADVICE",
+                        bu=str(snapshot.get("bu", ""))[:64],
+                        user_role=str(role)[:32],
+                        allowed=not blocked,
+                        reason=f"{len(advice)} card(s); blocks={sum(1 for a in advice if a.get('severity') == 'block')}",
+                        query_text=str(user.get("email", "anonymous"))[:2000],
+                        response_summary=", ".join(a.get("code", "") for a in advice)[:2000],
+                        args_json=json.dumps({
+                            "snapshot_keys": sorted(snapshot.keys()),
+                            "advice": advice,
+                            "trigger": "review_button" if record_flag else "block_surfaced",
+                        }, default=str),
+                        span_type="onboarding_advice",
+                    ))
+                    s.commit()
+        except Exception as exc:
+            logger.warning(f"[Q-onboarding] audit insert failed: {exc}")
+
+    return {
+        "advice": advice,
+        "summary": {
+            "total": len(advice),
+            "block": sum(1 for a in advice if a.get("severity") == "block"),
+            "warn": sum(1 for a in advice if a.get("severity") == "warn"),
+            "info": sum(1 for a in advice if a.get("severity") == "info"),
+        },
+    }
+
+
 @app.post("/api/onboarding")
 async def submit_onboarding(request: Request):
     user, role = _get_user_role(request)

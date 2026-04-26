@@ -1,8 +1,8 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   Typography, Steps, Card, Form, Input, Select, Radio, InputNumber, Switch,
   Button, Space, Checkbox, Descriptions, Tag, Alert, message, Divider, Tooltip,
-  Statistic, Badge, Row, Col, Collapse,
+  Statistic, Badge, Row, Col, Collapse, Spin,
 } from 'antd';
 import {
   PlusOutlined, MinusCircleOutlined, QuestionCircleOutlined,
@@ -193,6 +193,89 @@ export default function OnboardAgent() {
   const liveRiskInfo = useMemo(() => riskLabel(liveRisk), [liveRisk]);
   const liveCost = useMemo(() => monthlyCost(liveGovConfig), [liveGovConfig]);
 
+  // ── v59.0: Q onboarding advisor — Skynet-style real-time guidance ──
+  // Debounced 500ms after a meaningful field change. The endpoint runs a
+  // deterministic rules engine (no SLM in the hot path) and returns advice
+  // cards that render in the right rail.
+  type QAdvice = {
+    severity: 'block' | 'warn' | 'info';
+    field: string; code: string; message: string;
+    recommended_change: Record<string, any>;
+    evidence: Record<string, any>;
+  };
+  const [qAdvice, setQAdvice] = useState<QAdvice[]>([]);
+  const [qAck, setQAck] = useState<Set<string>>(new Set());
+  const [qLoading, setQLoading] = useState(false);
+  const qDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const fetchQAdvice = useCallback(async (snapshot: any) => {
+    if (!snapshot || (!snapshot.bu && (!snapshot.enabled_controls || snapshot.enabled_controls.length === 0))) {
+      // Form just opened or wiped — clear any stale advice and skip.
+      setQAdvice([]);
+      return;
+    }
+    setQLoading(true);
+    try {
+      const r = await api.post('/api/ai/q/onboarding-advice', {
+        snapshot,
+        ack_codes: Array.from(qAck),
+        record: false,
+      });
+      setQAdvice((r.data?.advice as QAdvice[]) || []);
+    } catch {
+      // best-effort — don't disrupt the form on transient backend failure
+    } finally {
+      setQLoading(false);
+    }
+  }, [qAck]);
+
+  // Fields whose changes should trigger Q. Typing the agent name / repo
+  // URL doesn't affect any advice rule, so we don't POST on those keystrokes.
+  const Q_TRIGGER_FIELDS = useMemo(() => new Set([
+    'bu', 'process_name', 'risk_level', 'criticality',
+    'autonomy_tier', 'cost_budget', 'memory_pii_mode',
+    'memory_retention_days', 'provenance_watermark',
+    'cross_bu_consent', 'pre_deploy_red_team',
+    'compliance_frameworks', 'enabled_controls',
+  ]), []);
+
+  const onFormValuesChange = useCallback((changed: Record<string, any>, all: Record<string, any>) => {
+    if (!Object.keys(changed).some(k => Q_TRIGGER_FIELDS.has(k))) return;
+    if (qDebounceRef.current) clearTimeout(qDebounceRef.current);
+    qDebounceRef.current = setTimeout(() => fetchQAdvice(all), 500);
+  }, [fetchQAdvice, Q_TRIGGER_FIELDS]);
+
+  // Re-fetch when ack set changes (so a dismissed card stays gone after the
+  // next debounced trigger, AND so applying Q's fix immediately re-evaluates).
+  const triggerQRefresh = useCallback(() => {
+    if (qDebounceRef.current) clearTimeout(qDebounceRef.current);
+    qDebounceRef.current = setTimeout(() => fetchQAdvice(form.getFieldsValue(true)), 200);
+  }, [fetchQAdvice, form]);
+
+  const applyQRecommendation = useCallback((rec: Record<string, any>) => {
+    for (const [key, value] of Object.entries(rec)) {
+      if (key === 'enabled_controls.add') {
+        const cur: string[] = form.getFieldValue('enabled_controls') || [];
+        if (!cur.includes(value)) form.setFieldValue('enabled_controls', [...cur, value]);
+      } else {
+        form.setFieldValue(key, value);
+      }
+    }
+    triggerQRefresh();
+  }, [form, triggerQRefresh]);
+
+  const dismissQAdvice = useCallback((code: string) => {
+    setQAck(prev => {
+      const next = new Set(prev);
+      next.add(code);
+      return next;
+    });
+    setQAdvice(prev => prev.filter(a => a.code !== code));
+  }, []);
+
+  const qBlockCount = useMemo(() => qAdvice.filter(a => a.severity === 'block').length, [qAdvice]);
+  const qWarnCount = useMemo(() => qAdvice.filter(a => a.severity === 'warn').length, [qAdvice]);
+
   // Framework auto-detection when repo is selected
   useEffect(() => {
     if (!selectedRepo) return;
@@ -284,7 +367,9 @@ export default function OnboardAgent() {
       <Title level={3}>Onboard New Agent</Title>
       <Steps current={step} items={steps} style={{ marginBottom: 24 }} />
 
-      <Form form={form} layout="vertical" style={{ maxWidth: 900 }} initialValues={{
+      <Row gutter={24}>
+        <Col xs={24} lg={16}>
+      <Form form={form} layout="vertical" onValuesChange={onFormValuesChange} initialValues={{
         bu: '', risk_level: 'MEDIUM', framework: 'LangGraph', autonomy_tier: 'TIER_2',
         max_iterations: 15, cost_budget: 1.0, token_budget: 50000, criticality: 'STANDARD',
         bias_threshold: 0.15, latency_target_ms: 5000, cvss_block_threshold: 7.0,
@@ -857,6 +942,66 @@ export default function OnboardAgent() {
           )}
         </Space>
       </Form>
+        </Col>
+
+        {/* ── v59.0: Q's onboarding guidance rail ── */}
+        <Col xs={24} lg={8}>
+          <Card
+            size="small"
+            style={{ position: 'sticky', top: 16, borderLeft: '3px solid #6366f1' }}
+            title={
+              <Space>
+                <RobotOutlined style={{ color: '#6366f1' }} />
+                <Text strong>Q's guidance</Text>
+                {qLoading && <Spin size="small" />}
+                {qBlockCount > 0 && <Tag color="red">{qBlockCount} block</Tag>}
+                {qWarnCount > 0 && <Tag color="orange">{qWarnCount} warn</Tag>}
+              </Space>
+            }
+          >
+            {qAdvice.length === 0 ? (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {qLoading
+                  ? 'Reviewing your onboarding choices…'
+                  : "Looks clean. I'll keep watching as you change fields. Pick a Business Unit to start."}
+              </Text>
+            ) : (
+              <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                {qAdvice.map(a => (
+                  <Alert
+                    key={a.code}
+                    type={a.severity === 'block' ? 'error' : a.severity === 'warn' ? 'warning' : 'info'}
+                    showIcon
+                    message={
+                      <Text strong style={{ fontSize: 12 }}>
+                        {a.severity === 'block' ? 'BLOCKING' : a.severity === 'warn' ? 'WARNING' : 'INFO'}
+                        {' · '}{a.field}
+                      </Text>
+                    }
+                    description={
+                      <div style={{ fontSize: 12 }}>
+                        <p style={{ margin: '4px 0' }}>{a.message}</p>
+                        <Space size={6} wrap>
+                          {Object.keys(a.recommended_change || {}).length > 0 && (
+                            <Button size="small" type="primary"
+                              onClick={() => applyQRecommendation(a.recommended_change)}>
+                              Apply Q's fix
+                            </Button>
+                          )}
+                          <Button size="small" type="text"
+                            onClick={() => dismissQAdvice(a.code)}>
+                            Dismiss
+                          </Button>
+                        </Space>
+                      </div>
+                    }
+                  />
+                ))}
+              </Space>
+            )}
+          </Card>
+        </Col>
+      </Row>
     </>
   );
 }
