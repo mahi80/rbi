@@ -32,10 +32,10 @@ ACP (Agentic Control Plan) is an open-source framework that enforces governance,
 
 **The Problem**: 73% of enterprise teams report AI agent costs exceeding projections. EU AI Act mandates compliance by August 2026. Cross-BU data leakage, silent model drift, and undetected bias are governance failures waiting to happen.
 
-**The Solution**: ACP provides 32 active governance controls, 8 framework adapters, self-evolving agents, an MCP-native gateway, enterprise licensing, and deploy-anywhere infrastructure.
+**The Solution**: ACP provides 33 active governance controls, 8 framework adapters, self-evolving agents, an MCP-native gateway, enterprise licensing, and deploy-anywhere infrastructure.
 
 **Key Numbers**:
-- 32 active governance controls (Q1-Q35, 5 reserved slots)
+- 33 active governance controls (Q1-Q36, 2 reserved slots)
 - 8 framework adapters (LangGraph, CrewAI, Azure AI, Bedrock, Copilot Studio, Databricks, MCP, OpenAI Agents)
 - 200+ agents monitored simultaneously
 - 2000+ sub-agents per workflow
@@ -59,7 +59,7 @@ ACP (Agentic Control Plan) is an open-source framework that enforces governance,
 |  ACP Evolution Engine (DSPy + evolveRL + RLHF)                   |
 |  Self-improving agents with safety boundaries                    |
 +------------------------------------------------------------------+
-|  ACP Core SDK (Python, 32 active controls)                              |
+|  ACP Core SDK (Python, 33 active controls)                              |
 |  ACPGuard + ACPConfig + ACPDashboardReporter                     |
 +------+------+------+------+------+------+------+-----------------+
 | Lang | Crew | Azure| AWS  |Copil-|Datab-|      |                 |
@@ -191,7 +191,7 @@ acp-sdk/acp/
 +-- licensing.py         # License validation with 7-day grace
 +-- integrity.py         # SDK tamper detection
 +-- env.py               # Environment loader
-+-- controls/            # 32 active control implementations
++-- controls/            # 33 active control implementations
 +-- adapters/            # 8 framework adapters
 +-- observability/       # Langfuse callback
 +-- memory/              # Mem0 wrapper with BU isolation

@@ -120,7 +120,7 @@ acp-platform/
 │   │       ├── agents_table.html   # Active agents table with status indicators
 │   │       ├── agent_detail.html   # Single agent detail view (metrics, config, history)
 │   │       ├── agent_register_form.html # Agent registration form (with workflow/sub-agents)
-│   │       ├── controls_grid.html  # 35-control status grid (Q1-Q35)
+│   │       ├── controls_grid.html  # 36-control status grid (Q1-Q36; 33 active)
 │   │       ├── control_detail.html # Single control drill-down
 │   │       ├── approvals_queue.html # Pending TIER_2/TIER_3 approval cards
 │   │       ├── review_queue.html   # LLM evaluation reviews for RLHF

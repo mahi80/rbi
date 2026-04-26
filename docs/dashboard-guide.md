@@ -26,7 +26,7 @@ No API keys needed. Runs with demo data out of the box.
 | **Approvals** | TIER_2 actions waiting for manager sign-off | Accept/Reject cards, auto-refresh 3s, webhooks |
 | **Review Queue** | Rate agent decisions for RLHF | Star rating (1-5) + override with reason |
 | **Agents** | Agent inventory | Filter by BU, version, tier, risk |
-| **32 Controls** | Status grid of all governance controls | Active/warning/inactive per control |
+| **33 Controls** | Status grid of all governance controls (Q1-Q36) | Active/warning/inactive per control |
 | **Audit Log** | Every tool call recorded | Paginated, filterable, ALLOWED/BLOCKED badges |
 | **Cost Center** | Spend tracking per BU | 30-day daily chart, BU breakdown |
 | **Drift Monitor** | Accuracy + override rate trends | 12-week history with threshold lines |
@@ -508,7 +508,7 @@ Events trigger slide-in toast notifications (top-right corner) with severity col
 |--------|-------|------------|-------------|
 | GET | `/partials/metrics` | — | Live metric cards (auto-refresh) |
 | GET | `/partials/agents` | `bu` | Agent inventory table |
-| GET | `/partials/controls` | — | 32 active controls status grid |
+| GET | `/partials/controls` | — | 33 active controls (Q1-Q36) status grid |
 | GET | `/partials/audit` | `bu`, `page`, `limit` | Paginated audit log |
 | GET | `/partials/cost-chart` | — | 30-day cost bar chart |
 | GET | `/partials/drift-chart` | — | Accuracy + override trends |

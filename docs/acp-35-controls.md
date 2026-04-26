@@ -1,17 +1,18 @@
-# ACP Governance Controls Reference (Q1-Q35)
+# ACP Governance Controls Reference (Q1-Q36)
 
 Complete reference for all governance controls in the ACP framework. Each control includes its purpose, configuration, usage, and which framework adapters support it.
 
-> **Note on count (Session 8 hardening, 2026-04-15)**: the ACP framework
-> reserves 35 Q-slots (Q1-Q35) but currently implements **32 active
-> `_Control` classes**. Q6, Q20, Q25, Q26, and Q27 are reserved empty slots
-> with no `_Control` subclass yet. When `ACP_ENABLE_ALL_CONTROLS=true` is
-> set and an agent is wrapped via `govern()`, 32 control classes are
-> instantiated (including `_ToolPermissionControl` which was dormant prior
-> to Session 8). See `acp-sdk/acp/guard.py::_init_controls` for the exact
-> mapping. The "35" in the filename refers to the Q-slot numbering, not
-> the active class count. Older docs may still say "35 controls"; those
-> will be cleaned up in Session 10 of the Scope D hardening work.
+> **Note on count (current as of v58.4, 2026-04-26)**: the ACP framework
+> implements **33 active `_Control` classes** across the Q1-Q36 numbering
+> space. Q26 and Q27 are reserved for future controls with no `_Control`
+> subclass yet. Q36 (`MCPServerTrust`) is the most recent addition,
+> shipped 2026-04-23 in the v45 RBI FREE-AI batch. The filename
+> `acp-35-controls.md` is kept as-is so external bookmarks don't 404 —
+> the "35" was a historical Q-slot count guess, not the active class
+> count. Canonical mapping lives in
+> `acp-sdk/acp/guard.py::_init_controls` and
+> `acp-sdk/acp/controls/_meta.py::CONTROL_REGISTRY`. Q-control × compliance-framework
+> mapping lives in `acp-sdk/acp/controls/compliance.py`.
 
 ---
 
