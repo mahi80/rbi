@@ -1,5 +1,17 @@
 # acp-sdk changelog
 
+## 0.3.0 — 2026-04-23 (refresh 2026-04-26)
+
+### 2026-04-26 update — Phase A2 SOLID round 2 (test-only)
+
+- **49 new Phase A2 SOLID tests** for Q12 / Q13 / Q15 / Q16 / Q17 /
+  Q18 / Q20 / Q22 / Q23 / Q28 / Q32 / Q33 / Q34 — completing the 18-of-18
+  Phase A2 functional control roster. No code changes; tag
+  `acp-sdk-v0.3.0` already covers these (tests are not pip-installed,
+  but the deeper coverage validates the v0.3.0 surface).
+- Full suite: **403 passed** (was 354).
+
+---
 ## 0.3.0 — 2026-04-23
 
 Headline: **Q36 MCP Server Trust** ships, plus a round of Phase A2 test
