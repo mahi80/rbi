@@ -17,7 +17,8 @@
 - **ACP Dashboard**: `https://dashboard.acpgovernance.com` (vm-mirofish, 20.219.134.205, B4ms, Scope D code deployed)
 - **Monitoring**: `https://monitor.acpgovernance.com` (acp-monitoring, 168.62.160.14, B2s — Grafana + Langfuse + Prometheus)
 - **License Server**: `https://license.acpgovernance.com` (AWS EC2, 34.233.166.175)
-- **Database**: `acp-postgres-db.postgres.database.azure.com` (Azure PostgreSQL Flexible, Central India)
+- **Database**: `acp-postgres` container on vm-mirofish (Postgres 16-alpine; cutover from Azure Managed Flexible Server completed 2026-04-26 16:18 UTC). Azure Managed PG `acp-postgres-db` retained for 24–48 h as rollback safety net, then decommissioned.
+- **Redis**: still on Azure Cache for Redis (`acp-redis-cache.redis.cache.windows.net`). Migration to local container deferred — out of scope for the 2026-04-26 PG cutover.
 
 ## Deleted (April 16, 2026)
 - Loan AKS cluster + all loan infrastructure (rg-loan-underwriting-dev) — code preserved at `rawathemant246/Loan-origination-Agents:acp/govern-`
@@ -31,21 +32,32 @@
 - vm-acp-dashboard (B2ms, duplicate unused VM) — saved ~$60/mo
 - acp-monitoring (B2s, standalone monitoring VM) — saved ~$30/mo (Grafana can be re-added as container on vm-mirofish when needed)
 
-## Monthly Azure Cost: ~$50/mo (test-mode, down from $525/mo)
+## Cutover (2026-04-26): Azure Managed PG → local `acp-postgres` container
+The earlier "PostgreSQL now containerized" claim was aspirational until today.
+The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
+- pg_dump (--clean --if-exists --no-owner --no-acl) Azure Managed → 7.5 MB SQL
+- DROP+CREATE acp database in `acp-postgres` container
+- psql restore: alembic 034 + 50,334 compliance_scores + 8,389 drift_snapshots + 192 audit_log + all other tables
+- Updated `/root/acp-google.env` ACP_DATABASE_URL → `postgresql://acpadmin:***@acp-postgres:5432/acp?sslmode=disable`
+- Backup of prior env at `/root/acp-google.env.bak.azure-pg-2026-04-26`
+- /api/health=200 within 25 s of restart; rogue + cyber-risk + threat-detection schedulers all firing
+**Rollback**: restore `/root/acp-google.env.bak.azure-pg-2026-04-26` → `docker restart acp-google`. Azure Managed PG kept alive 24–48 h for this window, then `az postgres flexible-server delete -g RG-ACP-DASHBOARD -n acp-postgres-db --yes`.
+
+## Monthly Azure Cost: ~$25/mo (test-mode, post-cutover; down from $50/mo)
 - vm-mirofish (B2s, downgraded from B4ms; auto-shutdown 9pm IST daily): ~$15
-- PostgreSQL now containerized on vm-mirofish (was managed B1ms, saved $25/mo)
-- Redis container on vm-mirofish (acp-redis, hardened with password + AOF)
-- AI agent dev infra (pay-per-use): ~$30
+- PostgreSQL CONTAINERIZED on vm-mirofish as of 2026-04-26 (saved ~$25/mo vs Azure Managed B1ms)
+- Redis still on Azure Cache for Redis (Basic tier ~$15/mo) — migration deferred to a future change-control
+- AI agent dev infra (pay-per-use): ~$10
 - Storage + backups + IPs: ~$5
-- Azure managed PostgreSQL (acp-postgres-db): DEPRECATED — stuck in Updating state Apr 20, will delete when unstuck
+- Azure managed PostgreSQL `acp-postgres-db`: NO LONGER USED as of 2026-04-26 16:18 UTC; alive for 24–48 h rollback only, then DELETE.
 
 **Production capacity recovery (30 min):**
 - Upgrade vm-mirofish B2s → B4ms: `az vm resize -g RG-ACP-DASHBOARD -n vm-mirofish --size Standard_B4ms`
-- Upgrade PostgreSQL B1ms → D2ds_v5: `az postgres flexible-server update -g RG-ACP-DASHBOARD -n acp-postgres-db --sku-name Standard_D2ds_v5 --tier GeneralPurpose --yes`
+- Containerized Postgres scales with the VM — for higher write rates, mount a separate data disk + bump VM RAM (e.g. B4ms → D4s_v5)
 - Disable auto-shutdown: `az vm auto-shutdown -g RG-ACP-DASHBOARD -n vm-mirofish --off`
 
 ## Key Facts
-- 32 active governance controls across Q1-Q35 (5 reserved empty slots)
+- 33 active governance controls across Q1-Q36 (Q26/Q27 reserved; Q36 MCPServerTrust shipped 2026-04-23 in v45)
 - 8 verified frameworks: LangGraph, Azure Agent, Bedrock, Databricks, Copilot, MCP, CrewAI, OpenAI
 - Terraform scanner: aws_lambda_function patched, Cloud Run/ECS/Container Apps detected
 - 6 compliance frameworks: EU AI Act, GDPR, OWASP, RBI FREE-AI, NIST AI RMF, UK AI
