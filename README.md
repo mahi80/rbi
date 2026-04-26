@@ -12,6 +12,21 @@ agent = govern(agent, "my-agent", bu="lending", budget=5.0)
 
 ---
 
+## End-to-end verification (2026-04-26 night, all 5 tests passed)
+
+| # | Test | Result |
+|---|---|---|
+| 1 | `/onboard` Apply Q's fix flow (API equivalent — Chrome MCP offline) | ✅ Pick lending BU → 1 WARN (NO_FRAMEWORK, rec=rbi_free_ai) → set compliance_frameworks → 0 advice (clean) |
+| 2 | Auto-pause end-to-end (scratch agent + ACP_THREAT_AUTO_PAUSE=1 + manual scan + verify pause + cleanup) | ✅ paused_at set, paused_reason cites LANGCHAIN-2024-EXEC, audit chain DETECTED→AUTO_PAUSE complete. **Bonus**: found + fixed v59.5.3 dedup-skip-pause bug |
+| 3a | Q chat — "any MCP threats?" (deterministic intent) | ✅ 4 advisories returned in <1s with Q36_MCPServerTrust mitigation cited |
+| 3b | Q chat — "What is VulnOps?" (Groq narrative) | ✅ Operator-question intent, 2s response with correct endpoint paths |
+| 4 | `/metrics` scrape — `acp_threat_impact_*` Prometheus series | ✅ All 6 series present + `acp_agents_paused` gauge |
+| 5 | Hourly scheduler tick log | ✅ `[threat_impact] hourly scan: agents=1 advisories=16 matches=0` at 19:43:29 |
+
+State after testing: scratch agent deleted, `ACP_THREAT_AUTO_PAUSE` flag back OFF, 0 paused agents, live image `v59.5.3-monolith`.
+
+---
+
 ## Why ACP — vs the analyst-vetted competitive set
 
 ### The Forrester Wave™: AI Governance Solutions, Q3 2025 (publicly confirmed positions)
