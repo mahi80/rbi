@@ -14,7 +14,7 @@
 - `.github/workflows/acp-verifier.yml` — CI gate (pytest + 8-framework matrix)
 
 ## Live Deployments (current as of April 16, 2026)
-- **ACP Dashboard**: `https://dashboard.acpgovernance.com` (vm-mirofish, 20.219.134.205, B2s, image `acpgovernance/acp:v59.2-monolith` since 2026-04-26 17:49 UTC)
+- **ACP Dashboard**: `https://dashboard.acpgovernance.com` (vm-mirofish, 20.219.134.205, **Standard_B4ms** [4 vCPU / 16 GB], image `acpgovernance/acp:v59.3.4-monolith` since 2026-04-26 18:21 UTC). Earlier CLAUDE.md notes claiming "B2s downgrade" were stale — verified live via `az vm show` 2026-04-26 18:30 UTC.
 - **Monitoring**: `https://monitor.acpgovernance.com` (acp-monitoring, 168.62.160.14, B2s — Grafana + Langfuse + Prometheus)
 - **License Server**: `https://license.acpgovernance.com` (AWS EC2, 34.233.166.175)
 - **Database**: `acp-postgres` container on vm-mirofish (Postgres 16-alpine; cutover from Azure Managed Flexible Server completed 2026-04-26 16:18 UTC). Azure Managed PG `acp-postgres-db` retained for 24–48 h as rollback safety net, then decommissioned.
@@ -43,8 +43,8 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 - /api/health=200 within 25 s of restart; rogue + cyber-risk + threat-detection schedulers all firing
 **Rollback**: restore `/root/acp-google.env.bak.azure-pg-2026-04-26` → `docker restart acp-google`. Azure Managed PG kept alive 24–48 h for this window, then `az postgres flexible-server delete -g RG-ACP-DASHBOARD -n acp-postgres-db --yes`.
 
-## Monthly Azure Cost: ~$25/mo (test-mode, post-cutover; down from $50/mo)
-- vm-mirofish (B2s, downgraded from B4ms; auto-shutdown 9pm IST daily): ~$15
+## Monthly Azure Cost: ~$120/mo (post-cutover; vm-mirofish on B4ms)
+- vm-mirofish (Standard_B4ms, 4 vCPU / 16 GB; auto-shutdown OFF since prod-minimal cutover 2026-04-22): ~$120
 - PostgreSQL CONTAINERIZED on vm-mirofish as of 2026-04-26 (saved ~$25/mo vs Azure Managed B1ms)
 - Redis still on Azure Cache for Redis (Basic tier ~$15/mo) — migration deferred to a future change-control
 - AI agent dev infra (pay-per-use): ~$10
@@ -61,6 +61,7 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 - **v59.0 Q onboarding advisor (2026-04-26)**: `POST /api/ai/q/onboarding-advice` — debounced rules engine that warns operators in real time during agent onboarding (10 rules, sacred-set guarded, audit row on BLOCK). Frontend right-rail in `OnboardAgent.tsx`. Smoke-tested live at 17:24 UTC.
 - **v59.1 RBI Rec 14 hard-prerequisite (2026-04-26 17:35)**: endpoint now BLOCKs onboarding if `AIPolicyModel.count() == 0` (CISO/board must create AI Policy at `/ai-policy` first). Plus clearer plain-English messages on R001/R002/R004/R006/R007/R008.
 - **v59.2 review-pass fixes (2026-04-26 17:49)**: dismissed BLOCK now audited (`reason='OPERATOR DISMISSED BLOCK ...'` — regulator sees the override); navigate-actions open in new tab (preserves form state); debounce cleanup on unmount; Q-offline indicator on panel header; 50 KB snapshot size cap (413 on overflow, verified live).
+- **v59.3.x Q chat awareness + Ollama wiring (2026-04-26 18:21)**: threat intel sorted by date within severity; Q's chat backend wired to local Ollama/Gemma (was Groq-only); deterministic `threat_intel_question` intent answers CVE/MCP/supply-chain queries instantly without SLM call (Gemma 3 4B on B4ms still does ~470 ms/token on a 47 KB context, so deterministic dispatch is the right hammer for this query class).
 - 8 verified frameworks: LangGraph, Azure Agent, Bedrock, Databricks, Copilot, MCP, CrewAI, OpenAI
 - Terraform scanner: aws_lambda_function patched, Cloud Run/ECS/Container Apps detected
 - 6 compliance frameworks: EU AI Act, GDPR, OWASP, RBI FREE-AI, NIST AI RMF, UK AI
