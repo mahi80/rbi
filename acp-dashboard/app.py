@@ -4828,21 +4828,44 @@ python your_agent.py
 @app.post("/api/ai/q/onboarding-advice")
 async def q_onboarding_advice(request: Request):
     user, role = _get_user_role(request)
+    # v59.2: cap request size — onboarding snapshot is a small dict, anything
+    # over 50 KB is junk or a DoS attempt. Check Content-Length first (cheap)
+    # before parsing the body.
+    from starlette.responses import JSONResponse
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > 50_000:
+        return JSONResponse(status_code=413, content={
+            "advice": [], "error": "snapshot too large (max 50 KB)",
+        })
     try:
         body = await request.json()
     except Exception:
         body = {}
     snapshot = body.get("snapshot")
     if not isinstance(snapshot, dict):
-        from starlette.responses import JSONResponse
         return JSONResponse(status_code=400, content={
             "advice": [],
             "error": "snapshot must be a JSON object",
         })
+    # v59.2: belt-and-suspenders — even if Content-Length lied, cap parsed size.
+    try:
+        if len(json.dumps(snapshot, default=str)) > 50_000:
+            return JSONResponse(status_code=413, content={
+                "advice": [], "error": "snapshot too large (max 50 KB)",
+            })
+    except Exception:
+        pass  # serialization failure handled later by the advisor
     ack_codes = body.get("ack_codes") or []
     if not isinstance(ack_codes, list):
         ack_codes = []
-    record_flag = bool(body.get("record"))
+    # v59.2: dismissed_block — frontend sends this when operator dismisses a
+    # BLOCK card. Always force a record=true audit row so the regulator sees
+    # the override. Without this, dismissing a hard-prereq block would leave
+    # no trail (compliance gap noted in v59.1 review).
+    dismissed_block = body.get("dismissed_block")
+    if dismissed_block and not isinstance(dismissed_block, str):
+        dismissed_block = None
+    record_flag = bool(body.get("record")) or bool(dismissed_block)
 
     try:
         import q_onboarding_advisor as _qoa
@@ -4884,19 +4907,37 @@ async def q_onboarding_advice(request: Request):
         try:
             if _db_available:
                 with _db_session() as s:
+                    if dismissed_block:
+                        trigger = "block_dismissed"
+                        reason = (
+                            f"OPERATOR DISMISSED BLOCK '{dismissed_block}' — override "
+                            f"recorded for compliance review. {len(advice)} other card(s) "
+                            f"in current state."
+                        )
+                    elif record_flag:
+                        trigger = "review_button"
+                        reason = f"{len(advice)} card(s); blocks={sum(1 for a in advice if a.get('severity') == 'block')}"
+                    else:
+                        trigger = "block_surfaced"
+                        reason = f"{len(advice)} card(s); blocks={sum(1 for a in advice if a.get('severity') == 'block')}"
                     s.add(AuditModel(
                         agent_id="<onboarding>",
                         tool_name="Q_ONBOARDING_ADVICE",
                         bu=str(snapshot.get("bu", ""))[:64],
                         user_role=str(role)[:32],
-                        allowed=not blocked,
-                        reason=f"{len(advice)} card(s); blocks={sum(1 for a in advice if a.get('severity') == 'block')}",
+                        allowed=not (blocked or dismissed_block),
+                        reason=reason[:2000],
                         query_text=str(user.get("email", "anonymous"))[:2000],
-                        response_summary=", ".join(a.get("code", "") for a in advice)[:2000],
+                        response_summary=(
+                            f"DISMISSED:{dismissed_block}; remaining=" +
+                            ", ".join(a.get("code", "") for a in advice)
+                        )[:2000] if dismissed_block else
+                        ", ".join(a.get("code", "") for a in advice)[:2000],
                         args_json=json.dumps({
                             "snapshot_keys": sorted(snapshot.keys()),
                             "advice": advice,
-                            "trigger": "review_button" if record_flag else "block_surfaced",
+                            "trigger": trigger,
+                            "dismissed_block": dismissed_block,
                         }, default=str),
                         span_type="onboarding_advice",
                     ))

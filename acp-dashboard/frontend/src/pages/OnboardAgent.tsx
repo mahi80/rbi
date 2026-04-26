@@ -206,12 +206,20 @@ export default function OnboardAgent() {
   const [qAdvice, setQAdvice] = useState<QAdvice[]>([]);
   const [qAck, setQAck] = useState<Set<string>>(new Set());
   const [qLoading, setQLoading] = useState(false);
+  const [qError, setQError] = useState<string | null>(null);  // v59.2: surface backend failures
   const qDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // v59.2: cleanup any pending debounce on unmount so we don't setState on
+  // an unmounted component (the React warning + a small memory leak).
+  useEffect(() => () => {
+    if (qDebounceRef.current) clearTimeout(qDebounceRef.current);
+  }, []);
 
   const fetchQAdvice = useCallback(async (snapshot: any) => {
     if (!snapshot || (!snapshot.bu && (!snapshot.enabled_controls || snapshot.enabled_controls.length === 0))) {
       // Form just opened or wiped — clear any stale advice and skip.
       setQAdvice([]);
+      setQError(null);
       return;
     }
     setQLoading(true);
@@ -222,8 +230,12 @@ export default function OnboardAgent() {
         record: false,
       });
       setQAdvice((r.data?.advice as QAdvice[]) || []);
-    } catch {
-      // best-effort — don't disrupt the form on transient backend failure
+      setQError(null);
+    } catch (e: any) {
+      // v59.2: surface that Q is offline so the operator doesn't assume
+      // a clean form means Q approved. Form still submits — Q is advisory.
+      const msg = e?.response?.data?.error || e?.message || 'Q advisor unreachable';
+      setQError(msg.slice(0, 200));
     } finally {
       setQLoading(false);
     }
@@ -255,8 +267,10 @@ export default function OnboardAgent() {
   const applyQRecommendation = useCallback((rec: Record<string, any>) => {
     // v59.1: special action — navigate to a different page (used by NO_POLICY_EXISTS
     // to send operator to /ai-policy to draft the policy with the board first).
+    // v59.2 fix: open in a new tab so the operator's in-progress form state
+    // survives. The card message also says "open in a new tab" — match that.
     if (rec._action === 'navigate' && typeof rec.url === 'string') {
-      navigate(rec.url);
+      window.open(rec.url, '_blank', 'noopener,noreferrer');
       return;
     }
     for (const [key, value] of Object.entries(rec)) {
@@ -268,16 +282,30 @@ export default function OnboardAgent() {
       }
     }
     triggerQRefresh();
-  }, [form, triggerQRefresh, navigate]);
+  }, [form, triggerQRefresh]);
 
-  const dismissQAdvice = useCallback((code: string) => {
+  const dismissQAdvice = useCallback(async (code: string, severity: string) => {
     setQAck(prev => {
       const next = new Set(prev);
       next.add(code);
       return next;
     });
     setQAdvice(prev => prev.filter(a => a.code !== code));
-  }, []);
+    // v59.2 fix: when operator dismisses a BLOCK card, fire one POST that
+    // forces an audit row. Without this, the override leaves no trail —
+    // a regulator wouldn't see that Q warned and the operator overrode.
+    if (severity === 'block') {
+      try {
+        await api.post('/api/ai/q/onboarding-advice', {
+          snapshot: form.getFieldsValue(true),
+          ack_codes: [code],
+          dismissed_block: code,
+        });
+      } catch {
+        // best-effort; the next debounced call will still try
+      }
+    }
+  }, [form]);
 
   const qBlockCount = useMemo(() => qAdvice.filter(a => a.severity === 'block').length, [qAdvice]);
   const qWarnCount = useMemo(() => qAdvice.filter(a => a.severity === 'warn').length, [qAdvice]);
@@ -962,16 +990,26 @@ export default function OnboardAgent() {
                 {qLoading && <Spin size="small" />}
                 {qBlockCount > 0 && <Tag color="red">{qBlockCount} block</Tag>}
                 {qWarnCount > 0 && <Tag color="orange">{qWarnCount} warn</Tag>}
+                {qError && !qLoading && <Tag color="default">offline</Tag>}
               </Space>
             }
           >
-            {qAdvice.length === 0 ? (
+            {qError && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 8, fontSize: 12 }}
+                message={<Text style={{ fontSize: 12 }}>Q is offline — submit will not be evaluated</Text>}
+                description={<Text type="secondary" style={{ fontSize: 11 }}>{qError}</Text>}
+              />
+            )}
+            {qAdvice.length === 0 && !qError ? (
               <Text type="secondary" style={{ fontSize: 12 }}>
                 {qLoading
                   ? 'Reviewing your onboarding choices…'
                   : "Looks clean. I'll keep watching as you change fields. Pick a Business Unit to start."}
               </Text>
-            ) : (
+            ) : qAdvice.length === 0 ? null : (
               <Space direction="vertical" size={8} style={{ width: '100%' }}>
                 {qAdvice.map(a => (
                   <Alert
@@ -997,7 +1035,7 @@ export default function OnboardAgent() {
                             </Button>
                           )}
                           <Button size="small" type="text"
-                            onClick={() => dismissQAdvice(a.code)}>
+                            onClick={() => dismissQAdvice(a.code, a.severity)}>
                             Dismiss
                           </Button>
                         </Space>
