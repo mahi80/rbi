@@ -123,13 +123,96 @@ def _load_advisories_uncached() -> list[dict]:
         return []
 
 
+def _load_fetched_uncached() -> list[dict]:
+    """v58.3 — read fetched advisories from threat_intel_fetched.
+
+    Returns ``[]`` when the DB is unavailable, the fetcher is disabled,
+    or the table is empty. Always-safe fallback to seed-only operation."""
+    try:
+        from mascot_threat_intel_fetcher import is_enabled
+        if not is_enabled():
+            return []
+        from db import ThreatIntelFetchedModel
+        from app import _db_session  # type: ignore[no-redef]
+        with _db_session() as s:
+            now = datetime.utcnow()
+            rows = (
+                s.query(ThreatIntelFetchedModel)
+                .filter(
+                    (ThreatIntelFetchedModel.expires_at.is_(None))
+                    | (ThreatIntelFetchedModel.expires_at > now)
+                )
+                .all()
+            )
+            out: list[dict] = []
+            for row in rows:
+                data = row.data
+                if isinstance(data, dict) and data.get("id") and data.get("category"):
+                    out.append(data)
+            return out
+    except BaseException as e:  # noqa: BLE001 — module-load DB unreachable, fail-quiet
+        logger.debug("threat_intel fetched-load failed (%s); seed-only", e)
+        return []
+
+
+def _merge_seed_and_fetched(
+    seed: list[dict], fetched: list[dict],
+) -> list[dict]:
+    """Seed wins on id collisions (curated entries override fetched
+    drift). De-dups by id; preserves seed order then appends fetched."""
+    seen: set[str] = set()
+    out: list[dict] = []
+    for adv in seed:
+        adv_id = adv.get("id")
+        if adv_id and adv_id not in seen:
+            seen.add(adv_id)
+            out.append(adv)
+    for adv in fetched:
+        adv_id = adv.get("id")
+        if adv_id and adv_id not in seen:
+            seen.add(adv_id)
+            out.append(adv)
+    return out
+
+
 def load_advisories() -> list[dict]:
-    """Cached read of the advisory list. Call _invalidate() to refresh."""
+    """Cached read of the merged advisory list (seed + fetched).
+
+    Cache holds for 5 min — long enough that a single tick or HTTP
+    request doesn't repeatedly query the DB, short enough that a fresh
+    fetch is visible to operators within minutes. Call ``_invalidate()``
+    to bypass the cache (used by the post-fetch scheduler hook)."""
     global _cache
+    now_ts = datetime.utcnow().timestamp()
     with _lock:
-        if _cache is None or "advisories" not in _cache:
-            _cache = {"advisories": _load_advisories_uncached()}
+        if (
+            _cache is None
+            or "advisories" not in _cache
+            or (now_ts - _cache.get("loaded_at", 0)) > 300  # 5 min TTL
+        ):
+            seed = _load_advisories_uncached()
+            fetched = _load_fetched_uncached()
+            merged = _merge_seed_and_fetched(seed, fetched)
+            _cache = {
+                "advisories": merged,
+                "loaded_at": now_ts,
+                "seed_count": len(seed),
+                "fetched_count": len(fetched),
+            }
         return list(_cache["advisories"])
+
+
+def cache_stats() -> dict:
+    """For ``GET /ai/mascot/threat-intel/sources`` — surface how many
+    advisories are coming from seed vs fetched, and when last loaded."""
+    with _lock:
+        if _cache is None:
+            return {"seed_count": 0, "fetched_count": 0, "loaded_at": None}
+        return {
+            "seed_count": _cache.get("seed_count", 0),
+            "fetched_count": _cache.get("fetched_count", 0),
+            "loaded_at": _cache.get("loaded_at"),
+        }
 
 
 def _invalidate() -> None:
@@ -276,6 +359,7 @@ def summarise_for_alert(advisories: list[dict], *, max_items: int = 3) -> dict:
 
 __all__ = [
     "load_advisories",
+    "cache_stats",
     "match_atlas",
     "match_agent",
     "recent_high_severity",

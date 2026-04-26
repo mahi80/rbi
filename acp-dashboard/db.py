@@ -1530,6 +1530,11 @@ class MascotAlertModel(Base):
     acknowledged_at = Column(DateTime, nullable=True)
     acknowledged_by = Column(String(255), nullable=True)
     seen = Column(Boolean, default=False, nullable=False)
+    # v58.5 — semantic memory. NULL until the embed-tick worker reaches
+    # the row. embedding_model records which model produced the vector
+    # so re-embedding on model upgrade is detectable.
+    embedding_json = Column(Text, nullable=True)
+    embedding_model = Column(String(64), nullable=True)
 
     def to_dict(self) -> dict:
         return {
@@ -1654,6 +1659,47 @@ class MascotConfigModel(Base):
             "promoted_at": self.promoted_at.isoformat() if self.promoted_at else None,
             "promoted_by": self.promoted_by,
             "genome": self.genome,
+        }
+
+
+class ThreatIntelFetchedModel(Base):
+    """v58.3 — fetched advisories cache (daily refresh from public feeds).
+
+    Supplements the static ``seed/ai_threat_intel.json`` when
+    ``ACP_THREAT_INTEL_FETCH=1``. Banking customers concerned about
+    egress keep the static seed; everyone else gets fresh advisories
+    every 24h.
+
+    Idempotent: rows are upserted by ``id`` so refetching the same
+    advisory (e.g., GHSA-xxxx) just refreshes ``fetched_at`` + payload.
+    """
+
+    __tablename__ = "threat_intel_fetched"
+
+    id = Column(String(128), primary_key=True)
+    source = Column(String(64), nullable=False, index=True)  # github_advisories, owasp, …
+    severity = Column(String(16), nullable=False, index=True)
+    category = Column(String(64), nullable=False, index=True)
+    data_json = Column(Text, nullable=False)
+    fetched_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    expires_at = Column(DateTime, nullable=True, index=True)
+
+    @property
+    def data(self) -> dict:
+        try:
+            return json.loads(self.data_json) if self.data_json else {}
+        except Exception:
+            return {}
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "source": self.source,
+            "severity": self.severity,
+            "category": self.category,
+            "data": self.data,
+            "fetched_at": self.fetched_at.isoformat() if self.fetched_at else None,
+            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
         }
 
 

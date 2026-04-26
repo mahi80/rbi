@@ -8893,6 +8893,116 @@ async def list_mascot_feedback(
         return JSONResponse({"error": str(e)[:200]}, status_code=500)
 
 
+# ── v58.3 — Live threat-intel ingestion ──────────────────────────────────
+
+
+@app.post(
+    "/ai/mascot/threat-intel/refresh",
+    dependencies=[require_role("admin", "cio")],
+)
+async def refresh_threat_intel(request: Request):
+    """Manual trigger for the threat-intel fetcher. Admin/CIO only —
+    causes outbound HTTPS to the configured public sources, so we don't
+    let arbitrary callers run it. Off (skips fetch) when
+    ``ACP_THREAT_INTEL_FETCH`` is unset.
+    """
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    try:
+        from mascot_threat_intel import _invalidate as _intel_invalidate
+        from mascot_threat_intel_fetcher import fetch_and_persist_once
+        with _db_session() as s:
+            summary = fetch_and_persist_once(s)
+        _intel_invalidate()
+        return JSONResponse({"ok": True, **summary})
+    except Exception as e:  # noqa: BLE001
+        logger.exception("refresh_threat_intel failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+@app.get("/ai/mascot/recall")
+async def mascot_recall(
+    request: Request,
+    q: str = "",
+    limit: int = 5,
+    days: int = 90,
+):
+    """v58.5 — semantic memory: return past mascot_alerts most similar
+    to ``q``. Powers Q's "have we seen this before?" answer.
+
+    Brute-force cosine over the last ``days`` of embedded alerts.
+    `min_score=0.05` filter trims noise; a fresh deploy with no
+    embeddings yet returns ``[]`` — the chat surface should treat that
+    as "no memory yet, ask me again after a few alerts have landed."""
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    if not user:
+        return JSONResponse({"error": "auth required"}, status_code=401)
+    q = (q or "").strip()
+    if not q:
+        return JSONResponse({"error": "missing q"}, status_code=400)
+    limit = max(1, min(int(limit), 25))
+    days = max(1, min(int(days), 365))
+    try:
+        from mascot_memory import recall
+        with _db_session() as s:
+            results = recall(s, query=q, limit=limit, days=days)
+        return JSONResponse({
+            "query": q[:200],
+            "count": len(results),
+            "days": days,
+            "results": results,
+        })
+    except Exception as e:  # noqa: BLE001
+        logger.exception("mascot_recall failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
+@app.get("/ai/mascot/threat-intel/sources")
+async def list_threat_intel_sources(request: Request):
+    """Read-only summary: how many advisories from seed vs fetched,
+    when the cache was last loaded, and (when fetcher is enabled) the
+    most recent fetched-at timestamp. Powers the CISO-readable section
+    of the threat-intel page."""
+    if not _AI_ENABLED:
+        return JSONResponse({"error": "ai_disabled"}, status_code=503)
+    user = require_auth(request)
+    if not user:
+        return JSONResponse({"error": "auth required"}, status_code=401)
+    try:
+        from mascot_threat_intel import cache_stats, load_advisories
+        from mascot_threat_intel_fetcher import is_enabled as _intel_enabled
+        # Force the cache to populate so cache_stats() returns real numbers.
+        load_advisories()
+        stats = cache_stats()
+        most_recent_fetch = None
+        if _intel_enabled():
+            try:
+                from sqlalchemy import func
+                from db import ThreatIntelFetchedModel
+                with _db_session() as s:
+                    most_recent_fetch = (
+                        s.query(func.max(ThreatIntelFetchedModel.fetched_at)).scalar()
+                    )
+                    most_recent_fetch = (
+                        most_recent_fetch.isoformat()
+                        if most_recent_fetch else None
+                    )
+            except Exception as e:  # noqa: BLE001
+                logger.debug("threat_intel_fetched query failed: %s", e)
+        return JSONResponse({
+            "fetcher_enabled": _intel_enabled(),
+            "seed_count": stats.get("seed_count", 0),
+            "fetched_count": stats.get("fetched_count", 0),
+            "cache_loaded_at": stats.get("loaded_at"),
+            "most_recent_fetch_at": most_recent_fetch,
+        })
+    except Exception as e:  # noqa: BLE001
+        logger.exception("list_threat_intel_sources failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
 def _persist_rogue_alerts(alerts: list[dict]) -> int:
     """Insert new alerts; skip ones whose signature already has an
     unacknowledged row newer than ROGUE_DEDUP_WINDOW_MIN.
@@ -9039,6 +9149,18 @@ async def start_rogue_scanner():
                 with _db_session() as s:
                     alerts = scan_all(s)
                 inserted = _persist_rogue_alerts(alerts)
+                # v58.5 — embed any unembedded alerts so /ai/mascot/recall
+                # has a fresh corpus. Cheap when there's nothing to do
+                # (single COUNT). Fail-quiet — recall just degrades
+                # gracefully when an embedding is missing.
+                try:
+                    from mascot_memory import embed_unembedded_alerts
+                    with _db_session() as embed_s:
+                        n_embed = embed_unembedded_alerts(embed_s)
+                    if n_embed:
+                        logger.debug(f"[ACP] embedded {n_embed} alert(s) this tick")
+                except Exception as e:  # noqa: BLE001
+                    logger.debug(f"[ACP] embed tick failed: {e}")
                 app.state.rogue_last_scan_at = datetime.utcnow()
                 app.state.rogue_last_emit_count = inserted
                 if inserted:
@@ -9142,12 +9264,52 @@ async def start_rogue_scanner():
             id="acp_mascot_auto_evolve",
             next_run_time=datetime.utcnow() + timedelta(minutes=10),
         )
+        # v58.3 — daily threat-intel fetch tick. Pulls advisories from
+        # public sources when ACP_THREAT_INTEL_FETCH=1; no-op otherwise.
+        # Off by default — banks who care about no egress get the
+        # static seed only.
+        def _threat_intel_fetch_tick():
+            try:
+                from mascot_threat_intel_fetcher import fetch_and_persist_once, is_enabled
+                if not is_enabled():
+                    return
+                if not _try_become_or_remain_leader(
+                    "acp:threat_intel_fetch:leader",
+                    24 * 3600 + 60,
+                    label="threat-intel-fetcher",
+                ):
+                    return
+                with _db_session() as s:
+                    summary = fetch_and_persist_once(s)
+                # Invalidate cache so the merged seed+fetched view picks up
+                # new rows on the next match_atlas / match_agent call.
+                try:
+                    from mascot_threat_intel import _invalidate as _intel_invalidate
+                    _intel_invalidate()
+                except Exception:  # noqa: BLE001
+                    pass
+                logger.info(
+                    f"[threat_intel] daily fetch: "
+                    f"fetched={summary.get('fetched', 0)} "
+                    f"inserted={summary.get('inserted', 0)} "
+                    f"updated={summary.get('updated', 0)} "
+                    f"pruned={summary.get('pruned', 0)}"
+                )
+                app.state.rogue_last_threat_intel_at = datetime.utcnow()
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[threat_intel] tick failed: {e}")
+        sched.add_job(
+            _threat_intel_fetch_tick, "interval", hours=24,
+            id="acp_threat_intel_fetch",
+            next_run_time=datetime.utcnow() + timedelta(minutes=15),
+        )
         sched.start()
         app.state.rogue_scanner = sched
         app.state.rogue_last_scan_at = None
         app.state.rogue_last_emit_count = 0
         app.state.rogue_last_digest_at = None
         app.state.rogue_last_auto_evolve_at = None
+        app.state.rogue_last_threat_intel_at = None
         logger.info(
             f"[ACP] rogue scanner registered, interval={ROGUE_SCANNER_INTERVAL_SEC}s; "
             f"morning digest interval={DIGEST_WINDOW_HOURS}h, next at {next_digest.isoformat()}; "

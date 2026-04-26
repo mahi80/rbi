@@ -1065,6 +1065,14 @@ def scan_all(session, *, now: datetime | None = None) -> list[dict]:
     alerts.extend(detect_threat_intel_pulse(session, now=now))
     # v58.0 — weekly relaxation opportunity per calm-streak agent.
     alerts.extend(detect_relaxation_opportunity(session, now=now))
+    # v58.4 — multi-signal correlation across the alerts the eight
+    # detectors above just emitted (or recently emitted). Runs LAST so
+    # it can correlate freshly-inserted alerts on the next tick.
+    try:
+        from mascot_correlator import detect_correlated_signals
+        alerts.extend(detect_correlated_signals(session, now=now))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("correlation hookup failed: %s", e)
     return alerts
 
 

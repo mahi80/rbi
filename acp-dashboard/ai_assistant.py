@@ -563,6 +563,22 @@ _LEARNED_KEYWORDS = (
     "what have you learnt",
 )
 
+# v58.5 — "have we seen this before?" — recall over past mascot_alerts.
+_RECALL_KEYWORDS = (
+    "have we seen this",
+    "have you seen this",
+    "seen this before",
+    "similar incident",
+    "similar alert",
+    "find similar",
+    "remember similar",
+    "anything like this",
+    "any like this",
+    "did this happen before",
+    "happened before",
+    "recall",
+)
+
 
 def _heuristic_intent(text: str) -> dict:
     low = text.lower()
@@ -613,6 +629,10 @@ def _heuristic_intent(text: str) -> dict:
     # answer with the live evolution + feedback stats.
     if any(kw in low for kw in _LEARNED_KEYWORDS):
         out["intent"] = "learned_question"
+        return out
+    # v58.5 — "have we seen this before?" → recall over past alerts.
+    if any(kw in low for kw in _RECALL_KEYWORDS):
+        out["intent"] = "recall_question"
         return out
     if any(kw in low for kw in _OPERATOR_KEYWORDS) or re.search(r"\bq\d{1,2}\b", low):
         out["intent"] = "operator_question"
@@ -727,6 +747,68 @@ def _dispatch_learned() -> dict:
     }
 
 
+# ── v58.5 — "Have we seen this before?" dispatcher ──────────────────────
+
+def _dispatch_recall(query: str) -> dict:
+    """Build the chat answer for ``intent=recall_question``. Uses
+    ``mascot_memory.recall`` to find the most-similar past mascot_alerts
+    and pack them into a friendly reply.
+
+    Fail-quiet: any DB / embedder hiccup falls back to "no memory yet"
+    so the chat stays alive."""
+    try:
+        from sqlalchemy.orm import sessionmaker
+        from mascot_memory import recall
+        engine = _get_reader_engine()
+        if engine is None:
+            return {
+                "intent": "recall_question",
+                "answer": "I can't reach my memory right now — try again in a sec.",
+                "artifacts": [],
+            }
+        Session = sessionmaker(bind=engine, future=True)
+        with Session() as s:
+            results = recall(s, query=query, limit=5)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_dispatch_recall failed: %s", e)
+        return {
+            "intent": "recall_question",
+            "answer": "I'm still building up memory — no similar past alerts found.",
+            "artifacts": [],
+        }
+
+    if not results:
+        return {
+            "intent": "recall_question",
+            "answer": (
+                "Nothing similar in the last 90 days of my Watch tab. Either this "
+                "really is new, or my memory is still warming up — embeddings get "
+                "filled in as new alerts land."
+            ),
+            "artifacts": [{"label": "Open Watch tab", "href": "/governance-map"}],
+        }
+
+    lines = [f"I found {len(results)} similar past alert(s):"]
+    artifacts: list[dict] = []
+    for i, r in enumerate(results, 1):
+        a = r.get("alert", {})
+        title = (a.get("title") or "")[:80]
+        sev = a.get("severity") or "?"
+        when = a.get("created_at") or ""
+        score = r.get("score", 0)
+        lines.append(f"{i}. [{sev}] {title} ({when[:10]}) — similarity {score:.2f}")
+        artifacts.append({
+            "label": f"Open #{i}",
+            "href": f"/governance-map?alert_id={a.get('id', '')}",
+        })
+
+    return {
+        "intent": "recall_question",
+        "answer": " ".join(lines[:1]) + "\n" + "\n".join(lines[1:]),
+        "artifacts": artifacts[:3],
+    }
+
+
 # ── Public entrypoint ─────────────────────────────────────────────────────
 def ask(text: str, conversation_id: str | None = None) -> dict:
     """Main assistant entry. Returns {intent, answer, data?, artifacts?, sql?}."""
@@ -814,6 +896,9 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
 
     if intent == "learned_question":
         return _dispatch_learned()
+
+    if intent == "recall_question":
+        return _dispatch_recall(text)
 
     if intent == "operator_question":
         if not _guide_text:
