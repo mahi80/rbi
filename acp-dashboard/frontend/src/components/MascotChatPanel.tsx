@@ -509,6 +509,40 @@ function ThinkingDots() {
   return <span style={{ color: '#94a3b8' }}>AEGIS is thinking{'.'.repeat(tick)}</span>;
 }
 
+interface FilterChipProps {
+  label: string;
+  count: number;
+  active: boolean;
+  onClick: () => void;
+}
+
+function FilterChip({ label, count, active, onClick }: FilterChipProps) {
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        display: 'inline-flex', alignItems: 'center', gap: 5,
+        padding: '3px 9px', borderRadius: 999,
+        background: active ? '#16a34a' : '#fff',
+        color: active ? '#fff' : '#475569',
+        border: `1px solid ${active ? '#16a34a' : '#e2e8f0'}`,
+        cursor: 'pointer',
+        fontSize: 11, fontWeight: 600,
+        transition: 'all 0.12s',
+      }}
+    >
+      <span>{label}</span>
+      <span style={{
+        background: active ? 'rgba(255,255,255,0.28)' : '#f1f5f9',
+        color: active ? '#fff' : '#64748b',
+        fontSize: 9, fontWeight: 700,
+        padding: '1px 6px', borderRadius: 999, lineHeight: 1.4,
+        minWidth: 16, textAlign: 'center',
+      }}>{count}</span>
+    </button>
+  );
+}
+
 interface TabButtonProps {
   active: boolean;
   onClick: () => void;
@@ -576,6 +610,24 @@ interface WatchPanelProps {
 }
 
 function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelProps) {
+  // v55.6 — derive unique BUs from current alerts so the filter chips
+  // adapt to whatever's surfaced (no hardcoded BU list). Sorted with
+  // most-frequent first so the noisiest BU shows up earlier in the row.
+  const [selectedBu, setSelectedBu] = useState<string | null>(null);
+  const bus = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const a of alerts) {
+      const bu = ((a.context as { bu?: string } | null)?.bu || '').trim();
+      if (!bu) continue;
+      counts[bu] = (counts[bu] || 0) + 1;
+    }
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  }, [alerts]);
+  const filteredAlerts = useMemo(() => {
+    if (!selectedBu) return alerts;
+    return alerts.filter((a) => ((a.context as { bu?: string } | null)?.bu || '') === selectedBu);
+  }, [alerts, selectedBu]);
+
   return (
     <div style={{ flex: 1, overflowY: 'auto', padding: '14px 16px', background: '#fafbfc' }}>
       {/* Scanner status banner */}
@@ -596,22 +648,64 @@ function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelPro
               : 'Mythos warming up…'}
         </span>
         <span style={{ marginLeft: 'auto', color: '#475569', fontWeight: 600 }}>
-          {alerts.length} active
+          {selectedBu
+            ? `${filteredAlerts.length}/${alerts.length} (${selectedBu})`
+            : `${alerts.length} active`}
         </span>
       </div>
 
-      {alerts.length === 0 && !loading && (
+      {/* v55.6 — BU filter chips. Hidden when no BU labels yet. */}
+      {bus.length > 1 && (
+        <div style={{
+          display: 'flex', flexWrap: 'wrap', gap: 6,
+          padding: '0 2px 10px', alignItems: 'center',
+        }}>
+          <span style={{
+            fontSize: 10, color: '#64748b', fontWeight: 600,
+            letterSpacing: 0.4, textTransform: 'uppercase',
+            marginRight: 4,
+          }}>
+            Filter
+          </span>
+          <FilterChip
+            label="All"
+            count={alerts.length}
+            active={selectedBu === null}
+            onClick={() => setSelectedBu(null)}
+          />
+          {bus.map(([bu, n]) => (
+            <FilterChip
+              key={bu}
+              label={bu}
+              count={n}
+              active={selectedBu === bu}
+              onClick={() => setSelectedBu(bu)}
+            />
+          ))}
+        </div>
+      )}
+
+      {filteredAlerts.length === 0 && !loading && (
         <div style={{
           padding: '32px 16px', textAlign: 'center',
           color: '#64748b', fontSize: 12,
         }}>
           <div style={{ fontSize: 28, marginBottom: 8 }}>🟢</div>
-          <div style={{ fontWeight: 600, color: '#0f172a', marginBottom: 4 }}>All clear.</div>
-          <div>I'm watching. Nothing's misbehaving right now.</div>
+          <div style={{ fontWeight: 600, color: '#0f172a', marginBottom: 4 }}>
+            {selectedBu ? `No active alerts in ${selectedBu}.` : 'All clear.'}
+          </div>
+          <div>
+            {selectedBu
+              ? <button onClick={() => setSelectedBu(null)} style={{
+                  background: 'none', border: 'none', color: '#16a34a',
+                  cursor: 'pointer', fontSize: 12, padding: 0, textDecoration: 'underline',
+                }}>Show all BUs</button>
+              : `I'm watching. Nothing's misbehaving right now.`}
+          </div>
         </div>
       )}
 
-      {alerts.map((alert) => {
+      {filteredAlerts.map((alert) => {
         const isDigest = alert.issue_type === 'morning_digest';
         const tint = SEVERITY_TINT[alert.severity] || SEVERITY_TINT.INFO;
         const nthToday = (alert.context as { nth_today?: number } | null)?.nth_today;

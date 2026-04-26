@@ -35,7 +35,7 @@ from typing import Any
 logger = logging.getLogger("acp.ai_rogue_detector")
 
 
-# ── v55.5 — multi-BU helpers ─────────────────────────────────────────────
+# ── v55.5 + v55.6 — multi-dimensional helpers ────────────────────────────
 
 def _agent_bu(agent_or_id, session=None) -> str:
     """Resolve `bu` on an alert. Accepts an AgentModel instance or an
@@ -51,6 +51,49 @@ def _agent_bu(agent_or_id, session=None) -> str:
         return (a.bu if a else "") or ""
     except Exception:
         return ""
+
+
+# v55.6 — per-tick cache of (agent_id → process_name) so eight detectors
+# scanning the same fleet don't issue eight separate trace_spans queries.
+# Cache is module-level so it survives across detector calls within a
+# tick; caller resets it via `_reset_process_cache()` at the start of
+# `scan_all` to keep stale process_names from sticking across ticks.
+_PROCESS_CACHE: dict[str, str] = {}
+
+
+def _reset_process_cache() -> None:
+    _PROCESS_CACHE.clear()
+
+
+def _agent_process_name(agent_or_id, session=None) -> str:
+    """Most recent trace_spans.process_name for the agent. Cached for
+    the lifetime of one scan tick. Empty string when the agent has no
+    spans yet (e.g. brand-new agent or registration-only state).
+
+    process_name is the v53 denormalized source of truth — the
+    `processes` table is sparse on existing agents."""
+    agent_id = (agent_or_id.id if hasattr(agent_or_id, "id") else agent_or_id) or ""
+    if not agent_id:
+        return ""
+    if agent_id in _PROCESS_CACHE:
+        return _PROCESS_CACHE[agent_id]
+    if session is None:
+        return ""
+    try:
+        from db import TraceSpanModel
+        row = (
+            session.query(TraceSpanModel.process_name)
+            .filter(TraceSpanModel.agent_id == agent_id)
+            .filter(TraceSpanModel.process_name != "")
+            .order_by(TraceSpanModel.started_at.desc())
+            .limit(1)
+            .first()
+        )
+        result = (row[0] if row else "") or ""
+    except Exception:
+        result = ""
+    _PROCESS_CACHE[agent_id] = result
+    return result
 
 
 # ── Severity scaling helpers ─────────────────────────────────────────────
@@ -128,6 +171,8 @@ def detect_heartbeat_silence(session, *, now: datetime | None = None) -> list[di
                 "context": {
                     "agent_id": a.id, "agent_name": a.name,
                     "bu": _agent_bu(a),
+                    "process_name": _agent_process_name(a, session),
+                    "sub_agent_name": None,
                     "gap_seconds": int(gap_s),
                     "last_heartbeat": a.last_heartbeat.isoformat(),
                 },
@@ -178,6 +223,8 @@ def detect_fresh_incidents(session, *, now: datetime | None = None) -> list[dict
                     "agent_id": inc.agent_id,
                     "agent_name": inc.agent_name,
                     "bu": (inc.bu or "") or _agent_bu(inc.agent_id, session),
+                    "process_name": _agent_process_name(inc.agent_id, session),
+                    "sub_agent_name": None,
                     "title": inc.title,
                     "created_at": inc.created_at.isoformat() if inc.created_at else None,
                 },
@@ -273,6 +320,8 @@ def detect_control_spike(
                 "context": {
                     "agent_id": r.agent_id,
                     "bu": _agent_bu(r.agent_id, session),
+                    "process_name": _agent_process_name(r.agent_id, session),
+                    "sub_agent_name": None,
                     "incident_type": r.incident_type,
                     "current_count": int(r.n),
                     "baseline_count": int(base),
@@ -367,6 +416,8 @@ def detect_budget_runaway(
                     "agent_id": agent_id,
                     "agent_name": agent_name,
                     "bu": _agent_bu(agent),
+                    "process_name": _agent_process_name(agent, session),
+                    "sub_agent_name": None,
                     "recent_60m_usd": round(float(recent_cost), 4),
                     "baseline_hourly_usd": round(base_hourly, 4),
                     "ratio": round(ratio, 2),
@@ -471,6 +522,9 @@ def detect_undeclared_subagent(
                         "agent_id": parent.id,
                         "agent_name": parent.name,
                         "bu": _agent_bu(parent),
+                        "process_name": _agent_process_name(parent, session),
+                        # The sub-agent IS the suspected tool here, by definition.
+                        "sub_agent_name": tool_name,
                         "tool_name": tool_name,
                         "looks_like_agent_id": matched_other,
                         "declared_sub_agents": declared_names,
@@ -547,6 +601,8 @@ def detect_threat_detections_open(
                     "agent_id": det.agent_id,
                     "agent_name": det.agent_name,
                     "bu": _agent_bu(det.agent_id, session),
+                    "process_name": _agent_process_name(det.agent_id, session),
+                    "sub_agent_name": None,
                 },
             })
         return out
@@ -598,6 +654,8 @@ def detect_critical_cyber_risk_score(
                     "agent_id": a.id,
                     "agent_name": a.name,
                     "bu": _agent_bu(a),
+                    "process_name": _agent_process_name(a, session),
+                    "sub_agent_name": None,
                     "cyber_risk_score": a.cyber_risk_score,
                     "updated_at": (
                         a.cyber_risk_score_updated_at.isoformat()
@@ -670,6 +728,8 @@ def detect_cyber_risk_score_jump(
                     "agent_id": agent.id,
                     "agent_name": agent.name,
                     "bu": _agent_bu(agent),
+                    "process_name": _agent_process_name(agent, session),
+                    "sub_agent_name": None,
                     "score_low": int(b.lo),
                     "score_high": int(b.hi),
                     "delta": int(delta),
@@ -693,8 +753,12 @@ def scan_all(session, *, now: datetime | None = None) -> list[dict]:
 
     v55.3 — added 3 cyber-risk bridge detectors so the cyber-risk
     surface flows into Mythos's Watch tab instead of running parallel.
+    v55.6 — every alert now also carries `process_name` and (where
+    applicable) `sub_agent_name`. Reset the per-tick cache so stale
+    process_names from the previous tick don't bleed in.
     """
     now = now or datetime.utcnow()
+    _reset_process_cache()
     alerts: list[dict] = []
     alerts.extend(detect_heartbeat_silence(session, now=now))
     alerts.extend(detect_fresh_incidents(session, now=now))
@@ -892,27 +956,46 @@ def generate_morning_digest(session, *, now: datetime | None = None) -> dict | N
         acked = sum(1 for r in rows if r.acknowledged_at is not None)
         by_severity: dict[str, int] = {}
         by_issue: dict[str, int] = {}
-        # v55.5 — by_bu rollup so the digest line tells the operator
-        # which BUs absorbed the noise. context.bu is set by every
-        # detector now; "" buckets into "other".
+        # v55.5 — by_bu rollup so the digest tells the operator which
+        # BUs absorbed the noise. v55.6 adds by_process_name (top
+        # process line) and by_sub_agent_name (context only — too
+        # rare to be worth the digest message line). "" buckets into
+        # "other"/"none".
         by_bu: dict[str, int] = {}
+        by_process: dict[str, int] = {}
+        by_sub_agent: dict[str, int] = {}
         for r in rows:
             by_severity[r.severity] = by_severity.get(r.severity, 0) + 1
             by_issue[r.issue_type] = by_issue.get(r.issue_type, 0) + 1
             try:
                 ctx = __import__("json").loads(r.context_json or "{}")
-                bu = (ctx.get("bu") or "other").strip() or "other"
+                bu = ((ctx.get("bu") or "").strip() or "other")
+                proc = ((ctx.get("process_name") or "").strip() or "unknown")
+                sub = ctx.get("sub_agent_name")
             except Exception:
                 bu = "other"
+                proc = "unknown"
+                sub = None
             by_bu[bu] = by_bu.get(bu, 0) + 1
+            by_process[proc] = by_process.get(proc, 0) + 1
+            if sub:
+                by_sub_agent[sub] = by_sub_agent.get(sub, 0) + 1
         critical_high = (by_severity.get("CRITICAL", 0)
                          + by_severity.get("HIGH", 0))
 
-        # Top 3 issue types for the message
+        # Top 3 of each dim for the message
         top = sorted(by_issue.items(), key=lambda kv: -kv[1])[:3]
         top_str = ", ".join(f"{k} ×{v}" for k, v in top) or "nothing notable"
         top_bus = sorted(by_bu.items(), key=lambda kv: -kv[1])[:3]
         bu_str = ", ".join(f"{k} ×{v}" for k, v in top_bus) if top_bus else ""
+        # Only surface process line when at least one alert had a real
+        # process_name (drop the "unknown" bucket from the message; the
+        # raw count still lives in context.by_process_name).
+        named_processes = sorted(
+            ((k, v) for k, v in by_process.items() if k != "unknown"),
+            key=lambda kv: -kv[1],
+        )[:3]
+        proc_str = ", ".join(f"{k} ×{v}" for k, v in named_processes)
 
         bucket_label = window_start.strftime("%b %d %H:%M UTC")
         msg = (
@@ -922,6 +1005,8 @@ def generate_morning_digest(session, *, now: datetime | None = None) -> dict | N
         )
         if bu_str:
             msg += f" By BU: {bu_str}."
+        if proc_str:
+            msg += f" By process: {proc_str}."
         return {
             "severity": "INFO",
             "issue_type": "morning_digest",
@@ -940,6 +1025,8 @@ def generate_morning_digest(session, *, now: datetime | None = None) -> dict | N
                 "by_severity": by_severity,
                 "by_issue_type": by_issue,
                 "by_bu": by_bu,
+                "by_process_name": by_process,
+                "by_sub_agent_name": by_sub_agent,
             },
         }
     except Exception as e:  # noqa: BLE001
