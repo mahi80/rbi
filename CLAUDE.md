@@ -14,7 +14,7 @@
 - `.github/workflows/acp-verifier.yml` — CI gate (pytest + 8-framework matrix)
 
 ## Live Deployments (current as of April 16, 2026)
-- **ACP Dashboard**: `https://dashboard.acpgovernance.com` (vm-mirofish, 20.219.134.205, **Standard_B4ms** [4 vCPU / 16 GB], image `acpgovernance/acp:v59.3.4-monolith` since 2026-04-26 18:21 UTC). Earlier CLAUDE.md notes claiming "B2s downgrade" were stale — verified live via `az vm show` 2026-04-26 18:30 UTC.
+- **ACP Dashboard**: `https://dashboard.acpgovernance.com` (vm-mirofish, 20.219.134.205, **Standard_B4ms** [4 vCPU / 16 GB], image `acpgovernance/acp:v59.5.2-monolith` since 2026-04-26 19:38 UTC). VM size verified live via `az vm show` 2026-04-26 18:30 UTC; earlier "B2s downgrade" notes were stale.
 - **Monitoring**: `https://monitor.acpgovernance.com` (acp-monitoring, 168.62.160.14, B2s — Grafana + Langfuse + Prometheus)
 - **License Server**: `https://license.acpgovernance.com` (AWS EC2, 34.233.166.175)
 - **Database**: `acp-postgres` container on vm-mirofish (Postgres 16-alpine; cutover from Azure Managed Flexible Server completed 2026-04-26 16:18 UTC). Azure Managed PG `acp-postgres-db` retained for 24–48 h as rollback safety net, then decommissioned.
