@@ -792,6 +792,21 @@ _LEARNED_KEYWORDS = (
     "what have you learnt",
 )
 
+# v59.3.4 — "any threats Q knows about?" — deterministic answer from
+# seed/ai_threat_intel.json. Cheap + reliable, no SLM dependency.
+_THREAT_INTEL_KEYWORDS = (
+    "threat intel", "threat-intel",
+    "any threats", "any threat", "what threats",
+    "any cve", "any cves", "what cve",
+    "advisory", "advisories",
+    "any vulnerability", "any vulnerabilities", "known vulnerabilities",
+    "supply chain", "supply-chain",
+    "mcp threat", "mcp threats", "mcp risk", "mcp risks",
+    "owasp llm", "owasp-llm",
+    "litellm", "ox-2026",
+    "what's the latest", "latest threat",
+)
+
 # v58.5 — "have we seen this before?" — recall over past mascot_alerts.
 _RECALL_KEYWORDS = (
     "have we seen this",
@@ -863,6 +878,13 @@ def _heuristic_intent(text: str) -> dict:
     if any(kw in low for kw in _RECALL_KEYWORDS):
         out["intent"] = "recall_question"
         return out
+    # v59.3.4 — "any threats / CVEs / MCP advisories Q knows about?" gets a
+    # deterministic intent that returns the curated threat intel JSON
+    # without calling the SLM. Reliable + instant — Gemma on B2s would need
+    # 2 minutes for a 47 KB context, so we just structure the answer ourselves.
+    if any(kw in low for kw in _THREAT_INTEL_KEYWORDS):
+        out["intent"] = "threat_intel_question"
+        return out
     if any(kw in low for kw in _OPERATOR_KEYWORDS) or re.search(r"\bq\d{1,2}\b", low):
         out["intent"] = "operator_question"
         return out
@@ -877,6 +899,101 @@ def _heuristic_intent(text: str) -> dict:
         out["intent"] = "sql_question"
         return out
     return out
+
+
+# ── v59.3.4 — "Any threats Q knows about?" dispatcher ────────────────────
+#
+# Returns a curated answer from seed/ai_threat_intel.json — no SLM call,
+# instant, always works regardless of Ollama/Groq availability. Filters
+# the 16 advisories by keyword hints in the user's question (mcp / owasp /
+# supply chain / vendor name) so the operator gets a focused list.
+
+def _dispatch_threat_intel(text: str) -> dict:
+    intel_path = Path(__file__).parent / "seed" / "ai_threat_intel.json"
+    if not intel_path.exists():
+        return {
+            "intent": "threat_intel_question",
+            "answer": "I don't have my threat intel library loaded — check `/cyber-risk/threat-intel`.",
+            "artifacts": [{"label": "Open threat intel", "href": "/cyber-risk/threat-intel"}],
+        }
+    try:
+        data = json.loads(intel_path.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("threat_intel_question: load failed: %s", e)
+        return {
+            "intent": "threat_intel_question",
+            "answer": "Couldn't open my threat intel library — try `/cyber-risk/threat-intel`.",
+            "artifacts": [{"label": "Open threat intel", "href": "/cyber-risk/threat-intel"}],
+        }
+    advisories = data.get("advisories", [])
+    low = (text or "").lower()
+    # Filter by topical hints in the question. If none match, return all.
+    def _matches(a: dict) -> bool:
+        cat = (a.get("category") or "").lower()
+        title = (a.get("title") or "").lower()
+        summary = (a.get("summary") or "").lower()
+        aid = (a.get("id") or "").lower()
+        haystack = f"{cat} {title} {summary} {aid}"
+        # Hint priority: explicit ID > vendor > category > generic
+        for hint, marker in [
+            ("mcp", "mcp"),
+            ("owasp", "owasp"),
+            ("supply chain", "supply"),
+            ("supply-chain", "supply"),
+            ("litellm", "litellm"),
+            ("langchain", "langchain"),
+            ("hidden layer", "hiddenlayer"),
+            ("hiddenlayer", "hiddenlayer"),
+            ("lakera", "lakera"),
+            ("protect ai", "protectai"),
+            ("protectai", "protectai"),
+        ]:
+            if hint in low and marker in haystack:
+                return True
+        return False
+    matched = [a for a in advisories if _matches(a)]
+    chosen = matched if matched else advisories
+    # Sort severity then newest-first (same key as endpoint + Q's guide).
+    severity_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+    chosen = sorted(
+        chosen,
+        key=lambda a: (
+            severity_rank.get(a.get("severity", "LOW"), 99),
+            tuple(-int(p) for p in (a.get("published") or "0000-00-00").split("-")),
+        ),
+    )
+    if matched:
+        word = "advisory" if len(matched) == 1 else "advisories"
+        header = (
+            f"Yes — {len(matched)} {word} match your question. "
+            f"Sorted critical-first, newest-first within severity:"
+        )
+    else:
+        header = (
+            f"My threat intel library has {len(advisories)} curated advisories. "
+            f"Top entries (critical-first, newest-first):"
+        )
+    lines = [header, ""]
+    for a in chosen[:8]:  # cap so the answer fits on screen
+        lines.append(
+            f"- **[{a.get('severity', '?')}] {a.get('id', '?')}** "
+            f"({a.get('published', '?')}): {a.get('title', '?')} — "
+            f"mitigated by `{a.get('acp_control', '—')}`"
+        )
+    if len(chosen) > 8:
+        lines.append(f"\n…and {len(chosen) - 8} more — full list at /cyber-risk/threat-intel.")
+    lines.append("")
+    lines.append(
+        "Each advisory maps to the ACP control that catches it. If any of your "
+        "agents touches an affected component, I'll surface a HIGH alert in the "
+        "Watch tab (and v59.4 will optionally pause the agent if "
+        "`ACP_THREAT_AUTO_PAUSE=1` is set)."
+    )
+    return {
+        "intent": "threat_intel_question",
+        "answer": "\n".join(lines),
+        "artifacts": [{"label": "Open full threat library", "href": "/cyber-risk/threat-intel"}],
+    }
 
 
 # ── v56.3 — "What have you learned?" dispatcher ──────────────────────────
@@ -1128,6 +1245,9 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
 
     if intent == "recall_question":
         return _dispatch_recall(text)
+
+    if intent == "threat_intel_question":
+        return _dispatch_threat_intel(text)
 
     if intent == "operator_question":
         if not _guide_text:
