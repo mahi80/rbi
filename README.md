@@ -18,7 +18,7 @@ The AI governance category split into three architectural camps in 2025–2026:
 
 - **Cloud SaaS dashboards** (Credo AI, Holistic AI, IBM watsonx.governance, OneTrust) — log in, configure policies, run quarterly audits, export PDF reports. Governance happens **after** the AI agent ran. Data leaves your VPC to be assessed.
 - **ML/LLM observability platforms** (Arize, Fiddler) — deep traces, evaluations, drift monitoring; great for "what did my AI do yesterday" but reactive, not enforcing. Arize Phoenix is the open-source half.
-- **Point-solution security tools** (Lakera, Protect AI, HiddenLayer) — laser-focused on one threat class (prompt injection / model security). Not full governance — they slot **inside** an enforcement layer.
+- **Point-solution security tools** (Lakera [acquired by Check Point Sept 2025], Protect AI, HiddenLayer) — laser-focused on one threat class (prompt injection / model security). Not full governance — they slot **inside** an enforcement layer. Lakera-via-Check-Point now has enterprise firewall distribution; bigger threat than the standalone startup era.
 - **Runtime governance, in your data center** (ACP, Bifrost) — controls fire **inside** the request pipeline, sub-100 ms decisions, no data leaves the customer perimeter. Bifrost uses a proxy/gateway pattern; ACP uses an in-process SDK decorator (`govern()`) and ships with all of the above bundled (Q25 PIIScanner / Q29 InjectionFirewall / Q23 RedTeam / Q4 Tracing / Q10 DriftDetection).
 
 ACP's specific wedges:
@@ -46,7 +46,8 @@ Honest cuts so a buyer can self-qualify:
 - **Need NYC Local Law 144 bias audits as your primary use case** → Holistic AI is purpose-built for that single regulation.
 - **Already standardised on OneTrust for GDPR / privacy** → OneTrust AI Governance bundles into your existing footprint with zero new procurement.
 - **Need deep ML observability — feature drift, embedding-space monitoring, custom evals** → Arize / Fiddler are purpose-built. ACP covers Q10 DriftDetection + Q4 Tracing for governance needs, but Arize's depth on ML telemetry is unmatched. Pair them: Arize for what your AI did, ACP for stopping it from doing the wrong thing.
-- **Just need a prompt-injection guardrail at the API layer** → Lakera Guard is purpose-built and battle-tested for that single threat class. ACP's Q29 InjectionFirewall covers injection plus 32 other controls in one package — but if injection is your *only* concern, Lakera's specialisation may win.
+- **Just need a prompt-injection guardrail at the API layer** → Lakera Guard is purpose-built and battle-tested for that single threat class (98%+ detection rate, sub-50 ms latency, founded 2021 in Zurich, acquired by Check Point in Sept 2025). ACP's Q29 InjectionFirewall covers injection plus 32 other controls in one package — but if injection is your *only* concern AND you already run Check Point firewalls, Lakera-via-Check-Point integrates cleanly into that footprint.
+- **Already a Check Point shop with Infinity / CloudGuard deployed** → Lakera (now part of Check Point's AI Security Center of Excellence) bundles into your existing security console with zero new procurement. Pick ACP only if you need governance breadth beyond AI threat-detection.
 
 ACP wins decisively when the buyer is: **an Indian regulated entity (bank / NBFC / insurance / mutual fund) that needs runtime enforcement of RBI FREE-AI on production AI agents without data leaving their VPC.** Everywhere else, evaluate honestly.
 
