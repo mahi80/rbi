@@ -9,3 +9,10 @@ acp-delivery-*.zip
 
 # Python build output
 acp-sdk/dist/
+
+# Terraform local state + tfvars (often contain secrets)
+*.tfvars
+*.tfstate
+*.tfstate.backup
+.terraform/
+.terraform.lock.hcl

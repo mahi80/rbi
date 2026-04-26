@@ -205,6 +205,21 @@ async def require_api_key(request: Request):
 _ROLE_HIERARCHY = {"admin": 4, "cio": 3, "bu_head": 2, "developer": 1}
 
 
+def _hash_email(email: str | None) -> str:
+    """One-way hash of an email for audit logs.
+
+    Banks treat operator emails as PII; logging them in plaintext means
+    log forwarders / SIEMs absorb identity data they shouldn't. We log
+    a stable 12-char SHA-256 prefix instead — admins can correlate
+    "user X did Y then Z" via the same hash without re-identifying
+    them downstream. Falls back to ``"<unknown>"`` for empty input.
+    """
+    import hashlib
+    if not email:
+        return "<unknown>"
+    return "sha256:" + hashlib.sha256(email.lower().strip().encode()).hexdigest()[:12]
+
+
 def require_role(*allowed_roles: str):
     """Dependency that enforces role-based access control.
 
@@ -692,7 +707,7 @@ async def saml_acs(request: Request):
             "provider": "saml",
             "groups": attrs.get("groups", attrs.get("memberOf", [])),
         }
-        logger.info(f"[AUTH] SAML login: {request.session['user']['email']}")
+        logger.info(f"[AUTH] SAML login: {_hash_email(request.session['user']['email'])}")
         return RedirectResponse("/")
     except ImportError:
         return RedirectResponse("/login")
@@ -778,7 +793,7 @@ async def oidc_callback(request: Request):
             "provider": "oidc",
             "groups": userinfo.get("groups", []),
         }
-        logger.info(f"[AUTH] OIDC login: {request.session['user']['email']}")
+        logger.info(f"[AUTH] OIDC login: {_hash_email(request.session['user']['email'])}")
         return RedirectResponse("/")
     except Exception as e:
         logger.error(f"[AUTH] OIDC callback error: {e}")
@@ -1366,7 +1381,9 @@ async def create_global_policy(request: Request):
     name = body.get("name", "").strip()
     pattern = body.get("pattern", "").strip()
     if not name or not pattern:
-        return {"error": "name and pattern are required"}
+        return JSONResponse(
+            {"error": "name and pattern are required"}, status_code=400,
+        )
 
     try:
         policy_id = uuid.uuid4().hex[:12]
@@ -1384,8 +1401,9 @@ async def create_global_policy(request: Request):
             s.add(p)
             s.commit()
         return {"status": "created", "policy_id": policy_id}
-    except Exception as e:
-        return {"error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        logger.exception("create_global_policy failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
 
 
 @app.delete("/api/global-policies/{policy_id}", dependencies=[Depends(require_api_key), require_role("admin")])
@@ -1395,14 +1413,18 @@ async def delete_global_policy(policy_id: str):
         with _db_session() as s:
             p = s.get(GlobalPolicyModel, policy_id)
             if not p:
-                return {"error": "not found"}
+                return JSONResponse({"error": "not found"}, status_code=404)
             if p.is_default:
-                return {"error": "Cannot delete default policies. Use POST /api/global-policies/{id}/toggle to disable."}
+                return JSONResponse(
+                    {"error": "Cannot delete default policies. Use POST /api/global-policies/{id}/toggle to disable."},
+                    status_code=409,
+                )
             s.delete(p)
             s.commit()
             return {"status": "deleted", "policy_id": policy_id}
-    except Exception as e:
-        return {"error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        logger.exception("delete_global_policy failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
 
 
 @app.post("/api/content-violations", dependencies=[Depends(require_api_key)])
@@ -1411,7 +1433,7 @@ async def report_violation(request: Request):
     try:
         body = await request.json()
     except Exception:
-        return {"error": "Invalid JSON"}
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
 
     try:
         with _db_session() as s:
@@ -1427,8 +1449,9 @@ async def report_violation(request: Request):
             s.add(v)
             s.commit()
         return {"status": "recorded"}
-    except Exception as e:
-        return {"error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        logger.exception("report_violation failed: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
 
 
 # ── DLP / PII Stats ─────────────────────────────────────────
@@ -1499,26 +1522,80 @@ async def list_incidents():
         }
 
 
+_VALID_INCIDENT_SEVERITIES = ("P1", "P2", "P3", "P4")
+_VALID_INCIDENT_STATUSES = (
+    "OPEN", "ACKNOWLEDGED", "INVESTIGATING", "RESOLVED", "CLOSED",
+)
+
+
 @app.post("/api/incidents", dependencies=[Depends(require_api_key)])
 async def create_incident(request: Request):
-    """Create a new incident (from SDK or manual)."""
+    """Create a new incident (from SDK or manual).
+
+    Validates body fields against documented enums + length caps so a
+    malformed POST can't pollute the incident table with arbitrary
+    strings (which downstream filters depend on for severity / status
+    grouping).
+    """
     try:
         body = await request.json()
     except Exception:
-        return {"error": "Invalid JSON"}
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+
+    # Required-but-soft fields: validate type + length
+    incident_type = (body.get("incident_type") or "").strip()
+    if not incident_type:
+        return JSONResponse(
+            {"error": "incident_type is required"}, status_code=400,
+        )
+    if not isinstance(incident_type, str) or len(incident_type) > 64:
+        return JSONResponse(
+            {"error": "incident_type must be a string ≤ 64 chars"}, status_code=400,
+        )
+
+    severity = (body.get("severity") or "P4").upper()
+    if severity not in _VALID_INCIDENT_SEVERITIES:
+        return JSONResponse(
+            {"error": f"severity must be one of {_VALID_INCIDENT_SEVERITIES}"},
+            status_code=400,
+        )
+
+    status_val = (body.get("status") or "OPEN").upper()
+    if status_val not in _VALID_INCIDENT_STATUSES:
+        return JSONResponse(
+            {"error": f"status must be one of {_VALID_INCIDENT_STATUSES}"},
+            status_code=400,
+        )
+
+    # Length caps on free-text fields so a malicious caller can't
+    # inflate one row to MB-scale and DoS the incidents UI.
+    title = (body.get("title") or "")[:512]
+    details = (body.get("details") or "")[:4096]
+    bu = (body.get("bu") or "")[:64]
+    agent_name = (body.get("agent_name") or "")[:255]
+    assigned_to = (body.get("assigned_to") or "")[:255]
+    try:
+        sla_target_minutes = int(body.get("sla_target_minutes", 1440))
+    except (TypeError, ValueError):
+        return JSONResponse(
+            {"error": "sla_target_minutes must be an integer"}, status_code=400,
+        )
+    sla_target_minutes = max(1, min(sla_target_minutes, 60 * 24 * 30))  # 30 days max
 
     with _db_session() as s:
         inc = IncidentModel(
-            incident_type=body.get("incident_type", ""),
-            severity=body.get("severity", "P4"),
+            incident_type=incident_type,
+            severity=severity,
             agent_id=body.get("agent_id"),
-            agent_name=body.get("agent_name", ""),
-            bu=body.get("bu", ""),
-            title=body.get("title", ""),
-            details=body.get("details", ""),
-            status=body.get("status", "OPEN"),
-            assigned_to=body.get("assigned_to", ""),
-            sla_target_minutes=body.get("sla_target_minutes", 1440),
+            agent_name=agent_name,
+            bu=bu,
+            title=title,
+            details=details,
+            status=status_val,
+            assigned_to=assigned_to,
+            sla_target_minutes=sla_target_minutes,
         )
         s.add(inc)
         s.commit()

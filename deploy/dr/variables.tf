@@ -1,13 +1,13 @@
 variable "subscription_id" {
-  description = "DR Azure subscription ID (personal MS account)."
+  description = "DR Azure subscription ID. REQUIRED — set via TF_VAR_subscription_id env or -var-file. Hardcoded defaults removed after v58.4 sweep so this can be public-cloned without leaking the personal-account id."
   type        = string
-  default     = "4fe20df0-cc99-44c1-83a8-ad9c1afc2eba"
+  # No default — terraform will refuse to plan/apply until the caller supplies one.
 }
 
 variable "tenant_id" {
-  description = "Tenant of the DR subscription."
+  description = "Azure tenant of the DR subscription. REQUIRED — set via TF_VAR_tenant_id env or -var-file. See subscription_id rationale."
   type        = string
-  default     = "msb80live.onmicrosoft.com"
+  # No default — terraform will refuse to plan/apply until the caller supplies one.
 }
 
 variable "resource_group" {

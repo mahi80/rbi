@@ -5,6 +5,31 @@
 
 ---
 
+## Required terraform inputs (no defaults — must be supplied)
+
+After the v58.4 security sweep, the personal-account Azure subscription
+and tenant are no longer hardcoded in `variables.tf`. Supply them via
+either env vars or a `-var-file`:
+
+```bash
+# Option A — env (one-shot)
+export TF_VAR_subscription_id="<your-azure-sub-uuid>"
+export TF_VAR_tenant_id="<your-azure-tenant-uuid-or-domain>"
+terraform plan -chdir=deploy/dr
+
+# Option B — terraform.tfvars (gitignored)
+cat > deploy/dr/terraform.tfvars <<EOF
+subscription_id = "<your-azure-sub-uuid>"
+tenant_id       = "<your-azure-tenant-uuid-or-domain>"
+EOF
+terraform plan -chdir=deploy/dr
+```
+
+`terraform.tfvars` is in `.gitignore` so secrets stay local. Don't
+commit it.
+
+---
+
 ## ⚠️ Outstanding one-time TODOs
 
 These don't block anything — primary is fully operational — but each

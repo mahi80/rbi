@@ -496,7 +496,7 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
           borderBottomRightRadius: 28,
         }}>
           <Input.Search
-            placeholder="Ask AEGIS anything…"
+            placeholder="Ask Q anything…"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onSearch={handleSend}
