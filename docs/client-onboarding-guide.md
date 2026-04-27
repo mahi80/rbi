@@ -317,7 +317,7 @@ To add client-specific policies:
 1. Open dashboard > click **"+ Add Agent"**
 2. Fill in:
    - **Name**: `procurement-agent` (or your agent's name)
-   - **BU**: `hindalco` (business unit)
+   - **BU**: `treasury` (business unit)
    - **Framework**: `LangGraph` (or CrewAI, Databricks, etc.)
    - **Autonomy**: `TIER_2 (Supervised)` (recommended for initial deployment)
    - **Cost Budget**: `$1.00` (adjust per use case)
@@ -337,10 +337,10 @@ pip install acp-sdk
 from acp import govern
 
 # LangGraph
-graph = govern(graph, "procurement-agent", bu="hindalco", budget=1.0)
+graph = govern(graph, "procurement-agent", bu="treasury", budget=1.0)
 
 # CrewAI
-crew = govern(crew, "procurement-crew", bu="hindalco", budget=2.0)
+crew = govern(crew, "procurement-crew", bu="treasury", budget=2.0)
 
 # Any agent
 agent = govern(agent, "my-agent")
@@ -353,7 +353,7 @@ All 33 active governance controls (Q1-Q36) active automatically. Config from arg
 ```python
 from acp import governed
 
-@governed("procurement-agent", bu="hindalco", budget=1.0)
+@governed("procurement-agent", bu="treasury", budget=1.0)
 def build_agent():
     # Your existing agent code — unchanged
     return graph.compile()
@@ -369,7 +369,7 @@ config = ACPConfig(
     loop_guard=LoopGuardConfig(max_iterations=15, token_budget=50000),
     cost=CostConfig(budget_per_task_usd=1.0),
     autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
-    tenant=TenantConfig(business_unit="hindalco"),
+    tenant=TenantConfig(business_unit="treasury"),
 )
 guard = ACPGuard(config)
 guard.pre_tool_call("sap_create_po", args={"amount": 225000}, user_role="manager")
@@ -442,24 +442,24 @@ Run this checklist after deployment:
 
 ## Step 5: Multi-BU Setup (Optional)
 
-For clients with multiple business units (e.g., Hindalco, UltraTech, ABCL):
+For clients with multiple business units (e.g., Treasury, Manufacturing, ABCL):
 
 ### Business Unit Isolation
 
 Each BU has separate cost budgets, approval queues, and agent registrations:
 
 ```python
-# Agent for Hindalco
-config_hindalco = ACPConfig(
+# Agent for Treasury
+config_treasury = ACPConfig(
     agent_name="procurement-agent",
-    tenant=TenantConfig(business_unit="hindalco"),
+    tenant=TenantConfig(business_unit="treasury"),
     cost=CostConfig(budget_per_task_usd=2.0),
 )
 
-# Agent for UltraTech
-config_ultratech = ACPConfig(
+# Agent for Manufacturing
+config_manufacturing = ACPConfig(
     agent_name="quality-inspector",
-    tenant=TenantConfig(business_unit="ultratech"),
+    tenant=TenantConfig(business_unit="manufacturing"),
     cost=CostConfig(budget_per_task_usd=0.5),
 )
 ```
@@ -471,8 +471,8 @@ Dashboard filters by BU — each team sees only their agents, approvals, and cos
 For enterprise deployments, Terraform creates per-BU namespaces:
 
 ```
-acp-hindalco    — Hindalco agents only
-acp-ultratech   — UltraTech agents only
+acp-treasury    — Treasury agents only
+acp-manufacturing   — Manufacturing agents only
 acp-abcl        — ABCL agents only
 ```
 

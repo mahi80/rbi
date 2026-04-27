@@ -19,7 +19,7 @@ def test_callback_without_langfuse():
 def test_callback_handles_events():
     config = ACPConfig(
         agent_name="test-agent",
-        tenant=TenantConfig(business_unit="hindalco"),
+        tenant=TenantConfig(business_unit="treasury"),
     )
     guard = ACPGuard(config)
     callback = ACPLangfuseCallback(project="test", enabled=False)

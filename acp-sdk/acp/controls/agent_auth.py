@@ -42,7 +42,7 @@ class AgentAuthenticator:
 
     Usage:
         auth = AgentAuthenticator()
-        identity = auth.register("procurement-agent", "hindalco")
+        identity = auth.register("procurement-agent", "treasury")
         intent = auth.sign_intent(identity.agent_id, "create_po", "sap", {"amount": 50000})
         auth.verify_intent(intent)
     """

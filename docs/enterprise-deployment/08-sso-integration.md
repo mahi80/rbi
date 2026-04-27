@@ -24,9 +24,9 @@ ACP needs 3 things from the customer's identity system:
 
 | What | Why | Example |
 |------|-----|---------|
-| **User email** | Identify who is making decisions | `rajesh.kumar@hindalco.com` |
+| **User email** | Identify who is making decisions | `rajesh.kumar@treasury.com` |
 | **User groups/roles** | Map to ACP autonomy tiers | `group:procurement_managers` → TIER_2 |
-| **Business unit** | Map to ACP tenant isolation | `department:hindalco` → BU `hindalco` |
+| **Business unit** | Map to ACP tenant isolation | `department:treasury` → BU `treasury` |
 
 ---
 
@@ -47,9 +47,9 @@ User opens ACP Dashboard
     │   Contains: email, groups, department, name
     │
     ├── ACP Dashboard reads the assertion:
-    │   email: rajesh.kumar@hindalco.com
+    │   email: rajesh.kumar@treasury.com
     │   groups: ["procurement_managers", "tier2_users"]
-    │   department: "hindalco"
+    │   department: "treasury"
     │
     └── ACP maps:
         email → user identity (audit trail)
@@ -89,8 +89,8 @@ ACP_TIER_MAPPING_TIER2=Managers,Procurement_Team,Supervisors
 ACP_TIER_MAPPING_TIER3=CDO,CISO,IT_Admins,Executive_Team
 
 # Map customer's departments to ACP business units
-ACP_BU_MAPPING_HINDALCO=Hindalco_Dept,Aluminium_Division
-ACP_BU_MAPPING_ULTRATECH=UltraTech_Dept,Cement_Division
+ACP_BU_MAPPING_TREASURY=Treasury_Dept,Aluminium_Division
+ACP_BU_MAPPING_MANUFACTURING=Manufacturing_Dept,Cement_Division
 ACP_BU_MAPPING_ABCL=ABCL_Dept,Chemicals_Division
 ```
 
@@ -195,8 +195,8 @@ SSO Login
     │   "CDO" group              → TIER_3 (autonomous)
     │
     ├── Map department → Business Unit:
-    │   "Hindalco_Dept"          → tenant: hindalco
-    │   "UltraTech_Dept"         → tenant: ultratech
+    │   "Treasury_Dept"          → tenant: treasury
+    │   "Manufacturing_Dept"         → tenant: manufacturing
     │
     ├── Set in ACPGuard:
     │   guard.pre_tool_call("sap_create_po",
@@ -205,7 +205,7 @@ SSO Login
     │
     └── Audit trail:
         Every action logged with SSO identity
-        "rajesh.kumar@hindalco.com (TIER_2) approved PO-2024-001"
+        "rajesh.kumar@treasury.com (TIER_2) approved PO-2024-001"
 ```
 
 ### Example: SAML Assertion → ACP Governance
@@ -213,26 +213,26 @@ SSO Login
 ```xml
 <!-- SAML assertion from customer's IdP -->
 <saml:Attribute Name="email">
-    <saml:AttributeValue>rajesh.kumar@hindalco.com</saml:AttributeValue>
+    <saml:AttributeValue>rajesh.kumar@treasury.com</saml:AttributeValue>
 </saml:Attribute>
 <saml:Attribute Name="groups">
     <saml:AttributeValue>Procurement_Managers</saml:AttributeValue>
-    <saml:AttributeValue>Hindalco_Users</saml:AttributeValue>
+    <saml:AttributeValue>Treasury_Users</saml:AttributeValue>
 </saml:Attribute>
 <saml:Attribute Name="department">
-    <saml:AttributeValue>Hindalco_Procurement</saml:AttributeValue>
+    <saml:AttributeValue>Treasury_Procurement</saml:AttributeValue>
 </saml:Attribute>
 ```
 
 ```python
 # ACP reads SAML assertion and maps to governance:
-user_email = "rajesh.kumar@hindalco.com"
-user_groups = ["Procurement_Managers", "Hindalco_Users"]
-user_dept = "Hindalco_Procurement"
+user_email = "rajesh.kumar@treasury.com"
+user_groups = ["Procurement_Managers", "Treasury_Users"]
+user_dept = "Treasury_Procurement"
 
 # Map to ACP
 user_role = "manager"     # Procurement_Managers → TIER_2
-business_unit = "hindalco" # Hindalco_Procurement → hindalco
+business_unit = "treasury" # Treasury_Procurement → treasury
 
 # Every tool call carries this identity
 guard.pre_tool_call("sap_create_po",
@@ -259,15 +259,15 @@ Employee opens: https://acp.customer-domain.com
     │
     ├── ACP Dashboard reads identity:
     │   Name: Rajesh Kumar
-    │   Email: rajesh.kumar@hindalco.com
+    │   Email: rajesh.kumar@treasury.com
     │   Role: TIER_2 (from group mapping)
-    │   BU: hindalco (from department mapping)
+    │   BU: treasury (from department mapping)
     │
     └── Dashboard shows:
-        Only hindalco agents (BU isolation)
-        Approval cards for hindalco only
+        Only treasury agents (BU isolation)
+        Approval cards for treasury only
         Can approve TIER_2 actions
-        Cannot see ultratech/abcl agents
+        Cannot see manufacturing/abcl agents
 ```
 
 ### Approval Flow with SSO Identity
@@ -280,12 +280,12 @@ Agent hits TIER_2 action (sap_create_po)
     │
     ├── Rajesh Kumar (Procurement_Managers group) logs in via SSO
     │
-    ├── Sees approval card (because he's in hindalco BU)
+    ├── Sees approval card (because he's in treasury BU)
     │
     ├── Clicks "Approve"
     │
     ├── Audit log:
-    │   "rajesh.kumar@hindalco.com (TIER_2, Procurement_Managers)
+    │   "rajesh.kumar@treasury.com (TIER_2, Procurement_Managers)
     │    approved sap_create_po for PO-2024-001 at 2026-04-04 10:30 IST"
     │
     └── Agent continues with full identity trail
@@ -319,8 +319,8 @@ For a conglomerate like ABG with multiple business units sharing one Entra ID:
 OIDC_ISSUER=https://login.microsoftonline.com/ABG_TENANT_ID/v2.0
 
 # Map AD groups to BUs
-ACP_BU_MAPPING_HINDALCO=Hindalco_All,Hindalco_Procurement,Hindalco_Maintenance
-ACP_BU_MAPPING_ULTRATECH=UltraTech_All,UltraTech_Dispatch,UltraTech_Quality
+ACP_BU_MAPPING_TREASURY=Treasury_All,Treasury_Procurement,Treasury_Maintenance
+ACP_BU_MAPPING_MANUFACTURING=Manufacturing_All,Manufacturing_Dispatch,Manufacturing_Quality
 ACP_BU_MAPPING_ABCL=ABCL_All,ABCL_Chemicals
 
 # Map AD groups to tiers (cross-BU)
@@ -330,8 +330,8 @@ ACP_TIER_MAPPING_TIER3=CDO,CISO,CTO,Board_Members
 ```
 
 **Result:**
-- Hindalco employee sees only hindalco agents
-- UltraTech manager can approve only ultratech actions
+- Treasury employee sees only treasury agents
+- Manufacturing manager can approve only manufacturing actions
 - CDO sees everything across all BUs
 - All via single Entra ID login — no separate ACP accounts
 

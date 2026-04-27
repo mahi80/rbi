@@ -82,9 +82,9 @@ class CustomerStore:
     def _seed(self):
         now = time.time()
         demos = [
-            {"id": "cust_001", "name": "ABG - Hindalco", "contact": "cdo@hindalco.com", "tier": "PRO",
+            {"id": "cust_001", "name": "ABG - Treasury", "contact": "cdo@treasury.com", "tier": "PRO",
              "license_id": "ACP-PRO-ABG--7df71ef7", "max_agents": 50, "agents_used": 42,
-             "allowed_bus": ["hindalco", "ultratech", "abcl"],
+             "allowed_bus": ["treasury", "manufacturing", "abcl"],
              "status": "active", "onboarded_at": now - 86400*30, "expires_at": now + 86400*334,
              "total_cost": 487.34, "last_heartbeat": now - 120, "notes": "Enterprise pilot, CDO Rajesh Kumar"},
             {"id": "cust_002", "name": "Tata Steel", "contact": "ai@tatasteel.com", "tier": "ENTERPRISE",

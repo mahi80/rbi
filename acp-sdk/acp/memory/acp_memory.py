@@ -38,7 +38,7 @@ class ACPMemory:
 
     Usage:
         memory = ACPMemory(
-            business_unit="hindalco",
+            business_unit="treasury",
             classification=DataClassification.INTERNAL,
             retention_days=90,
         )

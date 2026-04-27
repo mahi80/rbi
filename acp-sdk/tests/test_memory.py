@@ -5,7 +5,7 @@ from acp.memory.acp_memory import ACPMemory
 
 
 def test_add_and_search():
-    memory = ACPMemory(business_unit="hindalco")
+    memory = ACPMemory(business_unit="treasury")
     memory.add("Prefers supplier XYZ for aluminium", user_id="op1")
     results = memory.search("supplier", user_id="op1")
     assert len(results) == 1
@@ -13,16 +13,16 @@ def test_add_and_search():
 
 
 def test_bu_isolation():
-    memory = ACPMemory(business_unit="hindalco")
+    memory = ACPMemory(business_unit="treasury")
     memory.add("Secret pricing data", user_id="op1")
 
     # Cross-BU access denied
-    results = memory.search("pricing", user_id="op1", requesting_bu="ultratech")
+    results = memory.search("pricing", user_id="op1", requesting_bu="manufacturing")
     assert len(results) == 0
 
 
 def test_delete_user_data():
-    memory = ACPMemory(business_unit="hindalco")
+    memory = ACPMemory(business_unit="treasury")
     memory.add("Memory 1", user_id="op1")
     memory.add("Memory 2", user_id="op1")
     deleted = memory.delete_user_data("op1")

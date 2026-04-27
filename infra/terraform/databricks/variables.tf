@@ -55,7 +55,7 @@ variable "enable_unity_catalog" {
 variable "business_units" {
   description = "List of ABG business units to provision ACP resources for"
   type        = list(string)
-  default     = ["hindalco", "ultratech", "abcl"]
+  default     = ["treasury", "manufacturing", "abcl"]
 }
 
 # -----------------------------------------------------------------------------

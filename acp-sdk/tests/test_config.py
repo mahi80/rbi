@@ -31,7 +31,7 @@ def test_custom_config():
         loop_guard=LoopGuardConfig(max_iterations=10, token_budget=30_000),
         cost=CostConfig(budget_per_task_usd=1.0, enable_model_routing=True),
         autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
-        tenant=TenantConfig(business_unit="hindalco"),
+        tenant=TenantConfig(business_unit="treasury"),
         risk_rating=RiskRating.CRITICAL,
     )
     assert config.agent_name == "procurement-agent"
@@ -39,7 +39,7 @@ def test_custom_config():
     assert config.cost.budget_per_task_usd == 1.0
     assert config.cost.enable_model_routing is True
     assert config.autonomy.default_tier == AutonomyTier.TIER_2
-    assert config.tenant.business_unit == "hindalco"
+    assert config.tenant.business_unit == "treasury"
 
 
 def test_enums():

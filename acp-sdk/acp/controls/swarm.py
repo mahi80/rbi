@@ -11,8 +11,8 @@ Handles what single-agent ACPGuard CANNOT:
 
 Usage:
     swarm = ACPSwarm(
-        name="hindalco-procurement-swarm",
-        business_unit="hindalco",
+        name="treasury-procurement-swarm",
+        business_unit="treasury",
         global_budget_usd=100.0,
         max_concurrent_agents=50,
         global_iteration_limit=10000,

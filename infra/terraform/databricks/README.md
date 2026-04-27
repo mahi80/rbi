@@ -27,7 +27,7 @@ terraform apply \
 
 | Resource | Purpose |
 |----------|---------|
-| Unity Catalog (per BU) | Data isolation: `acp_hindalco`, `acp_ultratech`, `acp_abcl` |
+| Unity Catalog (per BU) | Data isolation: `acp_treasury`, `acp_manufacturing`, `acp_abcl` |
 | Schemas | `agent_tools` + `inference_logs` per catalog |
 | Secret Scope | `acp-governance` with license key, DB URL, gateway URL |
 | Cluster Policy | `acp-governed-cluster` enforcing init scripts + auto-termination |
@@ -55,7 +55,7 @@ After deployment, agents in Databricks notebooks get governance automatically:
 from acp import govern
 
 # govern() reads ACP config from Databricks secrets automatically
-agent = govern(my_agent, "procurement-agent", bu="hindalco", budget=5.0)
+agent = govern(my_agent, "procurement-agent", bu="treasury", budget=5.0)
 ```
 
 ## Teardown

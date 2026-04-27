@@ -68,17 +68,17 @@ DATABRICKS_MODEL_TEMPERATURE=0.1
 DATABRICKS_MODEL_MAX_TOKENS=4096
 
 # Unity Catalog (each BU gets its own catalog)
-DATABRICKS_CATALOG=acp_hindalco
+DATABRICKS_CATALOG=acp_treasury
 DATABRICKS_SCHEMA=agent_tools
 
 # Model Serving
-DATABRICKS_SERVING_ENDPOINT=acp-hindalco-procurement
+DATABRICKS_SERVING_ENDPOINT=acp-treasury-procurement
 
 # MLflow
 MLFLOW_EXPERIMENT_NAME=/acp-agents/procurement
 
 # Monitoring
-DATABRICKS_MONITOR_TABLE=acp_hindalco.inference_logs.procurement_payload
+DATABRICKS_MONITOR_TABLE=acp_treasury.inference_logs.procurement_payload
 
 # Guardrails
 DATABRICKS_GUARDRAIL_SAFETY=true

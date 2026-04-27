@@ -1,6 +1,6 @@
 """Q8: Data Security — BU-scoped access, zero credential injection, secret vault.
 
-ABG Risk: Cross-BU data leakage is governance failure. Hindalco commercial pricing
+ABG Risk: Cross-BU data leakage is governance failure. Treasury commercial pricing
 must never surface in Aditya Birla Chemicals context. Credential injection into
 prompts is a critical vulnerability.
 """
@@ -35,7 +35,7 @@ class SecurityGuard:
     """Enforces data security controls.
 
     Usage:
-        guard = SecurityGuard(config, business_unit="hindalco")
+        guard = SecurityGuard(config, business_unit="treasury")
         guard.validate_no_credentials(prompt_text)
         guard.check_data_access("customer_pricing", DataClassification.CONFIDENTIAL)
     """

@@ -27,15 +27,15 @@ from acp.observability import ACPLangfuseCallback
 # Create guard
 config = ACPConfig(
     agent_name="procurement",
-    tenant=TenantConfig(business_unit="hindalco"),
+    tenant=TenantConfig(business_unit="treasury"),
     cost=CostConfig(budget_per_task_usd=5.0),
 )
 guard = ACPGuard(config)
 
 # Create Langfuse callback
 callback = ACPLangfuseCallback(
-    project="hindalco-procurement",
-    business_unit="hindalco",
+    project="treasury-procurement",
+    business_unit="treasury",
     cost_budget_usd=5.0,
     quality_threshold=0.85,
     alert_on_loop=True,

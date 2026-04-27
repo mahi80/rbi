@@ -17,7 +17,7 @@ How ACP's controls map to GDPR requirements for AI agent data processing.
 ```python
 from acp.memory.acp_memory import ACPMemory
 
-memory = ACPMemory(business_unit="hindalco", retention_days=90)
+memory = ACPMemory(business_unit="treasury", retention_days=90)
 
 # User requests data deletion (Art. 17)
 deleted = memory.delete_user_data("operator_123")

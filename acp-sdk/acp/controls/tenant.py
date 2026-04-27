@@ -25,11 +25,11 @@ class TenantIsolator:
 
     Usage:
         isolator = TenantIsolator()
-        isolator.register("hindalco", allowed_resources=["sap_hindalco", "mes_hindalco"])
-        isolator.register("ultratech", allowed_resources=["sap_ultratech"])
+        isolator.register("treasury", allowed_resources=["sap_treasury", "mes_treasury"])
+        isolator.register("manufacturing", allowed_resources=["sap_manufacturing"])
 
-        isolator.check_access("hindalco", "sap_hindalco")  # OK
-        isolator.check_access("hindalco", "sap_ultratech")  # Raises TenantViolation
+        isolator.check_access("treasury", "sap_treasury")  # OK
+        isolator.check_access("treasury", "sap_manufacturing")  # Raises TenantViolation
     """
 
     def __init__(self):

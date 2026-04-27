@@ -12,7 +12,7 @@ pip install -e "./acp-sdk[crewai]"
 from acp import govern
 
 crew = Crew(agents=[researcher, writer], tasks=[task1, task2])
-crew = govern(crew, "my-crew", bu="hindalco", budget=2.0)  # Done. All agent tools governed.
+crew = govern(crew, "my-crew", bu="treasury", budget=2.0)  # Done. All agent tools governed.
 result = crew.kickoff()
 ```
 

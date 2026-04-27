@@ -17,7 +17,7 @@ def _make_adapter(**kwargs):
         loop_guard=LoopGuardConfig(max_iterations=15),
         cost=CostConfig(budget_per_task_usd=1.0),
         autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
-        tenant=TenantConfig(business_unit="hindalco"),
+        tenant=TenantConfig(business_unit="treasury"),
         security=SecurityConfig(data_classification=DataClassification.CONFIDENTIAL),
         quality=QualityConfig(compliance_rate_target=1.0),
         drift=DriftConfig(js_divergence_threshold=0.1),
@@ -33,8 +33,8 @@ def test_model_config():
     adapter = _make_adapter()
     cfg = adapter.get_model_config()
     assert cfg["agent_name"] == "procurement-agent"
-    assert cfg["registered_model_name"] == "acp_hindalco_procurement-agent"
-    assert cfg["tags"]["acp.business_unit"] == "hindalco"
+    assert cfg["registered_model_name"] == "acp_treasury_procurement-agent"
+    assert cfg["tags"]["acp.business_unit"] == "treasury"
     assert cfg["tags"]["acp.risk_rating"] == "CRITICAL"
     assert cfg["mlflow_tracing"]["enabled"] is True
     assert cfg["max_iterations"] == 15
@@ -43,7 +43,7 @@ def test_model_config():
 def test_serving_endpoint_config():
     adapter = _make_adapter()
     cfg = adapter.get_serving_endpoint_config()
-    assert cfg["name"] == "acp-hindalco-procurement-agent"
+    assert cfg["name"] == "acp-treasury-procurement-agent"
     assert cfg["config"]["auto_capture_config"]["enabled"] is True
     assert "ai_gateway" in cfg
     assert cfg["ai_gateway"]["guardrails"]["input"]["safety"] is True
@@ -53,7 +53,7 @@ def test_serving_endpoint_config():
 def test_uc_tool_config():
     adapter = _make_adapter()
     cfg = adapter.get_uc_tool_config("sap_query")
-    assert cfg["catalog"] == "acp_hindalco"
+    assert cfg["catalog"] == "acp_treasury"
     assert cfg["schema"] == "agent_tools"
     assert cfg["function_name"] == "sap_query"
     assert cfg["execution_mode"] == "serverless"
@@ -97,13 +97,13 @@ def test_traffic_routing():
 def test_unity_catalog_config():
     adapter = _make_adapter()
     cfg = adapter.get_unity_catalog_config()
-    assert cfg["catalog"] == "acp_hindalco"
+    assert cfg["catalog"] == "acp_treasury"
     assert "agent_tools" in cfg["schemas"]
     assert "inference_logs" in cfg["schemas"]
     assert cfg["isolation"]["cross_catalog_access"] is False
     # Check BU isolation in grants
     principals = [g["principal"] for g in cfg["grants"]]
-    assert all("hindalco" in p for p in principals)
+    assert all("treasury" in p for p in principals)
 
 
 def test_guarded_tool_success():
@@ -139,7 +139,7 @@ def test_responses_agent_config():
     assert cfg["predict_config"]["max_iterations"] == 15
     assert cfg["streaming"]["enabled"] is True
     assert cfg["tracing"]["mlflow_tracing"] is True
-    assert cfg["metadata"]["acp_bu"] == "hindalco"
+    assert cfg["metadata"]["acp_bu"] == "treasury"
 
 
 def test_gateway_guardrails_block_injection():

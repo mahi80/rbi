@@ -8,7 +8,7 @@ variable "namespace" {
 variable "business_units" {
   description = "List of business units for namespace isolation"
   type        = list(string)
-  default     = ["hindalco", "ultratech", "abcl"]
+  default     = ["treasury", "manufacturing", "abcl"]
 }
 
 resource "kubernetes_namespace" "acp" {

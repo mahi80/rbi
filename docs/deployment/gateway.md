@@ -60,7 +60,7 @@ GATEWAY = "http://localhost:8080"
 resp = httpx.post(f"{GATEWAY}/v1/tool/check", json={
     "tool_name": "sap_create_po",
     "user_role": "manager",
-    "business_unit": "hindalco",
+    "business_unit": "treasury",
     "session_id": "sess_abc",
 })
 

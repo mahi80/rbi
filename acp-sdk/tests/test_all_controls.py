@@ -108,9 +108,9 @@ class TestSecurity:
         assert violations == []
 
     def test_cross_bu_access(self):
-        guard = SecurityGuard(SecurityConfig(), business_unit="hindalco")
+        guard = SecurityGuard(SecurityConfig(), business_unit="treasury")
         assert guard.check_data_access("pricing", DataClassification.INTERNAL) is True
-        assert guard.check_data_access("pricing", DataClassification.RESTRICTED, requesting_bu="ultratech") is False
+        assert guard.check_data_access("pricing", DataClassification.RESTRICTED, requesting_bu="manufacturing") is False
 
 
 # Q9: Determinism
@@ -282,12 +282,12 @@ class TestExperiment:
 class TestTenant:
     def test_isolation(self):
         isolator = TenantIsolator()
-        isolator.register("hindalco", allowed_resources=["sap_hindalco"])
-        isolator.register("ultratech", allowed_resources=["sap_ultratech"])
+        isolator.register("treasury", allowed_resources=["sap_treasury"])
+        isolator.register("manufacturing", allowed_resources=["sap_manufacturing"])
 
-        isolator.check_access("hindalco", "sap_hindalco")  # OK
+        isolator.check_access("treasury", "sap_treasury")  # OK
         with pytest.raises(TenantViolation):
-            isolator.check_access("hindalco", "sap_ultratech")
+            isolator.check_access("treasury", "sap_manufacturing")
 
 
 # Q19: Consent
@@ -314,7 +314,7 @@ class TestConsent:
 class TestAgentAuth:
     def test_register_and_sign(self):
         auth = AgentAuthenticator()
-        identity = auth.register("procurement", "hindalco")
+        identity = auth.register("procurement", "treasury")
         intent = auth.sign_intent(identity.agent_id, "create_po", "sap", {"amount": 50000})
         assert auth.verify_intent(intent) is True
 

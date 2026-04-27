@@ -487,15 +487,15 @@ def test_q17_record_outcome_for_unknown_variant_does_not_crash():
 
 def test_q18_same_bu_resource_access_allowed():
     iso = TenantIsolator()
-    iso.register("hindalco", allowed_resources=["sap_hindalco"])
-    assert iso.check_access("hindalco", "sap_hindalco") is True
+    iso.register("treasury", allowed_resources=["sap_treasury"])
+    assert iso.check_access("treasury", "sap_treasury") is True
 
 
 def test_q18_cross_bu_access_raises_tenant_violation():
     iso = TenantIsolator()
-    iso.register("hindalco", allowed_resources=["sap_hindalco"])
+    iso.register("treasury", allowed_resources=["sap_treasury"])
     with pytest.raises(TenantViolation):
-        iso.check_access("hindalco", "sap_ultratech")
+        iso.check_access("treasury", "sap_manufacturing")
 
 
 def test_q18_token_quota_exceeded_raises_after_threshold():
@@ -518,15 +518,15 @@ def test_q18_unknown_tenant_returns_false_not_raise():
 
 def test_q20_register_yields_unique_agent_id_and_fingerprint():
     auth = AgentAuthenticator()
-    a = auth.register("proc-agent", "hindalco")
-    b = auth.register("proc-agent", "hindalco")
+    a = auth.register("proc-agent", "treasury")
+    b = auth.register("proc-agent", "treasury")
     assert a.agent_id != b.agent_id
     assert a.fingerprint != b.fingerprint
 
 
 def test_q20_sign_and_verify_intent_round_trips():
     auth = AgentAuthenticator()
-    ident = auth.register("proc", "hindalco")
+    ident = auth.register("proc", "treasury")
     intent = auth.sign_intent(
         ident.agent_id, "create_po", "sap", {"amount": 50000},
     )
@@ -535,7 +535,7 @@ def test_q20_sign_and_verify_intent_round_trips():
 
 def test_q20_tampered_intent_signature_fails_verification():
     auth = AgentAuthenticator()
-    ident = auth.register("proc", "hindalco")
+    ident = auth.register("proc", "treasury")
     intent = auth.sign_intent(ident.agent_id, "create_po", "sap", {})
     # Tamper with signature → verify must reject.
     intent.signature = "deadbeef" * 3

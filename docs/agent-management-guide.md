@@ -26,7 +26,7 @@ Open **http://localhost:3000** in your browser.
 | Field | What to enter | Example |
 |-------|--------------|---------|
 | Agent Name | A short name for the agent | `finops-agent` |
-| Business Unit | Which BU this agent belongs to | `hindalco` |
+| Business Unit | Which BU this agent belongs to | `treasury` |
 | Framework | What framework the agent uses | `Bedrock AgentCore` |
 | Endpoint URL | Where the agent is running | `https://agent.internal:8080` |
 | Max Iterations | How many tool calls per session before stopping | `15` |
@@ -45,7 +45,7 @@ Open **http://localhost:3000** in your browser.
 ```bash
 curl -X POST http://localhost:3000/api/agents/register \
   -d "name=finops-agent" \
-  -d "bu=hindalco" \
+  -d "bu=treasury" \
   -d "framework=Bedrock AgentCore" \
   -d "endpoint=https://agent.internal:8080" \
   -d "max_iterations=15" \
@@ -145,7 +145,7 @@ Click **"All Agents"** in the sidebar. You see:
 - Click any card to see detailed view
 
 **Filter by BU:**
-- Click "Hindalco", "UltraTech", "ABCL", "FinOps" buttons
+- Click "Treasury", "Manufacturing", "ABCL", "FinOps" buttons
 - Only agents from that BU are shown
 
 ### Agent Detail View
@@ -199,7 +199,7 @@ When registering an agent, check **"Require approval for write actions"**. This 
 Shows live cards that auto-refresh every 3 seconds:
 
 ```
-procurement-agent  hindalco  TIER_2               2m ago
+procurement-agent  treasury  TIER_2               2m ago
 sap_create_po
   supplier: ABC Corp
   amount:   225000
@@ -213,7 +213,7 @@ sap_create_po
 After an agent makes a decision, it appears in **"Review Queue"**:
 
 ```
-procurement-agent  hindalco                    92% confidence
+procurement-agent  treasury                    92% confidence
 Input:    PR-1234: 5000kg aluminium sheets
 Decision: Recommend Supplier ABC at Rs.45/kg
 Reasoning: Lowest cost among CPCB-certified

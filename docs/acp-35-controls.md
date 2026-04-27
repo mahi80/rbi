@@ -142,7 +142,7 @@ results = engine.evaluate("sap_create_po", {
 from acp.controls.versioning import PromptRegistry
 
 registry = PromptRegistry()
-registry.register("v1.0.0", "You are a procurement agent for Hindalco...")
+registry.register("v1.0.0", "You are a procurement agent for Treasury...")
 registry.register("v1.1.0", "You are an advanced procurement agent...")
 
 registry.activate("v1.0.0", approved_by="CDO")
@@ -170,7 +170,7 @@ registry.rollback("v1.0.0")
 ```python
 from acp.controls.tracing import Tracer, TracingConfig
 
-tracer = Tracer(TracingConfig(), agent_name="procurement", business_unit="hindalco")
+tracer = Tracer(TracingConfig(), agent_name="procurement", business_unit="treasury")
 
 # Trace tool calls
 span = tracer.start_span("sap_query", span_type="tool_call", input_data={"query": "PR-1234"})
@@ -282,7 +282,7 @@ from acp.controls.security import SecurityGuard, SecurityConfig, DataClassificat
 
 guard = SecurityGuard(
     SecurityConfig(zero_credential_injection=True),
-    business_unit="hindalco",
+    business_unit="treasury",
 )
 
 # Detect credentials in prompts (BLOCKS prompt injection attacks)
@@ -291,7 +291,7 @@ guard.validate_no_credentials("Call SAP with api_key=sk-12345")
 
 # Cross-BU access control
 guard.check_data_access("customer_pricing", DataClassification.RESTRICTED,
-                        requesting_bu="ultratech")
+                        requesting_bu="manufacturing")
 # Returns False — cross-BU access denied
 ```
 
@@ -523,13 +523,13 @@ if exp.is_significant():
 from acp.controls.tenant import TenantIsolator
 
 isolator = TenantIsolator()
-isolator.register("hindalco", allowed_resources=["sap_hindalco", "mes_hindalco"])
-isolator.register("ultratech", allowed_resources=["sap_ultratech"])
+isolator.register("treasury", allowed_resources=["sap_treasury", "mes_treasury"])
+isolator.register("manufacturing", allowed_resources=["sap_manufacturing"])
 
-isolator.check_access("hindalco", "sap_hindalco")      # OK
-isolator.check_access("hindalco", "sap_ultratech")      # Raises TenantViolation
+isolator.check_access("treasury", "sap_treasury")      # OK
+isolator.check_access("treasury", "sap_manufacturing")      # Raises TenantViolation
 
-isolator.record_tokens("hindalco", tokens=5000)  # Track quota
+isolator.record_tokens("treasury", tokens=5000)  # Track quota
 ```
 
 ---
@@ -561,7 +561,7 @@ manager.revoke("user_123", "data_storage")   # GDPR right to withdraw
 from acp.controls.agent_auth import AgentAuthenticator
 
 auth = AgentAuthenticator()
-identity = auth.register("procurement-agent", "hindalco")
+identity = auth.register("procurement-agent", "treasury")
 
 # Sign intent (proves agent intended this action)
 intent = auth.sign_intent(
