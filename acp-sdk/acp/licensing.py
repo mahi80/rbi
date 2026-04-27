@@ -9,7 +9,7 @@ Usage:
 
     client = LicenseClient(
         license_key="ACP-PRO-HIND-...",
-        server_url="https://license.acp-governance.dev",
+        server_url="https://license.acpgovernance.com",
     )
 
     if client.is_valid():

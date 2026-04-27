@@ -1,5 +1,76 @@
 # acp-sdk changelog
 
+## 0.4.1 — 2026-04-27
+
+Headline: **PyPI release prep** — Apache-2.0 LICENSE shipped in the wheel,
+internal hostnames/IPs scrubbed from the bundled operator guide, and the
+Community-tier 5-agent cap is now actually enforced at `govern()` time
+(was previously dead code).
+
+### New
+
+- **`LICENSE`** — Apache License 2.0 file at the package root, shipped in
+  both wheel and sdist. `pyproject.toml` `license` and classifier updated
+  to match.
+- **`acp.agent_registry`** — per-machine tracker for distinct agent names
+  registered via `govern()`. Backed by `~/.acp/agents.json` (override with
+  `ACP_HOME`). API: `register_agent(name, max_agents)`,
+  `list_agent_names()`. Idempotent on existing names; atomic write;
+  recovers gracefully from a corrupt file.
+- **`acp.errors.ACPLicenseLimitError`** — raised by `register_agent()`
+  when a previously-unseen name would push the count above the cap.
+  Message points the operator at the upgrade URL.
+- **5-agent Community-tier cap is now live** in `govern()`. The
+  `LicenseClient` is created on every `govern()` call (was previously
+  gated on `if license_key:`), so the FREE tier's existing
+  `max_agents=5` ceiling now actually clamps. Higher-tier licenses raise
+  the cap from the server (PRO=50, ENTERPRISE=server-controlled,
+  DASHBOARD_MANAGED=999999).
+
+### Fixes
+
+- `acp/__init__.py` `__version__` was stuck at `0.1.0` while the package
+  shipped as 0.4.0; both now sync to `0.4.1`.
+- `pyproject.toml` `license = "MIT"` corrected to `Apache-2.0` (the
+  intent all along; no LICENSE file was present to disambiguate).
+- `pyproject.toml` `[project.urls] Dashboard` removed — Dashboard is a
+  hosted service, not a project URL.
+- `pyproject.toml` `[tool.hatch.build.targets.sdist] exclude` added to
+  keep tests/ out of the sdist (wheel was already excluded via
+  `packages = ["acp", "scanners"]`).
+- `acp/q_knowledge/ai_guide.md` — internal hostnames (`vm-mirofish`),
+  IPs (`20.219.134.205`), Azure resource group names
+  (`RG-ACP-DASHBOARD`), and internal git URLs (`mahi80/AgentControl`,
+  `mahi80/rbi`) replaced with generic placeholders. The dashboard's
+  `ai_guide.md` is re-synced from the scrubbed copy.
+- `acp/__init__.py` docstring example: `bu="hindalco"` (internal client
+  name) → `bu="treasury"` (generic).
+- `acp/licensing.py` docstring URL: `license.acp-governance.dev` →
+  `license.acpgovernance.com` (matches the live server URL).
+
+### Tests
+
+- `tests/test_agent_registry.py` — 11 new tests covering the cap fires
+  at #6, license-key bypass via higher `max_agents`, idempotence on
+  existing names, corrupt-JSON recovery, persistence across calls.
+
+### Breaking
+
+- None for end users. Behaviour change: a Community-tier install (no
+  `ACP_LICENSE_KEY`, no `ACP_DASHBOARD_URL`) will now refuse to register
+  a 6th distinct agent name. The cap was always documented; it just
+  wasn't enforced until this release.
+
+### Upgrading
+
+```bash
+pip install --upgrade git+https://github.com/mahi80/rbi.git@acp-sdk-v0.4.1#subdirectory=acp-sdk
+```
+
+If you hit `ACPLicenseLimitError` on upgrade: either consolidate to ≤5
+distinct agent names, or set `ACP_LICENSE_KEY` to an enterprise license.
+The registry lives at `~/.acp/agents.json` if you need to inspect it.
+
 ## 0.4.0 — 2026-04-26
 
 Headline: **Q's full knowledge bundled in the SDK** so a client-premises

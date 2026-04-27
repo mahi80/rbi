@@ -99,3 +99,13 @@ class ACPError:
             "ACP-502": "Cache read/write failure",
         }
         return descriptions.get(code, f"ACP error: {code}")
+
+
+class ACPLicenseLimitError(Exception):
+    """Raised when registering a new agent would exceed the licensed cap.
+
+    Community tier (no ACP_LICENSE_KEY, no ACP_DASHBOARD_URL) permits 5
+    distinct agent names per machine, tracked in ~/.acp/agents.json. Set
+    ACP_LICENSE_KEY to an enterprise license to raise the cap.
+    """
+    pass
