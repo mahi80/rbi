@@ -35,9 +35,8 @@ logger = logging.getLogger("acp.mascot_control_advisor")
 # ``validate_proposals`` strips it BEFORE the endpoint sees it, and
 # the endpoint validates again BEFORE writing to disabled_controls.
 #
-# The plan's intent (data protection, injection defence, output safety,
-# compliance, fairness) maps to canonical Q-numbers as follows:
-#   Q25 PIIScanner            — data-protection floor
+# The plan's intent (injection defence, output safety, compliance, fairness)
+# maps to canonical Q-numbers as follows:
 #   Q29 InjectionFirewall     — injection defence
 #   Q28 HallucinationGuard    — output safety
 #   Q13 ComplianceTracker     — regulatory floor
@@ -46,11 +45,24 @@ logger = logging.getLogger("acp.mascot_control_advisor")
 # Q6 AutonomyGate is sacred *as a relaxation target* (we never propose
 # adding Q6 to disabled_controls); the autonomy_tier proposal handles
 # the only legitimate relaxation path (TIER_1 → TIER_2, never TIER_3).
+# The frontend treats Q6 as ALWAYS-ON and includes it in the form's
+# enabled_controls so this sacred check passes; if you ever break that
+# wiring, the onboarding form will start blocking with a sacred-Q6 card.
+#
+# Q25 PIIScanner was previously in this set as the "data-protection floor",
+# but Q25 is currently a RESERVED slot in the frontend
+# (acp-dashboard/frontend/src/constants/controls.ts RESERVED_CONTROLS) —
+# the control class isn't implemented yet, so there's no checkbox an
+# operator can toggle. Including it in the sacred set caused the advisor
+# to BLOCK every onboarding with "re-enable Q25 to proceed", a hard
+# dead-end with no UI affordance. Re-add Q25 here when a real PIIScanner
+# control class lands AND the frontend's CONTROL_GROUPS or
+# ALWAYS_ON_CONTROLS exposes it. Until then, PII handling is covered
+# operationally via Q31 MemoryGovernor + Q8 SecurityGuard.
 
 _SACRED_CONTROLS: frozenset[str] = frozenset({
     "Q6",   # AutonomyGate — autonomy_tier proposal handles this
     "Q13",  # ComplianceTracker — regulatory floor
-    "Q25",  # PIIScanner — data-protection floor
     "Q28",  # HallucinationGuard — output safety
     "Q29",  # InjectionFirewall — injection defence
 })

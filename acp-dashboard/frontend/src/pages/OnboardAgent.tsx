@@ -50,7 +50,16 @@ const CRITICALITY_RECOMMENDATIONS: Record<string, { text: string; template: stri
   SUPER_CRITICAL: { text: 'Recommended: Strict + Manual approval for ALL actions + TIER_1 read-only', template: 'strict', color: '#7f1d1d' },
 };
 
-import { CONTROL_GROUPS, ALL_CONTROL_IDS } from '../constants/controls';
+import { CONTROL_GROUPS, ALL_CONTROL_IDS, ALWAYS_ON_CONTROLS } from '../constants/controls';
+
+// IDs the form needs to send in `enabled_controls` so the backend's
+// sacred-set check passes. Includes the 30 user-toggleable controls
+// PLUS the always-on Q6 + Q15 (which have no checkbox but are still
+// "active" from the backend's perspective).
+const ENABLED_CONTROLS_INITIAL_VALUE: string[] = [
+  ...ALL_CONTROL_IDS,
+  ...ALWAYS_ON_CONTROLS.map(c => c.id),
+];
 
 const COMPLIANCE_FRAMEWORKS = [
   { value: 'eu_ai_act', label: 'EU AI Act' },
@@ -432,7 +441,7 @@ export default function OnboardAgent() {
         rate_limiter: { global_limit: v.rate_limit_global || 100 },
         confidentiality: { default_level: v.default_classification || 'INTERNAL' },
         data_flow: { require_consent_for_cross_bu: v.cross_bu_consent !== false },
-        enabled_controls: v.enabled_controls || ALL_CONTROL_IDS,
+        enabled_controls: v.enabled_controls || ENABLED_CONTROLS_INITIAL_VALUE,
         disabled_controls: ALL_CONTROL_IDS.filter((id: string) => !(v.enabled_controls || []).includes(id)),
       },
       workflow_budget_usd: v.workflow_budget || 0, per_million_tokens_usd: v.per_million_token_cost || 0,
@@ -481,7 +490,7 @@ export default function OnboardAgent() {
         tool_default_deny: false, memory_pii_mode: 'redact', memory_retention_days: 90,
         provenance_watermark: true, rate_limit_global: 100,
         default_classification: 'INTERNAL', cross_bu_consent: true,
-        enabled_controls: ALL_CONTROL_IDS,
+        enabled_controls: ENABLED_CONTROLS_INITIAL_VALUE,
       }}>
         {/* ── Step 1: Organization ── */}
         {step === 0 && (
@@ -900,15 +909,31 @@ export default function OnboardAgent() {
               const selected: string[] = watchedEnabledControls || [];
               const totalIds = CONTROL_GROUPS.flatMap(g => g.controls.map(c => c.id));
               const enabledCount = selected.filter(id => totalIds.includes(id)).length;
+              // Q's BLOCK cards that target the `enabled_controls` field —
+              // echoed inline here at the top of the panel so the operator
+              // sees the warning right next to the controls they need to
+              // change. Same advice still appears in the right-rail card
+              // for the bird's-eye view; this is a redundancy-on-purpose.
+              const enabledControlsBlocks = qAdvice.filter(
+                a => a.severity === 'block' && a.field === 'enabled_controls',
+              );
 
               const toggleGroup = (groupIds: string[], checked: boolean) => {
                 const current = new Set<string>(form.getFieldValue('enabled_controls') || []);
                 if (checked) groupIds.forEach(id => current.add(id));
+                // Always-on IDs are NOT in groupIds (they're invisible to
+                // the user) so they're never accidentally cleared by
+                // toggleGroup. setAll(false) below also preserves them.
                 else groupIds.forEach(id => current.delete(id));
                 form.setFieldValue('enabled_controls', Array.from(current));
               };
               const setAll = (checked: boolean) => {
-                form.setFieldValue('enabled_controls', checked ? [...totalIds] : []);
+                // Always-on controls survive Clear-all — they're forced.
+                const alwaysOnIds = ALWAYS_ON_CONTROLS.map(c => c.id);
+                form.setFieldValue(
+                  'enabled_controls',
+                  checked ? [...totalIds, ...alwaysOnIds] : [...alwaysOnIds],
+                );
               };
 
               return (
@@ -921,7 +946,8 @@ export default function OnboardAgent() {
                   }}>
                     <div>
                       <Text strong style={{ fontSize: 14, color: '#4338ca' }}>
-                        {enabledCount} of {totalIds.length} controls enabled
+                        {enabledCount} of {totalIds.length} configurable
+                        {' '}+ {ALWAYS_ON_CONTROLS.length} always-on
                       </Text>
                       <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
                         Click a category to fine-tune — or leave everything on (recommended for banking).
@@ -931,6 +957,73 @@ export default function OnboardAgent() {
                       <Button size="small" onClick={() => setAll(true)}>Enable all</Button>
                       <Button size="small" onClick={() => setAll(false)}>Clear all</Button>
                     </Space>
+                  </div>
+
+                  {/* Inline BLOCK echo — Q's enabled_controls cards rendered
+                      directly above the panel they refer to so the operator
+                      doesn't have to triangulate with the right rail. */}
+                  {enabledControlsBlocks.map(a => (
+                    <Alert
+                      key={a.code}
+                      type="error"
+                      showIcon
+                      style={{ marginBottom: 12 }}
+                      message={`Q is blocking — ${a.code}`}
+                      description={
+                        <div>
+                          <div style={{ marginBottom: 8 }}>{a.message}</div>
+                          {a.recommended_change && (
+                            <Space>
+                              <Button
+                                size="small"
+                                type="primary"
+                                onClick={() => applyQRecommendation(a.recommended_change as Record<string, any>)}
+                              >
+                                Apply Q's fix
+                              </Button>
+                              <Button size="small" onClick={() => dismissQAdvice(a.code, a.severity)}>
+                                Dismiss
+                              </Button>
+                            </Space>
+                          )}
+                        </div>
+                      }
+                    />
+                  ))}
+
+                  {/* Always-on subsection — Q6 + Q15 are forced by policy
+                      and have no toggle. Showing them here (locked) closes
+                      the "30 of 30" lie and explains WHY they can't be
+                      disabled at onboarding. */}
+                  <div style={{
+                    padding: '10px 14px', marginBottom: 12,
+                    background: '#fafafa', border: '1px solid #e5e7eb',
+                    borderLeft: '3px solid #94a3b8', borderRadius: 8,
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                      <span style={{ fontSize: 14 }}>🔒</span>
+                      <Text strong style={{ fontSize: 13, color: '#475569' }}>
+                        Always-on per policy
+                      </Text>
+                      <Tooltip title="These run on every agent and can't be disabled at onboarding. The relaxation engine reviews them after 30 calm days.">
+                        <QuestionCircleOutlined style={{ color: '#94a3b8', fontSize: 12 }} />
+                      </Tooltip>
+                    </div>
+                    <div style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+                      gap: '4px 16px',
+                    }}>
+                      {ALWAYS_ON_CONTROLS.map(ctrl => (
+                        <Checkbox key={ctrl.id} checked disabled style={{ fontSize: 12, alignItems: 'flex-start' }}>
+                          <div>
+                            <span style={{ fontWeight: 600, color: '#475569' }}>{ctrl.id}</span>{' '}
+                            <span style={{ fontWeight: 500 }}>{ctrl.name}</span>
+                          </div>
+                          <div style={{ color: '#94a3b8', fontSize: 11 }}>{ctrl.desc}</div>
+                        </Checkbox>
+                      ))}
+                    </div>
                   </div>
 
                   <Form.Item name="enabled_controls" valuePropName="value" style={{ marginBottom: 0 }}>

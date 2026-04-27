@@ -115,22 +115,27 @@ def test_r002_does_not_match_substring_transmission():
 
 # ── R003: SACRED_OFF ────────────────────────────────────────────────────
 
-def test_r003_missing_q25_on_financial_blocks():
+def test_r003_q25_no_longer_sacred():
+    """2026-04-27 fix: Q25 PIIScanner was removed from _SACRED_CONTROLS
+    because it's a reserved slot in the frontend (no checkbox to toggle).
+    Sending the legacy enabled_controls list (no Q25) should NOT fire a
+    SACRED_OFF:Q25 BLOCK any more."""
     snap = _financial_snapshot(enabled_controls=["Q6", "Q13", "Q14", "Q28", "Q29"])
     out = qoa.r003_sacred_unchecked(snap)
     codes = _codes(out)
-    assert "SACRED_OFF:Q25" in codes
-    assert all(a["severity"] == qoa.SEVERITY_BLOCK for a in out)
+    assert "SACRED_OFF:Q25" not in codes
+    # And the non-Q25 sacred set is fully covered → zero blocks.
+    assert out == [], f"expected no blocks, got {codes}"
 
 
 def test_r003_missing_q14_blocks_only_on_financial():
     """Q14 is sacred on financial BU but relaxable elsewhere."""
-    fin = _financial_snapshot(enabled_controls=["Q6", "Q13", "Q25", "Q28", "Q29"])
+    fin = _financial_snapshot(enabled_controls=["Q6", "Q13", "Q28", "Q29"])
     fin_codes = _codes(qoa.r003_sacred_unchecked(fin))
     assert "SACRED_OFF:Q14" in fin_codes
 
     nonfin = _financial_snapshot(bu="marketing",
-                                 enabled_controls=["Q6", "Q13", "Q25", "Q28", "Q29"])
+                                 enabled_controls=["Q6", "Q13", "Q28", "Q29"])
     nonfin_codes = _codes(qoa.r003_sacred_unchecked(nonfin))
     assert "SACRED_OFF:Q14" not in nonfin_codes
 
@@ -138,8 +143,32 @@ def test_r003_missing_q14_blocks_only_on_financial():
 def test_r003_one_card_per_missing_sacred():
     snap = _financial_snapshot(enabled_controls=["Q1"])  # only Q1; everything sacred missing
     codes = _codes(qoa.r003_sacred_unchecked(snap))
-    expected = {f"SACRED_OFF:{c}" for c in {"Q6", "Q13", "Q14", "Q25", "Q28", "Q29"}}
+    # Q25 removed from sacred 2026-04-27 (see test_r003_q25_no_longer_sacred).
+    expected = {f"SACRED_OFF:{c}" for c in {"Q6", "Q13", "Q14", "Q28", "Q29"}}
     assert set(codes) == expected
+
+
+def test_r003_form_default_enabled_controls_passes_sacred_check():
+    """The form sends ALL_CONTROL_IDS + ALWAYS_ON_CONTROLS in
+    enabled_controls. With Q6 always-on now included, the financial-BU
+    sacred check should pass with zero BLOCKs at form load."""
+    # Mirror what OnboardAgent.tsx ENABLED_CONTROLS_INITIAL_VALUE sends.
+    # The 30 toggleables + the 2 always-on (Q6, Q15).
+    toggleables = [
+        "Q1", "Q2", "Q3", "Q4", "Q5", "Q7", "Q8", "Q9", "Q10", "Q11",
+        "Q12", "Q13", "Q14", "Q15", "Q16", "Q17", "Q18", "Q19", "Q21",
+        "Q22", "Q23", "Q24", "Q28", "Q29", "Q30", "Q31", "Q32", "Q33",
+        "Q34", "Q35",
+    ]
+    always_on = ["Q6", "Q15"]
+    # NB: Q15 is in CONTROL_GROUPS' Compliance & Audit AND in ALWAYS_ON
+    # — duplicates are fine for the sacred-set diff.
+    snap = _financial_snapshot(enabled_controls=toggleables + always_on)
+    out = qoa.r003_sacred_unchecked(snap)
+    assert out == [], (
+        f"form's default enabled_controls should yield zero sacred-off "
+        f"BLOCKs, got {_codes(out)}"
+    )
 
 
 def test_r003_empty_enabled_controls_skipped():
