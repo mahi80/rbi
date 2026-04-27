@@ -26,6 +26,10 @@ spec:
               containerPort: 3000
               protocol: TCP
           env:
+            # alembic shim runs from /usr/local/bin/ not /app — without
+            # PYTHONPATH the container startup fails ModuleNotFoundError on db.
+            - name: PYTHONPATH
+              value: "/app/acp-sdk:/app/acp-evolve:/app"
             - name: ACP_DATABASE_URL
               {{- if .Values.postgres.embedded }}
               value: "postgresql://acpadmin:$(POSTGRES_PASSWORD)@{{ include "acp.fullname" . }}-postgres:5432/acp?sslmode=disable"

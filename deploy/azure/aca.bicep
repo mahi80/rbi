@@ -149,6 +149,10 @@ resource acaApp 'Microsoft.App/containerApps@2024-03-01' = {
           image: 'acpgovernance/acp:${imageTag}'
           resources: { cpu: json('1.0'), memory: '2.0Gi' }
           env: [
+            // PYTHONPATH so alembic can find /app/db.py + bundled SDKs
+            // (alembic shim runs from /usr/local/bin/, not /app — without
+            // this env var, startup fails ModuleNotFoundError on db).
+            { name: 'PYTHONPATH', value: '/app/acp-sdk:/app/acp-evolve:/app' }
             { name: 'ACP_DATABASE_URL', value: 'postgresql://acpadmin:${adminPassword}@${pg.properties.fullyQualifiedDomainName}:5432/acp?sslmode=require' }
             { name: 'ACP_API_KEY', secretRef: 'api-key' }
             { name: 'ACP_DASHBOARD_SECRET_KEY', secretRef: 'session-key' }

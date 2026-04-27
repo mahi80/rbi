@@ -68,6 +68,13 @@ services:
     ports:
       - "${ACP_BIND_HOST:-0.0.0.0}:${ACP_PORT:-3000}:3000"
     environment:
+      # ── Python path so alembic can find /app/db.py and the bundled SDKs ──
+      # The Dockerfile sets WORKDIR /app but `alembic` is a console_scripts
+      # shim launched from /usr/local/bin/, so Python's sys.path[0] is the
+      # script dir not /app. Without this env var alembic startup fails with
+      # `ModuleNotFoundError: No module named 'db'` on Container Apps / K8s.
+      PYTHONPATH: /app/acp-sdk:/app/acp-evolve:/app
+
       # ── Database + cache ───────────────────────────────────────
       ACP_DATABASE_URL: postgresql://${POSTGRES_USER:-acpadmin}:${POSTGRES_PASSWORD}@acp-postgres:5432/${POSTGRES_DB:-acp}?sslmode=disable
       ACP_REDIS_URL: redis://acp-redis:6379/0

@@ -194,6 +194,9 @@ Resources:
           ImageConfiguration:
             Port: "3000"
             RuntimeEnvironmentVariables:
+              # alembic shim runs from /usr/local/bin/ not /app — without
+              # PYTHONPATH the startup fails ModuleNotFoundError: 'db'.
+              PYTHONPATH: "/app/acp-sdk:/app/acp-evolve:/app"
               ACP_DATABASE_URL: !Sub "postgresql://acpadmin:${DBPassword}@${Database.Endpoint.Address}:5432/acp?sslmode=require"
               AI_ASSISTANT_MODEL: "llama-3.3-70b-versatile"
               ACP_THREAT_IMPACT_SCAN: !Ref EnableThreatImpactScan

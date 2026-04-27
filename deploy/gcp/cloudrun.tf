@@ -148,6 +148,9 @@ resource "google_cloud_run_v2_service" "acp" {
         limits = { cpu = "1", memory = "2Gi" }
         cpu_idle = false   # keep CPU running for hourly cron ticks
       }
+      # alembic shim runs from /usr/local/bin/ not /app — without PYTHONPATH
+      # the container startup fails ModuleNotFoundError: 'db'.
+      env { name = "PYTHONPATH", value = "/app/acp-sdk:/app/acp-evolve:/app" }
       env {
         name  = "ACP_DATABASE_URL"
         value = "postgresql://acpadmin:${var.db_password}@${google_sql_database_instance.acp.private_ip_address}:5432/acp?sslmode=require"
