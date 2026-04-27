@@ -115,6 +115,12 @@ export default function AIPolicy() {
   });
 
   const exportPdf = async (id: string) => {
+    // H2 fix (2026-04-27): Safari/Firefox sometimes save a 0-byte file
+    // when revokeObjectURL fires before the download stream finishes
+    // reading the blob. Also some browsers require the anchor to be in
+    // the DOM before .click() will trigger the download. Pattern:
+    // (1) appendChild before click, (2) removeChild + revoke on a
+    // setTimeout so the browser has a tick to start the download.
     try {
       const resp = await api.post(`/api/ai-policy/${id}/export`, {}, {
         responseType: 'blob',
@@ -123,8 +129,13 @@ export default function AIPolicy() {
       const a = document.createElement('a');
       a.href = url;
       a.download = `AIPolicy_${id}.pdf`;
+      a.style.display = 'none';
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => {
+        try { document.body.removeChild(a); } catch { /* already removed */ }
+        URL.revokeObjectURL(url);
+      }, 1500);
       message.success('PDF downloaded');
     } catch (e) {
       message.error('Export failed');
