@@ -40,12 +40,12 @@ gh api -X PUT "repos/${REPO}/branches/${BRANCH}/protection" \
     "strict": true,
     "contexts": ["acp-verifier"]
   },
-  "enforce_admins": true,
+  "enforce_admins": false,
   "required_pull_request_reviews": {
     "required_approving_review_count": 1,
     "dismiss_stale_reviews": true,
     "require_code_owner_reviews": true,
-    "require_last_push_approval": true
+    "require_last_push_approval": false
   },
   "restrictions": null,
   "allow_force_pushes": false,
