@@ -455,3 +455,15 @@ curl -sk -X POST -H "Content-Type: application/json" \
 - **CISO Q&A pack**: `docs/q-ciso-brief.md` + ai_guide.md sections "CISO talking points" and "Why AEGIS is the right answer to RBI FREE-AI".
 
 _Last refreshed: 2026-04-27, post-v59.5.3 deploy._
+
+---
+
+**Word version**: a regulator/CISO-formatted `.docx` of this report (title page + TOC + heading hierarchy + tables + monospace code blocks + page numbers) is generated from this markdown via `scripts/md_to_docx.js` and lives at `docs/RBI_FREE-AI_Conformance_Report.docx`. Regenerate after edits with:
+
+```bash
+NODE_PATH="$(npm root -g)" node scripts/md_to_docx.js \
+  docs/rbi-free-ai-conformance.md \
+  docs/RBI_FREE-AI_Conformance_Report.docx
+```
+
+Requires `npm install -g docx marked` (one-time setup).
