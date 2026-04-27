@@ -9976,6 +9976,69 @@ def _load_ai_threat_intel() -> dict:
     return _AI_THREAT_INTEL
 
 
+# ── B10: audit_log tamper-evidence — verify endpoint ────────────────────
+#
+# Walks a partition's hash chain and reports integrity. Regulator-facing
+# read operation; require_api_key is enough — this is read-only and the
+# reply is the same auditable evidence whether it comes from the SDK or
+# a browser. For offline regulator verification, the public key + a row
+# dump are sufficient (see acp-sdk/keys/aegis-pubkey.pem).
+
+@app.get("/api/audit/verify", dependencies=[Depends(require_api_key)])
+async def verify_audit_chain(
+    partition: str = "",
+    bu: str = "",
+    from_dt: str = "",
+    to_dt: str = "",
+):
+    """Verify the audit-log hash chain for a partition or BU.
+
+    Either ``partition`` (e.g. ``bu:lending``, ``global``) or ``bu``
+    (shortcut for ``bu:<bu>``) must be supplied. ``from_dt`` / ``to_dt``
+    are optional ISO-8601 bounds.
+
+    Returns the dict from ``audit_chain.verify_partition`` plus a top-level
+    ``ok`` flag (False if chain broken or args invalid).
+    """
+    if not partition:
+        if bu:
+            partition = f"bu:{bu}"
+        else:
+            return JSONResponse(
+                {"ok": False, "error": "partition or bu is required"}, 400,
+            )
+    try:
+        from_d = datetime.fromisoformat(from_dt.replace("Z", "")) if from_dt else None
+    except Exception:
+        return JSONResponse({"ok": False, "error": "from_dt must be ISO-8601"}, 400)
+    try:
+        to_d = datetime.fromisoformat(to_dt.replace("Z", "")) if to_dt else None
+    except Exception:
+        return JSONResponse({"ok": False, "error": "to_dt must be ISO-8601"}, 400)
+    try:
+        import audit_chain
+        with _db_session() as s:
+            report = audit_chain.verify_partition(s, partition, from_d, to_d)
+        return {"ok": report["chain_intact"], **report}
+    except Exception as exc:  # noqa: BLE001
+        logger.error(f"[audit] verify failed: {exc}", exc_info=True)
+        return JSONResponse({"ok": False, "error": "verification failed"}, status_code=500)
+
+
+@app.get("/api/audit/partitions", dependencies=[Depends(require_api_key)])
+async def list_audit_partitions():
+    """List the chain partitions present in the audit_log. Useful for the
+    verifier UI dropdown — typically ``bu:<each-BU>`` plus ``global`` plus
+    the ``legacy:pre-chain-era`` sentinel."""
+    try:
+        import audit_chain
+        with _db_session() as s:
+            return {"partitions": audit_chain.list_partitions(s)}
+    except Exception as exc:  # noqa: BLE001
+        logger.error(f"[audit] list partitions failed: {exc}")
+        return JSONResponse({"error": "list failed"}, status_code=500)
+
+
 # ── v59.4: Threat-Impact Detector — on-demand scan endpoint ────────────
 #
 # Scheduled hourly tick lives in the AsyncIOScheduler block (gated by
