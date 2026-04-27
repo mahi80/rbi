@@ -23,7 +23,7 @@ class TestBedrockAgentCore:
             loop_guard=LoopGuardConfig(max_iterations=15),
             cost=CostConfig(budget_per_task_usd=1.0),
             autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
-            tenant=TenantConfig(business_unit="hindalco"),
+            tenant=TenantConfig(business_unit="treasury"),
             **kwargs,
         )
         guard = ACPGuard(config)
@@ -36,14 +36,14 @@ class TestBedrockAgentCore:
         assert cfg["governance"]["max_iterations"] == 15
         assert cfg["governance"]["autonomy_tier"] == "TIER_2"
         assert cfg["governance"]["require_human_approval"] is True
-        assert cfg["governance"]["business_unit"] == "hindalco"
-        assert "hindalco" in cfg["memory"]["strategies"][0]["summaryMemoryStrategy"]["namespaceTemplates"][0]
+        assert cfg["governance"]["business_unit"] == "treasury"
+        assert "treasury" in cfg["memory"]["strategies"][0]["summaryMemoryStrategy"]["namespaceTemplates"][0]
 
     def test_gateway_interceptor_policy(self):
         adapter = self._make()
         policy = adapter.get_gateway_interceptor_policy()
         assert policy["agent_name"] == "procurement-agent"
-        assert policy["business_unit"] == "hindalco"
+        assert policy["business_unit"] == "treasury"
         assert len(policy["rules"]) >= 4
         rule_names = [r["name"] for r in policy["rules"]]
         assert "loop_guard" in rule_names
@@ -59,7 +59,7 @@ class TestBedrockAgentCore:
         assert len(statements) == 4
         # Secrets scoped to BU
         secrets_stmt = [s for s in statements if s["Sid"] == "SecretsAccess"][0]
-        assert "hindalco" in secrets_stmt["Resource"]
+        assert "treasury" in secrets_stmt["Resource"]
 
     def test_a2a_config(self):
         adapter = self._make()
@@ -102,7 +102,7 @@ class TestBedrockAgentCore:
         assert len(metrics) == 4
         assert metrics[0]["MetricName"] == "ACPIterationCount"
         assert metrics[0]["Value"] == 1
-        assert metrics[0]["Dimensions"][1]["Value"] == "hindalco"
+        assert metrics[0]["Dimensions"][1]["Value"] == "treasury"
 
 
 # ── Microsoft Copilot Studio ──
@@ -113,7 +113,7 @@ class TestCopilotStudio:
         config = ACPConfig(
             agent_name="support-copilot",
             autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
-            tenant=TenantConfig(business_unit="ultratech"),
+            tenant=TenantConfig(business_unit="manufacturing"),
             security=SecurityConfig(data_classification=DataClassification.CONFIDENTIAL),
             compliance=ComplianceConfig(retention_days=90),
             risk_rating=RiskRating.HIGH,
@@ -141,7 +141,7 @@ class TestCopilotStudio:
     def test_dlp_policy(self):
         adapter = self._make()
         dlp = adapter.get_dlp_policy()
-        assert "ultratech" in dlp["policyName"]
+        assert "manufacturing" in dlp["policyName"]
         assert dlp["auditSettings"]["retentionDays"] == 90
         assert dlp["auditSettings"]["sentinelIntegration"] is True
 
@@ -155,7 +155,7 @@ class TestCopilotStudio:
     def test_environment_config(self):
         adapter = self._make()
         env = adapter.get_environment_config()
-        assert env["environmentName"] == "ACP_ultratech"
+        assert env["environmentName"] == "ACP_manufacturing"
         assert env["type"] == "Sandbox"  # HIGH risk = Sandbox
         assert env["settings"]["enableAuditLogs"] is True
 
@@ -169,7 +169,7 @@ class TestAzureAIFoundry:
             agent_name="analytics-agent",
             agent_version="2.1.0",
             autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
-            tenant=TenantConfig(business_unit="hindalco"),
+            tenant=TenantConfig(business_unit="treasury"),
             compliance=ComplianceConfig(frameworks=["EU_AI_ACT", "GDPR"]),
             **kwargs,
         )
@@ -181,7 +181,7 @@ class TestAzureAIFoundry:
         cfg = adapter.get_agent_config()
         assert cfg["name"] == "analytics-agent"
         assert cfg["metadata"]["acp_version"] == "2.1.0"
-        assert cfg["metadata"]["acp_bu"] == "hindalco"
+        assert cfg["metadata"]["acp_bu"] == "treasury"
         assert cfg["metadata"]["acp_tier"] == "TIER_2"
 
     def test_thread_config(self):
@@ -218,14 +218,14 @@ class TestAzureAIFoundry:
     def test_purview_config(self):
         adapter = self._make()
         cfg = adapter.get_purview_config()
-        assert cfg["classification"]["business_unit"] == "hindalco"
+        assert cfg["classification"]["business_unit"] == "treasury"
         assert cfg["audit"]["log_all_agent_actions"] is True
         assert "EU_AI_ACT" in cfg["compliance_frameworks"]
 
     def test_project_config(self):
         adapter = self._make()
         cfg = adapter.get_project_config()
-        assert cfg["project_name"] == "acp-hindalco"
+        assert cfg["project_name"] == "acp-treasury"
         assert cfg["networking"]["private_endpoint"] is True
 
     def test_evaluation_config(self):
@@ -269,7 +269,7 @@ class TestAzureAIFoundry:
         assert cfg["endpoint"] == "https://my-foundry.services.ai.azure.com"
         # Existing keys still present — additive change, no regression
         assert cfg["name"] == "analytics-agent"
-        assert cfg["metadata"]["acp_bu"] == "hindalco"
+        assert cfg["metadata"]["acp_bu"] == "treasury"
 
     def test_agent_config_falls_back_to_azure_openai_without_foundry_env(self, monkeypatch):
         """No Foundry env -> existing Azure OpenAI default (gpt-4o)."""

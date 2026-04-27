@@ -41,13 +41,13 @@ curl http://localhost:8080/health
 # Pre-flight tool check
 curl -X POST http://localhost:8080/v1/tool/check \
   -H "Content-Type: application/json" \
-  -d '{"tool_name": "sap_query", "user_role": "operator", "business_unit": "hindalco"}'
+  -d '{"tool_name": "sap_query", "user_role": "operator", "business_unit": "treasury"}'
 
 # Record tool completion
 curl -X POST "http://localhost:8080/v1/tool/complete?session_id=abc&tool_name=sap_query&tokens_used=500&cost_usd=0.01"
 
 # View audit log
-curl http://localhost:8080/v1/audit?business_unit=hindalco
+curl http://localhost:8080/v1/audit?business_unit=treasury
 
 # View metrics
 curl http://localhost:8080/v1/metrics

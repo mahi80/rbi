@@ -37,7 +37,7 @@ agent = Agent(
     instructions="You are a helpful assistant.",
 )
 
-agent = govern(agent, "ms-agent", bu="hindalco", budget=1.0)  # Done.
+agent = govern(agent, "ms-agent", bu="treasury", budget=1.0)  # Done.
 result = await agent.run(query)  # ACP governs all tool calls automatically
 ```
 

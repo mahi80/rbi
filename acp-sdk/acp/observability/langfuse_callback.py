@@ -43,8 +43,8 @@ class ACPLangfuseCallback:
         from acp.observability import ACPLangfuseCallback
 
         callback = ACPLangfuseCallback(
-            project="hindalco-procurement",
-            business_unit="hindalco",
+            project="treasury-procurement",
+            business_unit="treasury",
             cost_budget_usd=100.0,
             quality_threshold=0.85,
         )

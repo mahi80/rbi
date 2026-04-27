@@ -38,13 +38,13 @@ Community-tier 5-agent cap is now actually enforced at `govern()` time
 - `pyproject.toml` `[tool.hatch.build.targets.sdist] exclude` added to
   keep tests/ out of the sdist (wheel was already excluded via
   `packages = ["acp", "scanners"]`).
-- `acp/q_knowledge/ai_guide.md` — internal hostnames (`vm-mirofish`),
-  IPs (`20.219.134.205`), Azure resource group names
-  (`RG-ACP-DASHBOARD`), and internal git URLs (`mahi80/AgentControl`,
-  `mahi80/rbi`) replaced with generic placeholders. The dashboard's
-  `ai_guide.md` is re-synced from the scrubbed copy.
-- `acp/__init__.py` docstring example: `bu="hindalco"` (internal client
-  name) → `bu="treasury"` (generic).
+- `acp/q_knowledge/ai_guide.md` — operator-specific deployment details
+  (host names, IPs, Azure resource group names, internal git URLs)
+  replaced with generic placeholders. The dashboard's `ai_guide.md` is
+  re-synced from the scrubbed copy.
+- Docstring examples and test fixtures in `acp/`, `tests/`, and the
+  bundled docs now use generic BU placeholders (`treasury`,
+  `manufacturing`) instead of names from the internal test corpus.
 - `acp/licensing.py` docstring URL: `license.acp-governance.dev` →
   `license.acpgovernance.com` (matches the live server URL).
 

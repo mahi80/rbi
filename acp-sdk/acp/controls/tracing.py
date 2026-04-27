@@ -85,7 +85,7 @@ class Tracer:
     """Captures full execution traces for audit, debugging, and replay.
 
     Usage:
-        tracer = Tracer(TracingConfig(), agent_name="procurement", business_unit="hindalco")
+        tracer = Tracer(TracingConfig(), agent_name="procurement", business_unit="treasury")
 
         span = tracer.start_span("sap_query", span_type="tool_call", input_data={"query": "..."})
         result = call_sap(...)

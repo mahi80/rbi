@@ -37,7 +37,7 @@ How to deploy ACP-governed agents on real infrastructure. Covers Databricks, Azu
 
 # Cell 2: Configure ACP (1-line approach)
 from acp import govern
-# agent = govern(agent, "hindalco-procurement", bu="hindalco", budget=1.0)
+# agent = govern(agent, "treasury-procurement", bu="treasury", budget=1.0)
 
 # Or full config for advanced control:
 from acp import ACPConfig, ACPGuard, LoopGuardConfig, CostConfig, AutonomyConfig, AutonomyTier, TenantConfig
@@ -45,12 +45,12 @@ from acp.adapters.databricks import DatabricksAdapter
 from acp.controls.policy_engine import Policy, PolicyEngine
 
 config = ACPConfig(
-    agent_name="hindalco-procurement",
+    agent_name="treasury-procurement",
     agent_version="1.0.0",
     loop_guard=LoopGuardConfig(max_iterations=15),
     cost=CostConfig(budget_per_task_usd=1.0),
     autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
-    tenant=TenantConfig(business_unit="hindalco"),
+    tenant=TenantConfig(business_unit="treasury"),
 )
 guard = ACPGuard(config)
 adapter = DatabricksAdapter(guard)
@@ -124,7 +124,7 @@ class ProcurementAgent(mlflow.pyfunc.ResponsesAgent):
 
         if name == "search_suppliers":
             # Real SAP call via Unity Catalog function
-            return spark.sql(f"SELECT * FROM acp_hindalco.suppliers WHERE product = '{args['product']}'").toPandas().to_dict()
+            return spark.sql(f"SELECT * FROM acp_treasury.suppliers WHERE product = '{args['product']}'").toPandas().to_dict()
         elif name == "create_po":
             # Real SAP BAPI call (via connector)
             return sap_connector.create_po(**args)
@@ -157,7 +157,7 @@ w.serving_endpoints.create(
     name=endpoint_config["name"],
     config=endpoint_config["config"],
 )
-# Agent is now live at: https://your-workspace.databricks.com/serving-endpoints/acp-hindalco-procurement/invocations
+# Agent is now live at: https://your-workspace.databricks.com/serving-endpoints/acp-treasury-procurement/invocations
 ```
 
 **Step 4: Query the deployed agent**
@@ -167,7 +167,7 @@ w.serving_endpoints.create(
 from databricks import sql
 
 response = client.chat.completions.create(
-    model="apps/acp-hindalco-procurement",
+    model="apps/acp-treasury-procurement",
     messages=[{"role": "user", "content": "Find aluminium suppliers for PR-1234, 5000kg"}],
 )
 ```
@@ -353,7 +353,7 @@ from azure.ai.projects import AIProjectClient
 from azure.identity import DefaultAzureCredential
 
 client = AIProjectClient(
-    endpoint="https://acp-hindalco.services.ai.azure.com/api/projects/acp-hindalco",
+    endpoint="https://acp-treasury.services.ai.azure.com/api/projects/acp-treasury",
     credential=DefaultAzureCredential(),
 )
 
@@ -419,7 +419,7 @@ import json
 config = ACPConfig(
     agent_name="copilot-procurement",
     autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
-    tenant=TenantConfig(business_unit="hindalco"),
+    tenant=TenantConfig(business_unit="treasury"),
 )
 guard = ACPGuard(config)
 adapter = CopilotStudioAdapter(guard)
@@ -447,7 +447,7 @@ print("All artifacts saved. Import into Copilot Studio + Power Platform.")
 
 1. Go to [copilotstudio.microsoft.com](https://copilotstudio.microsoft.com)
 2. Click **Create** > **New copilot**
-3. Name: `Hindalco Procurement Assistant`
+3. Name: `Treasury Procurement Assistant`
 4. Language: English
 5. Click **Create**
 
@@ -478,7 +478,7 @@ Copilot Studio connects to:
         |
         +-- Q1: Loop check
         +-- Q6: Autonomy check (AAD group → tier)
-        +-- Q18: Tenant check (hindalco only)
+        +-- Q18: Tenant check (treasury only)
         +-- Q2: Policy check (credit limit, CPCB)
         +-- Q11: Cost tracking
         +-- Q4: Audit log
@@ -495,7 +495,7 @@ Copilot Studio connects to:
 4. Add step: **Start and wait for an approval**
    - Approval type: **Approve/Reject — First to respond**
    - Title: `ACP Agent Action: sap_create_po`
-   - Assigned to: `procurement-managers@hindalco.com`
+   - Assigned to: `procurement-managers@treasury.com`
    - Details: Dynamic content from Copilot (supplier, amount, item)
 5. Add condition: **If approved → continue, else → deny**
 6. Add step: **Send response back to Copilot**
@@ -510,7 +510,7 @@ The approval card appears in Teams:
 │ Action: sap_create_po                   │
 │ Supplier: ABC Corp                      │
 │ Amount: Rs.225,000                      │
-│ BU: hindalco                            │
+│ BU: treasury                            │
 │                                         │
 │ Requested by: Operator Raj Kumar        │
 │                                         │
@@ -522,20 +522,20 @@ The approval card appears in Teams:
 
 1. Go to [admin.powerplatform.microsoft.com](https://admin.powerplatform.microsoft.com)
 2. Navigate to **Data Policies** > **+ New Policy**
-3. Name: `ACP_hindalco_DLP` (from `dlp_policy.json`)
+3. Name: `ACP_treasury_DLP` (from `dlp_policy.json`)
 4. Configure:
    - **Business data group**: SAP connector, internal databases
    - **Non-business data group**: Social media, external APIs
    - **Blocked**: Connectors that could leak BU data
-5. Apply to environment: `ACP_hindalco`
+5. Apply to environment: `ACP_treasury`
 
 **Step 7: Set up BU-isolated environment**
 
 1. Go to Power Platform Admin Center > **Environments**
 2. Click **+ New**
-3. Name: `ACP_hindalco` (from `environment_config.json`)
+3. Name: `ACP_treasury` (from `environment_config.json`)
 4. Type: **Sandbox** (for HIGH risk agents) or **Production**
-5. Security group: `SG_hindalco_Copilot_Users`
+5. Security group: `SG_treasury_Copilot_Users`
 6. Enable:
    - Audit logs
    - Microsoft Purview integration

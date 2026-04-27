@@ -716,12 +716,12 @@ graph TB
     GT --> AG[ACPGuard<br/>Loop + Cost + Autonomy]
 
     RA --> MT[MLflow Tracing]
-    MT --> MR[Model Registry<br/>acp_hindalco_agent]
+    MT --> MR[Model Registry<br/>acp_treasury_agent]
     MR --> EP[Serving Endpoint]
     EP --> GR[Mosaic AI Gateway<br/>Llama Guard + PII Block]
     EP --> TR[Traffic Routing<br/>90% v1 / 10% v2]
 
-    GT --> UC[Unity Catalog<br/>acp_hindalco]
+    GT --> UC[Unity Catalog<br/>acp_treasury]
     UC --> ACL[ACLs: Cross-catalog DENIED]
 
     EP --> LM[Lakehouse Monitor]
@@ -742,12 +742,12 @@ graph TB
     GT --> AG[ACPGuard<br/>Loop + Cost + Autonomy]
 
     RA --> MT[MLflow Tracing]
-    MT --> MR[Model Registry<br/>acp_hindalco_agent]
+    MT --> MR[Model Registry<br/>acp_treasury_agent]
     MR --> EP[Serving Endpoint]
     EP --> GR[Mosaic AI Gateway<br/>Llama Guard + PII Block]
     EP --> TR[Traffic Routing<br/>90% v1 / 10% v2]
 
-    GT --> UC[Unity Catalog<br/>acp_hindalco]
+    GT --> UC[Unity Catalog<br/>acp_treasury]
     UC --> ACL[ACLs: Cross-catalog DENIED]
 
     EP --> LM[Lakehouse Monitor]
@@ -829,7 +829,7 @@ sequenceDiagram
 
     Note over GW: Q1: Loop check (3/15)
     Note over GW: Q6: Autonomy (manager=TIER_2)
-    Note over GW: Q18: Tenant (hindalco OK)
+    Note over GW: Q18: Tenant (treasury OK)
     Note over GW: Q8: No credentials
     Note over GW: Q2: Policy (amount < limit)
     Note over GW: Q11: Cost ($0.15 < $0.50)
@@ -855,7 +855,7 @@ sequenceDiagram
 
     Note over GW: Q1: Loop check (3/15)
     Note over GW: Q6: Autonomy (manager=TIER_2)
-    Note over GW: Q18: Tenant (hindalco OK)
+    Note over GW: Q18: Tenant (treasury OK)
     Note over GW: Q8: No credentials
     Note over GW: Q2: Policy (amount < limit)
     Note over GW: Q11: Cost ($0.15 < $0.50)
@@ -963,7 +963,7 @@ One ACP config governing agents across Azure, Databricks, and AWS.
 
 ```mermaid
 graph TB
-    CFG[ACPConfig<br/>agent: procurement<br/>bu: hindalco<br/>budget: $1.00<br/>tier: TIER_2] --> AZ[Azure Agent]
+    CFG[ACPConfig<br/>agent: procurement<br/>bu: treasury<br/>budget: $1.00<br/>tier: TIER_2] --> AZ[Azure Agent]
     CFG --> DB[Databricks Agent]
     CFG --> AW[Bedrock Agent]
 
@@ -994,7 +994,7 @@ graph TB
 
 ```
 graph TB
-    CFG[ACPConfig<br/>agent: procurement<br/>bu: hindalco<br/>budget: $1.00<br/>tier: TIER_2] --> AZ[Azure Agent]
+    CFG[ACPConfig<br/>agent: procurement<br/>bu: treasury<br/>budget: $1.00<br/>tier: TIER_2] --> AZ[Azure Agent]
     CFG --> DB[Databricks Agent]
     CFG --> AW[Bedrock Agent]
 

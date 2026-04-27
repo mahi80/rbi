@@ -309,7 +309,7 @@ class ACPConfig(BaseModel):
             loop_guard=LoopGuardConfig(max_iterations=15),
             autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
             cost=CostConfig(budget_per_day_usd=50.0),
-            tenant=TenantConfig(business_unit="hindalco"),
+            tenant=TenantConfig(business_unit="treasury"),
         )
     """
 

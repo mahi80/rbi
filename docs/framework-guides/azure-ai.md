@@ -5,7 +5,7 @@
 ```python
 from acp import govern
 
-agent = govern(agent, "foundry-agent", bu="hindalco", budget=1.0)
+agent = govern(agent, "foundry-agent", bu="treasury", budget=1.0)
 ```
 
 ## Advanced Integration
@@ -17,7 +17,7 @@ from acp.adapters.azure_ai import AzureAIFoundryAdapter
 guard = ACPGuard(ACPConfig(
     agent_name="foundry-agent",
     autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
-    tenant=TenantConfig(business_unit="hindalco"),
+    tenant=TenantConfig(business_unit="treasury"),
 ))
 adapter = AzureAIFoundryAdapter(guard)
 ```

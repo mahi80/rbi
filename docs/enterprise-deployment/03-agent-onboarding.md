@@ -12,7 +12,7 @@ Before writing any code, register the agent in the dashboard:
 2. Click **"+ Add Agent"** in sidebar
 3. Fill in:
    - **Name**: `procurement-agent`
-   - **BU**: `hindalco`
+   - **BU**: `treasury`
    - **Framework**: `LangGraph` (or CrewAI, Databricks, etc.)
    - **Endpoint**: `http://agent-server:8080`
    - **Max Iterations**: `15`
@@ -31,7 +31,7 @@ Before writing any code, register the agent in the dashboard:
 from acp import govern
 
 # Works with LangGraph, CrewAI, LangGraph Supervisor, or any Python agent
-agent = govern(agent, "procurement-agent", bu="hindalco", budget=1.0)
+agent = govern(agent, "procurement-agent", bu="treasury", budget=1.0)
 ```
 
 All 32 active controls active. Auto-detects framework, wraps all tools, starts dashboard reporter.
@@ -41,7 +41,7 @@ All 32 active controls active. Auto-detects framework, wraps all tools, starts d
 ```python
 from acp import governed
 
-@governed("procurement-agent", bu="hindalco", budget=1.0)
+@governed("procurement-agent", bu="treasury", budget=1.0)
 def build_agent():
     # Your existing code — no changes needed
     return graph.compile()
@@ -62,7 +62,7 @@ config = ACPConfig(
     loop_guard=LoopGuardConfig(max_iterations=15, token_budget=50000),
     cost=CostConfig(budget_per_task_usd=1.0),
     autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
-    tenant=TenantConfig(business_unit="hindalco"),
+    tenant=TenantConfig(business_unit="treasury"),
 )
 
 guard = ACPGuard(config)
@@ -150,7 +150,7 @@ from acp.observability import ACPLangfuseCallback
 
 callback = ACPLangfuseCallback(
     project="procurement",
-    business_unit="hindalco",
+    business_unit="treasury",
     langfuse_public_key=os.environ.get("LANGFUSE_PUBLIC_KEY"),
     langfuse_secret_key=os.environ.get("LANGFUSE_SECRET_KEY"),
 )

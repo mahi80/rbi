@@ -58,7 +58,7 @@ Dashboard shows approval card (auto-refresh 3s)
     v
 Manager sees card in dashboard:
     +-------------------------------------------+
-    | procurement-agent  hindalco  TIER_2  2m ago|
+    | procurement-agent  treasury  TIER_2  2m ago|
     | sap_create_po                              |
     |   supplier: ABC Corp                       |
     |   amount:   225000                         |
@@ -124,7 +124,7 @@ Webhook payload format:
     "data": {
         "id": "apr_001",
         "agent": "procurement-agent",
-        "bu": "hindalco",
+        "bu": "treasury",
         "action": "sap_create_po",
         "args": {"supplier": "ABC Corp", "amount": 225000},
         "decided_by": "Rajesh Kumar (CDO)",
@@ -147,7 +147,7 @@ Agent recommends Supplier ABC at Rs.45/kg
     v
 Decision appears in Review Queue:
     +-------------------------------------------+
-    | procurement-agent  hindalco   92% confidence
+    | procurement-agent  treasury   92% confidence
     |                                            |
     | Input:   PR-1234: 5000kg aluminium sheets  |
     | Decision: Recommend Supplier ABC at Rs.45  |
@@ -210,7 +210,7 @@ Shows all ABG agent processes in a flat list with BU filter tags. Each process c
 ```
 +----------------------------------+
 | Aluminium Procurement            |
-| hindalco  TIER_2  * active       |
+| treasury  TIER_2  * active       |
 |                                  |
 | Decisions  Pending  Override Cost|
 |    12        2       15%    $0.45|
@@ -232,9 +232,9 @@ Shows all ABG agent processes in a flat list with BU filter tags. Each process c
 
 Filter by business unit using the buttons at the top:
 
-- **All** — Shows all 6 processes across hindalco, ultratech, abcl
-- **Hindalco** — Aluminium Procurement, Smelter Maintenance, Supplier Analysis
-- **UltraTech** — Cement Dispatch, Quality Inspection
+- **All** — Shows all 6 processes across treasury, manufacturing, abcl
+- **Treasury** — Aluminium Procurement, Smelter Maintenance, Supplier Analysis
+- **Manufacturing** — Cement Dispatch, Quality Inspection
 - **ABCL** — Chemical Sourcing
 
 ---
@@ -412,7 +412,7 @@ export ACP_DASHBOARD_URL=https://acp.your-domain.com
 ```python
 from acp import govern
 
-agent = govern(agent, "my-agent", bu="hindalco", budget=1.0)
+agent = govern(agent, "my-agent", bu="treasury", budget=1.0)
 # Dashboard reporter starts automatically. Agent appears in dashboard.
 ```
 

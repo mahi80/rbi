@@ -5,7 +5,7 @@
 ACP governance tested with a Copilot-style agent on live Azure GPT-4.1:
 
 ```
-Turn 1: "What aluminium suppliers does Hindalco work with?"
+Turn 1: "What aluminium suppliers does Treasury work with?"
   GPT-4.1 responded in 4.1s (355 tokens, $0.0106)
   Listed top suppliers with context
 
@@ -28,7 +28,7 @@ Copilot Studio artifacts generated: governance topic (5 nodes), DLP policy (3 ru
 ```python
 from acp import govern
 
-copilot = govern(copilot_agent, "support-copilot", bu="ultratech", budget=1.0)
+copilot = govern(copilot_agent, "support-copilot", bu="manufacturing", budget=1.0)
 ```
 
 ## Advanced Integration
@@ -39,7 +39,7 @@ from acp.adapters.copilot_studio import CopilotStudioAdapter
 
 guard = ACPGuard(ACPConfig(
     agent_name="support-copilot",
-    tenant=TenantConfig(business_unit="ultratech"),
+    tenant=TenantConfig(business_unit="manufacturing"),
 ))
 adapter = CopilotStudioAdapter(guard)
 ```

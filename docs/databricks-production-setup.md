@@ -76,7 +76,7 @@ config = ACPConfig(
     loop_guard=LoopGuardConfig(max_iterations=15),
     cost=CostConfig(budget_per_task_usd=1.0),
     autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
-    tenant=TenantConfig(business_unit="hindalco"),
+    tenant=TenantConfig(business_unit="treasury"),
 )
 
 guard = ACPGuard(config)
@@ -149,7 +149,7 @@ Before running the agent, register it in the ACP Dashboard:
 ### From the UI
 1. Open `http://your-dashboard:3000`
 2. Click **"+ Add Agent"**
-3. Fill in: name=`procurement-agent`, BU=`hindalco`, framework=`Databricks`
+3. Fill in: name=`procurement-agent`, BU=`treasury`, framework=`Databricks`
 4. Set governance: iterations=15, budget=$1.00, tier=TIER_2
 5. Click **Register**
 6. Note the `agent_id` — use it in the heartbeat code above
@@ -158,7 +158,7 @@ Before running the agent, register it in the ACP Dashboard:
 ```bash
 curl -X POST http://your-dashboard:3000/api/agents/register \
   -d "name=procurement-agent" \
-  -d "bu=hindalco" \
+  -d "bu=treasury" \
   -d "framework=Databricks" \
   -d "endpoint=databricks-job://12345" \
   -d "max_iterations=15" \
@@ -190,7 +190,7 @@ Open `http://your-dashboard:3000`. You'll see:
 
 **All Agents tab:**
 ```
-procurement-agent  hindalco  TIER_2  Databricks  ● active
+procurement-agent  treasury  TIER_2  Databricks  ● active
   Calls: 1234  Cost: $18.45/$1.00  Override: 15%  Pending: 2
 ```
 
@@ -225,13 +225,13 @@ Register 200 agents in the dashboard (UI or API). Each agent:
 import httpx
 
 agents = [
-    {"name": f"procurement-{i}", "bu": "hindalco", "framework": "Databricks"} for i in range(80)
+    {"name": f"procurement-{i}", "bu": "treasury", "framework": "Databricks"} for i in range(80)
 ] + [
-    {"name": f"maintenance-{i}", "bu": "hindalco", "framework": "Databricks"} for i in range(40)
+    {"name": f"maintenance-{i}", "bu": "treasury", "framework": "Databricks"} for i in range(40)
 ] + [
-    {"name": f"dispatch-{i}", "bu": "ultratech", "framework": "Databricks"} for i in range(30)
+    {"name": f"dispatch-{i}", "bu": "manufacturing", "framework": "Databricks"} for i in range(30)
 ] + [
-    {"name": f"quality-{i}", "bu": "ultratech", "framework": "Databricks"} for i in range(25)
+    {"name": f"quality-{i}", "bu": "manufacturing", "framework": "Databricks"} for i in range(25)
 ] + [
     {"name": f"analytics-{i}", "bu": "abcl", "framework": "Databricks"} for i in range(25)
 ]

@@ -5,7 +5,7 @@
 ```python
 from acp import govern
 
-agent = govern(agent, "analytics-agent", bu="hindalco", budget=1.0)
+agent = govern(agent, "analytics-agent", bu="treasury", budget=1.0)
 ```
 
 ## Advanced Integration
@@ -16,7 +16,7 @@ from acp.adapters.databricks import DatabricksAdapter
 
 guard = ACPGuard(ACPConfig(
     agent_name="analytics-agent",
-    tenant=TenantConfig(business_unit="hindalco"),
+    tenant=TenantConfig(business_unit="treasury"),
 ))
 adapter = DatabricksAdapter(guard)
 ```
@@ -41,7 +41,7 @@ endpoint = adapter.get_serving_endpoint_config()
 
 ```python
 uc = adapter.get_unity_catalog_config()
-# BU-scoped catalog (acp_hindalco), schemas, ACLs, cross-catalog isolation
+# BU-scoped catalog (acp_treasury), schemas, ACLs, cross-catalog isolation
 ```
 
 ## Tool Registration

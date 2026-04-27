@@ -17,7 +17,7 @@ config = ACPConfig(
     agent_name="procurement-agent",
     loop_guard=LoopGuardConfig(max_iterations=15),
     cost=CostConfig(budget_per_task_usd=1.0),
-    tenant=TenantConfig(business_unit="hindalco"),
+    tenant=TenantConfig(business_unit="treasury"),
 )
 
 guard = ACPGuard(config)

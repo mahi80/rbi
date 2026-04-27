@@ -42,7 +42,7 @@ from acp import govern
 graph = govern(builder.compile(), "my-graph")
 
 # CrewAI
-crew = govern(Crew(agents=[...], tasks=[...]), "my-crew", bu="hindalco")
+crew = govern(Crew(agents=[...], tasks=[...]), "my-crew", bu="treasury")
 
 # LangGraph Supervisor
 app = govern(create_supervisor(agents=[...]).compile(), "my-supervisor")
@@ -56,7 +56,7 @@ agent = govern(my_agent, "my-agent", tier="TIER_2")
 ```python
 from acp import governed
 
-@governed("my-agent", bu="hindalco", budget=2.0)
+@governed("my-agent", bu="treasury", budget=2.0)
 def build_agent():
     # Your existing agent code — no changes needed
     return graph.compile()
@@ -68,7 +68,7 @@ agent = build_agent()  # Governed automatically
 
 ```bash
 export ACP_AGENT_NAME=my-agent
-export ACP_BU=hindalco
+export ACP_BU=treasury
 export ACP_BUDGET=1.0
 export ACP_DASHBOARD_URL=https://acpgovernance.com
 ```
@@ -136,8 +136,8 @@ config = ACPConfig(
         },
     ),
 
-    # Q18: Isolate to Hindalco business unit
-    tenant=TenantConfig(business_unit="hindalco"),
+    # Q18: Isolate to Treasury business unit
+    tenant=TenantConfig(business_unit="treasury"),
 
     # Q8: Confidential data, never inject creds into prompts
     security=SecurityConfig(
@@ -230,7 +230,7 @@ graph_config = adapter.get_graph_config()
 from acp import govern
 
 crew = Crew(agents=[researcher, writer], tasks=[task1, task2])
-crew = govern(crew, "my-crew", bu="hindalco", budget=2.0)  # Done.
+crew = govern(crew, "my-crew", bu="treasury", budget=2.0)  # Done.
 result = crew.kickoff()
 ```
 

@@ -67,7 +67,7 @@ def test_no_loop_for_linear_chain():
 
 
 def test_swarm_metrics():
-    swarm = ACPSwarm("test-swarm", business_unit="hindalco", global_budget_usd=50.0, max_concurrent_agents=10, global_iteration_limit=100)
+    swarm = ACPSwarm("test-swarm", business_unit="treasury", global_budget_usd=50.0, max_concurrent_agents=10, global_iteration_limit=100)
     for i in range(5):
         swarm.register_agent(f"agent-{i}")
 
@@ -78,7 +78,7 @@ def test_swarm_metrics():
     metrics = swarm.get_swarm_metrics()
     assert metrics["total_agents"] == 5
     assert metrics["swarm_name"] == "test-swarm"
-    assert metrics["business_unit"] == "hindalco"
+    assert metrics["business_unit"] == "treasury"
     assert metrics["global_cost_usd"] == pytest.approx(0.05, abs=0.01)
     assert metrics["global_iterations"] == 1
 

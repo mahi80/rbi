@@ -5990,7 +5990,7 @@ async def bulk_register_agents(request: Request):
         POST /api/agents/bulk-register
         {
             "process_name": "steel-procurement",
-            "bu": "hindalco",
+            "bu": "treasury",
             "framework": "LangGraph",
             "agents": [
                 {"name": "market-analyst-001", "autonomy_tier": "TIER_1", "cost_budget": 0.30},

@@ -93,7 +93,7 @@ class DatabricksEnv:
     model_max_tokens: int = 4096
 
     # Unity Catalog
-    catalog: str = "acp_hindalco"
+    catalog: str = "acp_treasury"
     schema: str = "agent_tools"
 
     # Serving
@@ -220,7 +220,7 @@ class ACPEnv:
                 model_name=_get("DATABRICKS_MODEL_NAME", "databricks-meta-llama-3-1-70b-instruct"),
                 model_temperature=float(_get("DATABRICKS_MODEL_TEMPERATURE", "0.1")),
                 model_max_tokens=int(_get("DATABRICKS_MODEL_MAX_TOKENS", "4096")),
-                catalog=_get("DATABRICKS_CATALOG", "acp_hindalco"),
+                catalog=_get("DATABRICKS_CATALOG", "acp_treasury"),
                 schema=_get("DATABRICKS_SCHEMA", "agent_tools"),
                 serving_endpoint=_get("DATABRICKS_SERVING_ENDPOINT", ""),
                 experiment_name=_get("MLFLOW_EXPERIMENT_NAME", "/acp-agents/procurement"),

@@ -5,7 +5,7 @@
 ```python
 from acp import govern
 
-agent = govern(agent, "procurement", bu="hindalco", budget=1.0)
+agent = govern(agent, "procurement", bu="treasury", budget=1.0)
 ```
 
 ## Advanced Integration
@@ -16,7 +16,7 @@ from acp.adapters.bedrock_agentcore import BedrockAgentCoreAdapter
 
 guard = ACPGuard(ACPConfig(
     agent_name="procurement",
-    tenant=TenantConfig(business_unit="hindalco"),
+    tenant=TenantConfig(business_unit="treasury"),
 ))
 adapter = BedrockAgentCoreAdapter(guard)
 ```

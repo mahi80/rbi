@@ -142,7 +142,7 @@ Each adapter translates ACP controls into framework-native mechanisms:
 from acp import govern
 
 # Works with ANY framework — auto-detects, wraps all tools, starts dashboard
-agent = govern(agent, "my-agent", bu="hindalco", budget=1.0)
+agent = govern(agent, "my-agent", bu="treasury", budget=1.0)
 ```
 
 ### Advanced Pattern (per-tool decorators):
@@ -323,7 +323,7 @@ Customer:   ABG Research
 Tier:       ENTERPRISE
 Max Agents: 200
 Expiry:     2027-04-04 (364 days)
-Allowed BUs: research, hindalco, ultratech, abcl, finops, abg
+Allowed BUs: research, treasury, manufacturing, abcl, finops, abg
 ```
 
 ### Centralized License Server
