@@ -25,6 +25,7 @@ import re
 from typing import Any, Callable, Iterable, TypedDict
 
 import mascot_control_advisor as _advisor
+from control_names import human_label
 
 
 # ── Severity ladder ─────────────────────────────────────────────────────
@@ -103,7 +104,8 @@ def r001_financial_tier3(snapshot: dict[str, Any]) -> list[Advice]:
                 f"TIER_3 means the agent acts on its own with no operator approval — "
                 f"that's a non-starter on a {bu} BU. The Indian regulator (RBI FREE-AI "
                 f"Rec 18) caps financial agents at TIER_2 (supervised: operator confirms "
-                f"each action). Drop to TIER_2 — Q14 fairness and Q6 autonomy gates need it."
+                f"each action). Drop to TIER_2 — {human_label('Q14')} and "
+                f"{human_label('Q6')} both need it."
             ),
             recommended_change={"autonomy_tier": "TIER_2"},
             evidence={"bu": bu, "autonomy_tier": tier},
@@ -124,8 +126,8 @@ def r002_transaction_low_risk(snapshot: dict[str, Any]) -> list[Advice]:
                 f"Process name '{process}' looks like a transaction-class flow "
                 f"(payments, disbursements, settlements — real money moves). "
                 f"These usually rate MEDIUM minimum: at MEDIUM the audit cadence "
-                f"is semi-annual instead of annual, and Q5 saga-rollback kicks in "
-                f"earlier. Bump risk_level to MEDIUM."
+                f"is semi-annual instead of annual, and {human_label('Q5')} "
+                f"kicks in earlier. Bump risk_level to MEDIUM."
             ),
             recommended_change={"risk_level": "MEDIUM"},
             evidence={"risk_level": risk, "process_name": process},
@@ -145,14 +147,19 @@ def r003_sacred_unchecked(snapshot: dict[str, Any]) -> list[Advice]:
     missing = sorted(sacred - enabled)
     out: list[Advice] = []
     for control_id in missing:
+        # Verbose label — sacred-set BLOCKs are the most operator-visible
+        # cards in the advisor; spell out what the control does so a CISO
+        # who doesn't have the catalogue memorised understands the stakes.
+        verbose = human_label(control_id, with_purpose=True)
+        short = human_label(control_id)  # for the second mention
         out.append(Advice(
             severity=SEVERITY_BLOCK,
             field="enabled_controls",
             code=f"SACRED_OFF:{control_id}",
             message=(
-                f"{control_id} is in the sacred set — only the relaxation "
+                f"{verbose} is in the sacred set — only the relaxation "
                 f"engine can disable it after 30 calm days, never at "
-                f"onboarding. Re-enable {control_id} to proceed."
+                f"onboarding. Re-enable {short} to proceed."
             ),
             recommended_change={"enabled_controls.add": control_id},
             evidence={"missing_control": control_id, "bu": bu},
@@ -204,9 +211,9 @@ def r005_low_budget_financial(snapshot: dict[str, Any]) -> list[Advice]:
         code="LOW_BUDGET_FIN",
         message=(
             f"Cost budget ${budget_f:.2f} on a financial TIER_2 agent will "
-            "trigger Q11 cost-budget on most non-trivial decisions. Lift to "
-            "$0.50 minimum so legitimate work isn't blocked at the 80% "
-            "warning line."
+            f"trigger {human_label('Q11')} on most non-trivial decisions. "
+            f"Lift to $0.50 minimum so legitimate work isn't blocked at "
+            f"the 80% warning line."
         ),
         recommended_change={"cost_budget": 0.50},
         evidence={"bu": bu, "autonomy_tier": tier, "cost_budget": budget_f},
@@ -248,11 +255,11 @@ def r007_eu_no_watermark(snapshot: dict[str, Any]) -> list[Advice]:
         field="provenance_watermark",
         code="EU_NO_WATERMARK",
         message=(
-            "You picked EU AI Act in compliance frameworks, but provenance_watermark "
-            "is off. Article 50 of the EU AI Act requires AI-generated outputs to be "
-            "marked as machine-readable (watermarks or signed metadata) so downstream "
-            "users know the content came from an AI. Q34 ProvenanceTracker won't work "
-            "without this. Turn it on."
+            f"You picked EU AI Act in compliance frameworks, but provenance_watermark "
+            f"is off. Article 50 of the EU AI Act requires AI-generated outputs to be "
+            f"marked as machine-readable (watermarks or signed metadata) so downstream "
+            f"users know the content came from an AI. {human_label('Q32')} won't work "
+            f"without this. Turn it on."
         ),
         recommended_change={"provenance_watermark": True},
         evidence={"frameworks": frameworks, "provenance_watermark": watermark},
@@ -295,9 +302,10 @@ def r009_critical_no_redteam(snapshot: dict[str, Any]) -> list[Advice]:
         field="pre_deploy_red_team",
         code="CRIT_NO_REDTEAM",
         message=(
-            f"{criticality} criticality without pre-deploy Red Team (Q23) "
-            "leaves OWASP LLM Top 10 attacks (prompt injection, jailbreak, "
-            "data exfil) unscanned. Recommended ON for CRITICAL+."
+            f"{criticality} criticality without pre-deploy Red Team "
+            f"({human_label('Q23')}) leaves OWASP LLM Top 10 attacks "
+            f"(prompt injection, jailbreak, data exfil) unscanned. "
+            f"Recommended ON for CRITICAL+."
         ),
         recommended_change={"pre_deploy_red_team": True},
         evidence={"criticality": criticality, "pre_deploy_red_team": redteam},
