@@ -204,11 +204,9 @@ async def require_api_key(request: Request):
     key_hint = f"...{key[-6:]}" if len(key) > 6 else "(empty)"
 
     if not _hmac.compare_digest(key, AGENT_API_KEY):
-        # Fallback: allow session-authenticated users (React SPA browser requests)
-        user = get_user(request)
-        if user:
-            logger.debug(f"[API-AUTH] SESSION OK | {endpoint} | ip={client_ip} | user={user.get('email', '?')}")
-            return
+        # Note: the SSO-session fallback runs at L197-199 above (before this
+        # block). Reaching here means no session AND no valid API key, so
+        # the request is genuinely unauthenticated.
         logger.warning(f"[API-AUTH] REJECTED | {endpoint} | ip={client_ip} | key={key_hint}")
         _log_api_access(endpoint, client_ip, key_hint, "rejected")
         from fastapi import HTTPException

@@ -53,9 +53,9 @@ variable "admin_ssh_cidr" {
 }
 
 variable "docker_image_tag" {
-  description = "ACP dashboard image tag to pull on the DR VM."
+  description = "ACP dashboard image tag to pull on the DR VM. Bumped 2026-04-27 to v59.5.4-monolith — the canonical first-boot-correct image (per CLAUDE.md). Stay in sync with deploy/*/docker-compose.yml ACP_IMAGE_TAG defaults."
   type        = string
-  default     = "acpgovernance/acp:scope-d-v49"
+  default     = "acpgovernance/acp:v59.5.4-monolith"
 }
 
 variable "domain_dashboard" {
