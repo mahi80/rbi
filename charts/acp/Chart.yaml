@@ -1,0 +1,21 @@
+apiVersion: v2
+name: acp
+description: |
+  ACP — AEGIS AI Governance Platform.
+  Runtime governance for production AI agents in regulated industries.
+  RBI FREE-AI Aug 2025 covers all 13 RE-facing recommendations end-to-end.
+type: application
+version: 0.1.0
+appVersion: "v59.5.3-monolith"
+keywords:
+  - ai-governance
+  - rbi-free-ai
+  - eu-ai-act
+  - llm-security
+  - agent-governance
+home: https://dashboard.acpgovernance.com
+sources:
+  - https://github.com/mahi80/rbi
+maintainers:
+  - name: Mahendra Bhandari
+    email: kmsb80@gmail.com

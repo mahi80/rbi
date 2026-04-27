@@ -1,0 +1,231 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: |
+  ACP Governance Platform — AWS App Runner deployment.
+
+  Provisions:
+    - VPC + 2 private subnets (1 per AZ) for RDS
+    - VPC Connector for App Runner → RDS connectivity
+    - RDS PostgreSQL Flexible (Aurora-compatible) db.t4g.micro
+    - App Runner service pulling acpgovernance/acp from Docker Hub
+    - Secrets Manager entries for sensitive env vars
+
+  Deploy:
+    aws cloudformation create-stack \
+      --stack-name acp-dr \
+      --template-body file://apprunner.yaml \
+      --parameters \
+        ParameterKey=ImageTag,ParameterValue=v59.5.3-monolith \
+        ParameterKey=DBPassword,ParameterValue=<strong-password> \
+        ParameterKey=ApiKey,ParameterValue=$(openssl rand -hex 24) \
+        ParameterKey=DashboardSecretKey,ParameterValue=$(openssl rand -hex 32) \
+        ParameterKey=GroqApiKey,ParameterValue=<optional-key> \
+      --capabilities CAPABILITY_IAM
+
+  Cost (us-east-1, on-demand):
+    App Runner (1 vCPU/2 GB, always-on): ~$50/mo
+    RDS db.t4g.micro (1 vCPU/1 GB):       ~$13/mo
+    VPC + NAT Gateway:                    ~$32/mo (NAT is the cost driver)
+    Total:                                ~$95/mo
+
+  Cost reduction: replace App Runner with ECS Fargate Spot (~$15/mo) for
+  non-prod / DR-cold workloads if 30s cold starts are acceptable.
+
+Parameters:
+  ImageTag:
+    Type: String
+    Default: v59.5.3-monolith
+    Description: ACP image tag on Docker Hub
+
+  DBPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+
+  ApiKey:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+
+  DashboardSecretKey:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+
+  GroqApiKey:
+    Type: String
+    Default: ""
+    NoEcho: true
+
+  EnableThreatImpactScan:
+    Type: String
+    Default: "1"
+    AllowedValues: ["0", "1"]
+
+  EnableThreatAutoPause:
+    Type: String
+    Default: "0"
+    AllowedValues: ["0", "1"]
+    Description: "Default OFF — operator-opt-in after watching detection cycles"
+
+Resources:
+  # ── VPC + networking (App Runner needs VPC Connector to reach RDS) ────
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.30.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: acp-dr-vpc }]
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.30.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.30.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+
+  # ── Secrets Manager — keep sensitive env vars out of the stack body ──
+  ApiKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${AWS::StackName}/api-key"
+      SecretString: !Ref ApiKey
+
+  SessionKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${AWS::StackName}/session-key"
+      SecretString: !Ref DashboardSecretKey
+
+  GroqKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: HasGroqKey
+    Properties:
+      Name: !Sub "${AWS::StackName}/groq-key"
+      SecretString: !Ref GroqApiKey
+
+  # ── RDS PostgreSQL ────────────────────────────────────────────────────
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: ACP DR Postgres
+      SubnetIds: [ !Ref PrivateSubnetA, !Ref PrivateSubnetB ]
+
+  DBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: ACP Postgres
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref AppRunnerVpcConnectorSg
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBInstanceIdentifier: !Sub "${AWS::StackName}-pg"
+      Engine: postgres
+      EngineVersion: "16.4"
+      DBInstanceClass: db.t4g.micro
+      AllocatedStorage: 20
+      StorageType: gp3
+      MasterUsername: acpadmin
+      MasterUserPassword: !Ref DBPassword
+      DBName: acp
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups: [ !Ref DBSecurityGroup ]
+      BackupRetentionPeriod: 7
+      DeletionProtection: false
+      PubliclyAccessible: false
+
+  # ── App Runner VPC Connector (lets the service reach RDS) ─────────────
+  AppRunnerVpcConnectorSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: ACP App Runner egress
+
+  AppRunnerVpcConnector:
+    Type: AWS::AppRunner::VpcConnector
+    Properties:
+      VpcConnectorName: !Sub "${AWS::StackName}-vpcc"
+      Subnets: [ !Ref PrivateSubnetA, !Ref PrivateSubnetB ]
+      SecurityGroups: [ !Ref AppRunnerVpcConnectorSg ]
+
+  # ── App Runner service ───────────────────────────────────────────────
+  AppRunnerInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: tasks.apprunner.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SecretsRead
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: [secretsmanager:GetSecretValue]
+                Resource:
+                  - !Ref ApiKeySecret
+                  - !Ref SessionKeySecret
+                  - !If [HasGroqKey, !Ref GroqKeySecret, !Ref AWS::NoValue]
+
+  AppRunnerService:
+    Type: AWS::AppRunner::Service
+    Properties:
+      ServiceName: !Sub "${AWS::StackName}-app"
+      SourceConfiguration:
+        AutoDeploymentsEnabled: false
+        ImageRepository:
+          ImageIdentifier: !Sub "docker.io/acpgovernance/acp:${ImageTag}"
+          ImageRepositoryType: ECR_PUBLIC  # Docker Hub via public passthrough
+          ImageConfiguration:
+            Port: "3000"
+            RuntimeEnvironmentVariables:
+              ACP_DATABASE_URL: !Sub "postgresql://acpadmin:${DBPassword}@${Database.Endpoint.Address}:5432/acp?sslmode=require"
+              AI_ASSISTANT_MODEL: "llama-3.3-70b-versatile"
+              ACP_THREAT_IMPACT_SCAN: !Ref EnableThreatImpactScan
+              ACP_THREAT_AUTO_PAUSE: !Ref EnableThreatAutoPause
+              ACP_ENABLE_HEARTBEAT_BUFFER: "false"
+              AUTH_ENABLED: "false"
+            RuntimeEnvironmentSecrets:
+              ACP_API_KEY: !Ref ApiKeySecret
+              ACP_DASHBOARD_SECRET_KEY: !Ref SessionKeySecret
+              # GroqApiKey conditionally added at deploy time if provided
+      InstanceConfiguration:
+        Cpu: "1024"
+        Memory: "2048"
+        InstanceRoleArn: !GetAtt AppRunnerInstanceRole.Arn
+      NetworkConfiguration:
+        EgressConfiguration:
+          EgressType: VPC
+          VpcConnectorArn: !GetAtt AppRunnerVpcConnector.VpcConnectorArn
+      HealthCheckConfiguration:
+        Protocol: HTTP
+        Path: /api/health
+        Interval: 20
+        Timeout: 5
+        HealthyThreshold: 2
+        UnhealthyThreshold: 3
+
+Conditions:
+  HasGroqKey: !Not [!Equals [!Ref GroqApiKey, ""]]
+
+Outputs:
+  AppUrl:
+    Value: !Sub "https://${AppRunnerService.ServiceUrl}"
+    Description: ACP dashboard URL
+  PgEndpoint:
+    Value: !GetAtt Database.Endpoint.Address

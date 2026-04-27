@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "acp.fullname" . }}
+  labels: {{- include "acp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels: {{- include "acp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "acp.selectorLabels" . | nindent 8 }}
+      annotations:
+        # Roll pods on values change so secret/env updates take effect
+        checksum/config: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "acp.serviceAccountName" . }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: acp-google
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: ACP_DATABASE_URL
+              {{- if .Values.postgres.embedded }}
+              value: "postgresql://acpadmin:$(POSTGRES_PASSWORD)@{{ include "acp.fullname" . }}-postgres:5432/acp?sslmode=disable"
+              {{- else }}
+              value: "postgresql://{{ .Values.postgres.external.user }}:$(POSTGRES_PASSWORD)@{{ .Values.postgres.external.host }}:{{ .Values.postgres.external.port }}/{{ .Values.postgres.external.database }}?sslmode={{ .Values.postgres.external.sslmode }}"
+              {{- end }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "acp.fullname" . }}-secrets
+                  key: dbPassword
+            {{- if .Values.redis.enabled }}
+            - name: ACP_REDIS_URL
+              value: "redis://{{ include "acp.fullname" . }}-redis:6379/0"
+            {{- end }}
+            - name: ACP_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "acp.fullname" . }}-secrets
+                  key: apiKey
+            - name: ACP_DASHBOARD_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "acp.fullname" . }}-secrets
+                  key: sessionKey
+            {{- if .Values.secrets.groqApiKey }}
+            - name: GROQ_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "acp.fullname" . }}-secrets
+                  key: groqApiKey
+            {{- end }}
+            - name: AI_ASSISTANT_MODEL
+              value: "llama-3.3-70b-versatile"
+            {{- if .Values.ollama.enabled }}
+            - name: ACP_OLLAMA_URL
+              value: "http://{{ include "acp.fullname" . }}-ollama:11434"
+            - name: ACP_OLLAMA_MODEL
+              value: "{{ .Values.ollama.model }}"
+            {{- end }}
+            - name: ACP_THREAT_IMPACT_SCAN
+              value: "{{ if .Values.features.threatImpactScan }}1{{ else }}0{{ end }}"
+            - name: ACP_THREAT_AUTO_PAUSE
+              value: "{{ if .Values.features.threatAutoPause }}1{{ else }}0{{ end }}"
+            - name: ACP_THREAT_INTEL_FETCH
+              value: "{{ if .Values.features.threatIntelFetch }}1{{ else }}0{{ end }}"
+            - name: AUTH_ENABLED
+              value: "{{ .Values.features.authEnabled }}"
+            - name: ACP_ENABLE_HEARTBEAT_BUFFER
+              value: "{{ .Values.redis.enabled }}"
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.healthcheck.liveness.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.healthcheck.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.healthcheck.liveness.periodSeconds }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.healthcheck.readiness.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.healthcheck.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.healthcheck.readiness.periodSeconds }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

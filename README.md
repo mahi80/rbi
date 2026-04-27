@@ -12,6 +12,22 @@ agent = govern(agent, "my-agent", bu="lending", budget=5.0)
 
 ---
 
+## Enterprise deployment — pick your cloud
+
+ACP is **cloud-portable by design**. The same `acpgovernance/acp:v59.5.3-monolith` image runs unchanged on:
+
+| Path | Where | Cost (small/DR) | Source |
+|---|---|---|---|
+| Azure Container Apps | Azure | ~$40-60/mo | [`deploy/azure/aca.bicep`](deploy/azure/aca.bicep) |
+| AWS App Runner | AWS | ~$95/mo | [`deploy/aws/apprunner.yaml`](deploy/aws/apprunner.yaml) |
+| GCP Cloud Run | GCP | ~$25-45/mo | [`deploy/gcp/cloudrun.tf`](deploy/gcp/cloudrun.tf) |
+| Docker Compose | On-prem / air-gapped | hardware only | [`deploy/docker-compose.yml`](deploy/docker-compose.yml) |
+| Helm chart | AKS / EKS / GKE / k3s / OpenShift | varies | [`charts/acp/`](charts/acp/) |
+
+Full step-by-step guide with smoke tests, hardening checklist, and migration paths between deployments: **[docs/deploy-enterprise.md](docs/deploy-enterprise.md)**.
+
+---
+
 ## RBI FREE-AI conformance
 
 ACP covers **all 13 RE-facing recommendations** of the RBI _Framework for Responsible and Ethical Enablement of Artificial Intelligence (FREE-AI), August 2025_ — Recs 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25 fully covered; Rec 10 covered via Q chat + `/guide`; Rec 21 (BCP) partial, DR wire-up pending v59.6. The other 13 recommendations (1-9, 11-13, 26) are upstream regulator/industry responsibilities outside any RE-facing platform's scope.

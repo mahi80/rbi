@@ -1,0 +1,122 @@
+# ACP — Helm values.
+# Same chart deploys on AKS, EKS, GKE, k3s, OpenShift.
+#
+# Quick start:
+#   helm install acp ./charts/acp \
+#     --namespace acp --create-namespace \
+#     --set secrets.dbPassword='<strong>' \
+#     --set secrets.apiKey='<openssl rand -hex 24>' \
+#     --set secrets.sessionKey='<openssl rand -hex 32>' \
+#     --set-string secrets.groqApiKey='<optional>' \
+#     --set ingress.host=acp.bank.example
+#
+# Production hardening:
+#   - Move secrets to External Secrets Operator + Vault / KMS / Secret Manager
+#   - Enable mTLS via service mesh (Istio / Linkerd)
+#   - Set replicaCount >= 2 for HA
+#   - Switch postgres.embedded=false + point at managed PG (RDS / CloudSQL / Azure DB)
+
+image:
+  repository: acpgovernance/acp
+  tag: v59.5.3-monolith
+  pullPolicy: IfNotPresent
+
+replicaCount: 1   # bump to 2-3 for HA in prod
+
+resources:
+  requests: { cpu: "500m", memory: "1Gi" }
+  limits:   { cpu: "1500m", memory: "2Gi" }   # bump if running Ollama in same pod
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 3000
+
+ingress:
+  enabled: true
+  className: nginx   # nginx-ingress on AKS, alb on EKS, gce on GKE
+  host: acp.local
+  tls:
+    enabled: false
+    secretName: acp-tls
+  annotations: {}
+    # cert-manager.io/cluster-issuer: letsencrypt-prod
+
+# ── Postgres ──────────────────────────────────────────────────────────
+# embedded=true runs a Postgres StatefulSet inside the cluster (good for
+# dev / on-prem). For prod, set embedded=false + point at a managed PG
+# (RDS PostgreSQL / Cloud SQL / Azure Database for PostgreSQL).
+postgres:
+  embedded: true
+  image: { repository: postgres, tag: "16-alpine" }
+  storage:
+    size: 20Gi
+    storageClass: ""   # cluster default
+  # Used only when embedded=false:
+  external:
+    host: ""
+    port: 5432
+    database: acp
+    user: acpadmin
+    sslmode: require
+
+# ── Redis (heartbeat buffer + general cache) ──────────────────────────
+redis:
+  enabled: true
+  image: { repository: redis, tag: "7-alpine" }
+  storage:
+    size: 5Gi
+
+# ── SLM ───────────────────────────────────────────────────────────────
+# ollama runs Gemma 3 4B locally (no data egress). Skip if you'll only
+# use Groq cloud (set secrets.groqApiKey).
+ollama:
+  enabled: false   # opt-in — adds ~3 GB RAM requirement
+  image: { repository: ollama/ollama, tag: latest }
+  model: gemma3:4b
+  storage: { size: 10Gi }
+
+# ── Secrets — wire to External Secrets Operator in production ─────────
+secrets:
+  # Required:
+  dbPassword: ""             # Postgres admin password (16+ chars)
+  apiKey: ""                 # ACP_API_KEY for agent auth (24+ char hex)
+  sessionKey: ""             # ACP_DASHBOARD_SECRET_KEY (32+ char hex)
+  # Optional:
+  groqApiKey: ""             # Cloud SLM, console.groq.com free tier
+  licenseKey: ""             # ACP commercial license (community tier works without)
+
+# ── Feature flags ─────────────────────────────────────────────────────
+features:
+  threatImpactScan: true     # v59.4 hourly scan (recommended ON)
+  threatAutoPause: false     # v59.5 auto-pause (default OFF — opt-in)
+  threatIntelFetch: false    # daily fetch from GitHub Security Advisories (needs egress)
+  authEnabled: false         # flip to true + configure SSO for prod
+
+# ── Probes ────────────────────────────────────────────────────────────
+healthcheck:
+  liveness:
+    path: /api/health
+    initialDelaySeconds: 60
+    periodSeconds: 30
+  readiness:
+    path: /api/health
+    initialDelaySeconds: 30
+    periodSeconds: 10
+
+# ── Service account / RBAC ────────────────────────────────────────────
+serviceAccount:
+  create: true
+  annotations: {}
+    # eks.amazonaws.com/role-arn: arn:aws:iam::<acct>:role/acp-irsa
+    # iam.gke.io/gcp-service-account: acp@<project>.iam.gserviceaccount.com
+    # azure.workload.identity/client-id: <client-id>
+
+# ── Pod security ──────────────────────────────────────────────────────
+podSecurityContext:
+  runAsNonRoot: false   # current image runs as root; flip true after Dockerfile USER directive (v59.x backlog)
+securityContext: {}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

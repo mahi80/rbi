@@ -1,0 +1,112 @@
+{{- if .Values.postgres.embedded }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "acp.fullname" . }}-postgres
+  labels:
+    {{- include "acp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  serviceName: {{ include "acp.fullname" . }}-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "acp.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: postgres
+  template:
+    metadata:
+      labels:
+        {{- include "acp.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
+          ports:
+            - containerPort: 5432
+              name: pg
+          env:
+            - name: POSTGRES_USER
+              value: acpadmin
+            - name: POSTGRES_DB
+              value: acp
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "acp.fullname" . }}-secrets
+                  key: dbPassword
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec: { command: [ "pg_isready", "-U", "acpadmin" ] }
+            periodSeconds: 10
+          livenessProbe:
+            exec: { command: [ "pg_isready", "-U", "acpadmin" ] }
+            periodSeconds: 30
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ "ReadWriteOnce" ]
+        {{- if .Values.postgres.storage.storageClass }}
+        storageClassName: {{ .Values.postgres.storage.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests: { storage: {{ .Values.postgres.storage.size }} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "acp.fullname" . }}-postgres
+  labels:
+    {{- include "acp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  type: ClusterIP
+  ports: [ { port: 5432, targetPort: pg, name: pg } ]
+  selector:
+    {{- include "acp.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+{{- end }}
+{{- if .Values.redis.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "acp.fullname" . }}-redis
+  labels:
+    {{- include "acp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "acp.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: redis
+  template:
+    metadata:
+      labels:
+        {{- include "acp.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: redis
+    spec:
+      containers:
+        - name: redis
+          image: "{{ .Values.redis.image.repository }}:{{ .Values.redis.image.tag }}"
+          ports: [ { containerPort: 6379, name: redis } ]
+          command: [ "redis-server", "--appendonly", "yes" ]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "acp.fullname" . }}-redis
+  labels:
+    {{- include "acp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  type: ClusterIP
+  ports: [ { port: 6379, targetPort: redis, name: redis } ]
+  selector:
+    {{- include "acp.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+{{- end }}

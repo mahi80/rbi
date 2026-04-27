@@ -1,0 +1,112 @@
+# ACP Governance Platform — on-prem / air-gapped deployment
+#
+# For RBI-regulated entities that cannot ship traffic to any public cloud
+# (the strictest reading of RBI FREE-AI Rec 15 + DPDPA — many banks will
+# default to this). Runs on a single Linux host with Docker Engine + Compose.
+#
+# Resource recommendation:
+#   - 4 vCPU, 16 GB RAM, 100 GB SSD (matches Azure B4ms baseline)
+#   - For SLM-on-host: add another 8 GB RAM (Gemma 3 4B is ~3 GB resident)
+#
+# Quick start:
+#   1. cp .env.example .env  &&  edit secrets
+#   2. docker compose up -d
+#   3. open http://localhost:3000
+#
+# Production hardening checklist (do BEFORE first agent registration):
+#   ☐ TLS at the reverse proxy (nginx/Caddy/Traefik in front of acp-google)
+#   ☐ Strong ACP_DASHBOARD_SECRET_KEY (32+ char random, kept in vault)
+#   ☐ Fresh ACP_API_KEY (rotated 90-day cycle)
+#   ☐ Postgres password changed from default
+#   ☐ ACP_THREAT_INTEL_FETCH=1 only if outbound HTTPS to GitHub allowed
+#   ☐ ACP_THREAT_AUTO_PAUSE=0 until you've watched detection cycles for a week
+
+services:
+  acp-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-acpadmin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?must be set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-acp}
+    volumes:
+      - acp-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER:-acpadmin}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  acp-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - acp-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+
+  ollama:
+    # Optional: local SLM for Q chat + onboarding advisor narration.
+    # Skip this service if you'll use Groq cloud (set GROQ_API_KEY in .env).
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama-data:/root/.ollama
+    # Pre-pull Gemma 3 4B on first start:
+    #   docker compose exec ollama ollama pull gemma3:4b
+
+  acp-google:
+    image: acpgovernance/acp:v59.5.3-monolith
+    restart: unless-stopped
+    depends_on:
+      acp-postgres:
+        condition: service_healthy
+      acp-redis:
+        condition: service_started
+    ports:
+      - "${ACP_BIND_HOST:-0.0.0.0}:${ACP_PORT:-3000}:3000"
+    environment:
+      # ── Database + cache ───────────────────────────────────────
+      ACP_DATABASE_URL: postgresql://${POSTGRES_USER:-acpadmin}:${POSTGRES_PASSWORD}@acp-postgres:5432/${POSTGRES_DB:-acp}?sslmode=disable
+      ACP_REDIS_URL: redis://acp-redis:6379/0
+      ACP_ENABLE_HEARTBEAT_BUFFER: "${ACP_ENABLE_HEARTBEAT_BUFFER:-false}"
+
+      # ── SLM (Q chat + onboarding advisor narration) ────────────
+      # Groq cloud (fast, ~1-3s) — set GROQ_API_KEY for production
+      GROQ_API_KEY: "${GROQ_API_KEY:-}"
+      AI_ASSISTANT_MODEL: "${AI_ASSISTANT_MODEL:-llama-3.3-70b-versatile}"
+      # Local Ollama (no data egress) — fallback if Groq is empty/down
+      ACP_OLLAMA_URL: "${ACP_OLLAMA_URL:-http://ollama:11434}"
+      ACP_OLLAMA_MODEL: "${ACP_OLLAMA_MODEL:-gemma3:4b}"
+      ACP_OLLAMA_TIMEOUT_SEC: "${ACP_OLLAMA_TIMEOUT_SEC:-90}"
+
+      # ── Security ───────────────────────────────────────────────
+      ACP_DASHBOARD_SECRET_KEY: "${ACP_DASHBOARD_SECRET_KEY:?must be set in .env}"
+      ACP_API_KEY: "${ACP_API_KEY:?must be set in .env — use openssl rand -hex 24}"
+      AUTH_ENABLED: "${AUTH_ENABLED:-false}"
+
+      # ── Licensing ──────────────────────────────────────────────
+      ACP_LICENSE_KEY: "${ACP_LICENSE_KEY:-}"
+
+      # ── v59.4/v59.5 Threat-Impact Detector ─────────────────────
+      ACP_THREAT_IMPACT_SCAN: "${ACP_THREAT_IMPACT_SCAN:-1}"
+      ACP_THREAT_AUTO_PAUSE: "${ACP_THREAT_AUTO_PAUSE:-0}"
+      ACP_THREAT_IMPACT_MAX_SECONDS: "${ACP_THREAT_IMPACT_MAX_SECONDS:-60}"
+      ACP_PAUSE_CACHE_TTL: "${ACP_PAUSE_CACHE_TTL:-30}"
+
+      # ── v58.3 Live threat intel fetch (off by default — needs egress) ──
+      ACP_THREAT_INTEL_FETCH: "${ACP_THREAT_INTEL_FETCH:-0}"
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsk", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  acp-pg-data:
+  acp-redis-data:
+  ollama-data:
