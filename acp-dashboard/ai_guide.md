@@ -92,6 +92,111 @@ per-control parameters (thresholds, allow-lists, tier settings).
 Sandbox probes (`sandbox_runner.PROBES`) validate each Q-control
 end-to-end before activation.
 
+## Onboarding form fields — operator cheat-sheet
+
+Use this when an operator asks "what does X mean?" or "how do I pick a value for X?". For each field: WHAT / WHY / HOW TO PICK / WHAT CAN GO WRONG. Default values come from the "Moderate" template; the form pre-fills these and the operator only adjusts when the use-case demands it.
+
+**Max Iterations** (`max_iterations`, default 15)
+- WHAT: hard cap on tool-call rounds the agent can take per single user task. Each round = "LLM decides next step + executes one tool". Q1 LoopGuard enforces it.
+- WHY: stops a runaway agent. Without it, a confused agent re-querying the same data 500 times burns budget AND ties up downstream APIs.
+- HOW TO PICK:
+  - Simple Q&A / chat agent: 5–10 iterations
+  - Routine business process (loan eligibility, KYC review, claim triage): 15–25 (default 15)
+  - Multi-step research or workflow agents: 30–50
+  - Batch processing / data pipelines: 50–100
+  - Anything beyond 100: review with the platform team first — almost certainly a loop bug.
+- WHAT CAN GO WRONG: too low → agent terminates mid-task with "max iterations exceeded" (appears as Q1 LoopGuard incident on the agent monitor). Too high → Q1 doesn't catch loops early; cost runaway is then caught by Q11 CostGate but only after wasted spend.
+
+**Token Budget** (`token_budget`, default 50,000 tokens / task)
+- WHAT: total LLM-token spend allowed per task across all iterations. Q11 CostGate enforces alongside max_iterations.
+- WHY: a single iteration could in theory ship a 500-KB doc to the LLM and blow the wallet — token budget caps that.
+- HOW TO PICK: simple chat 5K–10K · standard business process 30K–50K (default) · long-context research 100K–200K · batch processing 500K+ (justify with budget owner).
+- WHAT CAN GO WRONG: too low → premature 402; too high → meaningless guardrail.
+
+**Cost Budget** (`cost_budget`, default $1.00 / task)
+- WHAT: max USD spend per task across all LLM + tool calls. Q11 CostGate enforces with soft (80%) + hard (100%) limits.
+- WHY: token budget ≠ dollar budget — Sonnet costs ~5× Haiku on the same token count. The dollar budget is the real money fence.
+- HOW TO PICK: chat $0.10–$0.50 · business process $0.50–$2.00 (default $1.00) · research / multi-step $2–$10 · batch $10+. For financial BUs, do NOT go below $0.50 (Q's onboarding advisor flags this — most non-trivial decisions exceed $0.10).
+- WHAT CAN GO WRONG: too low → 80% warning fires on every other call (operator alert fatigue); too high → operator only finds out about cost after the bill.
+
+**Autonomy Tier** (`autonomy_tier`, TIER_1 / TIER_2 / TIER_3)
+- WHAT: how much the agent can do without human approval. Q6 AutonomyGate enforces.
+  - TIER_1 = advisory only — agent suggests, human executes everything
+  - TIER_2 = supervised — agent acts but operator confirms each material action
+  - TIER_3 = autonomous — agent acts on its own, operator reviews after
+- WHY: regulator-visible. RBI FREE-AI Rec 18 caps financial agents at TIER_2 — Q's onboarding advisor BLOCKs TIER_3 on a financial BU.
+- HOW TO PICK: customer-facing financial flows: TIER_2 (mandatory). Internal back-office automation: TIER_2 default, TIER_3 acceptable for audited workflows. Pure advisory tools: TIER_1.
+- WHAT CAN GO WRONG: TIER_3 on financial = regulator-instant-fail. TIER_1 on a high-volume routine task = bottleneck on the human reviewer.
+
+**Bias Threshold** (`bias_threshold`, default 0.15)
+- WHAT: 4/5ths-rule deviation that triggers a Q14 FairnessChecker incident. 0.15 = approve-rate for any group can be at most 15% below the highest-performing group's rate.
+- WHY: lending / insurance / hiring agents need this — it's the EEOC standard the regulator expects.
+- HOW TO PICK: 0.15 (default, 4/5ths) for finance / lending / hiring. 0.20 for non-customer-facing analytics (more permissive). Below 0.10 only if you have legal sign-off.
+- WHAT CAN GO WRONG: too low → false positives, every minor demographic skew opens an incident. Too high → real bias gets through and a regulator finds it first.
+
+**Latency Target (ms)** (`latency_target_ms`, default 5000)
+- WHAT: per-call latency SLO. Q22 SLAMonitor opens an incident after N consecutive breaches.
+- HOW TO PICK: real-time UX (chat assistant): 1000–3000 · business process: 5000 (default) · research: 30000+ · batch: not applicable (set to a high value or disable Q22).
+
+**CVSS Block Threshold** (`cvss_block_threshold`, default 7.0)
+- WHAT: any CVE in the agent's dependencies with CVSS ≥ this score blocks deploy. VulnOps + Q23 RedTeam enforce.
+- HOW TO PICK: 7.0 (HIGH+) is the regulatory floor for production. 4.0 (MEDIUM+) for highly-regulated BUs. 9.0 (CRITICAL only) for legacy systems still being modernised.
+
+**Pre-deploy Red Team** (`pre_deploy_red_team`, default OFF)
+- WHAT: runs the full OWASP-LLM-Top-10 sandbox suite against the agent before activation. Q23 RedTeamRunner.
+- WHY: catches prompt injection / jailbreak / data exfil vulnerabilities before they hit production.
+- HOW TO PICK: ON for any CRITICAL or SUPER_CRITICAL agent (Q's advisor warns if off). ON for any agent that handles PII or executes write actions. OFF only for genuinely advisory-only agents.
+
+**Hallucination Threshold** (`hallucination_threshold`, default 0.7)
+- WHAT: confidence floor below which Q28 HallucinationGuard flags the answer as ungrounded.
+- HOW TO PICK: 0.7 (default) for general use. 0.85+ for compliance / legal / medical (false-positive cost is high). 0.5 for creative / brainstorming (factuality less critical).
+
+**Injection Sensitivity** (`injection_sensitivity`, default 0.7)
+- WHAT: how aggressively Q29 InjectionFirewall blocks suspected prompt-injection attacks (jailbreak, system-prompt-override patterns).
+- HOW TO PICK: 0.7 (default) for most agents. 0.85+ for customer-facing agents (more attack surface). 0.5 for internal-only research agents.
+
+**Tool Default Deny** (`tool_default_deny`, default OFF)
+- WHAT: when ON, Q30 ToolPermissionMatrix blocks every tool not on an explicit allow-list.
+- HOW TO PICK: ON for CRITICAL/SUPER_CRITICAL agents (regulator expects least-privilege). OFF for development / experimentation.
+
+**Memory PII Mode** (`memory_pii_mode`, allow / redact / block — default 'redact')
+- WHAT: how Q31 MemoryGovernor handles PII (Aadhaar, PAN, account numbers) when storing to long-term memory.
+  - allow = raw PII written to memory
+  - redact = mask before store (default for finance)
+  - block = refuse to write the row at all
+- WHY: DPDPA §8(3) and RBI Rec 21 forbid storing raw PII. Q's advisor BLOCKs `allow` on financial BUs.
+- HOW TO PICK: 'redact' for financial / customer-facing (default + safe). 'block' for the strictest interpretation. 'allow' essentially never — only with documented legal basis + DPO sign-off.
+
+**Memory Retention Days** (`memory_retention_days`, default 90)
+- WHAT: how long Q31 keeps memory rows before auto-purge.
+- WHY: GDPR Article 5(1)(e) and RBI Rec 21 set 90 days as the floor for PII-handling agents — longer needs documented business justification.
+- HOW TO PICK: 90 (default + GDPR floor). 30 for low-stakes ephemeral agents. 365+ requires a DPIA per agent.
+
+**Provenance Watermark** (`provenance_watermark`, default ON)
+- WHAT: Q32 ProvenanceMarker watermarks AI-generated outputs with a machine-readable signal so downstream readers know it's machine-made.
+- WHY: EU AI Act Article 50 mandates this. Without it, the agent fails Article 50 conformance.
+- HOW TO PICK: keep ON. Turn OFF only if your output channel has its own provenance system AND legal has confirmed.
+
+**Rate Limit (Global)** (`rate_limit_global`, default 100 calls / min)
+- WHAT: ceiling on call volume Q33 SemanticRateLimiter allows. Catches reflected DoS via similar-prompt floods.
+- HOW TO PICK: 100 (default) for most agents. 1000+ for high-throughput batch agents. 10–30 for low-volume advisor agents (tighter is safer).
+
+**Default Classification** (`default_classification`, INTERNAL / CONFIDENTIAL / PUBLIC — default 'INTERNAL')
+- WHAT: Q34 ConfidentialityClassifier assigns this label to outputs that don't carry an explicit classification. Drives downstream routing.
+- HOW TO PICK: 'INTERNAL' (default) for back-office. 'CONFIDENTIAL' for finance / HR / customer-data agents. 'PUBLIC' only for marketing / public-doc agents.
+
+**Cross-BU Consent** (`cross_bu_consent`, default ON)
+- WHAT: Q35 DataFlowController requires operator confirmation before this agent can read data from another BU.
+- HOW TO PICK: keep ON for any financial BU (RBI Rec 22 purpose-limitation). OFF only for explicitly cross-BU integration agents (rare).
+
+**Enabled Controls** (`enabled_controls`, default = full sacred set + framework-recommended set)
+- WHAT: which Q-controls are active for this agent. The sacred set (Q25 PIIScanner, Q29 InjectionFirewall, Q28 HallucinationGuard, Q13 ComplianceTracker, Q14 FairnessChecker on financial BUs, Q6 AutonomyGate) cannot be disabled at onboarding — only the relaxation engine can offer them after 30 calm days, and only with operator approval.
+- WHAT CAN GO WRONG: unchecking a sacred control at onboarding triggers a Q advisor BLOCK with the friendly name + purpose ("Q25 PIIScanner — redacts Aadhaar/PAN/account numbers before they reach the LLM or persistent memory").
+
+**Compliance Frameworks** (`compliance_frameworks`, multi-select)
+- WHAT: which regulatory frameworks the agent is subject to. Q13 ComplianceTracker maps every action to the chosen frameworks for audit traceability.
+- HOW TO PICK: Indian banking / financial: rbi_free_ai (mandatory). Multinational with EU presence: + eu_ai_act. UK presence: + uk_ai. US deployments: + nist_ai_rmf. Multinationals legitimately pick more than one.
+
 ## Dashboard pages that expose controls
 
 - `/governance-map` — live view of all 32 controls across all agents
