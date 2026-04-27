@@ -269,6 +269,37 @@ export default function OnboardAgent() {
     qDebounceRef.current = setTimeout(() => fetchQAdvice(form.getFieldsValue(true)), 200);
   }, [fetchQAdvice, form]);
 
+  // H3 fix (2026-04-27): allowlist of fields Q can auto-apply via
+  // ``recommended_change``. Without this, a future server-side rule
+  // (or a tampered response) could write to security-relevant fields the
+  // operator never explicitly approved (autonomy_tier, cost_budget,
+  // memory_pii_mode, enabled_controls). Server-side rules CURRENTLY only
+  // emit safe values — defence in depth, plus explicit confirm for the
+  // two fields that meaningfully affect blast radius.
+  const Q_AUTO_APPLY_ALLOWED_FIELDS = useMemo(() => new Set([
+    'compliance_frameworks',
+    'pre_deploy_red_team',
+    'tool_default_deny',
+    'memory_pii_mode',
+    'memory_retention_days',
+    'cross_bu_consent',
+    'provenance_watermark',
+    'bias_threshold',
+    'hallucination_threshold',
+    'injection_sensitivity',
+    'rate_limit_global',
+    'default_classification',
+    'cvss_block_threshold',
+    'latency_target_ms',
+    'enabled_controls',
+  ]), []);
+  const Q_AUTO_APPLY_REQUIRES_CONFIRM = useMemo(() => new Set([
+    'autonomy_tier',
+    'cost_budget',
+    'token_budget',
+    'max_iterations',
+  ]), []);
+
   const applyQRecommendation = useCallback((rec: Record<string, any>) => {
     // v59.1: special action — navigate to a different page (used by NO_POLICY_EXISTS
     // to send operator to /ai-policy to draft the policy with the board first).
@@ -278,16 +309,39 @@ export default function OnboardAgent() {
       window.open(rec.url, '_blank', 'noopener,noreferrer');
       return;
     }
+    const skipped: string[] = [];
     for (const [key, value] of Object.entries(rec)) {
+      if (key === '_action' || key === 'url') continue;
       if (key === 'enabled_controls.add') {
         const cur: string[] = form.getFieldValue('enabled_controls') || [];
         if (!cur.includes(value)) form.setFieldValue('enabled_controls', [...cur, value]);
-      } else {
-        form.setFieldValue(key, value);
+        continue;
       }
+      if (Q_AUTO_APPLY_REQUIRES_CONFIRM.has(key)) {
+        const ok = window.confirm(
+          `Q recommends setting ${key} = ${JSON.stringify(value)}. ` +
+          `This is a blast-radius-relevant change. Apply?`,
+        );
+        if (!ok) { skipped.push(key); continue; }
+        form.setFieldValue(key, value);
+        continue;
+      }
+      if (Q_AUTO_APPLY_ALLOWED_FIELDS.has(key)) {
+        form.setFieldValue(key, value);
+        continue;
+      }
+      // Unknown field — refuse silently. A future Q rule that needs a new
+      // field has to be added to the allowlist explicitly. Logged so we
+      // notice when rules drift.
+      // eslint-disable-next-line no-console
+      console.warn(`[Q] refused to auto-apply field not in allowlist: ${key}`);
+      skipped.push(key);
+    }
+    if (skipped.length) {
+      message.info(`Q skipped ${skipped.length} field(s) you didn't approve.`);
     }
     triggerQRefresh();
-  }, [form, triggerQRefresh]);
+  }, [form, triggerQRefresh, Q_AUTO_APPLY_ALLOWED_FIELDS, Q_AUTO_APPLY_REQUIRES_CONFIRM]);
 
   const dismissQAdvice = useCallback(async (code: string, severity: string) => {
     setQAck(prev => {
@@ -390,6 +444,13 @@ export default function OnboardAgent() {
     };
     submitOnboarding.mutate(payload, {
       onSuccess: (data: any) => {
+        // H4 fix (2026-04-27): clear the GitHub/GitLab PAT from form
+        // state immediately on submit success. Without this the token
+        // lingers in React's state for the lifetime of the page; if the
+        // user navigates back via browser history, AntD/react-hook-form
+        // can re-hydrate the field. Banking context: PATs should never
+        // outlive the network call that needed them.
+        form.setFieldValue('git_access_token', '');
         message.success(`Onboarding submitted! AEGIS vulnerability scan running...`);
         navigate('/onboarding');
       },

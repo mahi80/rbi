@@ -362,7 +362,14 @@ def pause_agent(
     """Set AgentModel.paused_at + paused_reason + paused_by. Returns True
     on first pause (caller writes the matching MascotAlert + audit row),
     False if the agent was already paused (no-op so the hourly tick doesn't
-    overwrite an operator-supplied pause reason)."""
+    overwrite an operator-supplied pause reason).
+
+    H1 fix (2026-04-27): on successful pause, invalidate the dashboard's
+    in-process pause-state cache so the very next heartbeat returns 423
+    instead of waiting up to 30 s for the cache TTL. Late-import to avoid
+    a circular dep with app.py; swallow ImportError when running standalone
+    (e.g. unit tests, CLI scripts).
+    """
     from db import AgentModel
     agent = session.query(AgentModel).filter(AgentModel.id == agent_id).first()
     if agent is None:
@@ -376,6 +383,22 @@ def pause_agent(
     )[:1000]
     agent.paused_by = paused_by[:64]
     session.flush()
+    # Tell the dashboard process to drop its cached active-state for this
+    # agent so the next heartbeat sees the pause immediately.
+    # Only check ``sys.modules`` rather than ``import app``: a fresh import
+    # would trigger app.py's startup bootstrap (DB connect, OAuth client
+    # init, etc.) which we explicitly do not want to run inside a scanner
+    # or test process. If app isn't already loaded, there is no cache to
+    # invalidate — we're not running inside the dashboard worker.
+    try:
+        import sys as _sys
+        _app = _sys.modules.get("app")
+        if _app is not None and hasattr(_app, "_invalidate_pause_cache"):
+            _app._invalidate_pause_cache(agent_id)
+    except Exception:  # noqa: BLE001
+        # Best-effort — never fail the pause write because the cache hook
+        # threw. The 30 s TTL will catch up if invalidation misses.
+        pass
     return True
 
 

@@ -7824,6 +7824,13 @@ async def update_ai_policy(policy_id: str, request: Request):
                 row.approved_role = ""
                 row.approved_at = None
                 row.board_minutes_ref = ""
+                # H6 fix (2026-04-27): also clear pdf_sha256. Without this,
+                # to_dict() returns the new (edited) content but the OLD
+                # signed-PDF fingerprint — a regulator who pulls the
+                # policy via API and verifies the fingerprint gets a green
+                # check on a draft document. Fingerprint is stale until
+                # the next signed export.
+                row.pdf_sha256 = ""
             for fld in ("title", "version", "bu", "body_md", "board_minutes_ref"):
                 if fld in body:
                     setattr(row, fld, body[fld])
@@ -7868,16 +7875,36 @@ async def approve_ai_policy(policy_id: str, request: Request):
         )
     try:
         with _db_session() as s:
-            row = s.get(AIPolicyModel, policy_id)
+            # H5 fix (2026-04-27): serialize concurrent approves for the
+            # same BU. Two simultaneous /approve calls would each see no
+            # other board_approved row, both supersede UPDATE matched
+            # nothing, and both flip THEIR row to board_approved — leaving
+            # 2 board_approved rows for one BU. The supersession-history
+            # contract is then irrecoverable. Take a row lock on the
+            # target FIRST so a concurrent approve waits; then lock-and-
+            # update any existing board_approved peers in the same BU.
+            #
+            # SQLAlchemy emits ``SELECT ... FOR UPDATE`` on Postgres (the
+            # production DB) and a no-op on SQLite (used in unit tests).
+            # The serialisation guarantee therefore only holds in prod —
+            # which is what matters; tests run single-threaded.
+            row = s.query(AIPolicyModel).filter(
+                AIPolicyModel.id == policy_id,
+            ).with_for_update().first()
             if not row:
                 return JSONResponse({"error": "AI policy not found"}, 404)
             # Supersede any other board_approved policy in the same BU.
             if row.bu:
-                s.query(AIPolicyModel).filter(
+                # Lock the peers too so a concurrent approve in the same
+                # BU can't slip in between our supersede UPDATE and the
+                # final flip below.
+                _peers = s.query(AIPolicyModel).filter(
                     AIPolicyModel.bu == row.bu,
                     AIPolicyModel.status == "board_approved",
                     AIPolicyModel.id != row.id,
-                ).update({AIPolicyModel.status: "superseded"})
+                ).with_for_update().all()
+                for _p in _peers:
+                    _p.status = "superseded"
             row.status = "board_approved"
             row.approved_by = approver
             row.approved_role = role
