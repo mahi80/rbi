@@ -12,6 +12,14 @@ agent = govern(agent, "my-agent", bu="lending", budget=5.0)
 
 ---
 
+## RBI FREE-AI conformance
+
+ACP covers **all 13 RE-facing recommendations** of the RBI _Framework for Responsible and Ethical Enablement of Artificial Intelligence (FREE-AI), August 2025_ — Recs 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25 fully covered; Rec 10 covered via Q chat + `/guide`; Rec 21 (BCP) partial, DR wire-up pending v59.6. The other 13 recommendations (1-9, 11-13, 26) are upstream regulator/industry responsibilities outside any RE-facing platform's scope.
+
+Full conformance map with code references, test files, and live-verification commands per recommendation: **[docs/rbi-free-ai-conformance.md](docs/rbi-free-ai-conformance.md)**.
+
+---
+
 ## End-to-end verification (2026-04-26 night, all 5 tests passed)
 
 | # | Test | Result |
