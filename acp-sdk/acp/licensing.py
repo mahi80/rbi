@@ -77,6 +77,26 @@ class LicenseClient:
     ):
         self.license_key = license_key or os.environ.get("ACP_LICENSE_KEY", "")
         self.server_url = (server_url or os.environ.get("ACP_LICENSE_SERVER", "https://license.acpgovernance.com")).rstrip("/")
+        # B7 fix (2026-04-27): refuse non-https license-server URLs unless they
+        # point at localhost. Without this, ACP_LICENSE_SERVER=http://evil.example.com
+        # lets a network-positioned attacker spoof an ENTERPRISE license response,
+        # bypassing the entire commercial cap. Localhost http is permitted for
+        # the docker-entrypoint default (the in-container license server).
+        # TODO(security): the license-server response itself is not yet
+        #   signature-verified. RSA-4096 keypair already exists for license
+        #   generation; need to (1) sign each /api/v1/licenses/validate response
+        #   on the server, (2) ship the public key in the wheel, (3) verify
+        #   in _validate() before trusting tier/max_agents/features.
+        if self.server_url and not self.server_url.startswith("https://"):
+            from urllib.parse import urlparse
+            host = urlparse(self.server_url).hostname or ""
+            if host not in ("localhost", "127.0.0.1", "::1"):
+                raise ValueError(
+                    f"ACP_LICENSE_SERVER must use https:// (got {self.server_url!r}). "
+                    f"A non-https license server lets a network attacker spoof "
+                    f"license responses and grant ENTERPRISE features. To use a "
+                    f"local server for testing, point at http://localhost:<port>."
+                )
         self._info: LicenseInfo | None = None
         self._machine_id = self._get_machine_id()
         self._org_fingerprint = self._get_org_fingerprint()
