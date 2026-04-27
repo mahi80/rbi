@@ -579,6 +579,16 @@ class AuditModel(Base):
     # side-effect of the referenced sandbox_test_runs.id and is excluded
     # from production Audit views by default.
     sandbox_run_id = Column(String(64), nullable=True, index=True)
+    # ── B10 — RSA-signed hash chain (audit_chain.py + alembic 037). ──
+    # Set automatically by the SQLAlchemy before_flush listener installed
+    # at startup; existing 20+ call sites don't need to change. Verify via
+    # GET /api/audit/verify or the CLI tool. NULL only on legacy rows
+    # written before the migration ran.
+    prev_hash = Column(String(64), nullable=True)
+    row_hash = Column(String(64), nullable=True)
+    chain_partition = Column(String(128), nullable=True, index=True)
+    checkpoint_signature = Column(Text, nullable=True)
+    checkpoint_key_fp = Column(String(64), nullable=True)
 
 
 class SandboxTestRunModel(Base):
@@ -1770,6 +1780,14 @@ class PersistentAgentStore:
         # create_all as safety net for first-time dev setup only
         Base.metadata.create_all(self.engine)
         self._Session = sessionmaker(bind=self.engine)
+        # B10 (2026-04-27): install the audit-log hash-chain listener.
+        # Every AuditModel insert through this Session class is
+        # automatically chained — no per-call-site changes needed.
+        try:
+            import audit_chain
+            audit_chain.install_listener(self._Session)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[DB] audit_chain listener not installed: %s", exc)
         self.db_type = "postgresql"
         host = url.split("@")[-1].split("/")[0] if "@" in url else "local"
         logger.info(f"[DB] Connected: PostgreSQL at {host}")
