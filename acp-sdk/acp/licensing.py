@@ -84,11 +84,9 @@ class LicenseClient:
         # lets a network-positioned attacker spoof an ENTERPRISE license response,
         # bypassing the entire commercial cap. Localhost http is permitted for
         # the docker-entrypoint default (the in-container license server).
-        # TODO(security): the license-server response itself is not yet
-        #   signature-verified. RSA-4096 keypair already exists for license
-        #   generation; need to (1) sign each /api/v1/licenses/validate response
-        #   on the server, (2) ship the public key in the wheel, (3) verify
-        #   in _validate() before trusting tier/max_agents/features.
+        # The companion B6/B7 mitigation — server-side signing of the /validate
+        # response, SDK-side signature verification before trust — shipped in
+        # PR #8 (see _verify_validate_response below).
         if self.server_url and not self.server_url.startswith("https://"):
             from urllib.parse import urlparse
             host = urlparse(self.server_url).hostname or ""
