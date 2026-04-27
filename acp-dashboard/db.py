@@ -1381,13 +1381,17 @@ class MCPServerTrustModel(Base):
 
 
 class AIPolicyModel(Base):
-    """RBI FREE-AI Rec 14 — board-approved AI policy artifact.
+    """Board-approved AI policy artifact.
 
-    Every RE is required to have a board-approved AI policy covering
-    governance structure, accountability, risk appetite, operational
-    safeguards, auditability, consumer protection, AI disclosures, model
-    lifecycle framework, and liability framework. We persist one row per
-    (BU + version) so supersession history is preserved for auditors.
+    Most AI regulators (RBI FREE-AI Rec 14, EU AI Act Art. 9 + 17, UK AI
+    principles, NIST AI RMF) require every regulated entity to have a
+    board-approved AI policy covering governance structure, accountability,
+    risk appetite, operational safeguards, auditability, consumer
+    protection, AI disclosures, model lifecycle framework, and liability
+    framework. We persist one row per (BU + version) so supersession
+    history is preserved for auditors. ``jurisdictions_json`` declares
+    which regulator(s) the policy is aligned to (multinationals legitimately
+    pick more than one).
     """
 
     __tablename__ = "ai_policy"
@@ -1403,6 +1407,9 @@ class AIPolicyModel(Base):
     operational_safeguards_json = Column(Text, default="{}")
     consumer_protection_json = Column(Text, default="{}")
     liability_framework_json = Column(Text, default="{}")
+    # Multi-jurisdiction tagging — JSON array of regulator codes.
+    # Allowed values: rbi_free_ai | eu_ai_act | uk_ai | nist_ai_rmf
+    jurisdictions_json = Column(Text, default='["rbi_free_ai"]')
     approved_by = Column(String(255), default="")
     approved_role = Column(String(64), default="")  # board_chair | audit_committee | ceo_delegated
     approved_at = Column(DateTime, nullable=True)
@@ -1413,6 +1420,9 @@ class AIPolicyModel(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     def to_dict(self) -> dict:
+        jurisdictions = _loads(self.jurisdictions_json)
+        if not isinstance(jurisdictions, list) or not jurisdictions:
+            jurisdictions = ["rbi_free_ai"]
         return {
             "id": self.id,
             "title": self.title,
@@ -1425,6 +1435,7 @@ class AIPolicyModel(Base):
             "operational_safeguards": _loads(self.operational_safeguards_json),
             "consumer_protection": _loads(self.consumer_protection_json),
             "liability_framework": _loads(self.liability_framework_json),
+            "jurisdictions": jurisdictions,
             "approved_by": self.approved_by,
             "approved_role": self.approved_role,
             "approved_at": self.approved_at.isoformat() if self.approved_at else None,

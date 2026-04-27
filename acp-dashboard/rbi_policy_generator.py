@@ -1,15 +1,16 @@
-"""RBI FREE-AI PDF generators — board-approved AI policy + public AI disclosures.
+"""AI policy + disclosures PDF generators.
 
 Two generators live here because both ship as RE-facing artifacts and
-share the same AEGIS / RBI visual identity:
+share the same AEGIS visual identity:
 
-- ``generate_ai_policy_pdf(policy_dict)`` — Rec 14 deliverable. A signed,
-  regulator-readable rendering of the board-approved AI policy. Covers
-  the nine mandated sections per FREE-AI §4.4.42.
+- ``generate_ai_policy_pdf(policy_dict)`` — board-approved AI policy.
+  Multi-jurisdiction: covers RBI FREE-AI Rec 14 (the original driver),
+  EU AI Act Art. 9 + 17, UK AI principles, NIST AI RMF — whichever the
+  policy declares in its ``jurisdictions`` field.
 
-- ``generate_ai_disclosures_pdf(disclosures_dict)`` — Rec 25 deliverable.
-  A consolidated AI disclosures page REs can publish on their website or
-  include in their annual report per FREE-AI §4.4.76.
+- ``generate_ai_disclosures_pdf(disclosures_dict)`` — public AI
+  disclosures (RBI FREE-AI Rec 25 deliverable; the same artifact also
+  satisfies disclosure obligations under EU AI Act Art. 50).
 """
 from __future__ import annotations
 
@@ -113,16 +114,60 @@ def _fmt(v) -> str:
     return str(v) if v is not None else ""
 
 
-# ── Rec 14: Board-approved AI Policy PDF ──────────────────────────
+# ── Board-approved AI Policy PDF ──────────────────────────────────
+
+
+# Regulator code → (short label for cover, long reference for footer page).
+JURISDICTION_LABELS: dict[str, tuple[str, str]] = {
+    "rbi_free_ai": (
+        "RBI FREE-AI",
+        "Reserve Bank of India FREE-AI Committee Report (August 2025), "
+        "Recommendation 14: Board-Approved AI Policy. Required for every "
+        "Regulated Entity deploying AI in financial services.",
+    ),
+    "eu_ai_act": (
+        "EU AI Act",
+        "Regulation (EU) 2024/1689, Articles 9 (risk management system) "
+        "and 17 (quality management system). Required for providers and "
+        "deployers of high-risk AI systems in the EU single market.",
+    ),
+    "uk_ai": (
+        "UK AI Principles",
+        "UK Government's AI regulation policy (February 2024). Five "
+        "cross-sectoral principles — safety/security/robustness, "
+        "transparency/explainability, fairness, accountability/governance, "
+        "contestability/redress — implemented through DSIT, DRCF, and "
+        "sector regulators (FCA, PRA, Ofcom).",
+    ),
+    "nist_ai_rmf": (
+        "NIST AI RMF",
+        "NIST AI Risk Management Framework 1.0 (January 2023). Govern, "
+        "Map, Measure, Manage — the four functions that organize trustworthy "
+        "AI risk management for US deployers.",
+    ),
+}
+
+
+def _jurisdiction_labels(jurisdictions) -> list[str]:
+    """Return short labels for cover-page rendering, in the caller's order."""
+    if not isinstance(jurisdictions, list) or not jurisdictions:
+        jurisdictions = ["rbi_free_ai"]
+    out = []
+    for code in jurisdictions:
+        label = JURISDICTION_LABELS.get(code, (str(code).upper(), str(code)))[0]
+        out.append(label)
+    return out
 
 
 def generate_ai_policy_pdf(policy: dict) -> bytes:
-    """Render a board-approved AI Policy PDF per RBI FREE-AI Rec 14.
+    """Render a board-approved AI Policy PDF.
 
     ``policy`` is the dict shape returned by ``AIPolicyModel.to_dict()``.
-    Covers the nine mandated areas: governance, accountability, risk
-    appetite, operational safeguards, auditability, consumer protection,
-    AI disclosures, model lifecycle, liability framework.
+    The cover page + footer adapt to the policy's declared
+    ``jurisdictions`` (RBI FREE-AI / EU AI Act / UK AI / NIST AI RMF, or
+    any combination). Covers the nine mandated areas: governance,
+    accountability, risk appetite, operational safeguards, auditability,
+    consumer protection, AI disclosures, model lifecycle, liability.
     """
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
@@ -135,7 +180,13 @@ def generate_ai_policy_pdf(policy: dict) -> bytes:
     story = []
 
     title = policy.get("title") or "Board-Approved AI Policy"
-    subtitle = f"Version {policy.get('version', 'v1.0.0')} · {policy.get('bu') or 'All BUs'}"
+    jurisdictions = policy.get("jurisdictions") or ["rbi_free_ai"]
+    juris_short = ", ".join(_jurisdiction_labels(jurisdictions))
+    subtitle = (
+        f"Version {policy.get('version', 'v1.0.0')} · "
+        f"{policy.get('bu') or 'All BUs'} · "
+        f"Aligned to: {juris_short}"
+    )
     _header_bar(story, title, styles, subtitle)
 
     # Approval metadata block — top of page so supervisors see it first.
@@ -175,18 +226,23 @@ def generate_ai_policy_pdf(policy: dict) -> bytes:
     _section_json(story, "5. Liability Framework", policy.get("liability_framework"), styles)
 
     story.append(PageBreak())
-    story.append(Paragraph("Regulator Reference", styles["RbiH1"]))
+    story.append(Paragraph("Regulator References", styles["RbiH1"]))
     story.append(Paragraph(
-        "This policy is published in accordance with the Reserve Bank of India's "
-        "FREE-AI Committee Report (August 2025), Recommendation 14: Board-Approved "
-        "AI Policy. A board-approved AI policy covering governance structure, "
-        "accountability, risk appetite, operational safeguards, auditability, "
-        "consumer protection, AI disclosures, model lifecycle framework, and "
-        "liability framework is required for every Regulated Entity deploying AI "
-        "in financial services.",
+        "This policy is published in alignment with the regulator(s) "
+        "selected below. Each jurisdiction's AI requirements share the "
+        "same nine policy areas (governance, accountability, risk "
+        "appetite, operational safeguards, auditability, consumer "
+        "protection, AI disclosures, model lifecycle, liability) — "
+        "differences are in emphasis and supervisory regime.",
         styles["RbiBody"],
     ))
-    story.append(Spacer(1, 8))
+    story.append(Spacer(1, 6))
+    for code in jurisdictions:
+        label, ref = JURISDICTION_LABELS.get(code, (str(code).upper(), str(code)))
+        story.append(Paragraph(f"<b>{label}</b>", styles["RbiBody"]))
+        story.append(Paragraph(ref, styles["RbiBody"]))
+        story.append(Spacer(1, 6))
+    story.append(Spacer(1, 4))
     story.append(Paragraph(
         f"Policy ID: {policy.get('id', '—')}  ·  Generated at {datetime.utcnow().isoformat()}Z",
         styles["RbiMuted"],

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   Typography, Card, Table, Tag, Button, Modal, Input, Form, Select, Space,
-  message, DatePicker, Row, Col, Statistic, Spin,
+  message, DatePicker, Row, Col, Statistic, Spin, Checkbox,
 } from 'antd';
 import {
   FileProtectOutlined, CheckCircleOutlined, DownloadOutlined,
@@ -18,6 +18,7 @@ interface AIPolicy {
   bu: string;
   status: 'draft' | 'board_approved' | 'superseded';
   body_md: string;
+  jurisdictions: string[];
   approved_by: string;
   approved_role: string;
   approved_at: string | null;
@@ -26,6 +27,23 @@ interface AIPolicy {
   pdf_sha256: string;
   updated_at: string;
 }
+
+// Mirrors _ALLOWED_AI_POLICY_JURISDICTIONS in app.py. The four AI-specific
+// regulators that drive a board-approved policy artifact. GDPR / DPDPA /
+// OWASP are tracked separately as cross-cutting controls.
+const JURISDICTION_OPTIONS = [
+  { value: 'rbi_free_ai',  label: 'RBI FREE-AI (India)' },
+  { value: 'eu_ai_act',    label: 'EU AI Act' },
+  { value: 'uk_ai',        label: 'UK AI Principles' },
+  { value: 'nist_ai_rmf',  label: 'NIST AI RMF (US)' },
+];
+
+const JURISDICTION_BADGE: Record<string, { label: string; color: string }> = {
+  rbi_free_ai: { label: 'RBI',  color: 'magenta' },
+  eu_ai_act:   { label: 'EU',   color: 'blue' },
+  uk_ai:       { label: 'UK',   color: 'geekblue' },
+  nist_ai_rmf: { label: 'NIST', color: 'cyan' },
+};
 
 function usePolicies() {
   return useQuery<{ policies: AIPolicy[] }>({
@@ -120,6 +138,20 @@ export default function AIPolicy() {
       ),
     },
     {
+      title: 'Jurisdictions',
+      dataIndex: 'jurisdictions',
+      key: 'jurisdictions',
+      width: 180,
+      render: (js: string[] | undefined) => (
+        <Space size={4} wrap>
+          {(js && js.length ? js : ['rbi_free_ai']).map((j) => {
+            const meta = JURISDICTION_BADGE[j] || { label: j.toUpperCase(), color: 'default' };
+            return <Tag key={j} color={meta.color}>{meta.label}</Tag>;
+          })}
+        </Space>
+      ),
+    },
+    {
       title: 'Status',
       dataIndex: 'status',
       key: 'status',
@@ -174,13 +206,16 @@ export default function AIPolicy() {
   return (
     <>
       <Typography.Title level={3}>
-        <FileProtectOutlined /> Board-Approved AI Policy (RBI FREE-AI Rec 14)
+        <FileProtectOutlined /> Board-Approved AI Policy
       </Typography.Title>
       <Typography.Paragraph type="secondary">
-        RBI FREE-AI Recommendation 14 requires every Regulated Entity to maintain a board-approved
-        AI policy covering governance, accountability, risk appetite, operational safeguards,
-        auditability, consumer protection, and liability framework. Approval requires an approver
-        name, role, and reference to board meeting minutes.
+        Most AI regulators (RBI FREE-AI Rec 14, EU AI Act Art. 9 + 17, UK AI principles, NIST AI
+        RMF) require every regulated entity to maintain a board-approved AI policy covering
+        governance, accountability, risk appetite, operational safeguards, auditability, consumer
+        protection, and liability framework. Pick the jurisdiction(s) that apply to your
+        organisation when you create the policy — the exported PDF stamps each one and the
+        regulator-references appendix lists them in full. Approval requires an approver name,
+        role, and reference to board meeting minutes.
       </Typography.Paragraph>
 
       <Row gutter={16} style={{ marginBottom: 16 }}>
@@ -220,7 +255,7 @@ export default function AIPolicy() {
           rowKey="id"
           size="small"
           pagination={{ pageSize: 20 }}
-          locale={{ emptyText: 'No AI policies yet. Create one to satisfy RBI FREE-AI Rec 14.' }}
+          locale={{ emptyText: 'No AI policies yet. Create one to satisfy your jurisdiction\u2019s board-approved AI policy requirement.' }}
         />
       </Card>
 
@@ -237,7 +272,11 @@ export default function AIPolicy() {
           form={createForm}
           layout="vertical"
           onFinish={(values) => createMut.mutate(values)}
-          initialValues={{ version: 'v1.0.0', status: 'draft' }}
+          initialValues={{
+            version: 'v1.0.0',
+            status: 'draft',
+            jurisdictions: ['rbi_free_ai'],
+          }}
         >
           <Form.Item name="title" label="Title" rules={[{ required: true }]}>
             <Input placeholder="e.g. ACME Bank Board-Approved AI Policy" />
@@ -254,8 +293,19 @@ export default function AIPolicy() {
               </Form.Item>
             </Col>
           </Row>
+          <Form.Item
+            name="jurisdictions"
+            label="Applicable Jurisdictions"
+            tooltip="Pick every regulator the policy is aligned to. The exported PDF cover page + appendix adapt to your selection. Multinationals legitimately pick more than one (e.g. Indian bank with EU branch)."
+            rules={[{ required: true, message: 'Pick at least one jurisdiction' }]}
+          >
+            <Checkbox.Group options={JURISDICTION_OPTIONS} />
+          </Form.Item>
           <Form.Item name="body_md" label="Policy Statement (markdown)">
-            <Input.TextArea rows={6} placeholder="Policy narrative — covered areas per RBI FREE-AI §4.4.42..." />
+            <Input.TextArea
+              rows={6}
+              placeholder="Policy narrative — covered areas per the regulator(s) you picked above (governance, accountability, risk appetite, operational safeguards, auditability, consumer protection, AI disclosures, model lifecycle, liability framework)..."
+            />
           </Form.Item>
         </Form>
       </Modal>

@@ -4876,10 +4876,11 @@ async def q_onboarding_advice(request: Request):
                 "error": "advisor_internal_error"}
 
     # ── v59.1: hard-prerequisite check — no AI policy on file = no onboarding.
-    # RBI FREE-AI Rec 14: every production agent must reference a board-approved
-    # AI policy. If the org's AIPolicyModel is empty, the CISO/board needs to
-    # create one BEFORE any agent can be onboarded. This is the strict reading
-    # of Rec 14 — softer "framework not picked" stays as a WARN in r004.
+    # Most AI regulators (RBI FREE-AI Rec 14, EU AI Act Art. 9, UK AI principles,
+    # NIST AI RMF) require a board-approved AI policy as a precondition for
+    # production agent deployment. If the org's AIPolicyModel is empty, the
+    # CISO/board needs to create one BEFORE any agent can be onboarded. The
+    # softer "framework not picked at agent level" stays as a WARN in r004.
     if "NO_POLICY_EXISTS" not in set(ack_codes) and _db_available:
         try:
             with _db_session() as s:
@@ -4891,10 +4892,13 @@ async def q_onboarding_advice(request: Request):
                     "code": "NO_POLICY_EXISTS",
                     "message": (
                         "Your organisation has no board-approved AI policy on file yet. "
-                        "RBI FREE-AI Rec 14 makes this a hard prerequisite — no AI agent "
-                        "can be onboarded until the CISO + governance board create and "
-                        "sign off at least one policy. Open /ai-policy in a new tab, "
-                        "draft the policy with the board, then come back here."
+                        "Most AI regulators (RBI FREE-AI Rec 14, EU AI Act Art. 9, UK AI "
+                        "principles, NIST AI RMF) require a board-approved AI policy as a "
+                        "hard prerequisite — no AI agent can be onboarded until the CISO + "
+                        "governance board create and sign off at least one policy. Open "
+                        "/ai-policy in a new tab, pick the jurisdiction(s) that apply to "
+                        "your organisation, draft the policy with the board, then come "
+                        "back here."
                     ),
                     "recommended_change": {"_action": "navigate", "url": "/ai-policy"},
                     "evidence": {"policy_count": 0},
@@ -7666,6 +7670,45 @@ async def get_ai_policy(policy_id: str):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
+# Allowed AI-policy jurisdictions. Kept tight on purpose: these are the
+# four regulators whose AI requirements actually drive a board-approved
+# policy artifact. GDPR / DPDPA / OWASP are cross-cutting and tracked
+# separately (data protection / industry security best practice).
+_ALLOWED_AI_POLICY_JURISDICTIONS = {"rbi_free_ai", "eu_ai_act", "uk_ai", "nist_ai_rmf"}
+
+
+def _validate_jurisdictions(value):
+    """Returns (parsed_list, error_response_or_None).
+
+    Defaults to ["rbi_free_ai"] when caller omits the field, so existing
+    clients keep working. Rejects unknown codes so a typo doesn't silently
+    create an unlabelled policy.
+    """
+    if value is None:
+        return ["rbi_free_ai"], None
+    if not isinstance(value, list) or not value:
+        return None, JSONResponse(
+            {"error": "jurisdictions must be a non-empty list"}, 400,
+        )
+    if not all(isinstance(x, str) for x in value):
+        return None, JSONResponse(
+            {"error": "jurisdictions entries must be strings"}, 400,
+        )
+    unknown = [x for x in value if x not in _ALLOWED_AI_POLICY_JURISDICTIONS]
+    if unknown:
+        return None, JSONResponse(
+            {"error": f"Unknown jurisdictions: {sorted(set(unknown))}. "
+                      f"Allowed: {sorted(_ALLOWED_AI_POLICY_JURISDICTIONS)}"},
+            400,
+        )
+    # De-duplicate while preserving caller's order.
+    seen = []
+    for x in value:
+        if x not in seen:
+            seen.append(x)
+    return seen, None
+
+
 @app.post("/api/ai-policy", dependencies=[Depends(require_api_key)])
 async def create_ai_policy(request: Request):
     try:
@@ -7674,6 +7717,9 @@ async def create_ai_policy(request: Request):
         return JSONResponse({"error": "Invalid JSON"}, 400)
     if not body.get("title"):
         return JSONResponse({"error": "title is required"}, 400)
+    jurisdictions, err = _validate_jurisdictions(body.get("jurisdictions"))
+    if err is not None:
+        return err
     try:
         with _db_session() as s:
             row = AIPolicyModel(
@@ -7688,6 +7734,7 @@ async def create_ai_policy(request: Request):
                 operational_safeguards_json=json.dumps(body.get("operational_safeguards", {})),
                 consumer_protection_json=json.dumps(body.get("consumer_protection", {})),
                 liability_framework_json=json.dumps(body.get("liability_framework", {})),
+                jurisdictions_json=json.dumps(jurisdictions),
             )
             s.add(row)
             s.commit()
@@ -7702,6 +7749,12 @@ async def update_ai_policy(policy_id: str, request: Request):
         body = await request.json()
     except Exception:
         return JSONResponse({"error": "Invalid JSON"}, 400)
+    if "jurisdictions" in body:
+        jurisdictions, err = _validate_jurisdictions(body.get("jurisdictions"))
+        if err is not None:
+            return err
+    else:
+        jurisdictions = None
     try:
         with _db_session() as s:
             row = s.get(AIPolicyModel, policy_id)
@@ -7727,6 +7780,8 @@ async def update_ai_policy(policy_id: str, request: Request):
             ]:
                 if key in body:
                     setattr(row, json_fld, json.dumps(body[key]))
+            if jurisdictions is not None:
+                row.jurisdictions_json = json.dumps(jurisdictions)
             s.commit()
             return {"ok": True, "policy": row.to_dict()}
     except Exception as e:
