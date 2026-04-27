@@ -64,8 +64,16 @@ export default function AIPolicy() {
   const qc = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
   const [approveOpen, setApproveOpen] = useState<AIPolicy | null>(null);
+  // Fix #2 (2026-04-27): Edit modal — was missing entirely. Operators
+  // could not adjust jurisdictions on an existing draft, so the
+  // multi-jurisdiction selector shipped in PR #3 was effectively
+  // create-only. This adds a PATCH path so an Indian bank with an EU
+  // branch can add eu_ai_act to a previously rbi-only draft, and the
+  // board approval modal can show the jurisdictions before sign-off.
+  const [editOpen, setEditOpen] = useState<AIPolicy | null>(null);
   const [createForm] = Form.useForm();
   const [approveForm] = Form.useForm();
+  const [editForm] = Form.useForm();
 
   const { data, isLoading } = usePolicies();
   const policies = data?.policies ?? [];
@@ -92,6 +100,18 @@ export default function AIPolicy() {
       approveForm.resetFields();
     },
     onError: (err: Error) => message.error(`Approve failed: ${err.message}`),
+  });
+
+  const editMut = useMutation({
+    mutationFn: (args: { id: string; body: Record<string, unknown> }) =>
+      api.patch(`/api/ai-policy/${args.id}`, args.body).then((r) => r.data),
+    onSuccess: () => {
+      message.success('Policy updated (reverted to draft for re-approval)');
+      qc.invalidateQueries({ queryKey: ['ai-policy'] });
+      setEditOpen(null);
+      editForm.resetFields();
+    },
+    onError: (err: Error) => message.error(`Update failed: ${err.message}`),
   });
 
   const exportPdf = async (id: string) => {
@@ -182,9 +202,29 @@ export default function AIPolicy() {
     {
       title: 'Actions',
       key: 'actions',
-      width: 300,
+      width: 380,
       render: (_: unknown, row: AIPolicy) => (
         <Space>
+          <Button
+            size="small"
+            icon={<EditOutlined />}
+            onClick={() => {
+              // Pre-populate the edit form with current values, including
+              // jurisdictions so the multi-select round-trips correctly.
+              editForm.setFieldsValue({
+                title: row.title,
+                version: row.version,
+                bu: row.bu,
+                body_md: row.body_md,
+                jurisdictions: row.jurisdictions && row.jurisdictions.length
+                  ? row.jurisdictions
+                  : ['rbi_free_ai'],
+              });
+              setEditOpen(row);
+            }}
+          >
+            Edit
+          </Button>
           {row.status !== 'board_approved' && (
             <Button
               size="small"
@@ -310,6 +350,63 @@ export default function AIPolicy() {
         </Form>
       </Modal>
 
+      {/* Edit modal */}
+      <Modal
+        title={`Edit Policy — ${editOpen?.title || ''}`}
+        open={!!editOpen}
+        onCancel={() => {
+          setEditOpen(null);
+          editForm.resetFields();
+        }}
+        onOk={() => editForm.submit()}
+        confirmLoading={editMut.isPending}
+        width={720}
+      >
+        {editOpen?.status === 'board_approved' && (
+          <Typography.Paragraph type="warning">
+            <strong>Note:</strong> editing a board-approved policy reverts its status to
+            draft. The board will need to re-approve before this version is regulator-
+            defensible. The policy fingerprint (pdf_sha256) will also be stale until
+            the next signed PDF export.
+          </Typography.Paragraph>
+        )}
+        <Form
+          form={editForm}
+          layout="vertical"
+          onFinish={(values) => {
+            if (!editOpen) return;
+            editMut.mutate({ id: editOpen.id, body: values });
+          }}
+        >
+          <Form.Item name="title" label="Title" rules={[{ required: true }]}>
+            <Input placeholder="e.g. ACME Bank Board-Approved AI Policy" />
+          </Form.Item>
+          <Row gutter={12}>
+            <Col span={8}>
+              <Form.Item name="version" label="Version">
+                <Input placeholder="v1.0.0" />
+              </Form.Item>
+            </Col>
+            <Col span={16}>
+              <Form.Item name="bu" label="Business Unit">
+                <Input placeholder="Leave empty for all BUs" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item
+            name="jurisdictions"
+            label="Applicable Jurisdictions"
+            tooltip="Pick every regulator the policy is aligned to. Multinationals legitimately pick more than one (e.g. Indian bank with EU branch)."
+            rules={[{ required: true, message: 'Pick at least one jurisdiction' }]}
+          >
+            <Checkbox.Group options={JURISDICTION_OPTIONS} />
+          </Form.Item>
+          <Form.Item name="body_md" label="Policy Statement (markdown)">
+            <Input.TextArea rows={6} />
+          </Form.Item>
+        </Form>
+      </Modal>
+
       {/* Approve modal */}
       <Modal
         title="Board Approval"
@@ -322,6 +419,17 @@ export default function AIPolicy() {
           Record the board approval for <strong>{approveOpen?.title}</strong>. All fields are
           required and will be included in the exportable PDF artifact.
         </Typography.Paragraph>
+        {approveOpen?.jurisdictions && approveOpen.jurisdictions.length > 0 && (
+          <Typography.Paragraph type="secondary">
+            <strong>Aligned to:</strong>{' '}
+            <Space size={4} wrap>
+              {approveOpen.jurisdictions.map((j) => {
+                const meta = JURISDICTION_BADGE[j] || { label: j.toUpperCase(), color: 'default' };
+                return <Tag key={j} color={meta.color}>{meta.label}</Tag>;
+              })}
+            </Space>
+          </Typography.Paragraph>
+        )}
         <Form
           form={approveForm}
           layout="vertical"

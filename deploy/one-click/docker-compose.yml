@@ -50,7 +50,10 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
-    image: acpgovernance/acp:latest
+    # Fix #3 (2026-04-27): pinned tag, no :latest. Air-gapped clients
+    # need a deterministic reference for `docker save | docker load`.
+    # Override per-deploy via ACP_IMAGE_TAG in .env.
+    image: acpgovernance/acp:${ACP_IMAGE_TAG:-v59.5.4-monolith}
     container_name: acp-platform
     restart: unless-stopped
     depends_on:

@@ -6,7 +6,9 @@ version: "3.9"
 
 services:
   acp:
-    image: acpgovernance/acp:latest
+    # Fix #3 (2026-04-27): pinned tag, no :latest. Override via
+    # ACP_IMAGE_TAG in .env if rolling forward.
+    image: acpgovernance/acp:${ACP_IMAGE_TAG:-v59.5.4-monolith}
     container_name: acp-governance
     ports:
       - "3000:3000"

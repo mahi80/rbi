@@ -46,6 +46,12 @@ variable "admin_ssh_public_key" {
   default     = ""
 }
 
+variable "admin_ssh_cidr" {
+  description = "Source CIDR allowed to SSH into the DR VM (Audit fix #5). Leave empty (default) to deny all inbound SSH at the NSG and rely on Azure Serial Console for break-glass. Set to e.g. \"203.0.113.4/32\" for a single operator IP, or your corporate egress /24. The previous default of \"Internet\" (0.0.0.0/0) is a regulator-instant-fail because the DR VM has Key Vault Get/List perms."
+  type        = string
+  default     = ""
+}
+
 variable "docker_image_tag" {
   description = "ACP dashboard image tag to pull on the DR VM."
   type        = string

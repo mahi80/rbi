@@ -79,15 +79,21 @@ else
 
     # Write .env
     cp .env.template .env
-    sed -i "s|DOMAIN=localhost|DOMAIN=${DOMAIN}|" .env
-    sed -i "s|ADMIN_EMAIL=admin@example.com|ADMIN_EMAIL=${ADMIN_EMAIL}|" .env
-    sed -i "s|SSL_ENABLED=false|SSL_ENABLED=${SSL_ENABLED}|" .env
-    sed -i "s|POSTGRES_PASSWORD=CHANGE_ME|POSTGRES_PASSWORD=${POSTGRES_PASSWORD}|" .env
-    sed -i "s|REDIS_PASSWORD=acp-redis-2026|REDIS_PASSWORD=${REDIS_PASSWORD}|" .env
-    sed -i "s|ACP_API_KEY=CHANGE_ME|ACP_API_KEY=${ACP_API_KEY}|" .env
-    sed -i "s|ACP_DASHBOARD_SECRET_KEY=CHANGE_ME|ACP_DASHBOARD_SECRET_KEY=${ACP_DASHBOARD_SECRET_KEY}|" .env
-    sed -i "s|LANGFUSE_SECRET_KEY=sk-lf-local|LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY}|" .env
-    sed -i "s|LANGFUSE_SALT=acp-langfuse-salt-2026|LANGFUSE_SALT=${LANGFUSE_SALT}|" .env
+
+    # Fix #4 (2026-04-27): use sed -i.bak so the script works on both GNU
+    # sed (Linux) and BSD sed (macOS). Bare ``sed -i`` is GNU-only and
+    # crashes mid-installer on macOS, leaving a half-substituted .env
+    # with CHANGE_ME placeholders that then get baked into the image.
+    sed -i.bak "s|DOMAIN=localhost|DOMAIN=${DOMAIN}|" .env
+    sed -i.bak "s|ADMIN_EMAIL=admin@example.com|ADMIN_EMAIL=${ADMIN_EMAIL}|" .env
+    sed -i.bak "s|SSL_ENABLED=false|SSL_ENABLED=${SSL_ENABLED}|" .env
+    sed -i.bak "s|POSTGRES_PASSWORD=CHANGE_ME|POSTGRES_PASSWORD=${POSTGRES_PASSWORD}|" .env
+    sed -i.bak "s|REDIS_PASSWORD=acp-redis-2026|REDIS_PASSWORD=${REDIS_PASSWORD}|" .env
+    sed -i.bak "s|ACP_API_KEY=CHANGE_ME|ACP_API_KEY=${ACP_API_KEY}|" .env
+    sed -i.bak "s|ACP_DASHBOARD_SECRET_KEY=CHANGE_ME|ACP_DASHBOARD_SECRET_KEY=${ACP_DASHBOARD_SECRET_KEY}|" .env
+    sed -i.bak "s|LANGFUSE_SECRET_KEY=sk-lf-local|LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY}|" .env
+    sed -i.bak "s|LANGFUSE_SALT=acp-langfuse-salt-2026|LANGFUSE_SALT=${LANGFUSE_SALT}|" .env
+    rm -f .env.bak
 
     echo -e "  ${GREEN}.env generated with random secrets ✓${NC}"
 fi
