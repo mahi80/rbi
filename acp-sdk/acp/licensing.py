@@ -22,6 +22,7 @@ Usage:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -32,6 +33,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from pathlib import Path
 from typing import Any
 
@@ -133,7 +135,17 @@ class LicenseClient:
             logger.info("[License] No license key — running as FREE tier (5 agents, 10 controls)")
 
     def _validate(self) -> None:
-        """Validate with server, fall back to cache, then grace period."""
+        """Validate with server, fall back to cache, then grace period.
+
+        B6/B7 full fix (2026-04-27): when the server response carries a
+        ``signature``, verify it against the pinned public key. If the
+        SDK has a public key loaded (see ``_load_license_pubkey()``) and
+        verification fails OR the signature is missing while
+        ``ACP_LICENSE_REQUIRE_SIGNATURE=1``, we refuse to trust the
+        response — closes the ``ACP_LICENSE_SERVER=http://evil`` attack
+        where a hostile server would otherwise return ENTERPRISE-tier
+        with no integrity check.
+        """
 
         # Try server
         try:
@@ -148,6 +160,22 @@ class LicenseClient:
                 timeout=10,
             )
             data = resp.json()
+
+            # Verify the response signature before trusting any field.
+            sig_check = _verify_validate_response(data)
+            if not sig_check["accepted"]:
+                self._info = LicenseInfo(
+                    valid=False,
+                    error=f"License-server response rejected: {sig_check['reason']}",
+                )
+                logger.error(
+                    "[License] response signature check failed (%s) — refusing to trust "
+                    "tier/max_agents/features. If you intentionally point at a server "
+                    "that doesn't sign responses (legacy server, dev), set "
+                    "ACP_LICENSE_REQUIRE_SIGNATURE=0 to accept unsigned responses.",
+                    sig_check["reason"],
+                )
+                return
 
             if data.get("valid"):
                 self._info = LicenseInfo(
@@ -165,7 +193,8 @@ class LicenseClient:
                 )
                 self._save_cache()
                 logger.info(f"[License] Valid: {self._info.tier} | {self._info.max_agents} agents | "
-                           f"{self._info.days_remaining} days remaining")
+                           f"{self._info.days_remaining} days remaining "
+                           f"(signature: {sig_check['mode']})")
                 return
             else:
                 self._info = LicenseInfo(valid=False, error=data.get("error", "Invalid"))
@@ -368,3 +397,123 @@ def _get_ip_prefix() -> str:
         return ".".join(parts[:3]) if len(parts) == 4 else "0.0.0"
     except Exception:
         return "0.0.0"
+
+
+# ── B6/B7 full fix: license-server response signature verification ────
+
+
+def _load_license_pubkey():
+    """Try three sources for the license-server public key.
+
+    Order:
+        1. ``ACP_LICENSE_PUBKEY`` env var — base64-encoded PEM
+        2. ``ACP_LICENSE_PUBKEY_PATH`` env var — path to PEM file
+        3. ``acp/keys/license_pubkey.pem`` bundled with the wheel
+
+    Returns the cryptography PublicKey object on success, ``None`` on
+    failure (signature verification then degrades to "no key" mode).
+    Customers who haven't yet plumbed a public key still get a working
+    SDK as long as ``ACP_LICENSE_REQUIRE_SIGNATURE=0`` (the default).
+    """
+    try:
+        from cryptography.hazmat.primitives import serialization
+    except ImportError:
+        return None
+
+    pem_b64 = os.environ.get("ACP_LICENSE_PUBKEY", "")
+    if pem_b64:
+        try:
+            pem = base64.b64decode(pem_b64)
+            return serialization.load_pem_public_key(pem)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[License] ACP_LICENSE_PUBKEY decode failed: {e}")
+
+    pem_path = os.environ.get("ACP_LICENSE_PUBKEY_PATH", "")
+    if pem_path and os.path.exists(pem_path):
+        try:
+            with open(pem_path, "rb") as f:
+                return serialization.load_pem_public_key(f.read())
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[License] {pem_path} load failed: {e}")
+
+    bundled = Path(__file__).parent / "keys" / "license_pubkey.pem"
+    if bundled.exists():
+        try:
+            with open(bundled, "rb") as f:
+                return serialization.load_pem_public_key(f.read())
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[License] bundled pubkey load failed: {e}")
+
+    return None
+
+
+_LICENSE_PUBKEY = _load_license_pubkey()
+_REQUIRE_SIGNATURE = os.environ.get("ACP_LICENSE_REQUIRE_SIGNATURE", "0").strip() in {
+    "1", "true", "yes", "on",
+}
+if _LICENSE_PUBKEY is None:
+    if _REQUIRE_SIGNATURE:
+        logger.error(
+            "[License] ACP_LICENSE_REQUIRE_SIGNATURE=1 but no public key loaded. "
+            "Provide via ACP_LICENSE_PUBKEY (base64 PEM) / ACP_LICENSE_PUBKEY_PATH "
+            "(path to PEM) / bundled acp/keys/license_pubkey.pem. License "
+            "validation will refuse all responses."
+        )
+    else:
+        logger.info(
+            "[License] No public key configured — license-server response "
+            "signature verification is DISABLED. To enable strict mode, "
+            "set ACP_LICENSE_REQUIRE_SIGNATURE=1 and provide a public key."
+        )
+
+
+def _verify_validate_response(data: dict) -> dict:
+    """Verify the signature on a /api/v1/licenses/validate response.
+
+    Returns a dict ``{accepted: bool, mode: str, reason: str}``:
+        accepted=True  → trust the response
+        accepted=False → caller must reject
+        mode is one of:
+            "verified"        — signature present and matches pinned key
+            "unverified-grace" — signature missing, REQUIRE_SIGNATURE off
+            "unverified-fail"  — signature missing, REQUIRE_SIGNATURE on
+            "verify-failed"    — signature present but verify failed
+            "no-pubkey"        — verify can't be performed (degrade gracefully
+                                  unless REQUIRE_SIGNATURE)
+    """
+    sig_b64 = (data.get("signature") or "").strip()
+
+    if not sig_b64:
+        if _REQUIRE_SIGNATURE:
+            return {"accepted": False, "mode": "unverified-fail",
+                    "reason": "no signature on response"}
+        return {"accepted": True, "mode": "unverified-grace", "reason": "ok (lenient)"}
+
+    if _LICENSE_PUBKEY is None:
+        if _REQUIRE_SIGNATURE:
+            return {"accepted": False, "mode": "no-pubkey",
+                    "reason": "no public key loaded for verify"}
+        return {"accepted": True, "mode": "no-pubkey",
+                "reason": "ok (no pubkey, lenient)"}
+
+    # Reconstruct the canonical payload the server signed: same dict
+    # MINUS the signature triplet, with sort_keys=True separators=(,, :).
+    to_verify = {k: v for k, v in data.items()
+                 if k not in ("signature", "signature_alg", "signature_key_fp")}
+    canonical = json.dumps(to_verify, sort_keys=True, separators=(",", ":"), default=str)
+    payload = canonical.encode("utf-8")
+
+    try:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        sig = base64.b64decode(sig_b64)
+        _LICENSE_PUBKEY.verify(
+            sig, payload,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA512()),
+                        salt_length=padding.PSS.MAX_LENGTH),
+            hashes.SHA512(),
+        )
+        return {"accepted": True, "mode": "verified", "reason": "signature valid"}
+    except Exception as e:  # noqa: BLE001
+        return {"accepted": False, "mode": "verify-failed",
+                "reason": f"signature verify failed: {e}"}

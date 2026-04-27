@@ -175,7 +175,14 @@ AGENT_API_KEY = os.environ.get("ACP_API_KEY", "")
 
 
 async def require_api_key(request: Request):
-    """Verify API key on agent-facing endpoints and log access for compliance."""
+    """Verify API key on agent-facing endpoints and log access for compliance.
+
+    B4 full fix (2026-04-27): an authenticated SSO session (cookie) is
+    now accepted as an alternative to the X-API-Key header. This closes
+    the bundle-baked-key risk: browser flows authenticate via cookie,
+    no API key in the JS bundle is needed for them. SDK / agent /
+    server-to-server callers continue to send X-API-Key as before.
+    """
     import hmac as _hmac
     client_ip = request.client.host if request.client else "unknown"
     endpoint = f"{request.method} {request.url.path}"
@@ -183,6 +190,13 @@ async def require_api_key(request: Request):
     if not AGENT_API_KEY:
         logger.debug(f"[API-AUTH] DEV MODE — no key required | {endpoint} | ip={client_ip}")
         return  # Dev mode: no API key required
+
+    # Browser-authenticated session is accepted as an alternative to the
+    # API key. Both must come from the same caller process (no token
+    # passing) but having either is sufficient for agent-facing endpoints.
+    user = get_user(request)
+    if user:
+        return
 
     api_key = request.headers.get("X-API-Key", "")
     auth = request.headers.get("Authorization", "")
