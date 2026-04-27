@@ -4,10 +4,10 @@ build-backend = "hatchling.build"
 
 [project]
 name = "acp-sdk"
-version = "0.4.0"
+version = "0.4.1"
 description = "Agentic Control Plan — Enterprise AI Agent Governance Framework"
 readme = "README.md"
-license = "MIT"
+license = "Apache-2.0"
 requires-python = ">=3.10"
 authors = [
     { name = "ACP Contributors" },
@@ -16,7 +16,7 @@ keywords = ["ai", "agents", "governance", "guardrails", "safety", "enterprise", 
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -33,7 +33,6 @@ dependencies = [
 [project.urls]
 Homepage = "https://acpgovernance.com"
 Repository = "https://github.com/mahi80/rbi"
-Dashboard = "https://dashboard.acpgovernance.com"
 Documentation = "https://github.com/mahi80/rbi/blob/main/acp-sdk/README.md"
 Issues = "https://github.com/mahi80/rbi/issues"
 
@@ -69,6 +68,13 @@ packages = ["acp", "scanners"]
 # (no dashboard required to consume it).
 [tool.hatch.build.targets.wheel.force-include]
 "acp/q_knowledge/ai_guide.md" = "acp/q_knowledge/ai_guide.md"
+
+# Belt-and-suspenders: explicitly exclude tests/ from the sdist so that
+# `pip install --no-binary :all: acp-sdk` doesn't drag tests into the
+# customer's site-packages. (The wheel target is already restricted to
+# the `acp` and `scanners` packages, so tests/ is excluded from wheels.)
+[tool.hatch.build.targets.sdist]
+exclude = ["tests/", "tests/**"]
 
 [tool.ruff]
 line-length = 100

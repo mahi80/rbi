@@ -9,7 +9,7 @@ SIMPLEST integration (1 line):
 With decorator:
     from acp import governed
 
-    @governed("my-agent", bu="hindalco")
+    @governed("my-agent", bu="treasury")
     def build_agent():
         return graph.compile()
 
@@ -20,7 +20,7 @@ Full control:
     guard.pre_tool_call("tool", args={...})
 """
 
-__version__ = "0.1.0"
+__version__ = "0.4.1"
 
 from .config import (
     ACPConfig,

@@ -16,7 +16,7 @@ Or as a DECORATOR (zero-change to existing code):
 Or ZERO CODE via environment:
     ACP_ENABLED=true
     ACP_AGENT_NAME=my-agent
-    ACP_BU=hindalco
+    ACP_BU=treasury
     ACP_BUDGET=1.0
     ACP_DASHBOARD_URL=https://your-acp-instance.example.com   # YOUR install — on-prem, AKS, ACA, App Runner, Cloud Run
 
@@ -226,20 +226,35 @@ def govern(
         guard = ACPGuard(config)
     guard._agent_code = _agent_code
 
-    # Validate license if key provided
-    if _license:
+    # Always create license client — FREE tier (max_agents=5) if no key.
+    # Required so the per-machine agent cap is enforced for Community tier.
+    lc = None
+    try:
+        from .licensing import LicenseClient
+        lc = LicenseClient(
+            license_key=_license,
+            server_url=os.environ.get("ACP_LICENSE_SERVER", "https://license.acpgovernance.com"),
+        )
+        guard._license_client = lc
+        guard._license_validated = lc.is_valid()
+        if _license and lc.is_valid():
+            logger.info(f"[ACP] License valid: {lc.tier} | {lc.max_agents} agents")
+    except Exception as e:
+        logger.debug(f"[ACP] License check skipped: {e}")
+        lc = None
+
+    # Enforce per-machine agent cap (FREE=5, PRO=50, ENTERPRISE=server-controlled).
+    # ACPLicenseLimitError propagates so the operator sees the cap; filesystem-level
+    # errors (read-only HOME, etc.) are swallowed so they don't break governed startup.
+    if lc is not None and lc.is_valid():
+        from .errors import ACPLicenseLimitError
         try:
-            from .licensing import LicenseClient
-            lc = LicenseClient(
-                license_key=_license,
-                server_url=os.environ.get("ACP_LICENSE_SERVER", "https://license.acpgovernance.com"),
-            )
-            guard._license_client = lc
-            guard._license_validated = lc.is_valid()
-            if lc.is_valid():
-                logger.info(f"[ACP] License valid: {lc.tier} | {lc.max_agents} agents")
+            from .agent_registry import register_agent
+            register_agent(_name, max_agents=lc.max_agents)
+        except ACPLicenseLimitError:
+            raise
         except Exception as e:
-            logger.debug(f"[ACP] License check skipped: {e}")
+            logger.debug(f"[ACP] Agent registry skipped (non-fatal): {e}")
 
     # Auto-instrument provider SDKs (OpenAI, Anthropic, Bedrock, Databricks,
     # MCP, A2A, OpenAI Agents, MLflow/Mosaic) so every LLM call + tool call
@@ -293,7 +308,7 @@ def governed(
 
     Use when your agent is built inside a function:
 
-        @governed("procurement-bot", bu="hindalco", budget=2.0)
+        @governed("procurement-bot", bu="treasury", budget=2.0)
         def build_agent():
             graph = StateGraph(...)
             ...

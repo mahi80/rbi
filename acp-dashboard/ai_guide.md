@@ -220,12 +220,12 @@ Each PASS = scanner detects framework from imports + generates valid `code_to_ad
 
 ## Install & deploy (where this tool lives, how to bring it up)
 
-- **Hosted demo**: `https://dashboard.acpgovernance.com` — already running on Azure (vm-mirofish, RG-ACP-DASHBOARD); operator just logs in. Embedded PRO license for 50 agents, no key needed.
-- **Self-host one-click**: `git clone https://github.com/mahi80/AgentControl && cd AgentControl/deploy/one-click && ./setup.sh`. Comes up at `https://your-domain:3000`. Bundles Postgres + Redis + the dashboard container.
+- **Hosted demo**: `https://dashboard.acpgovernance.com` — already hosted on Azure; operator just logs in. Embedded PRO license for 50 agents, no key needed.
+- **Self-host one-click**: `git clone <acp-repo-url> && cd <acp-repo>/deploy/one-click && ./setup.sh`. Comes up at `https://your-domain:3000`. Bundles Postgres + Redis + the dashboard container.
 - **Self-host on Azure / AWS / GCP**: see `docs/client-installation-guide.md` (Azure VM + managed PG + ACR), `docs/databricks-production-setup.md` (Databricks-side agent), `docs/production-deployment.md` (29 KB end-to-end).
-- **Bring an existing agent under governance**: `pip install acp-sdk` (currently `acp-sdk-v0.3.0` git tag — `pip install git+https://github.com/mahi80/rbi.git@acp-sdk-v0.3.0#subdirectory=acp-sdk`). One line in code: `from acp import govern; agent = govern(agent, "my-agent", bu="lending", budget=5.0)`. All 33 controls auto-activate.
+- **Bring an existing agent under governance**: `pip install acp-sdk` (or pin to a git tag — `pip install git+https://<git-host>/<your-org>/acp-sdk.git@acp-sdk-v0.4.1`). One line in code: `from acp import govern; agent = govern(agent, "my-agent", bu="lending", budget=5.0)`. All 33 controls auto-activate.
 - **Onboard via UI** (no code change): operator fills `/onboard-agent` form, AEGIS vuln scanner runs, BU + CIO approve, sandbox tests, PR opens against the agent's repo, operator merges, agent registers on first heartbeat.
-- **Deploy a new platform tag**: `ssh azureuser@20.219.134.205 "sudo /usr/local/bin/acp-deploy.sh v58.X-monolith"` — handles git pull, docker build, container swap, alembic upgrade, health check in ~90 s.
+- **Deploy a new platform tag**: `ssh <ops-user>@<acp-host> "sudo /usr/local/bin/acp-deploy.sh vXX.Y-monolith"` — handles git pull, docker build, container swap, alembic upgrade, health check in ~90 s.
 
 ## Reports — where to find them, how to generate
 
@@ -266,7 +266,7 @@ Then on top: I narrate each card locally on Gemma 3 4B (no API egress), remember
 - **Where can I see what I've learned?** → Ask me "what have you learned" in chat — I'll show last evolution run, 30-d run count, 7-d feedback stats.
 - **Have we seen this alert before?** → Ask me "have we seen this before" + the alert text — I run cosine recall over the last 90 d of embedded alerts.
 - **How do I prove compliance to a regulator?** → Hand them the signed PDF + public key + access to `POST /api/reports/verify`. They independently verify.
-- **What runs locally vs in the cloud?** → Postgres: local container on vm-mirofish (cutover 2026-04-26). Narration SLM (Gemma 3 4B): local Ollama sidecar. Redis: still Azure Cache. Azure Managed PG retained for 24-48h rollback only.
+- **What runs locally vs in the cloud?** → Postgres: local container on the ACP host. Narration SLM (Gemma 3 4B): local Ollama sidecar. Redis: configurable (managed cache or local container).
 - **Where's the canary running?** → 6-h cron rotates a 30-probe red-team subset against each agent (Q23) + framework conformance suite per supported framework. Leader-locked.
 - **What's the alembic head?** → 034 (mascot_alerts.embedding_json + threat_intel_fetched added in v58.3). Linear chain 029→034.
 
@@ -428,7 +428,7 @@ A: Hours typically. Onboarding form → AEGIS vuln scan (≤2 min for typical re
 A: Yes. 8 frameworks verified end-to-end (LangGraph Supervisor, Azure AI Agent, AWS Bedrock/Strands, Databricks Mosaic/MLflow, MS Copilot Studio, MCP, CrewAI, OpenAI Agents SDK). Scope D verifier (`scripts/verify_acp_integration.py`) PASS on all 8.
 
 **Q: "What's the cost?"**
-A: Embedded PRO ships with 50 agents, no key required. Enterprise license (10,000 agents, multi-tenant, support) via the License Server. Infrastructure footprint: ~$25/month on Azure for the test-mode tier (vm-mirofish B2s + local Postgres container as of 2026-04-26).
+A: Embedded PRO ships with 50 agents, no key required. Enterprise license (10,000 agents, multi-tenant, support) via the License Server. Infrastructure footprint: ~$25/month on a single small Azure VM (B2s) running the dashboard + local Postgres container.
 
 **Q: "Do I need to change my agent's code?"**
 A: One line: `from acp import govern; agent = govern(agent, "my-agent", bu="lending", budget=5.0)`. All 33 controls auto-activate. For UI-driven onboarding, even that line is auto-injected via the apply pipeline — operator sees a PR opened against their agent's repo with the exact change.
