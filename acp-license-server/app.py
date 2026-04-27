@@ -57,6 +57,50 @@ with open(PUBLIC_KEY_PATH, "rb") as f: public_pem = f.read()
 
 crypto = LicenseCrypto(private_key_pem=private_pem)
 
+
+# ── B6/B7: validation-response signing ────────────────────────────────
+#
+# Sign the JSON payload of /api/v1/licenses/validate with RSA-PSS-SHA512
+# so a customer SDK pointed at a hostile ACP_LICENSE_SERVER cannot trust
+# a forged ENTERPRISE-tier response. Reuses the existing license keypair
+# rather than introducing a separate response-signing key for v1 — the
+# trust boundary is identical (both signal "this came from the license
+# server"). A separate response-signing key is tracked as a follow-up
+# operational improvement.
+def _sign_validation_response(data: dict) -> dict:
+    """RSA-PSS-SHA512 over canonical JSON of `data`. Returns signature dict
+    suitable for embedding into the response body."""
+    import base64
+    import hashlib
+    import json as _json
+    canonical = _json.dumps(data, sort_keys=True, separators=(",", ":"), default=str)
+    payload = canonical.encode("utf-8")
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+        priv = serialization.load_pem_private_key(private_pem, password=None)
+        sig = priv.sign(
+            payload,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA512()),
+                        salt_length=padding.PSS.MAX_LENGTH),
+            hashes.SHA512(),
+        )
+        # Fingerprint = first 16 hex chars of SHA-256 over the public-key PEM.
+        pub_pem = priv.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        fp = hashlib.sha256(pub_pem).hexdigest()[:16]
+        return {
+            "signature_b64": base64.b64encode(sig).decode("ascii"),
+            "algorithm": "RSA-PSS-SHA512",
+            "key_fingerprint": fp,
+        }
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[License] response signing failed: {e}")
+        return {"signature_b64": "", "algorithm": "RSA-PSS-SHA512", "key_fingerprint": ""}
+
+
 # ── Persistent Store (SQLite dev, PostgreSQL production) ──
 
 LICENSE_DB_URL = os.environ.get("ACP_LICENSE_DB_URL", "sqlite:///licenses.db")
@@ -380,7 +424,7 @@ async def validate_license(req: ValidateRequest):
         "last_validated": time.time(),
     })
 
-    return {
+    response_data = {
         "valid": True,
         "license_id": payload.license_id,
         "customer": payload.customer,
@@ -392,6 +436,15 @@ async def validate_license(req: ValidateRequest):
         "expiry": datetime.fromtimestamp(payload.expiry_timestamp).isoformat(),
         "days_remaining": int((payload.expiry_timestamp - time.time()) / 86400),
     }
+    # B6/B7 full fix (2026-04-27): sign the validate response so an SDK
+    # caller pointed at a malicious ACP_LICENSE_SERVER cannot trust a
+    # forged ENTERPRISE response. SDK side verifies against the bundled /
+    # operator-supplied public key (see acp-sdk/acp/licensing.py).
+    sig = _sign_validation_response(response_data)
+    response_data["signature"] = sig.get("signature_b64", "")
+    response_data["signature_alg"] = sig.get("algorithm", "")
+    response_data["signature_key_fp"] = sig.get("key_fingerprint", "")
+    return response_data
 
 
 @app.post("/api/v1/licenses/heartbeat")

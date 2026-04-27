@@ -174,16 +174,18 @@ def _should_checkpoint(session, partition: str) -> bool:
 def _sign_checkpoint(row_hash: str) -> tuple[str, str]:
     """Best-effort RSA-PSS signature. Returns (sig_b64, key_fingerprint).
 
-    Reuses ``report_signer`` (license-server RSA key). If signing
-    infrastructure isn't loaded (dev env, missing key file) we return
-    empty strings — chain integrity (the hash chain itself) still works,
-    only the cryptographic attribution is degraded. Logged at WARNING so
+    Uses ``audit_signer`` (dedicated audit-signing key, falls back to the
+    license key if no dedicated key has been generated yet — see
+    ``audit_signer.py`` for the load order). If signing infrastructure
+    isn't loaded (dev env, missing key file) we return empty strings —
+    chain integrity (the hash chain itself) still works, only the
+    cryptographic attribution is degraded. Logged at WARNING so
     operators notice. Never raises — a sign failure must NOT block an
     audit write.
     """
     try:
-        import report_signer
-        sig = report_signer.sign_bytes(row_hash.encode("ascii"))
+        import audit_signer
+        sig = audit_signer.sign_bytes(row_hash.encode("ascii"))
         return sig.get("signature_b64", ""), sig.get("key_fingerprint", "")
     except Exception as exc:  # noqa: BLE001
         logger.warning("[audit_chain] checkpoint sign failed: %s", exc)
@@ -193,8 +195,8 @@ def _sign_checkpoint(row_hash: str) -> tuple[str, str]:
 def _verify_checkpoint(row_hash: str, sig_b64: str) -> bool:
     """Verify a checkpoint signature against the loaded public key."""
     try:
-        import report_signer
-        return report_signer.verify_signature(row_hash.encode("ascii"), sig_b64)
+        import audit_signer
+        return audit_signer.verify_signature(row_hash.encode("ascii"), sig_b64)
     except Exception as exc:  # noqa: BLE001
         logger.debug("[audit_chain] verify_checkpoint failed: %s", exc)
         return False

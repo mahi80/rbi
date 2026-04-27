@@ -66,8 +66,12 @@ packages = ["acp", "scanners"]
 # v0.4.0 — bundle Q's knowledge with the SDK so a client-premises
 # install ships with the full operator/CISO guide already in place
 # (no dashboard required to consume it).
+# v0.4.2 — bundle the license-server public-key directory so operators
+# can drop a license_pubkey.pem alongside the README and have signature
+# verification kick in automatically (see acp/keys/README.md).
 [tool.hatch.build.targets.wheel.force-include]
 "acp/q_knowledge/ai_guide.md" = "acp/q_knowledge/ai_guide.md"
+"acp/keys/README.md" = "acp/keys/README.md"
 
 # Belt-and-suspenders: explicitly exclude tests/ from the sdist so that
 # `pip install --no-binary :all: acp-sdk` doesn't drag tests into the
