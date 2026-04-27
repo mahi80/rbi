@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: ACP Governance Platform documentation
+    url: https://github.com/mahi80/rbi/tree/main/docs
+    about: Read the docs first — most questions are answered there.
+  - name: Q chat (live AI assistant)
+    url: https://dashboard.acpgovernance.com/ai/ask
+    about: Ask Q the operator-guide question first — it answers in <3 s.

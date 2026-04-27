@@ -1,0 +1,24 @@
+# ACP Governance Platform — Code Owners
+# https://docs.github.com/en/repositories/managing-your-repositories-settings-and-security/customizing-your-repository/about-code-owners
+#
+# Every PR auto-requests review from the owners of the touched paths.
+# Combined with branch protection ("require review from CODEOWNERS"),
+# this makes it impossible for external testers / contractors to merge
+# anything into main without the platform team's explicit sign-off.
+
+# Default owner — every change requires this person's review unless
+# overridden by a more specific rule below.
+*                                @mahi80
+
+# Critical paths get explicit ownership for audit clarity
+/.github/                        @mahi80
+/acp-dashboard/app.py            @mahi80
+/acp-dashboard/db.py             @mahi80
+/acp-dashboard/alembic/          @mahi80
+/acp-sdk/                        @mahi80
+/acp-license-server/             @mahi80
+/charts/                         @mahi80
+/deploy/                         @mahi80
+/docs/                           @mahi80
+/scripts/                        @mahi80
+/CLAUDE.md                       @mahi80

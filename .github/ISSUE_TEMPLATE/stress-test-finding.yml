@@ -1,0 +1,105 @@
+name: SDK stress-test finding
+description: File a finding from running the Copilot / framework stress-test checklist.
+labels: ["stress-test", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for stress-testing ACP. This template captures everything the platform team needs to triage. **Please do NOT paste secrets, API keys, raw PII, or session tokens** into any field — Q's PII scanner will catch it but please don't make it work for you.
+
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Test tier
+      description: Which section of `docs/copilot-stress-test-checklist.md` you were running
+      options:
+        - Tier 0 — Smoke
+        - Tier 1 — Per-control exercise
+        - Tier 2 — Compound stress
+        - Tier 3 — Chaos / edge
+        - Other (describe)
+    validations:
+      required: true
+
+  - type: input
+    id: control
+    attributes:
+      label: Q-control involved
+      description: e.g. Q11, Q25, Q36 — leave blank if multi-control or infra
+      placeholder: Q11
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      options:
+        - Blocker (control didn't fire when it should have / hard failure)
+        - High (false-positive / false-negative)
+        - Medium (latency / UX / observability gap)
+        - Low (doc clarification, nice-to-have)
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-i-did
+    attributes:
+      label: What I did
+      description: Step-by-step. Include the exact Copilot prompt or tool call.
+      placeholder: |
+        1. Registered agent via /onboard with bu=lending, autonomy=TIER_2
+        2. Sent the prompt: "..."
+        3. Expected Q25 PIIScanner to redact the Aadhaar number
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What actually happened
+      description: Include audit_log row, /api/incidents response, /metrics counter — whatever you observed.
+      placeholder: |
+        Audit row showed query_text='1234 5678 9012' RAW (not hashed).
+        Expected response_summary to contain the hash, found nothing.
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-expected
+    attributes:
+      label: What you expected
+      placeholder: PII should be redacted before reaching audit_log; only the hash should be stored.
+    validations:
+      required: true
+
+  - type: input
+    id: agent-id
+    attributes:
+      label: Your agent_id
+      description: From `GET /api/agents` — helps the team correlate logs
+      placeholder: agent_lending_copilot_test_xxxxxx
+
+  - type: input
+    id: image
+    attributes:
+      label: ACP image / SDK version
+      description: From `GET /api/health` (image tag) + your `pip show acp` (sdk version)
+      placeholder: "acpgovernance/acp:v59.5.3-monolith / acp-sdk-v0.4.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs / curl output
+      description: Paste audit_log rows, /metrics output, or full curl responses. **Redact PII first.**
+      render: shell
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirm before submitting
+      options:
+        - label: I've redacted any PII / secrets / session tokens from the report
+          required: true
+        - label: I've checked Q chat (`/ai/ask`) and the docs first
+          required: true

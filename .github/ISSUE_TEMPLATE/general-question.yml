@@ -1,0 +1,54 @@
+name: General question / help request
+description: Stuck on something the docs / Q chat don't cover. Platform team responds within 1 business day.
+labels: ["question", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Try the fastest help first:
+        - Q chat: `curl -sk -X POST -H "Content-Type: application/json" "$ACP_DASHBOARD_URL/ai/ask" -d '{"text":"<your question>"}'`
+        - Docs: [`docs/rbi-free-ai-conformance.md`](../tree/main/docs/rbi-free-ai-conformance.md), [`docs/sdk-dashboard-architecture.md`](../tree/main/docs/sdk-dashboard-architecture.md), [`docs/deploy-enterprise.md`](../tree/main/docs/deploy-enterprise.md)
+        - Operator guide on the dashboard: `$ACP_DASHBOARD_URL/guide`
+
+        If those don't help, file the question here.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: What are you trying to do?
+      placeholder: |
+        e.g., I'm building a Copilot agent that needs to call an MCP server.
+        I can't figure out how to configure Q36 MCPServerTrust to allow my
+        custom MCP URL.
+    validations:
+      required: true
+
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you've already tried
+      placeholder: |
+        - Read docs/runbooks/q36-mcp-trust.md
+        - Asked Q chat: "how do I add an MCP server URL?"
+        - Tried POST /api/agents/{id}/mcp-servers — got 400
+    validations:
+      required: true
+
+  - type: input
+    id: image
+    attributes:
+      label: ACP image / SDK version
+      placeholder: "acpgovernance/acp:v59.5.3-monolith / acp-sdk-v0.4.0"
+
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: Where is your ACP installed?
+      options:
+        - On-prem / Docker Compose
+        - Azure Container Apps
+        - AWS App Runner
+        - GCP Cloud Run
+        - Helm / Kubernetes (AKS / EKS / GKE / k3s)
+        - Vendor demo (dashboard.acpgovernance.com)
+        - Other
