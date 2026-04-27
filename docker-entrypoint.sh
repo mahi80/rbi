@@ -13,17 +13,23 @@ if [ -z "$ACP_DATABASE_URL" ]; then
 fi
 
 if [ -z "$ACP_REDIS_URL" ]; then
-    echo "FATAL: ACP_REDIS_URL is required."
+    echo "WARN: ACP_REDIS_URL not set — gateway session caching disabled."
+    echo "  This is expected for cloud DR templates that haven't yet provisioned"
+    echo "  managed Redis (Azure Cache, ElastiCache, Memorystore). Set this for"
+    echo "  prod-grade deploys to enable rate-limit + session caching."
     echo "  Example: redis://your-redis:6379/0"
     echo "  Example (TLS): rediss://:authtoken@your-elasticache:6379/0"
-    exit 1
 fi
 
 # ── Set defaults ──
 export ACP_WORKERS="${ACP_WORKERS:-2}"
 export ACP_AUTH_MODE="${ACP_AUTH_MODE:-oauth}"
 export ACP_DASHBOARD_SECRET_KEY="${ACP_DASHBOARD_SECRET_KEY:-$(python -c 'import secrets; print(secrets.token_urlsafe(32))')}"
-export ACP_LICENSE_SERVER="http://localhost:4000"
+# Honour an operator-set ACP_LICENSE_SERVER (e.g. for client-premises deploys
+# pointing at their own license server). Fall back to the in-container license
+# server only if unset. NOTE for security: SDK refuses non-https URLs unless
+# the host is localhost (see acp-sdk/acp/licensing.py).
+export ACP_LICENSE_SERVER="${ACP_LICENSE_SERVER:-http://localhost:4000}"
 
 # License server DB — use same PG host, different database
 export ACP_LICENSE_DB_URL="${ACP_LICENSE_DB_URL:-$(echo $ACP_DATABASE_URL | sed 's|/[^/]*$|/acp_licenses|')}"

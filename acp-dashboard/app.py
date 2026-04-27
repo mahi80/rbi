@@ -220,16 +220,36 @@ def _hash_email(email: str | None) -> str:
     return "sha256:" + hashlib.sha256(email.lower().strip().encode()).hexdigest()[:12]
 
 
-def require_role(*allowed_roles: str):
+def require_role(*allowed_roles: str, human_only: bool = False):
     """Dependency that enforces role-based access control.
 
-    Usage: @app.post("/api/...", dependencies=[Depends(require_role("admin", "cio"))])
+    Args:
+        allowed_roles: roles that may call this endpoint (admin/cio/bu_head/developer).
+        human_only: if True, reject API-key-only callers — only browser sessions
+            backed by an SSO-authenticated email pass. Use this on actions that
+            are explicitly governance-defensible operator decisions (unpause an
+            agent, approve a policy, relax a control). Default False preserves
+            backwards compatibility with the prior behaviour where
+            machine-to-machine SDK callers (carrying ``X-API-Key``) skipped RBAC.
+
+    Usage:
+        # SDK + browser (legacy, default):
+        @app.post("/api/...", dependencies=[Depends(require_role("admin", "cio"))])
+        # Browser-only governance action (B1/B2/B3 fix, 2026-04-27):
+        @app.post("/api/agents/{id}/unpause",
+                  dependencies=[Depends(require_role("admin", "cio", human_only=True))])
     """
     async def checker(request: Request):
         from fastapi import HTTPException
-        # API-key authenticated agents bypass RBAC (they're machine clients)
+        # API-key authenticated callers (machine clients) skip RBAC unless
+        # the route opted into ``human_only``. The bypass is the historical
+        # behaviour to keep SDK heartbeats / tooling working — but for
+        # human-decision actions (unpause, approve, relax) the API key is
+        # not enough: every governed SDK on every customer machine carries
+        # this key, so a compromised SDK could otherwise clear its own
+        # auto-pause. Human-only routes require an SSO session.
         api_key = request.headers.get("X-API-Key", "")
-        if api_key and AGENT_API_KEY and __import__("hmac").compare_digest(api_key, AGENT_API_KEY):
+        if (not human_only) and api_key and AGENT_API_KEY and __import__("hmac").compare_digest(api_key, AGENT_API_KEY):
             return
         user = get_user(request)
         if not user:
@@ -2577,7 +2597,8 @@ def _sandbox_probe_to_dict(p: "SandboxProbeResultModel") -> dict:
     }
 
 
-@app.post("/api/agents/{agent_id}/run-sandbox-tests")
+@app.post("/api/agents/{agent_id}/run-sandbox-tests",
+          dependencies=[Depends(require_api_key)])
 async def run_sandbox_tests(agent_id: str, request: Request):
     """Trigger a manual sandbox integration-test run for an agent.
 
@@ -2585,6 +2606,11 @@ async def run_sandbox_tests(agent_id: str, request: Request):
     results to sandbox_test_runs / sandbox_probe_results asynchronously
     and broadcasts sandbox_run_started / sandbox_probe_completed /
     sandbox_run_completed WS events as it progresses.
+
+    B2 fix (2026-04-27): require_api_key is now mandatory. Previously
+    this endpoint was unauthenticated — anyone on the network could
+    spawn DinD containers, target_url-controlled probes, and inject
+    audit-log rows in the agent's name.
     """
     agent = agent_store.get(agent_id)
     if not agent:
@@ -4050,7 +4076,8 @@ async def toggle_agent_control(agent_id: str, control_name: str, request: Reques
     }
 
 
-@app.post("/api/agents/{agent_id}/relax", dependencies=[require_role("admin", "cio")])
+@app.post("/api/agents/{agent_id}/relax",
+          dependencies=[require_role("admin", "cio", human_only=True)])
 async def relax_agent_controls(agent_id: str, request: Request):
     """v58.0 — operator-approved relaxation of an agent's controls.
 
@@ -4825,8 +4852,16 @@ python your_agent.py
 # "Review with Q" (record=true) — debounced calls otherwise stay silent so
 # audit_log doesn't fill with noise.
 
-@app.post("/api/ai/q/onboarding-advice")
+@app.post("/api/ai/q/onboarding-advice",
+          dependencies=[Depends(require_api_key)])
 async def q_onboarding_advice(request: Request):
+    """Q's debounced rules-engine for the right-rail onboarding advisor.
+
+    B3 fix (2026-04-27): require_api_key is now mandatory. Previously this
+    endpoint was unauthenticated — an attacker could submit 50 KB snapshots
+    on a loop to flood ``audit_log.args_json`` with attacker-controlled
+    rows on the regulator-facing audit table (log injection + DB DoS).
+    """
     user, role = _get_user_role(request)
     # v59.2: cap request size — onboarding snapshot is a small dict, anything
     # over 50 KB is junk or a DoS attempt. Check Content-Length first (cheap)
@@ -4884,7 +4919,12 @@ async def q_onboarding_advice(request: Request):
     if "NO_POLICY_EXISTS" not in set(ack_codes) and _db_available:
         try:
             with _db_session() as s:
-                policy_count = s.query(AIPolicyModel).count()
+                # B9 fix (2026-04-27): Rec 14 requires *board-approved*, not draft.
+                # Counting drafts let an operator silently bypass the hard prereq
+                # by creating a 30-second placeholder policy.
+                policy_count = s.query(AIPolicyModel).filter(
+                    AIPolicyModel.status == "board_approved"
+                ).count()
             if policy_count == 0:
                 advice.insert(0, {
                     "severity": "block",
@@ -7788,10 +7828,16 @@ async def update_ai_policy(policy_id: str, request: Request):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
-@app.post("/api/ai-policy/{policy_id}/approve", dependencies=[Depends(require_api_key)])
+@app.post("/api/ai-policy/{policy_id}/approve",
+          dependencies=[require_role("admin", "cio", human_only=True)])
 async def approve_ai_policy(policy_id: str, request: Request):
     """Board / Audit-Committee sign-off. Requires role + minutes reference so
-    the approval is defensible at a supervisory inspection."""
+    the approval is defensible at a supervisory inspection.
+
+    B1 fix (2026-04-27): require_api_key alone was previously sufficient;
+    that meant anyone holding the bundle-baked or environment X-API-Key
+    could approve a board policy. Now requires an SSO-authenticated
+    admin or CIO session — even API-key holders are rejected."""
     try:
         body = await request.json()
     except Exception:
@@ -9969,7 +10015,8 @@ async def get_agent_pause_state(agent_id: str):
         return JSONResponse({"error": "database unavailable"}, status_code=503)
 
 
-@app.post("/api/agents/{agent_id}/unpause", dependencies=[require_role("admin", "cio")])
+@app.post("/api/agents/{agent_id}/unpause",
+          dependencies=[require_role("admin", "cio", human_only=True)])
 async def unpause_agent_endpoint(agent_id: str, request: Request):
     """Operator-driven release after threat-impact auto-pause. Admin/CIO
     only. Writes audit row showing who released the pause + when."""

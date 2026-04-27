@@ -141,7 +141,7 @@ def verify_integrity(strict: bool = True) -> dict[str, Any]:
             raise IntegrityError(
                 f"ACP SDK integrity check failed. {len(failed)} file(s) modified or missing. "
                 f"This installation may have been tampered with. "
-                f"Contact support@acp-governance.dev"
+                f"Contact support@acpgovernance.com"
             )
     else:
         logger.info(f"[Integrity] SDK integrity verified: {report['checks_passed']} checks passed")

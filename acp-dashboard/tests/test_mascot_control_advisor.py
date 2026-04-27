@@ -351,17 +351,33 @@ def test_detector_emits_proposals_but_never_applies(session):
 
 def test_endpoint_wiring_uses_admin_cio_role_gate():
     """The /api/agents/{id}/relax route in app.py must carry a
-    ``require_role("admin", "cio")`` dependency. We grep the source
-    rather than importing app.py (which insists on a real PG URL)."""
+    ``require_role("admin", "cio", human_only=True)`` dependency. We grep
+    the source rather than importing app.py (which insists on a real PG
+    URL).
+
+    ``human_only=True`` (added 2026-04-27 in the audit-fix PR) rejects
+    SDK callers presenting only X-API-Key — releasing a relaxation must
+    be a human SSO-authenticated decision, not something a compromised
+    SDK can do on its own behalf."""
     src = (_DASHBOARD / "app.py").read_text(encoding="utf-8")
-    # The decorator line must include both the path and the role gate.
-    needle = (
-        "@app.post(\"/api/agents/{agent_id}/relax\", "
-        "dependencies=[require_role(\"admin\", \"cio\")])"
+    # The route must (a) be on the relax path, (b) be gated by the
+    # admin/CIO role, AND (c) be marked human_only.
+    assert "/api/agents/{agent_id}/relax" in src, "relax route missing"
+    # Find the decorator block and confirm the gate.
+    import re
+    match = re.search(
+        r'@app\.post\(\s*"/api/agents/\{agent_id\}/relax"\s*,\s*'
+        r'dependencies=\[require_role\(([^)]+)\)\]\s*\)',
+        src,
     )
-    assert needle in src, (
-        f"Expected POST /api/agents/{{agent_id}}/relax to be admin/CIO-gated. "
-        f"Searched for: {needle}"
+    assert match, "relax decorator must use require_role(...)"
+    deps_args = match.group(1)
+    assert '"admin"' in deps_args and '"cio"' in deps_args, (
+        f"relax must allow admin and cio; got: {deps_args!r}"
+    )
+    assert "human_only=True" in deps_args, (
+        f"relax must be human_only=True so SDK API-key callers can't "
+        f"trigger it; got: {deps_args!r}"
     )
 
 
