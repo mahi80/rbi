@@ -80,32 +80,55 @@ def _seed_active_control(session, agent_id: str, control_name: str):
 
 def test_sacred_set_covers_intended_controls():
     """Every must-stay-on Q-control is in _SACRED_CONTROLS for non-fin BUs.
-    Q14 is gated to financial BUs via _FINANCIAL_SACRED_CONTROLS."""
-    assert "Q25" in advisor._SACRED_CONTROLS, "PII scanner must be sacred"
+    Q14 is gated to financial BUs via _FINANCIAL_SACRED_CONTROLS.
+
+    NOTE (2026-04-27): Q25 PIIScanner was previously asserted sacred but
+    has been REMOVED — Q25 is currently a reserved slot per the frontend
+    (acp-dashboard/frontend/src/constants/controls.ts RESERVED_CONTROLS).
+    The control class isn't implemented yet, so there's no checkbox an
+    operator could toggle. Including it in the sacred set caused every
+    onboarding to BLOCK with "re-enable Q25 to proceed" — a hard
+    dead-end with no UI affordance. Re-add when the class lands AND the
+    frontend exposes a Q25 toggle.
+    """
     assert "Q29" in advisor._SACRED_CONTROLS, "Injection firewall must be sacred"
     assert "Q28" in advisor._SACRED_CONTROLS, "Hallucination guard must be sacred"
     assert "Q13" in advisor._SACRED_CONTROLS, "Compliance must be sacred"
     assert "Q6" in advisor._SACRED_CONTROLS, (
         "Q6 is sacred as a relax target; downgrade goes via autonomy_tier proposal"
     )
+    # Q25 is reserved (not implemented) — must NOT be in the sacred set.
+    assert "Q25" not in advisor._SACRED_CONTROLS, (
+        "Q25 PIIScanner is a reserved slot in the frontend (no checkbox); "
+        "including it in sacred would block every onboarding with no "
+        "affordance to fix"
+    )
     # Q14 sticky on financial BUs
     assert "Q14" in advisor._FINANCIAL_SACRED_CONTROLS
 
 
 def test_validate_proposals_strips_sacred_controls(session):
+    """The relax engine must reject proposals targeting any sacred control.
+
+    NOTE (2026-04-27): Q25 was previously included in this test as a
+    sacred-rejection case but has been removed — Q25 is now a reserved
+    slot in the frontend, so the relax engine accepts it (the underlying
+    control class is a no-op). See test_sacred_set_covers_intended_controls
+    for the rationale.
+    """
     a = _make_agent(session, bu="lending")
     incoming = [
-        {"control": "Q25", "action": "advisory_mode"},
-        {"control": "Q29", "action": "advisory_mode"},
+        {"control": "Q29", "action": "advisory_mode"},  # sacred (injection)
+        {"control": "Q28", "action": "advisory_mode"},  # sacred (hallucination)
         {"control": "Q14", "action": "advisory_mode"},  # sacred for financial
-        {"control": "Q11", "action": "advisory_mode"},  # OK
+        {"control": "Q11", "action": "advisory_mode"},  # OK — relaxable
     ]
     clean, rejected = advisor.validate_proposals(a, incoming)
     clean_qs = {p["control"] for p in clean}
     rejected_qs = {p["control"] for p in rejected}
     assert clean_qs == {"Q11"}
-    assert "Q25" in rejected_qs
     assert "Q29" in rejected_qs
+    assert "Q28" in rejected_qs
     assert "Q14" in rejected_qs
 
 
