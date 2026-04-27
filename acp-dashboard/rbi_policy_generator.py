@@ -17,6 +17,7 @@ from __future__ import annotations
 import io
 import json
 from datetime import datetime
+from xml.sax.saxutils import escape as _xml_escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -30,6 +31,32 @@ from reportlab.platypus import (
     Table,
     TableStyle,
 )
+
+
+# Fix #1 (2026-04-27): ReportLab's Paragraph parses inline mini-XML
+# (``<b>``, ``<font color=…>``, ``<onDraw…>``). Any user-controlled string
+# (operator-typed policy fields, BU labels, body_md, JSON-section values)
+# that flows into Paragraph WITHOUT escaping lets a careless or hostile
+# operator either (a) hide text from a regulator on the signed PDF (e.g.
+# ``<font color="white">CONFIDENTIAL: …</font>``), (b) crash the export
+# route on broken markup, or (c) exploit any ReportLab markup CVE. The
+# PDF is RSA-signed and stored in report_log — corrupted output is
+# durably attested. ``_safe`` escapes XML before Paragraph sees the
+# string. For body_md we escape FIRST then re-introduce ``<br/>`` so
+# operator-intended paragraph breaks still render.
+def _safe(value) -> str:
+    """Escape user-controlled strings so ReportLab Paragraph treats them
+    as text, not markup."""
+    if value is None:
+        return ""
+    return _xml_escape(str(value), {'"': "&quot;", "'": "&apos;"})
+
+
+def _safe_md(value) -> str:
+    """Same as ``_safe`` but preserves operator-intended line breaks
+    (``\\n`` → ``<br/>``) which the policy body_md flow expects."""
+    s = _safe(value)
+    return s.replace("\n", "<br/>")
 
 
 AEGIS_PURPLE = colors.HexColor("#6366F1")
@@ -59,14 +86,20 @@ def _install_styles(styles):
 
 
 def _header_bar(story, title: str, styles, subtitle: str = "") -> None:
-    story.append(Paragraph(title, styles["RbiTitle"]))
+    story.append(Paragraph(_safe(title), styles["RbiTitle"]))
     if subtitle:
-        story.append(Paragraph(subtitle, styles["RbiMuted"]))
+        story.append(Paragraph(_safe(subtitle), styles["RbiMuted"]))
     story.append(Spacer(1, 8))
 
 
 def _kv_table(rows: list[tuple[str, str]]) -> Table:
-    """Two-column key/value table used for metadata blocks."""
+    """Two-column key/value table used for metadata blocks.
+
+    NOTE: Table cells in ReportLab are NOT parsed as inline mini-XML by
+    default (only Paragraph is). User input here is rendered as literal
+    text. Kept consistent with ``_safe`` callers above for defence in
+    depth in case a future caller wraps a cell value in ``Paragraph``.
+    """
     data = [[k, v if v else "—"] for k, v in rows]
     t = Table(data, colWidths=[5 * cm, 12 * cm])
     t.setStyle(TableStyle([
@@ -87,7 +120,10 @@ def _kv_table(rows: list[tuple[str, str]]) -> Table:
 
 def _section_json(story, heading: str, payload, styles) -> None:
     """Render a heading + a pretty-printed JSON block for structured sections."""
-    story.append(Paragraph(heading, styles["RbiH1"]))
+    # Heading is a hard-coded constant in callers (e.g. "1. Scope &
+    # Applicability") — escape anyway for defence in depth in case a
+    # future caller passes in a user-controlled section name.
+    story.append(Paragraph(_safe(heading), styles["RbiH1"]))
     if isinstance(payload, str):
         try:
             payload = json.loads(payload) if payload else {}
@@ -98,13 +134,14 @@ def _section_json(story, heading: str, payload, styles) -> None:
         story.append(Spacer(1, 4))
         return
     if isinstance(payload, dict):
-        rows = [(k.replace("_", " ").title(), _fmt(v)) for k, v in payload.items()]
+        rows = [(_safe(k.replace("_", " ").title()), _safe(_fmt(v)))
+                for k, v in payload.items()]
         story.append(_kv_table(rows))
     elif isinstance(payload, list):
         for item in payload:
-            story.append(Paragraph(f"• {_fmt(item)}", styles["RbiBody"]))
+            story.append(Paragraph(f"• {_safe(_fmt(item))}", styles["RbiBody"]))
     else:
-        story.append(Paragraph(_fmt(payload), styles["RbiBody"]))
+        story.append(Paragraph(_safe(_fmt(payload)), styles["RbiBody"]))
     story.append(Spacer(1, 4))
 
 
@@ -191,11 +228,16 @@ def generate_ai_policy_pdf(policy: dict) -> bytes:
 
     # Approval metadata block — top of page so supervisors see it first.
     status = (policy.get("status") or "").upper()
+    # Escape every user-controlled field before composing the f-strings —
+    # operator-typed values (approved_by, role) flow into Paragraph below.
+    _ap_at = _safe(policy.get('approved_at') or '—')
+    _ap_by = _safe(policy.get('approved_by') or '—')
+    _ap_role = _safe(policy.get('approved_role') or '—')
     status_note = {
-        "BOARD_APPROVED": f"Board-approved on {policy.get('approved_at') or '—'} by {policy.get('approved_by') or '—'} ({policy.get('approved_role') or '—'}).",
+        "BOARD_APPROVED": f"Board-approved on {_ap_at} by {_ap_by} ({_ap_role}).",
         "DRAFT": "DRAFT — not yet board-approved. For internal review only.",
-        "SUPERSEDED": f"Superseded. Approved on {policy.get('approved_at') or '—'}; no longer the current policy of record.",
-    }.get(status, f"Status: {status or 'unknown'}")
+        "SUPERSEDED": f"Superseded. Approved on {_ap_at}; no longer the current policy of record.",
+    }.get(status, f"Status: {_safe(status) or 'unknown'}")
     style_key = "RbiNotice" if status == "DRAFT" else "RbiBody"
     story.append(Paragraph(status_note, styles[style_key]))
     story.append(Spacer(1, 6))
@@ -215,7 +257,9 @@ def generate_ai_policy_pdf(policy: dict) -> bytes:
         story.append(Paragraph("Policy Statement", styles["RbiH1"]))
         for line in str(policy["body_md"]).split("\n\n"):
             if line.strip():
-                story.append(Paragraph(line.strip().replace("\n", "<br/>"), styles["RbiBody"]))
+                # _safe_md escapes XML then re-introduces operator-intended
+                # line breaks — Paragraph(...) sees safe markup.
+                story.append(Paragraph(_safe_md(line.strip()), styles["RbiBody"]))
                 story.append(Spacer(1, 4))
 
     # Nine mandated sections.

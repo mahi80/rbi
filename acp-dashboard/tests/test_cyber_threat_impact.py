@@ -217,10 +217,13 @@ def test_scan_zero_advisories_zero_writes(session):
     assert out["matches"] == 0
 
 
-def test_severity_ladder_high_for_medium_advisory():
+def test_severity_ladder_medium_advisory_stays_medium():
+    """Audit fix #9 (2026-04-27): MEDIUM advisories no longer elevated
+    to HIGH alerts. Previous behaviour drowned the HIGH bucket in
+    OWASP-LLM-03/04/09/10 noise; CRITICAL still triggers auto-pause."""
     adv = _adv("S1", severity="MEDIUM", affects_frameworks=["x"])
     row = cti._build_alert_row(adv, "ag-1", "lending", "test reason")
-    assert row["severity"] == "HIGH"  # MEDIUM advisory → HIGH alert
+    assert row["severity"] == "MEDIUM"
 
 
 def test_severity_ladder_critical_passthrough():

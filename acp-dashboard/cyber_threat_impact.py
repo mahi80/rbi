@@ -41,15 +41,19 @@ logger = logging.getLogger("acp.cyber_threat_impact")
 # the upstream feed will surface as a fresh alert the next day.
 ALERT_DEDUP_WINDOW_HOURS = 24
 
-# Severity ladder for advisories → alert severity. We don't elevate INFO/LOW
-# advisories to HIGH alerts (would be noise). MEDIUM+ bumps to HIGH because
-# any agent currently exposed to a known threat is operator-actionable.
+# Severity ladder for advisories → alert severity. Fix #9 (2026-04-27):
+# previously MEDIUM advisories were elevated to HIGH alerts on the theory
+# that "any agent exposed to a known threat is operator-actionable". In
+# practice this drowned the operator's HIGH bucket in OWASP-LLM-03/04/09/10
+# noise (10 of 16 seed advisories are MEDIUM with empty affects_* arrays
+# anyway, so they don't fire — but the few that do match overwhelmed real
+# CRITICALs). Now MEDIUM stays MEDIUM; CRITICAL keeps the auto-pause path.
 _SEVERITY_TO_ALERT = {
     "CRITICAL": "CRITICAL",
     "HIGH": "HIGH",
-    "MEDIUM": "HIGH",
-    "LOW": "MEDIUM",
-    "INFO": "LOW",
+    "MEDIUM": "MEDIUM",
+    "LOW": "LOW",
+    "INFO": "INFO",
 }
 
 
@@ -212,12 +216,19 @@ def scan_all_agents(session: Session) -> dict[str, int]:
     except Exception:
         _metrics_on = False
 
-    for agent in agents:
+    # Fix #8 (2026-04-27): explicit `i` counter. The previous
+    # ``len([a for a in agents if a is agent or a.id < agent.id])`` did a
+    # string-compare on UUID hex IDs (alphabetical, not chronological) so
+    # the "stopped after N agents" log was meaningless. With an explicit
+    # counter the operator can now correlate "scan aborted at index N of M"
+    # with the agents query order to know exactly which agents the
+    # scheduler did NOT cover this hour.
+    for i, agent in enumerate(agents):
         if (_t.time() - start_t) > max_seconds:
             logger.warning(
                 "[threat_impact] scan time budget exceeded (%.1fs > %.1fs); "
-                "stopped after %d agents", _t.time() - start_t, max_seconds,
-                len([a for a in agents if a is agent or a.id < agent.id])
+                "stopped after %d of %d agents (index %d skipped onwards)",
+                _t.time() - start_t, max_seconds, i, len(agents), i,
             )
             aborted = True
             break

@@ -137,19 +137,27 @@ resource "azurerm_network_security_group" "dr" {
     destination_address_prefix = "*"
   }
 
-  # SSH from the operator's home IP (adjust via variable if needed).
-  # If admin_ssh_public_key is empty we still open SSH so Azure Serial
-  # Console can be used during activation.
-  security_rule {
-    name                       = "allow-ssh"
-    priority                   = 1003
-    direction                  = "Inbound"
-    access                     = "Allow"
-    protocol                   = "Tcp"
-    source_port_range          = "*"
-    destination_port_range     = "22"
-    source_address_prefix      = "Internet"
-    destination_address_prefix = "*"
+  # Fix #5 (2026-04-27): SSH source CIDR is now a parameter with a
+  # deny-by-default. Previously this rule opened port 22 from
+  # ``Internet`` (0.0.0.0/0), which combined with the DR VM's
+  # Key Vault Get/List permissions = a regulator-instant-fail. To allow
+  # SSH for serial-console fallback or operator break-glass, set
+  # var.admin_ssh_cidr to a specific operator CIDR (e.g. corporate egress
+  # IP /32 or office /24). Azure Serial Console does NOT traverse NSG, so
+  # blocking 22 here does not break the documented activation path.
+  dynamic "security_rule" {
+    for_each = var.admin_ssh_cidr != "" ? [1] : []
+    content {
+      name                       = "allow-ssh"
+      priority                   = 1003
+      direction                  = "Inbound"
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_range     = "22"
+      source_address_prefix      = var.admin_ssh_cidr
+      destination_address_prefix = "*"
+    }
   }
 
   tags = var.tags

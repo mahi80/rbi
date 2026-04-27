@@ -5173,9 +5173,23 @@ async def submit_onboarding(request: Request):
             "next": "PENDING_BU_REVIEW"}
 
 
+def _git_token(request: Request, token_q: str = "") -> str:
+    """Read the GitHub/GitLab token from Authorization (preferred) or query
+    string (legacy, deprecated). Fix #7 (2026-04-27): the frontend now
+    sends the token in the Authorization header so it doesn't end up in
+    nginx logs / browser history / referer chains. Query-string fallback
+    is kept for one release cycle so an in-flight onboarding doesn't
+    break across deploys; remove after 2026-05-15."""
+    auth = request.headers.get("Authorization", "")
+    if auth.startswith("Bearer "):
+        return auth[len("Bearer "):].strip()
+    return (token_q or "").strip()
+
+
 @app.get("/api/git/repos")
 async def list_git_repos(request: Request, token: str = ""):
     """List all repos accessible with the given GitHub/GitLab token."""
+    token = _git_token(request, token)
     if not token:
         return {"repos": [], "error": "Token required"}
     try:
@@ -5196,6 +5210,7 @@ async def list_git_repos(request: Request, token: str = ""):
 @app.get("/api/git/branches")
 async def list_git_branches(request: Request, token: str = "", repo: str = ""):
     """List all branches in a GitHub repo."""
+    token = _git_token(request, token)
     if not token or not repo:
         return {"branches": [], "error": "Token and repo required"}
     try:
@@ -5213,6 +5228,7 @@ async def list_git_branches(request: Request, token: str = "", repo: str = ""):
 @app.get("/api/git/dirs")
 async def list_git_dirs(request: Request, token: str = "", repo: str = "", branch: str = "main", path: str = ""):
     """List directories in a GitHub repo (for subdirectory selection)."""
+    token = _git_token(request, token)
     if not token or not repo:
         return {"dirs": [], "error": "Token and repo required"}
     try:

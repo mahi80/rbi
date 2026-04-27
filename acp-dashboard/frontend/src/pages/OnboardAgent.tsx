@@ -116,7 +116,12 @@ export default function OnboardAgent() {
     try {
       const t = form.getFieldValue('git_access_token');
       const b = form.getFieldValue('git_branch') || 'main';
-      const r = await api.get(`/api/git/dirs?token=${encodeURIComponent(t)}&repo=${encodeURIComponent(selectedRepo)}&branch=${b}&path=${path}`);
+      // Fix #7 (2026-04-27): token in Authorization header, not URL.
+      // Query-string tokens land in nginx logs / browser history / referer.
+      const r = await api.get(
+        `/api/git/dirs?repo=${encodeURIComponent(selectedRepo)}&branch=${encodeURIComponent(b)}&path=${encodeURIComponent(path)}`,
+        { headers: { Authorization: `Bearer ${t}` } },
+      );
       setDirs(r.data?.dirs || []);
     } catch { message.error('Failed to browse'); }
     setDirsLoading(false);
@@ -318,7 +323,10 @@ export default function OnboardAgent() {
     const subdir = form.getFieldValue('repo_subdir') || '';
     if (!token) return;
     setFwDetecting(true);
-    api.get(`/api/onboarding/detect-framework?token=${encodeURIComponent(token)}&repo=${encodeURIComponent(selectedRepo)}&branch=${branch}&subdir=${subdir}`)
+    api.get(
+      `/api/onboarding/detect-framework?repo=${encodeURIComponent(selectedRepo)}&branch=${encodeURIComponent(branch)}&subdir=${encodeURIComponent(subdir)}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    )
       .then(r => {
         if (r.data?.framework && r.data.framework !== 'unknown') {
           setDetectedFramework(r.data.framework);
@@ -517,7 +525,10 @@ export default function OnboardAgent() {
                   setReposLoading(true);
                   try {
                     const t = form.getFieldValue('git_access_token');
-                    const r = await api.get(`/api/git/repos?token=${encodeURIComponent(t)}`);
+                    const r = await api.get(
+                      `/api/git/repos`,
+                      { headers: { Authorization: `Bearer ${t}` } },
+                    );
                     setRepos(r.data?.repos || []);
                     if (r.data?.error) message.error(r.data.error);
                   } catch { message.error('Failed to fetch repos'); }
@@ -541,7 +552,10 @@ export default function OnboardAgent() {
                       // Auto-load branches
                       try {
                         const t = form.getFieldValue('git_access_token');
-                        const br = await api.get(`/api/git/branches?token=${encodeURIComponent(t)}&repo=${encodeURIComponent(repo.name)}`);
+                        const br = await api.get(
+                          `/api/git/branches?repo=${encodeURIComponent(repo.name)}`,
+                          { headers: { Authorization: `Bearer ${t}` } },
+                        );
                         setBranches(br.data?.branches || []);
                       } catch {}
                     }
