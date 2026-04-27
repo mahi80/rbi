@@ -12,12 +12,26 @@ const {
   LevelFormat, PageOrientation,
 } = require('docx');
 
-const SRC = process.argv[2];
-const OUT = process.argv[3];
+// Usage:
+//   node md_to_docx.js <source.md> <output.docx> [--deployment-url <url>]
+// Or via env: ACP_DOC_DEPLOY_URL=<url> node md_to_docx.js <src> <out>
+//
+// The title page shows a "Live deployment" line. By default it reads the
+// label "see your install" so the docx is portable to any client. Provide
+// --deployment-url or ACP_DOC_DEPLOY_URL to render an explicit endpoint
+// (e.g., the ACP team's own demo URL when generating internally).
+const args = process.argv.slice(2);
+let SRC = null, OUT = null, DEPLOY_URL = process.env.ACP_DOC_DEPLOY_URL || '';
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--deployment-url') { DEPLOY_URL = args[++i] || ''; continue; }
+  if (!SRC) SRC = args[i];
+  else if (!OUT) OUT = args[i];
+}
 if (!SRC || !OUT) {
-  console.error('Usage: md_to_docx.js <source.md> <output.docx>');
+  console.error('Usage: md_to_docx.js <source.md> <output.docx> [--deployment-url <url>]');
   process.exit(1);
 }
+const DEPLOY_LABEL = DEPLOY_URL || 'Live deployment: see YOUR install (on-prem, your cloud account, or air-gapped). Configure ACP_DASHBOARD_URL.';
 
 const md = fs.readFileSync(SRC, 'utf8');
 const tokens = marked.lexer(md);
@@ -294,8 +308,16 @@ const titlePage = [
   new Paragraph({
     alignment: AlignmentType.CENTER,
     children: [new TextRun({
-      text: 'Live deployment: https://dashboard.acpgovernance.com',
+      text: DEPLOY_URL ? `Live deployment: ${DEPLOY_URL}` : DEPLOY_LABEL,
       size: 22, color: COLOR_H3, font: FONT,
+    })],
+    spacing: { after: 80 },
+  }),
+  new Paragraph({
+    alignment: AlignmentType.CENTER,
+    children: [new TextRun({
+      text: 'Centralised dependency: https://license.acpgovernance.com (license validation only)',
+      size: 18, color: COLOR_QUOTE, font: FONT, italics: true,
     })],
     spacing: { after: 80 },
   }),

@@ -34,7 +34,7 @@ The ACP SDK uses an **agent-push, dashboard-respond** model. The agent's network
                   └──────┬──────┘
                          │
 ┌────────────────────────▼─────────────────────────────────┐
-│  ACP DASHBOARD (dashboard.acpgovernance.com)              │
+│  ACP DASHBOARD ($ACP_DASHBOARD_URL)              │
 │  Azure VM 20.219.134.205                                  │
 │                                                           │
 │  Receives heartbeats → stores in PostgreSQL               │
@@ -65,7 +65,7 @@ If no license key is set, the SDK uses **Embedded PRO** mode (50 agents, 32 cont
 ### Step 2: Agent Registration (one-time)
 
 ```
-POST https://dashboard.acpgovernance.com/api/agents/register
+POST $ACP_DASHBOARD_URL/api/agents/register
 Headers: X-API-Key: sk-sbi-acp-2026
 Body: {
   name: "credit-card-agent",
@@ -90,7 +90,7 @@ The dashboard:
 ```
 Every ACP_HEARTBEAT_SEC (default: 10):
 
-POST https://dashboard.acpgovernance.com/api/agents/{agent_id}/heartbeat
+POST $ACP_DASHBOARD_URL/api/agents/{agent_id}/heartbeat
 Headers: X-API-Key: sk-sbi-acp-2026
 Body: {
   status: "active",
@@ -185,7 +185,7 @@ Agent on AWS Lambda, dashboard on Azure:
 ```python
 # Lambda handler
 import os
-os.environ["ACP_DASHBOARD_URL"] = "https://dashboard.acpgovernance.com"
+os.environ["ACP_DASHBOARD_URL"] = "$ACP_DASHBOARD_URL"
 os.environ["ACP_API_KEY"] = "sk-sbi-acp-2026"
 os.environ["ACP_LICENSE_KEY"] = "eyJ2IjoxLCJuIjoi..."
 os.environ["ACP_BU"] = "cards"
@@ -200,7 +200,7 @@ def handler(event, context):
     return agent.invoke(event)
 ```
 
-The Lambda function sends heartbeats to `dashboard.acpgovernance.com` (Azure) every 10 seconds during execution. No VPC peering, no VPN, no firewall changes — just outbound HTTPS.
+The Lambda function sends heartbeats to `$ACP_DASHBOARD_URL` (Azure) every 10 seconds during execution. No VPC peering, no VPN, no firewall changes — just outbound HTTPS.
 
 ---
 
@@ -208,7 +208,7 @@ The Lambda function sends heartbeats to `dashboard.acpgovernance.com` (Azure) ev
 
 | Direction | From | To | Port | Protocol | Required? |
 |---|---|---|---|---|---|
-| **Outbound** | Agent runtime | `dashboard.acpgovernance.com` | 443 | HTTPS | Yes (heartbeats + registration) |
+| **Outbound** | Agent runtime | `$ACP_DASHBOARD_URL` | 443 | HTTPS | Yes (heartbeats + registration) |
 | **Outbound** | Agent runtime | `license.acpgovernance.com` | 443 | HTTPS | Optional (license validation; skip for Embedded PRO) |
 | **Inbound** | (none) | Agent runtime | (none) | (none) | **Not required** — dashboard never calls into agent network |
 

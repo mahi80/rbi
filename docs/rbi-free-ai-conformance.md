@@ -2,11 +2,24 @@
 
 **Source document**: RBI _Framework for Responsible and Ethical Enablement of Artificial Intelligence (FREE-AI)_, Report of the Committee, August 2025 (103 pp, 26 Recommendations).
 
-**ACP version covered**: `acpgovernance/acp:v59.5.3-monolith` (live on `https://dashboard.acpgovernance.com` since 2026-04-26 23:52 UTC).
+**ACP version covered**: `acpgovernance/acp:v59.5.3-monolith`. The vendor reference deployment runs at `$ACP_DASHBOARD_URL`; your install runs in **your** infrastructure (on-prem, your cloud account, or air-gapped).
 
 **Test baseline**: 371 pytest passing across `acp-dashboard` (28 cyber-threat-impact + 45 q-onboarding-advisor + 298 baseline), 403 pytest in `acp-sdk`, 13 pytest in `acp-evolve`.
 
 **Scope clarification**: of the 26 RBI Recommendations, **13 are Regulator / Government / Industry-Body responsibilities** (Recs 1-9, 11-13, 26) — these sit upstream of any RE-facing platform and ACP cannot implement them by design. ACP covers the **13 RE-facing recommendations** (Recs 10, 14-25) end-to-end. This report maps each.
+
+> **Configure your endpoint before running the verification commands below.** ACP is installed in YOUR infrastructure — every `curl` example reads the dashboard URL from `$ACP_DASHBOARD_URL`. Set it once for your install:
+>
+> ```bash
+> export ACP_DASHBOARD_URL="http://localhost:3000"                          # on-prem / Docker Compose
+> export ACP_DASHBOARD_URL="https://acp.<your-bank>.com"                    # production behind a reverse proxy
+> export ACP_DASHBOARD_URL="https://<app>.<region>.azurecontainerapps.io"   # Azure Container Apps
+> export ACP_DASHBOARD_URL="https://<id>.<region>.awsapprunner.com"         # AWS App Runner
+> export ACP_DASHBOARD_URL="https://<svc>-<hash>-<region>.a.run.app"        # GCP Cloud Run
+> export K="<your X-API-Key>"                                                # generated at install time
+> ```
+>
+> The only URL that stays centralised is `https://license.acpgovernance.com` (read by `ACP_LICENSE_SERVER` env, used by every install for license validation; can be air-gapped via offline-license file if outbound HTTPS is blocked).
 
 ---
 
@@ -50,10 +63,10 @@
 **Live verify**:
 ```bash
 # 1. Confirm at least one board-approved AI policy exists
-curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/ai-policies | jq '.policies | length'
+curl -sk -H "X-API-Key: $K" $ACP_DASHBOARD_URL/api/ai-policies | jq '.policies | length'
 
 # 2. Confirm onboarding hard-blocks if zero policies (returns NO_POLICY_EXISTS)
-curl -sk -X POST https://dashboard.acpgovernance.com/api/ai/q/onboarding-advice \
+curl -sk -X POST $ACP_DASHBOARD_URL/api/ai/q/onboarding-advice \
   -H "Content-Type: application/json" \
   -d '{"snapshot":{"bu":"lending"}}' | jq '.advice[] | select(.code | startswith("NO_POLICY"))'
 ```
@@ -79,7 +92,7 @@ curl -sk -X POST https://dashboard.acpgovernance.com/api/ai/q/onboarding-advice 
 
 **Live verify**:
 ```bash
-curl -sk -X POST https://dashboard.acpgovernance.com/api/ai/q/onboarding-advice \
+curl -sk -X POST $ACP_DASHBOARD_URL/api/ai/q/onboarding-advice \
   -H "Content-Type: application/json" \
   -d '{"snapshot":{"bu":"lending","memory_pii_mode":"allow","memory_retention_days":365,"cross_bu_consent":false}}' \
   | jq '.advice'
@@ -108,7 +121,7 @@ curl -sk -X POST https://dashboard.acpgovernance.com/api/ai/q/onboarding-advice 
 **Live verify**:
 ```bash
 # Per-control visibility for an agent
-curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/agents/{agent_id}/runtime-monitor | jq '.controls'
+curl -sk -H "X-API-Key: $K" $ACP_DASHBOARD_URL/api/agents/{agent_id}/runtime-monitor | jq '.controls'
 # Or visit /governance-map for live cross-agent view of all 33 controls
 ```
 
@@ -131,7 +144,7 @@ curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/agents/{agen
 
 **Live verify**:
 ```bash
-# Open https://dashboard.acpgovernance.com/onboard in browser, fill the form, observe Q's
+# Open $ACP_DASHBOARD_URL/onboard in browser, fill the form, observe Q's
 # right-rail advice cards firing in real time as you change fields. AEGIS Vuln Scanner
 # runs on submit; CIO/BU-Head approves via /onboarding-approvals page.
 ```
@@ -156,7 +169,7 @@ curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/agents/{agen
 
 **Live verify**:
 ```bash
-curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/grievances | jq
+curl -sk -H "X-API-Key: $K" $ACP_DASHBOARD_URL/api/grievances | jq
 # Or visit /grievances + /agents/{id}/monitor for live Q14 fairness scores per agent
 ```
 
@@ -185,13 +198,13 @@ curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/grievances |
 **Live verify**:
 ```bash
 # 1. List the threat library Q monitors
-curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/cyber-risk/threat-intel | jq '.advisories[0:3]'
+curl -sk -H "X-API-Key: $K" $ACP_DASHBOARD_URL/api/cyber-risk/threat-intel | jq '.advisories[0:3]'
 
 # 2. Trigger an immediate impact scan
-curl -sk -X POST -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/cyber-risk/threat-impact-scan | jq
+curl -sk -X POST -H "X-API-Key: $K" $ACP_DASHBOARD_URL/api/cyber-risk/threat-impact-scan | jq
 
 # 3. Inspect Prometheus metrics
-curl -sk https://dashboard.acpgovernance.com/metrics | grep -E "acp_threat_impact|acp_agents_paused"
+curl -sk $ACP_DASHBOARD_URL/metrics | grep -E "acp_threat_impact|acp_agents_paused"
 
 # 4. Visit /cyber-risk/threat-intel + /vulnops + /cyber-risk/attack-surface for the operator UIs
 ```
@@ -216,9 +229,9 @@ curl -sk https://dashboard.acpgovernance.com/metrics | grep -E "acp_threat_impac
 **Live verify**:
 ```bash
 curl -sk -X POST -H "X-API-Key: $K" \
-  https://dashboard.acpgovernance.com/api/agents/{agent_id}/run-sandbox-tests | jq
+  $ACP_DASHBOARD_URL/api/agents/{agent_id}/run-sandbox-tests | jq
 curl -sk -H "X-API-Key: $K" \
-  https://dashboard.acpgovernance.com/api/agents/{agent_id}/sandbox-runs | jq
+  $ACP_DASHBOARD_URL/api/agents/{agent_id}/sandbox-runs | jq
 ```
 
 ---
@@ -246,7 +259,7 @@ curl -sk -H "X-API-Key: $K" \
 
 **Live verify**:
 ```bash
-curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/bcp-drills | jq
+curl -sk -H "X-API-Key: $K" $ACP_DASHBOARD_URL/api/bcp-drills | jq
 # Manual DR activation: ssh azureuser@<DR-VM-IP> "sudo /opt/acp/dr-activate.sh"
 ```
 
@@ -273,7 +286,7 @@ curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/bcp-drills |
 **Live verify**:
 ```bash
 # List incidents (with filter examples)
-curl -sk -H "X-API-Key: $K" "https://dashboard.acpgovernance.com/api/incidents?severity=HIGH&status=open" | jq
+curl -sk -H "X-API-Key: $K" "$ACP_DASHBOARD_URL/api/incidents?severity=HIGH&status=open" | jq
 
 # Inspect the audit chain for a specific agent
 ssh azureuser@20.219.134.205 "sudo docker exec acp-postgres psql -U acpadmin -d acp -c \"
@@ -303,7 +316,7 @@ ssh azureuser@20.219.134.205 "sudo docker exec acp-postgres psql -U acpadmin -d 
 **Live verify**:
 ```bash
 # Export the full AI inventory
-curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/agents | jq '.agents[] |
+curl -sk -H "X-API-Key: $K" $ACP_DASHBOARD_URL/api/agents | jq '.agents[] |
   {id, agent_code, name, bu, framework, autonomy_tier, risk, status, created_at}'
 
 # Visit /ai-registry to see the regulator-facing UI
@@ -357,7 +370,7 @@ ssh azureuser@20.219.134.205 "sudo docker exec acp-postgres psql -U acpadmin -d 
 
 **Live verify**:
 ```bash
-curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/reports | jq
+curl -sk -H "X-API-Key: $K" $ACP_DASHBOARD_URL/api/reports | jq
 # Visit /reports + /ai-registry for the operator export UIs
 ```
 
@@ -382,7 +395,7 @@ curl -sk -H "X-API-Key: $K" https://dashboard.acpgovernance.com/api/reports | jq
 ```bash
 # Q answers any operator question
 curl -sk -X POST -H "Content-Type: application/json" \
-  https://dashboard.acpgovernance.com/ai/ask \
+  $ACP_DASHBOARD_URL/ai/ask \
   -d '{"text":"Explain Q36 MCPServerTrust and how I use it"}' | jq -r '.answer'
 
 # Or visit /guide for the full interactive guide
@@ -448,7 +461,7 @@ curl -sk -X POST -H "Content-Type: application/json" \
 
 - **RBI source**: _Framework for Responsible and Ethical Enablement of Artificial Intelligence (FREE-AI)_, Report of the Committee, Reserve Bank of India, August 2025.
 - **ACP repo**: `mahi80/rbi` on GitHub.
-- **Live deployment**: `https://dashboard.acpgovernance.com` (vm-mirofish, Standard_B4ms, Central India region).
+- **Live deployment**: `$ACP_DASHBOARD_URL` (vm-mirofish, Standard_B4ms, Central India region).
 - **Image tag**: `acpgovernance/acp:v59.5.3-monolith`.
 - **Test verification ledger**: `README.md` "End-to-end verification" section (5 tests passed on prod 2026-04-26 night).
 - **Plan + carry-forward**: `~/.claude/plans/jaunty-yawning-whistle.md` (operator-facing).

@@ -18,7 +18,7 @@ Or ZERO CODE via environment:
     ACP_AGENT_NAME=my-agent
     ACP_BU=hindalco
     ACP_BUDGET=1.0
-    ACP_DASHBOARD_URL=https://acpgovernance.com
+    ACP_DASHBOARD_URL=https://your-acp-instance.example.com   # YOUR install — on-prem, AKS, ACA, App Runner, Cloud Run
 
     # Then in code:
     from acp import govern

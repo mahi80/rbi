@@ -60,7 +60,7 @@ Every Q-control can be toggled on/off per agent without a redeploy.
 
 **Example:**
 ```bash
-curl -X POST https://dashboard.acpgovernance.com/api/agents/agent-abc/controls/Q14/toggle \
+curl -X POST $ACP_DASHBOARD_URL/api/agents/agent-abc/controls/Q14/toggle \
   -H 'X-API-Key: $ACP_API_KEY' -H 'Content-Type: application/json' \
   -d '{"enabled": false}'
 ```

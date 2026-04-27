@@ -1,5 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Generate ACP Loan Underwriting Controls Flow PDF."""
+"""Generate ACP Loan Underwriting Controls Flow PDF.
+
+Customer-facing artefact: the dashboard URL on the cover + footer is the
+CUSTOMER's install endpoint, NOT the ACP-vendor demo. Set via env var:
+    ACP_DOC_DEPLOY_URL="https://acp.<bank>.com" python generate_pdf.py
+Default reads from env or shows a placeholder pointing operators to set it.
+"""
+import os
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import inch, mm
 from reportlab.lib.colors import HexColor, white, black
@@ -20,6 +27,11 @@ LIGHT_BG = HexColor("#f8fafc")
 BORDER = HexColor("#e2e8f0")
 
 OUTPUT = r"C:\Users\msb80\Documents\itc\project_rbi\ACP_Loan_Underwriting_Controls_Flow.pdf"
+
+# Customer-deployable: the dashboard URL is read from env. Falls back to a
+# placeholder so a generated PDF never silently advertises the ACP demo
+# as the customer's endpoint.
+DEPLOY_URL = os.environ.get("ACP_DOC_DEPLOY_URL") or "<your ACP install — set ACP_DASHBOARD_URL>"
 
 doc = SimpleDocTemplate(OUTPUT, pagesize=A4, topMargin=30, bottomMargin=30, leftMargin=40, rightMargin=40)
 W = A4[0] - 80
@@ -239,7 +251,7 @@ for i, (title, desc) in enumerate(items, 1):
     body(f"<b>{i}. {title}</b> - {desc}")
 
 space(12)
-body("<b>Dashboard URL:</b> https://dashboard.acpgovernance.com/governance-map")
+body(f"<b>Dashboard URL:</b> {DEPLOY_URL}/governance-map")
 story.append(PageBreak())
 
 # ── PAGE 9: COMPLIANCE ──
@@ -281,7 +293,7 @@ make_table(
 space(24)
 story.append(Paragraph("<b>ACP Governance Platform</b> - One line of code. 32 active controls. Complete AI governance.", styles["CenterBody"]))
 space(8)
-story.append(Paragraph("dashboard.acpgovernance.com | kmsb80@gmail.com", styles["Footer"]))
+story.append(Paragraph(f"{DEPLOY_URL} | kmsb80@gmail.com", styles["Footer"]))
 
 # BUILD
 doc.build(story)

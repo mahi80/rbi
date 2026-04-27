@@ -2,7 +2,7 @@
 
 **A 4-page proof brief — what Q is, what it defends against, and how to verify it on your tenancy.**
 
-*v58.2-monolith · live 2026-04-26 · `dashboard.acpgovernance.com`*
+*v58.2-monolith · vendor reference deployment at `dashboard.acpgovernance.com` · your install runs in your infrastructure*
 
 ---
 
@@ -89,11 +89,11 @@ ssh azureuser@20.219.134.205 "docker exec acp-google env | grep -E '^ACP_(OLLAMA
 # expected: ACP_OLLAMA_URL, ACP_NARRATION_PROVIDER=ollama, ACP_OLLAMA_MODEL=gemma3:4b
 
 # 4. /api/health
-curl -sk https://dashboard.acpgovernance.com/api/health
+curl -sk $ACP_DASHBOARD_URL/api/health
 # expected: {"status":"ok",...} (200)
 
 # 5. /api/agents/{id}/relax requires admin/CIO auth (not anonymous)
-curl -sk -X POST https://dashboard.acpgovernance.com/api/agents/x/relax \
+curl -sk -X POST $ACP_DASHBOARD_URL/api/agents/x/relax \
      -H "Content-Type: application/json" -d '{}' \
      -o /dev/null -w "%{http_code}"
 # expected: 401 or 403 (never 200 without an admin/CIO session)
