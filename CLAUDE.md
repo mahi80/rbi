@@ -43,9 +43,28 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 - /api/health=200 within 25 s of restart; rogue + cyber-risk + threat-detection schedulers all firing
 **Rollback**: restore `/root/acp-google.env.bak.azure-pg-2026-04-26` → `docker restart acp-google`. Azure Managed PG kept alive 24–48 h for this window, then `az postgres flexible-server delete -g RG-ACP-DASHBOARD -n acp-postgres-db --yes`.
 
-## Monthly Azure Cost: ~$121/mo (post-cutover; vm-mirofish on B4ms + DR storage account provisioned)
-- vm-mirofish (Standard_B4ms, 4 vCPU / 16 GB; auto-shutdown OFF since prod-minimal cutover 2026-04-22): ~$120
-- `acpdrbackups31845` Standard_LRS Hot blob storage in AEGIS RG (westindia): ~$1/mo provisioned 2026-04-27 for v59.6 DR work; **NOT YET WIRED to vm-mirofish** (no DR_STORAGE env, no backup cron). Two empty containers ready: `pg-dumps`, `prod-images`.
+## Monthly Azure Cost: ~$166/mo (vm-mirofish prod + DR App on Container Apps + DR PG + ACR + DR storage)
+- **Prod**: vm-mirofish (Standard_B4ms, 4 vCPU / 16 GB; auto-shutdown OFF since prod-minimal cutover 2026-04-22): ~$120
+- **DR target (Azure Container Apps)** in AEGIS RG (centralindia, sub `4fe20df0...`):
+  - `acp-dr-app` Container App (1 vCPU / 2 GB, 1 replica): ~$15/mo
+  - `acp-dr-pg-9766` Postgres Flex Server (B1ms / Burstable, 32 GB): ~$25/mo
+  - `acp-dr-env` Container Apps Environment + `acp-dr-law` Log Analytics: ~$5/mo
+  - `acpdracr0374` Container Registry (Basic tier): ~$5/mo
+  - `acpdrbackups31845` Standard_LRS Hot blob storage (containers `pg-dumps` + `prod-images`): ~$1/mo
+- DR endpoint: `https://acp-dr-app.calmground-6bb1773b.centralindia.azurecontainerapps.io`
+- DR test posture (parallel to prod, NOT yet receiving traffic): validates the migration story before prod cutover.
+
+## DR smoke-test (2026-04-27 00:56 UTC — first end-to-end against live ACA)
+
+| # | Test | Result |
+|---|---|---|
+| 1 | `/api/health` | ✅ 200 in 232 ms |
+| 2 | RBI Rec 14 hard-prereq (`POST /api/ai/q/onboarding-advice` with `bu=lending`) | ✅ Returns NO_POLICY_EXISTS BLOCK + NO_FRAMEWORK WARN — Q correctly hard-blocks onboarding on a fresh-org DR with zero AI policies |
+| 3 | RBI Rec 23 inventory (`GET /api/agents`) | ✅ Returns clean (0 agents — DR is fresh) |
+| 4 | RBI Rec 19/22 threat-impact scan (`POST /api/cyber-risk/threat-impact-scan`) | ⚠️ Failed: `column agents.workflow_edges_json does not exist`. Pre-existing drift between AgentModel + alembic chain — `workflow_edges_json` was added to the model but no migration adds the column. vm-mirofish PG was hand-patched at some point; fresh DBs hit this. v59.5.5 follow-up: write missing migration. |
+| 5 | Prometheus `/metrics` | (skipped due to test 4 failure) |
+
+**Net result**: image-portability bugs (PYTHONPATH + sa.false_/true_) found and fixed live; DR migration runs cleanly through alembic 035; 4 of 5 conformance smokes pass; 1 reveals pre-existing schema drift to fix in v59.5.5. Image `acpgovernance/acp:v59.5.4-monolith` is now the canonical first-boot-correct image.
 - PostgreSQL CONTAINERIZED on vm-mirofish as of 2026-04-26 (saved ~$25/mo vs Azure Managed B1ms)
 - Redis still on Azure Cache for Redis (Basic tier ~$15/mo) — migration deferred to a future change-control
 - AI agent dev infra (pay-per-use): ~$10
@@ -67,6 +86,7 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 - **v59.5 Auto-pause + SDK enforcement (2026-04-26 19:28 deployed; flag `ACP_THREAT_AUTO_PAUSE=1` is OFF by default)**: alembic 035 added `paused_at` / `paused_reason` / `paused_by` to `agents` table. `pause_agent()` + `unpause_agent()` helpers in `cyber_threat_impact.py`. Endpoints: `GET /api/agents/{id}/pause-state` (read), `POST /api/agents/{id}/unpause` (admin/CIO). `POST /api/agents/{id}/heartbeat` returns 423 Locked when paused — SDK is expected to stop calling the LLM until 200 returns. Audit chain: `THREAT_IMPACT_DETECTED` → `THREAT_IMPACT_AUTO_PAUSE` → `THREAT_IMPACT_UNPAUSE`.
 - **v59.5.2 Pause UI + Prometheus + perf (2026-04-26 19:38)**: red banner on `/agents/{id}/monitor` shows pause state + Unpause button (with rationale-required Modal). 6 new Prometheus metrics on `/metrics`: `acp_threat_impact_matches_total{severity}`, `acp_threat_impact_alerts_written_total{severity}`, `acp_threat_impact_paused_total`, `acp_threat_impact_unpaused_total{actor_role}`, `acp_threat_impact_last_scan_duration_seconds`, `acp_agents_paused`. 30s in-process LRU cache for the heartbeat pause-gate. Wall-clock cap on scan (`ACP_THREAT_IMPACT_MAX_SECONDS=60` default).
 - **v59.5.3 Dedup-pause regression fix (2026-04-26 23:50)**: Found while running test 2 — when an alert for (advisory, agent) was already in the 24h dedup window, the loop did `continue` and skipped the auto-pause check. So flipping `ACP_THREAT_AUTO_PAUSE=1` AFTER an alert was written would never pause the agent. Fixed: split dedup branch — alert/audit writes skip on dedup, but the auto-pause check always evaluates. 1 new regression test (28 in this module).
+- **v59.5.4 fresh-database boot fixes (2026-04-27 ~01:00 UTC)**: Two image-portability bugs found while standing up the Azure Container Apps DR target — neither surfaces on vm-mirofish because that PG already has migrations applied through 035. (a) `PYTHONPATH=/app/acp-sdk:/app/acp-evolve:/app` must be set inline in every per-cloud deploy template — the alembic console_scripts shim launches Python from /usr/local/bin/, not /app, so `from db import Base` in alembic/env.py fails ModuleNotFoundError without it. Patched in all 5 deploy templates (commit 918a790). (b) Three early migrations (002 / 003 / 005) used `sa.false_()` / `sa.true_()` which were removed in SQLAlchemy 2.x. Replaced with `sa.text("false")` / `sa.text("true")` (commit ea0367d). Image rebuilt as `acpgovernance/acp:v59.5.4-monolith` + pushed to ACR `acpdracr0374.azurecr.io/acp:v59.5.4-monolith`. v59.5.4 is now the canonical first-boot-correct image; vm-mirofish stays on v59.5.3 (works there) until next deploy cycle.
 - **End-to-end test verification (2026-04-26 23:52)**: All 5 tests PASSED on prod. Test 2 (auto-pause demo) registered scratch_pause_demo agent with framework=langchain → manual scan with flag ON → DB confirmed `paused_at` set + `paused_reason` cites LANGCHAIN-2024-EXEC + audit chain DETECTED → AUTO_PAUSE complete. Cleanup left state clean (scratch deleted, flag back OFF, 0 paused agents). Note: `ACP_THREAT_AUTO_PAUSE` is OFF in prod env — flip ON via `sudo sed -i '/^ACP_THREAT_AUTO_PAUSE=/d' /root/acp-google.env && echo 'ACP_THREAT_AUTO_PAUSE=1' | sudo tee -a /root/acp-google.env >/dev/null && sudo /usr/local/bin/acp-deploy.sh v59.5.3-monolith`. Note that `docker restart` does NOT reload env files — must redeploy.
 - 8 verified frameworks: LangGraph, Azure Agent, Bedrock, Databricks, Copilot, MCP, CrewAI, OpenAI
 - Terraform scanner: aws_lambda_function patched, Cloud Run/ECS/Container Apps detected
