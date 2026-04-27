@@ -43,7 +43,7 @@ def upgrade() -> None:
         sa.Column("agent_id", sa.String(128), nullable=False, index=True),
         sa.Column("accuracy", sa.Float, server_default="0"),
         sa.Column("override_rate", sa.Float, server_default="0"),
-        sa.Column("needs_retraining", sa.Boolean, server_default=sa.false_()),
+        sa.Column("needs_retraining", sa.Boolean, server_default=sa.text("false")),
         sa.Column("alerts_json", sa.Text, server_default="[]"),
         sa.Column("created_at", sa.DateTime, server_default=sa.func.now(), index=True),
     )

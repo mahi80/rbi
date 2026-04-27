@@ -40,7 +40,7 @@ def upgrade() -> None:
         sa.Column("agent_name", sa.String(255), server_default=""),
         sa.Column("attack_type", sa.String(64), server_default=""),
         sa.Column("attack_name", sa.String(255), server_default=""),
-        sa.Column("passed", sa.Boolean, server_default=sa.true_()),
+        sa.Column("passed", sa.Boolean, server_default=sa.text("true")),
         sa.Column("severity", sa.String(16), server_default="low"),
         sa.Column("cvss_score", sa.Float, server_default="0"),
         sa.Column("details", sa.Text, server_default=""),
