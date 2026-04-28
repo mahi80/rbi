@@ -105,3 +105,85 @@ def test_registry_file_contains_first_seen_timestamp():
     assert "first_seen" in data["agents"][0]
     # ISO 8601 with timezone: e.g. "2026-04-27T18:42:01.123456+00:00"
     assert "T" in data["agents"][0]["first_seen"]
+
+
+# ── v59.6 — server-side cap check ────────────────────────────────────────
+
+
+def _patch_server_check(monkeypatch, *, can_onboard: bool, remaining=None, error=None):
+    """Helper: replace the dashboard cap-check with a deterministic stub."""
+    from acp import agent_registry
+    monkeypatch.setattr(
+        agent_registry, "_server_check_can_onboard",
+        lambda url: (can_onboard, remaining, error),
+    )
+
+
+def test_server_check_blocks_when_org_cap_exhausted_even_under_local_cap(monkeypatch):
+    """The local-only cap may have room (e.g. 0/5) but the server says
+    the org-wide cap is exhausted — registration must be refused so a
+    deleted ~/.acp/agents.json can't bypass the enterprise cap.
+    """
+    _patch_server_check(monkeypatch, can_onboard=False, remaining=0)
+    with pytest.raises(ACPLicenseLimitError) as exc_info:
+        register_agent("blocked", max_agents=999, dashboard_url="https://dash.test")
+    msg = str(exc_info.value)
+    assert "org-wide cap" in msg
+    assert "agents_remaining=0" in msg
+    # Local file unchanged (registration aborted before _save).
+    assert "blocked" not in list_agent_names()
+
+
+def test_server_check_falls_through_on_dashboard_unreachable(monkeypatch):
+    """Dashboard timeout / network error must NOT block registration —
+    air-gapped deploys still need to be able to govern() locally."""
+    _patch_server_check(
+        monkeypatch, can_onboard=True, remaining=None,
+        error="URLError: [Errno -2] Name or service not known",
+    )
+    # Still subject to local cap; passing a generous local cap should
+    # let this through.
+    assert register_agent(
+        "offline-app", max_agents=5, dashboard_url="https://dash.unreachable",
+    ) == 1
+
+
+def test_server_check_skipped_when_no_dashboard_url(monkeypatch):
+    """No dashboard URL → no server call; pure local enforcement."""
+    from acp import agent_registry
+    called = {"n": 0}
+    def boom(*args, **kwargs):
+        called["n"] += 1
+        return (False, 0, None)
+    monkeypatch.setattr(agent_registry, "_server_check_can_onboard", boom)
+    monkeypatch.delenv("ACP_DASHBOARD_URL", raising=False)
+    register_agent("local-only", max_agents=5)
+    assert called["n"] == 0
+
+
+def test_server_check_uses_env_var_when_kwarg_not_passed(monkeypatch):
+    """ACP_DASHBOARD_URL env var is honoured when no kwarg passed."""
+    monkeypatch.setenv("ACP_DASHBOARD_URL", "https://env.dashboard")
+    captured = {}
+    def fake_check(url):
+        captured["url"] = url
+        return (True, 99, None)
+    from acp import agent_registry
+    monkeypatch.setattr(agent_registry, "_server_check_can_onboard", fake_check)
+    register_agent("env-app", max_agents=5)
+    assert captured["url"] == "https://env.dashboard"
+
+
+def test_server_check_when_existing_name_skips_server_call(monkeypatch):
+    """Re-registering a name we've already seen is idempotent — must
+    not even hit the dashboard (saves a round-trip on every restart)."""
+    register_agent("seen-once", max_agents=5)
+    from acp import agent_registry
+    called = {"n": 0}
+    def boom(*args, **kwargs):
+        called["n"] += 1
+        return (False, 0, None)
+    monkeypatch.setattr(agent_registry, "_server_check_can_onboard", boom)
+    # Same name; dashboard set; cap check would normally refuse.
+    register_agent("seen-once", max_agents=5, dashboard_url="https://dash.test")
+    assert called["n"] == 0

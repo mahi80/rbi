@@ -246,3 +246,72 @@ def test_recall_caps_at_limit(session, monkeypatch):
 
     results = mem.recall(session, query="similar pii alert text", limit=3)
     assert len(results) <= 3
+
+
+# ── v59.6 — embedding-dim validation + tighter recall threshold ─────────
+
+
+def test_ollama_dim_mismatch_falls_back_to_hash(monkeypatch):
+    """If `ACP_OLLAMA_EMBED_MODEL` is set to a model whose output dim
+    differs from DEFAULT_DIM (e.g. mxbai-embed-large is 1024), the
+    Ollama path must refuse the vector and the public `embed_text` must
+    fall back to the hash embedder. Otherwise cosine against existing
+    384-dim rows would silently truncate and recall results would be junk.
+    """
+    monkeypatch.setenv("ACP_OLLAMA_URL", "http://test-ollama:11434")
+    # Reset the "log once" cache so the test can re-trigger the path.
+    mem._DIM_MISMATCH_LOGGED.clear()
+
+    class _FakeResp:
+        status_code = 200
+        def json(self):
+            # 768-dim instead of 384.
+            return {"embedding": [0.01] * 768}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def post(self, *args, **kwargs): return _FakeResp()
+
+    import httpx
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+
+    vec, model_id = mem.embed_text("hello world")
+    # Vector length is DEFAULT_DIM (came from the hash fallback).
+    assert len(vec) == mem.DEFAULT_DIM
+    # Model id reflects the fallback, NOT the Ollama branch.
+    assert model_id == mem.FALLBACK_MODEL_ID
+    # The dim-mismatch was logged exactly once.
+    assert (mem.OLLAMA_EMBED_MODEL, 768) in mem._DIM_MISMATCH_LOGGED
+
+
+def test_recall_min_score_default_is_30pct(session, monkeypatch):
+    """v59.6 — bumped from 0.05 to 0.30. Verify a near-orthogonal pair
+    (one shared token between long alert and short query) is now
+    correctly *excluded* from recall by default but still surfaces
+    when the caller passes a looser threshold.
+    """
+    monkeypatch.delenv("ACP_OLLAMA_URL", raising=False)
+    # Long alert text where only one token overlaps with the query.
+    _seed_alert(
+        session, alert_id="weak",
+        title="alpha beta gamma delta epsilon zeta eta theta iota kappa "
+              "lambda omicron rho sigma tau upsilon phi chi psi omega",
+        created_at=datetime.utcnow() - timedelta(days=1),
+    )
+    session.commit()
+    mem.embed_unembedded_alerts(session, batch=10)
+
+    # Single-token overlap with a 20-token alert → cosine ≈ 1/sqrt(20) ≈ 0.224
+    out_default = mem.recall(session, query="alpha")
+    assert out_default == [], (
+        "weak overlap (single shared token, ≈0.22 cosine) must be "
+        "excluded at the new 0.30 default"
+    )
+
+    # Loose threshold reveals the same row.
+    out_loose = mem.recall(session, query="alpha", min_score=0.05)
+    assert any(r["alert"]["id"] == "weak" for r in out_loose), \
+        "explicit min_score=0.05 should still surface the weak match"

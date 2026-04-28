@@ -408,11 +408,11 @@ def _validate_license_with_server() -> dict:
             os.environ["ACP_LICENSE_KEY"] = stored
             logger.info("[License] Loaded license key from database (UI-activated)")
     if not license_key:
-        # Embedded PRO: 50 agents, 32 active controls, no license server needed
+        # Embedded PRO: 50 agents, 36 active controls, no license server needed
         max_agents = int(os.environ.get("ACP_MAX_AGENTS", "50"))
         return {"valid": True, "tier": "PRO (Embedded)", "max_agents": max_agents,
                 "features": ["all_controls", "red_team", "evolution", "mcp_gateway", "dashboard_full"],
-                "controls_enabled": 35, "allowed_bus": [],
+                "controls_enabled": 36, "allowed_bus": [],
                 "customer": "Community Edition — upgrade at acpgovernance.com",
                 "days_remaining": 9999, "license_id": "EMBEDDED-PRO"}
 
@@ -3136,27 +3136,23 @@ async def _broadcast_event(event_type: str, data: dict):
     await ws_manager.broadcast({"type": event_type, "data": data, "timestamp": time.time()})
 
 
-# Main event loop captured at startup so sync threads (sandbox runner, etc.)
-# can schedule WS broadcasts via asyncio.run_coroutine_threadsafe.
-_main_loop: asyncio.AbstractEventLoop | None = None
+# v59.6 — runtime state (event loop + ws_manager) lives in `events.py`
+# now, so background modules (sandbox_runner, schedulers) can broadcast
+# WS events without importing this module. Closes the last circular
+# import in the dashboard's module graph.
+import events as _events  # noqa: E402
 
 
 @app.on_event("startup")
 async def _capture_main_loop():
-    global _main_loop
-    _main_loop = asyncio.get_running_loop()
+    _events.set_runtime(asyncio.get_running_loop(), ws_manager)
 
 
 def _broadcast_event_threadsafe(event_type: str, data: dict) -> None:
-    """Broadcast a WS event from a sync (non-async) context such as a
-    background daemon thread. No-op if the loop isn't running yet."""
-    loop = _main_loop
-    if loop is None or not loop.is_running():
-        return
-    try:
-        asyncio.run_coroutine_threadsafe(_broadcast_event(event_type, data), loop)
-    except Exception as e:
-        logger.warning(f"[ws] threadsafe broadcast failed: {e}")
+    """Backwards-compat shim. Real logic lives in `events.py`. Kept so
+    existing call sites in this module (cyber-risk, threat-detection,
+    etc.) don't all need to be updated in one PR."""
+    _events.broadcast_event_threadsafe(event_type, data)
 
 
 def broadcast_control_fired(
@@ -3166,7 +3162,7 @@ def broadcast_control_fired(
     agent_id: str | None = None,
     context: dict | None = None,
 ) -> None:
-    """Public helper for any code path that detects a Q1-Q35 control firing.
+    """Public helper for any code path that detects a Q1-Q36 control firing.
 
     Pushes a `control_fired` event over the dashboard WebSocket so the mascot
     can react and (optionally) summarize via SLM. Callable from sync or async
@@ -3182,8 +3178,9 @@ def broadcast_control_fired(
     if context:
         data["context"] = context
     try:
-        if _main_loop and _main_loop.is_running():
-            asyncio.run_coroutine_threadsafe(_broadcast_event("control_fired", data), _main_loop)
+        # v59.6 — go through events module so the loop reference + WS
+        # manager live in one place rather than being app-module-locals.
+        _events.broadcast_event_threadsafe("control_fired", data)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[ws] control_fired broadcast failed: {e}")
 
@@ -3683,6 +3680,34 @@ async def register_agent(request: Request):
 
     if not name:
         return {"error": "Agent name is required"}
+
+    # v60.0 — license enforcement gate. When the gate is `block`,
+    # `kill_grace`, or `kill`, refuse new onboarding with a structured
+    # error so the SDK / dashboard can render a renewal CTA. Already-
+    # running agents continue under the heartbeat-handler's separate
+    # path (only kill_grace/kill block heartbeats; block doesn't).
+    if _db_available:
+        try:
+            import license_gate as _gate
+            with _db_session() as _gs:
+                gate_decision = _gate.check_action(_gs, "onboard")
+            if not gate_decision.allows_onboarding:
+                from starlette.responses import JSONResponse
+                return JSONResponse(status_code=402, content={
+                    "error": "license_gate_blocked",
+                    "gate_state": gate_decision.state,
+                    "gate_reason": gate_decision.reason,
+                    "days_remaining": gate_decision.days_remaining,
+                    "agents_used": gate_decision.agents_used,
+                    "agents_remaining": gate_decision.agents_remaining,
+                    "renewal_action": (
+                        "Renew at /license. Existing agents continue "
+                        "running; new onboarding resumes within 60s of "
+                        "renewal."
+                    ),
+                })
+        except Exception as exc:
+            logger.warning(f"[Register] license-gate check failed: {exc}")
 
     # Dedup: check if agent with same name+bu already exists
     with _db_session() as s:
@@ -4765,7 +4790,7 @@ def _apply_and_push(repo_url: str, branch: str, token: str, provider: str,
             ["git", "-C", tmpdir, "checkout", "-b", new_branch],
             ["git", "-C", tmpdir, "add", "-A"],
             ["git", "-C", tmpdir, "commit", "-m",
-             f"feat: add ACP governance (32 active controls)\n\nAgent: {agent_code}\nBU: {bu}\nApplied by: AEGIS Scanner"],
+             f"feat: add ACP governance (36 active controls)\n\nAgent: {agent_code}\nBU: {bu}\nApplied by: AEGIS Scanner"],
             ["git", "-C", tmpdir, "push", "origin", new_branch],
         ]
         for cmd in cmds:
@@ -5609,6 +5634,38 @@ async def agent_heartbeat(agent_id: str, request: Request):
         except Exception as exc:
             logger.warning(f"[heartbeat] pause-gate check failed: {exc}")
 
+    # v60.0 — license enforcement gate. When the gate is in kill_grace
+    # or kill, refuse the heartbeat with 423 + renew_license reason. The
+    # SDK is expected to stop calling the LLM until the gate clears.
+    # `block` does NOT block heartbeats (existing agents stay alive;
+    # only NEW onboarding is refused) — that's the v60.0 contract.
+    if _db_available:
+        try:
+            import license_gate as _gate
+            with _db_session() as _gs:
+                gate_decision = _gate.check_action(_gs, "heartbeat")
+            if not gate_decision.allows_heartbeat:
+                from starlette.responses import JSONResponse
+                return JSONResponse(status_code=423, content={
+                    "status": "license_gate_blocked",
+                    "agent_id": agent_id,
+                    "gate_state": gate_decision.state,
+                    "gate_reason": gate_decision.reason,
+                    "days_remaining": gate_decision.days_remaining,
+                    "kill_grace_remaining_seconds": (
+                        gate_decision.kill_grace_remaining_seconds
+                    ),
+                    "hint": (
+                        "License invalid. Renew via /license; the gate "
+                        "clears within 60s of a successful renewal. After "
+                        "the 24h kill_grace window, agents are killed."
+                    ),
+                })
+        except Exception as exc:
+            # Fail-open on transient gate errors — we'd rather agents
+            # keep running than stop on a DB blip in the gate path.
+            logger.warning(f"[heartbeat] license-gate check failed: {exc}")
+
     # Redis buffering path (Option A scalability): write to Redis instead
     # of DB. Background thread flushes to DB every 30s. Falls back to
     # direct DB write if Redis unavailable or for first-time agents
@@ -6355,6 +6412,36 @@ async def license_check():
     except Exception as e:
         return JSONResponse(
             {"valid": False, "error": str(e)[:200], "can_onboard": False},
+            status_code=200,
+        )
+
+
+@app.get("/api/license/gate-state")
+async def license_gate_state():
+    """v60.0 — read the current license enforcement gate state.
+
+    Frontend polls this every 10s; renders a full-screen `LicenseGate.tsx`
+    modal when state ∈ {block, kill_grace, kill}. The state is computed
+    by the `license_enforcer_tick` scheduler (every 60s) and persisted
+    to `platform_settings.license_gate_state`.
+
+    Unauthenticated like `/api/license/check` because the modal needs
+    to render before the operator has authenticated (e.g. on a fresh
+    page load while the license is invalid).
+    """
+    try:
+        import license_gate as _gate
+        with _db_session() as s:
+            decision = _gate.check_action(s, "onboard")
+        return {
+            **decision.to_dict(),
+            "allows_onboarding": decision.allows_onboarding,
+            "allows_heartbeat": decision.allows_heartbeat,
+        }
+    except Exception as e:
+        return JSONResponse(
+            {"state": "allow", "error": str(e)[:200],
+             "allows_onboarding": True, "allows_heartbeat": True},
             status_code=200,
         )
 
@@ -8564,6 +8651,68 @@ async def refresh_vuln_db(request: Request):
 
 
 @app.on_event("startup")
+async def start_license_gate_scheduler():
+    """v60.0 — license enforcement gate tick.
+
+    Every 60 s, recompute the gate state from the license cache + agent
+    count and persist it to platform_settings. Heartbeat handler +
+    onboarding endpoint read the persisted state. Audit row emitted on
+    every state transition (allow → warn → block → kill_grace → kill).
+
+    Skipped if `ACP_LICENSE_GATE_DISABLED=1` — operator escape hatch
+    for an emergency where the gate itself misbehaves and needs to be
+    silenced while the bug is fixed. Default behavior is enforcement.
+    """
+    if os.environ.get("ACP_LICENSE_GATE_DISABLED") == "1":
+        logger.warning(
+            "[LicenseGate] DISABLED via ACP_LICENSE_GATE_DISABLED — agents "
+            "will run regardless of license state. Re-enable for production."
+        )
+        return
+    try:
+        from apscheduler.schedulers.asyncio import AsyncIOScheduler
+        import license_gate as _gate
+
+        def _tick():
+            try:
+                # Read the current license info + agent count, then run
+                # the gate's pure decision logic and persist the result.
+                with _license_cache_lock:
+                    lic = dict(_license_cache)
+                if agent_store is None:
+                    return
+                agents_used = agent_store.count() if agent_store else 0
+                with _db_session() as s:
+                    decision = _gate.update_gate_state(
+                        s, lic, agents_used=agents_used,
+                    )
+                # State is logged at INFO so a tail of dashboard logs
+                # tells you whether enforcement is currently active.
+                # (Audit row already emitted on transitions; this is the
+                # operational tail-of-stdout convenience.)
+                if decision.state != "allow":
+                    logger.info(
+                        "[LicenseGate] state=%s reason=%s",
+                        decision.state, decision.reason[:200],
+                    )
+            except Exception as e:
+                logger.warning(f"[LicenseGate] tick failed: {e}")
+
+        sched = AsyncIOScheduler()
+        sched.add_job(_tick, "interval", seconds=60, id="acp_license_gate_tick")
+        sched.start()
+        app.state.license_gate_scheduler = sched
+        logger.info("[LicenseGate] APScheduler registered (60s tick)")
+
+        # Fire once on startup so the gate state is populated before the
+        # first heartbeat / onboarding request lands.
+        import asyncio
+        asyncio.create_task(asyncio.to_thread(_tick))
+    except Exception as e:
+        logger.warning(f"[LicenseGate] scheduler setup failed: {e}")
+
+
+@app.on_event("startup")
 async def start_vuln_db_scheduler():
     """In-container scheduler that refreshes vuln_db.json every 12h.
 
@@ -8825,7 +8974,7 @@ async def ai_idle_status():
         from ai_assistant import idle_status_message
         message = idle_status_message(summary)
     except Exception:
-        message = f"Watching {summary['total_agents']} agents across 32 controls — all quiet."
+        message = f"Watching {summary['total_agents']} agents across 36 controls — all quiet."
     return JSONResponse({"message": message, "summary": summary})
 
 

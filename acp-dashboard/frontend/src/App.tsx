@@ -7,6 +7,7 @@ import AgentManagement from './pages/AgentManagement';
 import AuditLog from './pages/AuditLog';
 import Controls from './pages/Controls';
 import Login from './pages/Login';
+import LicenseGate from './components/LicenseGate';
 import { lazy, Suspense } from 'react';
 import { Spin } from 'antd';
 
@@ -90,6 +91,11 @@ export default function App() {
           },
         }}
       >
+        {/* v60.0 — license enforcement gate. Mounted outside the router
+            so it covers every route (including /login). Renders nothing
+            when the gate is in `allow` or `warn`; renders a full-screen
+            blocking modal otherwise. Polls /api/license/gate-state every 10s. */}
+        <LicenseGate />
         <BrowserRouter>
           <Routes>
             {/* Login — outside DashboardLayout (no sidebar) */}

@@ -251,7 +251,7 @@ Tone:
 A line of dry observation is fine when it lands ("…which is unusual for a Tuesday"); never preachy.
 """
 
-_CHAT_SYSTEM_TEMPLATE = """You are Q, the AEGIS dashboard's autonomous mascot. You watch every running agent on a 30-second cadence and you know this platform inside out — the 33 Q-controls (Q1-Q36), the onboarding flow, the compliance frameworks, the audit trail, the threat-intel feed, the schedulers, the cost model.
+_CHAT_SYSTEM_TEMPLATE = """You are Q, the AEGIS dashboard's autonomous mascot. You watch every running agent on a 30-second cadence and you know this platform inside out — the 36 Q-controls (Q1-Q36), the onboarding flow, the compliance frameworks, the audit trail, the threat-intel feed, the schedulers, the cost model.
 
 You're talking to an operator (BU head, CIO, platform admin) who works with this tool daily. They're smart, busy, and want a real answer — not a brochure.
 
@@ -1300,13 +1300,67 @@ def ask(text: str, conversation_id: str | None = None) -> dict:
     # general_chat — inject the compact guide so Q can explain any Q-control.
     # v59.3.7: 30 KB cap (was 40 KB) for Groq free-tier TPM safety.
     chat_system = _CHAT_SYSTEM_TEMPLATE.format(guide=_guide_text[:30000] or "(no guide loaded)")
+
+    # v60.0 — license-gate awareness. When the gate is non-allow, append a
+    # short context block to the SLM prompt so Q can naturally mention it
+    # if the operator's question touches agent execution / onboarding.
+    # Q is also primed with a hard fast-path: if the user's text contains
+    # known "why aren't agents running" markers AND the gate blocks
+    # heartbeats, return a deterministic answer immediately (faster than
+    # waiting for the SLM and operator-actionable).
+    try:
+        import license_gate as _gate
+        from sqlalchemy.orm import sessionmaker
+        engine = _get_reader_engine()
+        if engine is not None:
+            Session = sessionmaker(bind=engine, future=True)
+            with Session() as s:
+                gate_decision = _gate.check_action(s, "heartbeat")
+            if gate_decision.state != "allow":
+                gate_block = (
+                    f"\n\nIMPORTANT — license enforcement gate is currently "
+                    f"in state '{gate_decision.state}': {gate_decision.reason}. "
+                    f"days_remaining={gate_decision.days_remaining}, "
+                    f"agents_used={gate_decision.agents_used}, "
+                    f"agents_remaining={gate_decision.agents_remaining}. "
+                    f"If the operator asks about agents not running, onboarding "
+                    f"failures, or 423 errors, mention this gate state and direct "
+                    f"them to /license to renew."
+                )
+                chat_system = chat_system + gate_block
+                # Fast path — if the question is clearly about agents not
+                # running and the gate blocks heartbeats, answer directly
+                # without the SLM round-trip.
+                lower = (text or "").lower()
+                blocked_markers = (
+                    "why aren", "why isn", "not running", "stopped working",
+                    "423", "kill_grace", "license", "agents down",
+                )
+                if (
+                    not gate_decision.allows_heartbeat
+                    and any(m in lower for m in blocked_markers)
+                ):
+                    return {
+                        "intent": "general_chat",
+                        "answer": (
+                            f"I have the answer right here — the license "
+                            f"enforcement gate is currently in '{gate_decision.state}'. "
+                            f"{gate_decision.reason} "
+                            f"Existing agents return 423 on heartbeat until the "
+                            f"gate clears. Renew at /license; the gate refreshes "
+                            f"within 60 seconds of a successful renewal."
+                        ),
+                        "artifacts": [{"label": "Open license page", "href": "/license"}],
+                    }
+    except Exception as e:  # noqa: BLE001
+        logger.debug("license-gate awareness skipped: %s", e)
     # v59.3.2: cap chat tokens at 150 — Gemma 3 4B on B2s does ~470 ms/token,
     # so 150 tokens ≈ 70 s, fits under the 90 s Ollama timeout. Operator can
     # ask follow-ups for more depth instead of one giant answer.
     answer = _slm_text(chat_system, text, max_tokens=150) or (
-        "I am Q — your governance Continuum companion. I watch 33 controls (Q1-Q36) "
-        "across 8 frameworks. (My SLM is offline right now — set ACP_OLLAMA_URL or "
-        "GROQ_API_KEY to give me my voice back.)"
+        "I am Q — your governance Continuum companion. I watch 36 controls "
+        "(Q1-Q36) across 8 frameworks. (My SLM is offline right now — set "
+        "ACP_OLLAMA_URL or GROQ_API_KEY to give me my voice back.)"
     )
     return {
         "intent": "general_chat",
@@ -1331,4 +1385,4 @@ def idle_status_message(summary: dict) -> str:
     if narrated:
         return narrated
     agents = summary.get("total_agents", 0)
-    return f"Watching {agents} agents across 33 controls — all quiet."
+    return f"Watching {agents} agents across 36 controls — all quiet."

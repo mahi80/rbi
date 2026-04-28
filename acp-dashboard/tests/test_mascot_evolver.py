@@ -92,6 +92,23 @@ def test_safety_boundary_accepts_baseline_genome():
     assert safe, f"Baseline genome should pass; got violations: {violations}"
 
 
+def test_cyber_risk_floor_is_81_not_80():
+    """v59.6 — the safety floor was previously `>= 80` but the
+    documented Mythos red-zone start (RBI-aligned) is 81. Lock the
+    boundary so a hand-promoted genome can't slip in at 80.
+    """
+    sb = mascot_evolver.build_safety_boundary()
+    # 80 must now fail (was the off-by-one bug).
+    g80 = {**_safe_baseline_genome(), "cyber_risk_critical_threshold": 80}
+    safe, violations = sb.validate(g80)
+    assert not safe, "cyber_risk_critical_threshold=80 must be rejected"
+    assert any("mythos_cyber_risk_critical_floor" in v for v in violations)
+    # 81 (the sacred floor) must pass.
+    g81 = {**_safe_baseline_genome(), "cyber_risk_critical_threshold": 81}
+    safe, _ = sb.validate(g81)
+    assert safe, "cyber_risk_critical_threshold=81 must be accepted (sacred floor)"
+
+
 @pytest.mark.parametrize("override,expected_constraint", [
     ({"cyber_risk_critical_threshold": 60}, "mythos_cyber_risk_critical_floor"),
     ({"heartbeat_severity_high_cutoff_sec": 30}, "mythos_heartbeat_high_floor"),
@@ -371,6 +388,93 @@ def test_auto_promote_off_when_fitness_within_5pct(session, monkeypatch):
     assert promoted is False
 
 
+# ── v59.6 — version-sequencing race ────────────────────────────────────
+
+
+def test_run_evolution_recovers_from_version_collision(session, monkeypatch):
+    """Two concurrent evolution runs would both compute the same
+    `max(version)+1` and one would crash on the unique constraint.
+    Verify the IntegrityError-retry loop in run_evolution() recovers
+    cleanly, the EvolutionRunModel row stays durable, and the candidate
+    lands at a fresh version.
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    # Seed version 1 so max+1 starts at 2.
+    session.add(MascotConfigModel(
+        id="mc_seed_v1", version=1, is_active=True,
+        genome_json=json.dumps(mascot_genome.DEFAULT_GENOME),
+        notes="seed v1",
+    ))
+    # Insert version 2 *now* (simulates the concurrent winner that the
+    # in-flight evolution will collide with on its first attempt).
+    session.add(MascotConfigModel(
+        id="mc_winner_v2", version=2, is_active=False,
+        genome_json="{}", notes="raced and won",
+    ))
+    _seed_alert(session, alert_id="rev1", issue_type="heartbeat_silence",
+                severity="HIGH", gap_seconds=500)
+    _seed_feedback(session, alert_id="rev1", event_type="dismiss")
+    session.commit()
+
+    # Sanity: max version is 2 → run_evolution will first compute 3.
+    # Patch the first flush() call inside the retry loop to raise
+    # IntegrityError as if a concurrent insert had claimed v3, leaving
+    # the second attempt to land at v3 (or whatever max+1 resolves to
+    # after our forced rollback).
+    real_flush = session.flush
+    flush_calls = {"n": 0}
+    forced_failures = {"n": 0}
+
+    def _flaky_flush(*args, **kwargs):
+        flush_calls["n"] += 1
+        # Only force a failure on the FIRST flush of a candidate-version
+        # row (i.e. inside the retry loop). The fitness corpus loader and
+        # the run_row commit may also call flush — let those through.
+        if forced_failures["n"] == 0 and flush_calls["n"] >= 1:
+            # Identify the candidate flush by checking session.new for a
+            # MascotConfigModel with evolution_run_id set.
+            pending_candidates = [
+                obj for obj in session.new
+                if isinstance(obj, MascotConfigModel)
+                and getattr(obj, "evolution_run_id", None)
+            ]
+            if pending_candidates:
+                forced_failures["n"] += 1
+                raise IntegrityError(
+                    "simulated", params=None, orig=Exception("uq violation"),
+                )
+        return real_flush(*args, **kwargs)
+
+    monkeypatch.setattr(session, "flush", _flaky_flush)
+
+    summary = mascot_evolver.run_evolution(
+        session, generations=2, population_size=4,
+        triggered_by="test:race",
+    )
+
+    # The retry kicked in.
+    assert forced_failures["n"] == 1, "expected exactly one simulated failure"
+
+    # Run row is durable (committed before the retry loop).
+    runs = session.query(EvolutionRunModel).filter_by(id=summary["run_id"]).all()
+    assert len(runs) == 1
+
+    # Candidate landed at a fresh version > the pre-existing winner.
+    candidate = (
+        session.query(MascotConfigModel)
+        .filter(MascotConfigModel.evolution_run_id == summary["run_id"])
+        .first()
+    )
+    assert candidate is not None
+    assert candidate.version >= 3, \
+        f"candidate version should advance past collision (got {candidate.version})"
+    # No duplicate versions across the table.
+    versions = [v for (v,) in session.query(MascotConfigModel.version).all()]
+    assert len(versions) == len(set(versions)), \
+        f"duplicate versions present: {versions}"
+
+
 def test_auto_promote_fires_when_all_gates_pass(session, monkeypatch):
     monkeypatch.setenv("ACP_MASCOT_AUTO_PROMOTE", "1")
     # Seed v0 active so we have something to demote
@@ -395,11 +499,13 @@ def test_auto_promote_fires_when_all_gates_pass(session, monkeypatch):
     assert seed.is_active is False
 
 
-def test_run_evolution_with_empty_corpus_does_not_crash(session):
-    """No feedback rows in DB → fitness returns neutral, evolution still
-    completes without raising. Operator never triggers this in
-    practice (would manually run only after some feedback exists), but
-    defend the path."""
+def test_run_evolution_with_empty_corpus_short_circuits(session):
+    """v59.6 — empty (alert, feedback) corpus → skip the GA entirely.
+    Previously the run executed and produced a neutral-fitness candidate,
+    cluttering audit + wasting compute. Now we short-circuit, log, and
+    return a `skipped_empty_corpus` summary; no EvolutionRunModel row
+    is written and no candidate config is created.
+    """
     session.add(MascotConfigModel(
         id="mc_seed_empty", version=0, is_active=True,
         genome_json=json.dumps(mascot_genome.DEFAULT_GENOME),
@@ -410,7 +516,14 @@ def test_run_evolution_with_empty_corpus_does_not_crash(session):
         session, generations=2, population_size=3,
         triggered_by="test:empty",
     )
-    assert summary["run_id"]
-    assert summary["promoted"] is False
-    # Empty corpus → quality=0.5, compliance=1.0, cost=1.0 → acp_fitness ~ 0.5
-    assert 0.0 <= summary["best_fitness"] <= 1.0
+    assert summary["status"] == "skipped_empty_corpus"
+    assert summary["run_id"] is None
+    assert summary["candidate_version"] is None
+    assert summary["variants_evaluated"] == 0
+    assert summary["generations_completed"] == 0
+    assert "skipped_reason" in summary
+    # No DB writes happened.
+    assert session.query(EvolutionRunModel).count() == 0
+    assert session.query(MascotConfigModel).filter(
+        MascotConfigModel.evolution_run_id.isnot(None),
+    ).count() == 0

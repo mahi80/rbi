@@ -43,11 +43,17 @@ logger = logging.getLogger("acp.sandbox_runner")
 
 
 def _broadcast(event_type: str, data: dict) -> None:
-    """Best-effort WS broadcast from this sync context. Lazy imports
-    app.py to avoid a circular dependency at module load."""
+    """Best-effort WS broadcast from this sync context.
+
+    v59.6 — was `from app import _broadcast_event_threadsafe`, which
+    pulled the entire FastAPI app module just to reach a sync helper.
+    `events.broadcast_event_threadsafe` owns its own loop + ws_manager
+    references (registered at app startup), so this module no longer
+    has a module-level dependency on `app.py`.
+    """
     try:
-        from app import _broadcast_event_threadsafe
-        _broadcast_event_threadsafe(event_type, data)
+        from events import broadcast_event_threadsafe
+        broadcast_event_threadsafe(event_type, data)
     except Exception as e:
         logger.debug(f"[sandbox] ws broadcast skipped: {e}")
 

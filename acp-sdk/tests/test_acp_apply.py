@@ -404,10 +404,13 @@ def test_apply_leaves_existing_install_layer_alone(tmp_path):
     assert "ACP_ENABLE_ALL_CONTROLS=true" in dockerfile
 
 
-def test_govern_activates_32_control_classes_with_enable_all(monkeypatch):
-    """Session 8 regression: ACP_ENABLE_ALL_CONTROLS=true must activate
-    all 32 _Control classes, including the previously-dormant
-    _ToolPermissionControl (Q30). Was 31 before the govern.py fix.
+def test_govern_activates_36_control_classes_with_enable_all(monkeypatch):
+    """v59.6 regression: ACP_ENABLE_ALL_CONTROLS=true must activate at
+    least 36 _Control classes — the original 32 plus the four new
+    wrappers Q20 (_AgentAuthControl), Q25 (_PIIScannerControl), Q27
+    (_IncidentManagerControl), Q36 (_MCPServerTrustControl). Q26
+    (_DataResidencyControl) is region-gated via ACP_AGENT_REGION and is
+    intentionally NOT in this count when no region is set.
     """
     import io
     import contextlib
@@ -441,8 +444,8 @@ def test_govern_activates_32_control_classes_with_enable_all(monkeypatch):
     assert "_ToolPermissionControl" in control_classes, (
         "Q30 _ToolPermissionControl must be active under ACP_ENABLE_ALL_CONTROLS=true"
     )
-    assert len(control_classes) >= 32, (
-        f"expected >=32 active control classes, got {len(control_classes)}: "
+    assert len(control_classes) >= 36, (
+        f"expected >=36 active control classes, got {len(control_classes)}: "
         f"{sorted(control_classes)}"
     )
 

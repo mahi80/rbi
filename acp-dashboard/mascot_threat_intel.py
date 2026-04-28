@@ -132,9 +132,13 @@ def _load_fetched_uncached() -> list[dict]:
         from mascot_threat_intel_fetcher import is_enabled
         if not is_enabled():
             return []
-        from db import ThreatIntelFetchedModel
-        from app import _db_session  # type: ignore[no-redef]
-        with _db_session() as s:
+        # v59.6 — was `from app import _db_session`, which created a
+        # module-level cycle (app → schedulers → this module → app).
+        # `db.get_session()` owns its own PersistentAgentStore singleton
+        # so background modules never have to reach back into the
+        # FastAPI app module.
+        from db import ThreatIntelFetchedModel, get_session
+        with get_session() as s:
             now = datetime.utcnow()
             rows = (
                 s.query(ThreatIntelFetchedModel)

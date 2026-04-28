@@ -17,13 +17,14 @@ import json
 import logging
 import os
 import time
+import threading
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (
     Boolean, Column, DateTime, Float, Integer, LargeBinary, String, Text,
-    create_engine, func, text,
+    UniqueConstraint, create_engine, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -1605,6 +1606,15 @@ class MascotAlertFeedbackModel(Base):
     """
 
     __tablename__ = "mascot_alert_feedback"
+    __table_args__ = (
+        # v59.6 — DB-level idempotency for (alert_id, event_type). Closes
+        # the check-then-insert race in record_feedback() under concurrent
+        # operator clicks / frontend retries. See alembic 038.
+        UniqueConstraint(
+            "alert_id", "event_type",
+            name="uq_mascot_alert_feedback_alert_event",
+        ),
+    )
 
     id = Column(
         String(64), primary_key=True,
@@ -2181,3 +2191,37 @@ class PersistentAgentStore:
                 }
                 for l in logs
             ], total
+
+
+# ── v59.6 — shared session factory ──────────────────────────────────────
+# Lets background modules (mascot_threat_intel, schedulers, etc.) get a
+# DB session without reaching back into ``app.py`` — that import path
+# created a module-level cycle (app → schedulers → mascot_threat_intel →
+# app) that was only avoided via deferred-import inside function bodies.
+# This factory owns its own PersistentAgentStore singleton so callers
+# never have to depend on app-level state.
+
+_shared_store: PersistentAgentStore | None = None
+_shared_store_lock = threading.Lock()
+
+
+def get_session() -> Session:
+    """Return a new ORM Session bound to the shared PersistentAgentStore.
+
+    Use with ``with get_session() as s:`` from any module that needs
+    DB access without depending on the FastAPI app module. Lazily
+    constructs the store on first call.
+
+    Raises ``RuntimeError`` when ``ACP_DATABASE_URL`` isn't set so the
+    caller can fall through to seed-only / fail-quiet behaviour (mirrors
+    what ``app._db_session`` did via ``_db_available``).
+    """
+    global _shared_store
+    if _shared_store is None:
+        with _shared_store_lock:
+            if _shared_store is None:  # double-checked locking
+                try:
+                    _shared_store = PersistentAgentStore()
+                except Exception as e:  # noqa: BLE001
+                    raise RuntimeError(f"Database not available: {e}") from e
+    return _shared_store._Session()

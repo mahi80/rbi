@@ -118,5 +118,5 @@ class EvoAgentXAdapter:
                 raise
 
         workflow.execute = governed_execute
-        logger.info("[ACP] EvoAgentX workflow wrapped with 32 active governance controls")
+        logger.info("[ACP] EvoAgentX workflow wrapped with 36 active governance controls")
         return workflow

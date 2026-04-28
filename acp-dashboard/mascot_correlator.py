@@ -61,6 +61,24 @@ class CorrelationPattern:
     title_template: str = "{name} on {agent_name}"
     message_template: str = "Multiple signals fired together — {agent_name}."
     recommended_action: str = "Open the agent and review the constituent alerts."
+    # v59.6 — explicit priority for deterministic emit order when two
+    # patterns can match the same constituent set. Lower = higher
+    # priority. Each pattern still emits its own dedup-keyed meta-alert,
+    # but priority controls which one lands first in the result list,
+    # in audit logs, and in operator-facing UIs (so the most-severe
+    # narrative shows up at the top of the Watch tab).
+    priority: int = 100
+    # v59.7 — when True, bucket alerts by BU (extracted from
+    # context.bu) instead of agent_id. Enables cross-agent / BU-wide
+    # correlation — e.g. "all 3 lending agents hit budget_runaway in
+    # 10 min" → bu_wide_cost_shock. Mutually exclusive with same_agent;
+    # the matcher prefers same_bu when both are set.
+    same_bu: bool = False
+    # v59.7 — minimum number of alerts of EACH required issue_type
+    # before the pattern fires. Default 1 keeps existing behavior;
+    # bumping to 3 lets BU-level shocks gate on multi-agent participation
+    # (one isolated budget_runaway shouldn't claim "BU-wide shock").
+    min_count_per_type: int = 1
     extra_filter: Callable[[list[Any]], bool] | None = field(
         default=None, compare=False, hash=False,
     )
@@ -85,6 +103,7 @@ _DEFAULT_PATTERNS: tuple[CorrelationPattern, ...] = (
             "Pause first, investigate after."
         ),
         recommended_action="Pause the agent and check tool-call traces for the last 30 min.",
+        priority=10,
     ),
     CorrelationPattern(
         name="active_attack_silenced_agent",
@@ -100,6 +119,7 @@ _DEFAULT_PATTERNS: tuple[CorrelationPattern, ...] = (
             "page-out."
         ),
         recommended_action="Page on-call security; preserve trace logs before container restart.",
+        priority=20,
     ),
     CorrelationPattern(
         name="multi_control_failure",
@@ -115,6 +135,7 @@ _DEFAULT_PATTERNS: tuple[CorrelationPattern, ...] = (
             "tightening the agent's policy now."
         ),
         recommended_action="Review the agent's policy; consider re-tightening Q1/Q2 thresholds.",
+        priority=30,
     ),
     CorrelationPattern(
         name="atlas_technique_landed",
@@ -129,6 +150,7 @@ _DEFAULT_PATTERNS: tuple[CorrelationPattern, ...] = (
             "model and the rule-engine agree this agent is being abused."
         ),
         recommended_action="Review threat detection evidence + cyber-risk components; consider TIER downgrade.",
+        priority=40,
     ),
     CorrelationPattern(
         name="undeclared_subagent_with_spike",
@@ -144,6 +166,31 @@ _DEFAULT_PATTERNS: tuple[CorrelationPattern, ...] = (
             "are firing looks like a privilege-escalation chain."
         ),
         recommended_action="Pause the agent; audit sub_agents_json declared list against last 24h tool calls.",
+        priority=50,
+    ),
+    # v59.7 — BU-wide cost shock. Three or more agents in the same BU
+    # hitting `budget_runaway` inside 15 min is rarely a coincidence.
+    # Either an external API doubled in price, an upstream prompt-template
+    # change blew up token usage across the BU, or someone is running
+    # cost-amplification probes against the BU's agents.
+    CorrelationPattern(
+        name="bu_wide_cost_shock",
+        issue_types=frozenset({"budget_runaway"}),
+        severity="HIGH",
+        same_agent=False,
+        same_bu=True,
+        window_minutes=15,
+        min_count_per_type=3,
+        title_template="BU-wide cost shock — {agent_name}",
+        message_template=(
+            "Multiple agents in the same BU just hit budget_runaway inside "
+            "15 minutes. This is either an external pricing event "
+            "(LLM provider rate change, FX shift), an upstream prompt-"
+            "template regression, OR a cost-amplification attack pattern. "
+            "Agent-level pause won't help — the BU-level signal is louder."
+        ),
+        recommended_action="Open the BU's cost page; freeze new agent onboarding for the BU until root cause is found.",
+        priority=15,  # CRITICAL-adjacent — second only to compromise-suspect
     ),
 )
 
@@ -172,7 +219,14 @@ def find_correlations(
 
     out: list[dict] = []
 
-    for pattern in patterns:
+    # v59.6 — iterate by explicit priority (lower = higher priority) so
+    # overlapping patterns emit in a deterministic order. Same-priority
+    # ties fall back to the order in which patterns were declared, since
+    # `sorted` is stable.
+    ordered_patterns = sorted(
+        patterns, key=lambda p: getattr(p, "priority", 100),
+    )
+    for pattern in ordered_patterns:
         cutoff = now - timedelta(minutes=pattern.window_minutes)
         in_window = [
             a for a in recent_alerts
@@ -182,35 +236,73 @@ def find_correlations(
             continue
 
         matches_for_pattern = _matches_for_pattern(pattern, in_window)
-        for agent_id, constituents in matches_for_pattern.items():
+        for key, constituents in matches_for_pattern.items():
             if pattern.extra_filter and not pattern.extra_filter(constituents):
                 continue
-            out.append(_build_meta_alert(
-                pattern, agent_id=agent_id,
-                constituents=constituents, week_key=week_key,
-            ))
+            # v59.7 — when key starts with "bu:" the bucket is BU-scoped
+            # (cross-agent), so agent_id is None on the meta-alert and
+            # the bu travels through context.
+            if isinstance(key, str) and key.startswith("bu:"):
+                bu = key[3:]
+                out.append(_build_meta_alert(
+                    pattern, agent_id=None,
+                    constituents=constituents, week_key=week_key,
+                    bu_override=bu,
+                ))
+            else:
+                out.append(_build_meta_alert(
+                    pattern, agent_id=key,
+                    constituents=constituents, week_key=week_key,
+                ))
 
     return out
+
+
+def _alert_bu(alert: Any) -> str:
+    """Best-effort BU extraction from an alert row's context_json. Returns
+    "" when missing or unparseable. Used by `same_bu` correlation paths."""
+    try:
+        import json as _json
+        ctx = _json.loads(getattr(alert, "context_json", "") or "{}")
+        return (ctx.get("bu") or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _matches_for_pattern(
     pattern: CorrelationPattern,
     in_window: list[Any],
 ) -> dict[str | None, list[Any]]:
-    """Bucket alerts by agent_id (when ``same_agent``) and return the
-    buckets that contain at least one alert for every required
-    ``issue_type``."""
+    """Bucket alerts by agent_id (or by BU when ``same_bu`` is set) and
+    return the buckets that contain at least ``min_count_per_type``
+    alerts for every required ``issue_type``."""
     buckets: dict[str | None, dict[str, list[Any]]] = {}
     for a in in_window:
         if a.issue_type not in pattern.issue_types:
             continue
-        key = a.agent_id if pattern.same_agent else None
+        # v59.7 — same_bu wins over same_agent when both are set so
+        # cross-agent BU-level patterns can fire without falsely
+        # bucketing per-agent.
+        if pattern.same_bu:
+            bu = _alert_bu(a)
+            if not bu:
+                continue  # alerts without a BU can't participate
+            key: str | None = f"bu:{bu}"
+        elif pattern.same_agent:
+            key = a.agent_id
+        else:
+            key = None
         bucket = buckets.setdefault(key, {})
         bucket.setdefault(a.issue_type, []).append(a)
 
     matched: dict[str | None, list[Any]] = {}
     for key, by_type in buckets.items():
-        if pattern.issue_types <= set(by_type.keys()):
+        # Must have at least one alert per required issue_type AND each
+        # of those buckets must meet `min_count_per_type`.
+        if pattern.issue_types <= set(by_type.keys()) and all(
+            len(by_type[t]) >= pattern.min_count_per_type
+            for t in pattern.issue_types
+        ):
             constituents = [a for alerts in by_type.values() for a in alerts]
             matched[key] = constituents
     return matched
@@ -222,22 +314,36 @@ def _build_meta_alert(
     agent_id: str | None,
     constituents: list[Any],
     week_key: str,
+    bu_override: str | None = None,
 ) -> dict:
     """Pack the pattern hit + its constituent alerts into the standard
-    detector-output shape."""
+    detector-output shape.
+
+    ``bu_override`` is set by `find_correlations` when the bucket key is
+    BU-scoped (``same_bu=True``); the meta-alert then narrates at BU
+    level and `agent_name` reads as ``"all <bu> agents"`` in the title."""
     # Best-effort agent_name / bu from the first constituent's context.
     first = constituents[0]
     agent_name = "platform"
-    bu = ""
+    bu = bu_override or ""
     process_name = ""
     try:
         import json as _json
         ctx = _json.loads(first.context_json or "{}") if hasattr(first, "context_json") else {}
         agent_name = ctx.get("agent_name") or agent_id or "platform"
-        bu = ctx.get("bu") or ""
+        if not bu:
+            bu = ctx.get("bu") or ""
         process_name = ctx.get("process_name") or ""
     except Exception:  # noqa: BLE001
         pass
+    if bu_override:
+        # BU-scoped meta-alert — speak about the cohort, not the first
+        # agent. Distinct constituent agents drive the narrative.
+        distinct_agents = sorted({
+            getattr(a, "agent_id", "") for a in constituents
+            if getattr(a, "agent_id", "")
+        })
+        agent_name = f"{len(distinct_agents)} agents in {bu_override}"
 
     constituent_ids = [getattr(a, "id", None) for a in constituents if getattr(a, "id", None)]
     constituent_summary = [

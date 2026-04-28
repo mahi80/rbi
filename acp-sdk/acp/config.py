@@ -363,11 +363,67 @@ class DataFlowConfig(BaseModel):
     require_consent_for_cross_bu: bool = Field(default=True, description="Require consent for cross-BU data flow")
 
 
+class PIIScannerConfig(BaseModel):
+    """Q25: Multi-jurisdiction PII detection (PII / DLP)."""
+
+    enabled: bool = Field(default=False, description="Enable PII scanning on tool outputs")
+    mode: str = Field(default="redact", description="block | redact | log — what to do on detection")
+    regions: list[str] = Field(
+        default_factory=lambda: ["IN", "US", "UK", "EU", "GLOBAL"],
+        description="Jurisdictions to scan for (IN, US, UK, EU, AU, BR, CA, GLOBAL)",
+    )
+    min_confidence: float = Field(
+        default=0.5, ge=0.0, le=1.0,
+        description="Minimum pattern confidence to trigger detection",
+    )
+
+
+class DataResidencyConfig(BaseModel):
+    """Q26: Per-region data egress enforcement (RBI / DPDP / GDPR / etc.)."""
+
+    enabled: bool = Field(default=False, description="Enable data residency enforcement on tool calls")
+    agent_region: str = Field(
+        default="GLOBAL",
+        description="Agent's home region — IN, US, UK, EU, GLOBAL. Tool endpoints outside this region are blocked when strict=True.",
+    )
+    strict: bool = Field(
+        default=True,
+        description="Strict mode raises on out-of-region endpoints; non-strict only audits.",
+    )
+
+
+class IncidentManagerConfig(BaseModel):
+    """Q27: Centralized incident detection, classification, escalation."""
+
+    enabled: bool = Field(default=False, description="Enable IncidentManager so other controls can auto-page on violations")
+    dashboard_url: str = Field(default="", description="Override dashboard URL for incident POST (defaults to ACP_DASHBOARD_URL env)")
+    slack_webhook: str = Field(default="", description="Slack webhook for P1/P2 page-out")
+    teams_webhook: str = Field(default="", description="MS Teams webhook for P1/P2 page-out")
+    certin_webhook: str = Field(
+        default="",
+        description="CERT-In 6-hour incident reporting endpoint (India). Falls back to ACP_CERTIN_WEBHOOK env var.",
+    )
+
+
+class MCPServerTrustConfig(BaseModel):
+    """Q36: Per-(agent, MCP server) supply-chain trust + manifest pinning."""
+
+    enabled: bool = Field(default=False, description="Enable MCP supply-chain trust enforcement")
+    mode: str = Field(
+        default="tofu",
+        description="strict (allowlist-only) | tofu (Trust-On-First-Use, pin SHA on first connect) | observe (audit only, no block)",
+    )
+    allowlist: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Per-BU allowlist of MCP server URLs (fnmatch globs supported, e.g. 'https://*.internal.acme.com')",
+    )
+
+
 # --- Main ACPConfig ---
 
 
 class ACPConfig(BaseModel):
-    """Central configuration for all 32 active ACP governance controls.
+    """Central configuration for all 36 active ACP governance controls (Q1-Q36).
 
     Usage:
         config = ACPConfig(
@@ -415,6 +471,15 @@ class ACPConfig(BaseModel):
     rate_limiter: RateLimiterConfig = Field(default_factory=RateLimiterConfig)
     confidentiality: ConfidentialityConfig = Field(default_factory=ConfidentialityConfig)
     data_flow: DataFlowConfig = Field(default_factory=DataFlowConfig)
+
+    # v59.6 — Q25 / Q26 / Q27 / Q36 wired into ACPGuard. Public-API
+    # classes already shipped (acp.controls.{pii_scanner,data_residency,
+    # incident_manager,mcp_trust}); these configs gate the enforcement
+    # wrappers in guard.py.
+    pii_scanner: PIIScannerConfig = Field(default_factory=PIIScannerConfig)
+    data_residency: DataResidencyConfig = Field(default_factory=DataResidencyConfig)
+    incident_manager: IncidentManagerConfig = Field(default_factory=IncidentManagerConfig)
+    mcp_server_trust: MCPServerTrustConfig = Field(default_factory=MCPServerTrustConfig)
 
     # Metadata
     agent_name: str = Field(default="unnamed-agent")

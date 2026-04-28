@@ -24,6 +24,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Iterable
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger("acp.mascot_feedback")
@@ -93,6 +94,7 @@ def record_feedback(
 
     from db import MascotAlertFeedbackModel, MascotAlertModel
 
+    # Cheap fast-path: most calls are first-writes, so check first.
     existing = (
         session.query(MascotAlertFeedbackModel)
         .filter(MascotAlertFeedbackModel.alert_id == alert_id)
@@ -131,8 +133,25 @@ def record_feedback(
         created_at=now,
     )
     session.add(row)
-    session.commit()
-    return row.to_dict()
+    try:
+        session.commit()
+        return row.to_dict()
+    except IntegrityError:
+        # v59.6 — race lost: another concurrent insert beat us to the
+        # UNIQUE(alert_id, event_type) constraint added in alembic 038.
+        # Roll back this transaction and return the winner's row.
+        session.rollback()
+        winner = (
+            session.query(MascotAlertFeedbackModel)
+            .filter(MascotAlertFeedbackModel.alert_id == alert_id)
+            .filter(MascotAlertFeedbackModel.event_type == event_type)
+            .first()
+        )
+        if winner is None:
+            # Shouldn't happen — IntegrityError without a winner row means
+            # something other than our UNIQUE constraint is at play. Re-raise.
+            raise
+        return winner.to_dict()
 
 
 def to_reward_signals(

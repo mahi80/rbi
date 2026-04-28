@@ -439,3 +439,97 @@ class TestAzureAIFoundry:
         assert AzureAIFoundryAdapter._is_claude_deployment("my-claude-haiku-test") is True
         assert AzureAIFoundryAdapter._is_claude_deployment("gpt-4o") is False
         assert AzureAIFoundryAdapter._is_claude_deployment("") is False
+
+
+# ── v59.6 — cross-adapter contract ──────────────────────────────────────
+
+
+class TestAdapterCrossFrameworkContract:
+    """Locks invariants that must hold across all framework adapters
+    so a future adapter (or refactor) doesn't accidentally break the
+    integration surface that consumer code depends on.
+    """
+
+    def _make_guard(self):
+        config = ACPConfig(
+            agent_name="cross-adapter-agent",
+            agent_version="3.0.0",
+            loop_guard=LoopGuardConfig(max_iterations=10),
+            cost=CostConfig(budget_per_task_usd=1.0),
+            autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
+            tenant=TenantConfig(business_unit="treasury"),
+        )
+        return ACPGuard(config)
+
+    def test_every_adapter_carries_business_unit_through_to_config(self):
+        """Every adapter's primary config-emit method must surface the
+        BU tag somewhere — that's the linking key between an agent's
+        runtime and the dashboard's per-BU policy machinery.
+        """
+        guard = self._make_guard()
+        adapters = [
+            ("bedrock", BedrockAgentCoreAdapter(guard).get_runtime_config()),
+            ("copilot", CopilotStudioAdapter(guard).get_environment_config()),
+            ("azure", AzureAIFoundryAdapter(guard).get_purview_config()),
+        ]
+        for name, cfg in adapters:
+            # Walk the dict looking for "treasury" anywhere — adapters
+            # express BU under different keys (governance.business_unit,
+            # environmentName, classification.business_unit, etc.).
+            serialised = repr(cfg)
+            assert "treasury" in serialised, \
+                f"{name} adapter did not surface business_unit=treasury"
+
+    def test_every_adapter_propagates_acp_violation_from_guarded_callable(self):
+        """A guarded tool/function exceeding loop_guard.max_iterations
+        must raise ACPViolation regardless of which adapter wrapped
+        it — that's the universal failure-mode contract.
+        """
+        from acp.adapters.databricks import DatabricksAdapter
+
+        config = ACPConfig(
+            agent_name="violation-test",
+            loop_guard=LoopGuardConfig(max_iterations=1, deadman_switch_steps=5),
+            tenant=TenantConfig(business_unit="ops"),
+        )
+
+        # Bedrock — guarded_tool decorator
+        bedrock = BedrockAgentCoreAdapter(ACPGuard(config))
+
+        @bedrock.guarded_tool
+        def bedrock_tool(x: int = 0) -> int:
+            return x
+        bedrock_tool(x=1)
+        with pytest.raises(ACPViolation):
+            bedrock_tool(x=2)
+
+        # Azure — guarded_function decorator
+        azure = AzureAIFoundryAdapter(ACPGuard(config))
+
+        @azure.guarded_function
+        def azure_func(x: int = 0) -> int:
+            return x
+        azure_func(x=1)
+        with pytest.raises(ACPViolation):
+            azure_func(x=2)
+
+        # Databricks — uses a different guarded entrypoint; assert the
+        # underlying guard surfaces the violation via direct call too.
+        dbx = DatabricksAdapter(ACPGuard(config))
+        dbx.guard.pre_tool_call("dbx_tool", args={})
+        with pytest.raises(ACPViolation):
+            dbx.guard.pre_tool_call("dbx_tool", args={})
+
+    def test_every_adapter_emits_distinct_provider_config(self):
+        """Each adapter's primary config-emit method must produce a
+        non-empty dict so consumer code can serialise it and pass it
+        to the cloud SDK without further transformation."""
+        guard = self._make_guard()
+        configs = [
+            BedrockAgentCoreAdapter(guard).get_runtime_config(),
+            CopilotStudioAdapter(guard).get_environment_config(),
+            AzureAIFoundryAdapter(guard).get_agent_config(),
+        ]
+        for cfg in configs:
+            assert isinstance(cfg, dict) and cfg, \
+                f"adapter emitted empty config: {cfg!r}"

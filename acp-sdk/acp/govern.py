@@ -142,14 +142,20 @@ def govern(
         if _gc_aut.get("default_tier"):
             _tier = tier_map.get(_gc_aut["default_tier"].upper(), _tier)
 
-    # Create config — enable all 32 active controls by default for enterprise
-    # governance. Q6, Q20, Q25, Q26, Q27 are reserved Q slots with no
-    # _Control class yet (tracked in SESSION_HANDOFF as future work).
+    # Create config — enable all 36 active controls by default for
+    # enterprise governance. v59.6 wired the previously registry-only
+    # Q20/Q25/Q26/Q27/Q36 into ACPGuard via _AgentAuthControl,
+    # _PIIScannerControl, _DataResidencyControl, _IncidentManagerControl,
+    # and _MCPServerTrustControl. They gate on per-config `enabled` flags
+    # so existing agents keep their pre-v59.6 footprint until operators
+    # explicitly opt in.
     from .config import (
         PolicyEngineConfig, VersioningConfig, TracingConfig, SagaConfig,
         DeterminismConfig, FeedbackConfig, FairnessConfig, ExplainabilityConfig,
         ExperimentConfig, ConsentConfig, AgentAuthConfig, DisasterRecoveryConfig,
         RedTeamConfig, OrchestrationConfig, ToolPermissionConfig,
+        PIIScannerConfig, DataResidencyConfig, IncidentManagerConfig,
+        MCPServerTrustConfig,
     )
 
     _enable_all = os.environ.get("ACP_ENABLE_ALL_CONTROLS", "true").lower() == "true"
@@ -188,7 +194,7 @@ def govern(
         ),
         autonomy=AutonomyConfig(default_tier=_tier),
         tenant=TenantConfig(business_unit=_bu),
-        # Enable all 32 active controls for full enterprise governance
+        # Enable all 36 active controls for full enterprise governance
         policy_engine=PolicyEngineConfig(enforce_strict=_enable_all),
         versioning=VersioningConfig(enable_shadow_deploy=False, prompt_registry_path="acp_prompts" if _enable_all else ""),
         tracing=TracingConfig(enable_langfuse=_enable_all, enable_otel=_enable_all),
@@ -212,6 +218,29 @@ def govern(
             auto_escalate_destructive=_tp_auto_esc,
             allowlist=_tp_allowlist,
             denylist=_tp_denylist,
+        ),
+        # v59.6 — enable Q20/Q25/Q26/Q27/Q36 wrappers under enable_all.
+        # Q20 already enabled via agent_auth above; the rest pick safe
+        # defaults: PII scan in redact mode (non-blocking), residency
+        # opt-out by default (set agent_region via env when needed),
+        # incident manager active so PII/Fairness/Residency violations
+        # auto-page, MCP trust in TOFU mode (records first-connect
+        # fingerprints, blocks on drift).
+        pii_scanner=PIIScannerConfig(
+            enabled=_enable_all,
+            mode=os.environ.get("ACP_PII_MODE", "redact"),
+        ),
+        data_residency=DataResidencyConfig(
+            enabled=bool(os.environ.get("ACP_AGENT_REGION")),
+            agent_region=os.environ.get("ACP_AGENT_REGION", "GLOBAL"),
+            strict=os.environ.get("ACP_DATA_RESIDENCY_STRICT", "true").lower() == "true",
+        ),
+        incident_manager=IncidentManagerConfig(
+            enabled=_enable_all,
+        ),
+        mcp_server_trust=MCPServerTrustConfig(
+            enabled=_enable_all,
+            mode=os.environ.get("ACP_MCP_TRUST_MODE", "tofu"),
         ),
     )
 
@@ -250,7 +279,14 @@ def govern(
         from .errors import ACPLicenseLimitError
         try:
             from .agent_registry import register_agent
-            register_agent(_name, max_agents=lc.max_agents)
+            # v59.6 — pass dashboard_url so register_agent() can ask the
+            # server whether the org-wide cap has room. Falls back to
+            # local enforcement when the dashboard is unreachable.
+            register_agent(
+                _name,
+                max_agents=lc.max_agents,
+                dashboard_url=_dashboard or None,
+            )
         except ACPLicenseLimitError:
             raise
         except Exception as e:

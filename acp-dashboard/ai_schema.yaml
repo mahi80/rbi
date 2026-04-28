@@ -139,7 +139,7 @@ tables:
       evidence_ref: "pointer to artifact"
 
   control_status:
-    desc: "Live status of each Q1-Q35 governance control per agent."
+    desc: "Live status of each governance control per agent (Q1-Q36, 36 active)."
     columns:
       id: "primary key"
       agent_id: "fk agents.id"
