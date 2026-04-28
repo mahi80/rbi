@@ -86,6 +86,12 @@ def acp_protect(agent: Any, guard: Any, framework: str | None = None) -> Any:
         wrapped = adapter.wrap_agentcore_app(agent)
         _auto_start_reporter(guard, framework="bedrock_agentcore")
         return wrapped
+    elif fw == "databricks_mosaic":
+        from .adapters.databricks import DatabricksAdapter
+        adapter = DatabricksAdapter(guard)
+        wrapped = adapter.wrap_chat_agent(agent)
+        _auto_start_reporter(guard, framework="databricks_mosaic")
+        return wrapped
     else:
         return _wrap_generic(agent, guard)
 
@@ -107,6 +113,18 @@ def _detect_framework(agent: Any) -> str:
         "BaseAgent", "AgentExecutor", "AgentMiddlewareLayer",
     ):
         return "microsoft_agent_framework"
+
+    # Databricks Mosaic AI — ChatAgent / ResponsesAgent subclasses
+    # constructed at module scope. Detection by module path
+    # (databricks.* / mlflow.*) is the disambiguator vs CrewAI's
+    # generic class-name match. NOT confused with the older "bedrock"
+    # framework key (Strands `Agent`); Databricks classes are
+    # distinct (ChatAgent / ResponsesAgent live in databricks.agents
+    # or in mlflow.pyfunc).
+    if module.startswith("databricks") or module.startswith("mlflow") or cls_name in (
+        "ChatAgent", "ResponsesAgent",
+    ):
+        return "databricks_mosaic"
 
     # AWS Bedrock AgentCore (the new Oct-2025 runtime, distinct from
     # the older "bedrock" framework which is Strands-based). Detected

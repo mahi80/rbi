@@ -22,12 +22,24 @@ Supports: ResponsesAgent, ChatAgent, LangGraph on Databricks, OpenAI Agents SDK.
 from __future__ import annotations
 
 import functools
+import inspect
+import json
 import logging
+import os
 import time
+import urllib.error
+import urllib.request
 from typing import Any, Callable, TypeVar
 
 from ..config import AutonomyTier
 from ..guard import ACPGuard, ACPViolation
+
+# Import shared cross-framework primitives from the Bedrock AgentCore
+# adapter (PR #19) instead of redeclaring. This locks the heartbeat
+# cadence consistency across LangGraph / AgentCore / Databricks
+# dashboard graphs — see test_heartbeat_constant_imported_from_bedrock
+# in tests/test_databricks_realdeploy.py for the contract.
+from .bedrock_agentcore import HEARTBEAT_EVERY_N_TOOLS, _extract_tokens_cost
 
 logger = logging.getLogger("acp.adapters.databricks")
 F = TypeVar("F", bound=Callable[..., Any])
@@ -549,3 +561,368 @@ class DatabricksAdapter:
                 "acp_bu": cfg.tenant.business_unit,
             },
         }
+
+    # ── Real customer-deploy validation (v0.5.2) ────────────────────
+    # Pre-v0.5.2 the adapter generated 14 config dicts (model, serving
+    # endpoint, UC tools, evaluation, monitoring, traffic routing,
+    # budget, notification, NL policy, ResponsesAgent...) but never
+    # reached out to the ACP dashboard at runtime, and govern() on a
+    # ChatAgent / ResponsesAgent instance fell through to _wrap_generic
+    # which only iterates .tools — Databricks tools live in Unity
+    # Catalog, not on the agent — so it was effectively a no-op.
+    #
+    # The three methods below mirror the Bedrock AgentCore PR #19
+    # shape: emit_dashboard_heartbeat for direct POSTs,
+    # wrap_chat_agent to instrument the .predict() boundary so each
+    # invocation counts, and wrap_log_model_call to fire deploy-time
+    # Q3 (Versioning) + Q13 (Compliance) signals at the
+    # mlflow.pyfunc.log_model seam (the second integration point the
+    # Scope D fixture has covered all along).
+
+    def emit_dashboard_heartbeat(
+        self,
+        *,
+        agent_id: str | None = None,
+        extra_metrics: dict[str, Any] | None = None,
+        timeout_seconds: float = 3.0,
+    ) -> bool:
+        """POST one heartbeat to the configured ACP dashboard.
+
+        Reads ``ACP_DASHBOARD_URL`` from the environment. Returns True
+        on a 2xx response, False otherwise — heartbeats are best-effort
+        observability: a failed heartbeat must NOT break the
+        ResponsesAgent.predict() call that triggered it. ``agent_id``
+        defaults to the guard's agent_name. ``extra_metrics`` is merged
+        into the body so callers can attach Databricks-specific
+        signals (workspace_id, model registry version, UC catalog).
+        """
+        dashboard_url = os.environ.get("ACP_DASHBOARD_URL", "").rstrip("/")
+        if not dashboard_url:
+            logger.debug("[Databricks heartbeat] ACP_DASHBOARD_URL unset; skipping")
+            return False
+
+        agent = agent_id or self.guard.config.agent_name
+        metrics = self.guard.get_metrics()
+        body = {
+            "agent_id": agent,
+            "framework": "databricks_mosaic",
+            "business_unit": self.guard.config.tenant.business_unit,
+            "iterations": metrics.get("iterations", 0),
+            "cost_usd": metrics.get("cost_usd", 0.0),
+            "override_rate": metrics.get("override_rate", 0.0),
+            "ts": time.time(),
+        }
+        if extra_metrics:
+            body.update(extra_metrics)
+
+        try:
+            req = urllib.request.Request(
+                url=f"{dashboard_url}/api/agents/{agent}/heartbeat",
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-API-Key": os.environ.get("ACP_API_KEY", ""),
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+                ok = 200 <= resp.status < 300
+                if ok:
+                    logger.debug(
+                        f"[Databricks heartbeat] -> {dashboard_url} agent={agent} "
+                        f"iter={body['iterations']} cost=${body['cost_usd']:.4f}"
+                    )
+                else:
+                    logger.warning(
+                        f"[Databricks heartbeat] non-2xx ({resp.status}) from dashboard"
+                    )
+                return ok
+        except (urllib.error.URLError, OSError, TimeoutError) as e:
+            # Network failures must NOT break Mosaic AI Model Serving.
+            # The serving endpoint keeps running; the heartbeat is
+            # best-effort observability, not a control-plane gate.
+            logger.debug(f"[Databricks heartbeat] failed (non-fatal): {e}")
+            return False
+
+    def wrap_chat_agent(self, agent: Any) -> Any:
+        """Wrap a ``ChatAgent`` / ``ResponsesAgent`` with ACP governance.
+
+        Monkey-patches ``agent.predict`` (sync) and ``agent.predict_stream``
+        (async) so each call routes through pre/post_tool_call AND fires
+        a heartbeat every ``HEARTBEAT_EVERY_N_TOOLS`` invocations.
+
+        The two methods are wrapped independently — Mosaic AI agents
+        often implement only one of the two (sync `predict` is required
+        by the ResponsesAgent spec; `predict_stream` is optional). If
+        only `predict` exists, only that one gets wrapped; same for the
+        reverse.
+
+        Returns the same agent object so the ``govern()`` contract holds.
+        Idempotent (the ``_acp_wrapped`` marker on each method blocks
+        double-wrap). Defensive: if neither `predict` nor `predict_stream`
+        exists, log a warning and return unchanged — same graceful-
+        degradation contract as the EvoAgentX adapter's wrap_workflow.
+
+        Pins ``agent._acp_guard`` so callers (and the Scope D verifier)
+        can introspect post-govern state. This is the convention the
+        OpenAI Agents wrapper, MCP wrapper, and Bedrock AgentCore
+        wrapper (post-PR #19) all use.
+        """
+        predict_fn = getattr(agent, "predict", None)
+        stream_fn = getattr(agent, "predict_stream", None)
+
+        if predict_fn is None and stream_fn is None:
+            logger.warning(
+                "DatabricksAdapter.wrap_chat_agent: object %r has neither "
+                ".predict() nor .predict_stream() — skipping governance wrap",
+                type(agent).__name__,
+            )
+            return agent
+
+        guard = self.guard
+        adapter = self
+        cls_name = type(agent).__name__
+
+        if predict_fn is not None and not getattr(predict_fn, "_acp_wrapped", False):
+            tool_name = f"databricks.predict.{cls_name}"
+            is_async = inspect.iscoroutinefunction(predict_fn)
+
+            if is_async:
+
+                @functools.wraps(predict_fn)
+                async def async_governed_predict(*args: Any, **kwargs: Any) -> Any:
+                    try:
+                        guard.pre_tool_call(tool_name=tool_name, args=kwargs or {})
+                    except ACPViolation:
+                        raise
+                    try:
+                        result = await predict_fn(*args, **kwargs)
+                        tokens, cost = _extract_tokens_cost(result)
+                        guard.post_tool_call(
+                            tool_name=tool_name, result=result,
+                            tokens_used=tokens, cost_usd=cost, success=True,
+                        )
+                        if guard.state.tool_call_count % HEARTBEAT_EVERY_N_TOOLS == 0:
+                            adapter.emit_dashboard_heartbeat()
+                        return result
+                    except Exception as e:
+                        guard.post_tool_call(
+                            tool_name=tool_name, success=False,
+                            error=str(e), exception=e,
+                        )
+                        raise
+
+                async_governed_predict._acp_wrapped = True  # type: ignore[attr-defined]
+                governed_predict: Callable = async_governed_predict
+            else:
+
+                @functools.wraps(predict_fn)
+                def sync_governed_predict(*args: Any, **kwargs: Any) -> Any:
+                    try:
+                        guard.pre_tool_call(tool_name=tool_name, args=kwargs or {})
+                    except ACPViolation:
+                        raise
+                    try:
+                        result = predict_fn(*args, **kwargs)
+                        tokens, cost = _extract_tokens_cost(result)
+                        guard.post_tool_call(
+                            tool_name=tool_name, result=result,
+                            tokens_used=tokens, cost_usd=cost, success=True,
+                        )
+                        if guard.state.tool_call_count % HEARTBEAT_EVERY_N_TOOLS == 0:
+                            adapter.emit_dashboard_heartbeat()
+                        return result
+                    except Exception as e:
+                        guard.post_tool_call(
+                            tool_name=tool_name, success=False,
+                            error=str(e), exception=e,
+                        )
+                        raise
+
+                sync_governed_predict._acp_wrapped = True  # type: ignore[attr-defined]
+                governed_predict = sync_governed_predict
+
+            try:
+                agent.predict = governed_predict
+            except (AttributeError, TypeError) as e:
+                logger.warning(f"[Databricks] predict swap failed: {e}")
+
+        if stream_fn is not None and not getattr(stream_fn, "_acp_wrapped", False):
+            stream_tool_name = f"databricks.predict_stream.{cls_name}"
+            # predict_stream is typically a generator (sync) or
+            # async-generator (async). Use a thin wrapper that audits
+            # entry/exit on the generator function itself — we don't
+            # need to govern individual chunks because the Q1/Q11
+            # accounting is per-call, not per-chunk.
+            stream_is_async = (
+                inspect.isasyncgenfunction(stream_fn)
+                or inspect.iscoroutinefunction(stream_fn)
+            )
+
+            if stream_is_async:
+
+                @functools.wraps(stream_fn)
+                async def async_governed_stream(*args: Any, **kwargs: Any) -> Any:
+                    try:
+                        guard.pre_tool_call(tool_name=stream_tool_name, args=kwargs or {})
+                    except ACPViolation:
+                        raise
+                    try:
+                        # Materialize the async generator chunks so we
+                        # can compute final cost on completion. For the
+                        # demo's purposes this is fine; production use
+                        # cases stream chunks to clients and keep the
+                        # cost computation lightweight via _acp_cost
+                        # on the final chunk.
+                        chunks = []
+                        async for chunk in stream_fn(*args, **kwargs):
+                            chunks.append(chunk)
+                        tokens, cost = _extract_tokens_cost(chunks[-1] if chunks else None)
+                        guard.post_tool_call(
+                            tool_name=stream_tool_name, result={"chunk_count": len(chunks)},
+                            tokens_used=tokens, cost_usd=cost, success=True,
+                        )
+                        if guard.state.tool_call_count % HEARTBEAT_EVERY_N_TOOLS == 0:
+                            adapter.emit_dashboard_heartbeat()
+                        for c in chunks:
+                            yield c
+                    except Exception as e:
+                        guard.post_tool_call(
+                            tool_name=stream_tool_name, success=False,
+                            error=str(e), exception=e,
+                        )
+                        raise
+
+                async_governed_stream._acp_wrapped = True  # type: ignore[attr-defined]
+                governed_stream: Callable = async_governed_stream
+            else:
+
+                @functools.wraps(stream_fn)
+                def sync_governed_stream(*args: Any, **kwargs: Any) -> Any:
+                    try:
+                        guard.pre_tool_call(tool_name=stream_tool_name, args=kwargs or {})
+                    except ACPViolation:
+                        raise
+                    try:
+                        chunks = list(stream_fn(*args, **kwargs))
+                        tokens, cost = _extract_tokens_cost(chunks[-1] if chunks else None)
+                        guard.post_tool_call(
+                            tool_name=stream_tool_name, result={"chunk_count": len(chunks)},
+                            tokens_used=tokens, cost_usd=cost, success=True,
+                        )
+                        if guard.state.tool_call_count % HEARTBEAT_EVERY_N_TOOLS == 0:
+                            adapter.emit_dashboard_heartbeat()
+                        for c in chunks:
+                            yield c
+                    except Exception as e:
+                        guard.post_tool_call(
+                            tool_name=stream_tool_name, success=False,
+                            error=str(e), exception=e,
+                        )
+                        raise
+
+                sync_governed_stream._acp_wrapped = True  # type: ignore[attr-defined]
+                governed_stream = sync_governed_stream
+
+            try:
+                agent.predict_stream = governed_stream
+            except (AttributeError, TypeError) as e:
+                logger.warning(f"[Databricks] predict_stream swap failed: {e}")
+
+        try:
+            setattr(agent, "_acp_guard", self.guard)
+        except (AttributeError, TypeError):
+            pass
+
+        logger.info(
+            "[ACP] Databricks Mosaic agent wrapped — %s.predict %s governed",
+            cls_name,
+            "+ .predict_stream" if stream_fn is not None else "(no stream)",
+            extra={"event": "auto_wrap", "acp_framework": "databricks_mosaic",
+                   "acp_wrapped_count": int(predict_fn is not None) + int(stream_fn is not None),
+                   "acp_agent": getattr(self.guard.config, "agent_name", "")},
+        )
+        return agent
+
+    def wrap_log_model_call(self, log_model_callable: Callable | None = None) -> Callable:
+        """Wrap ``mlflow.pyfunc.log_model`` so deploy-time governance fires.
+
+        Returns a callable with the same signature as
+        ``mlflow.pyfunc.log_model``. Each call fires:
+
+          * ``pre_tool_call(tool_name="databricks.log_model")`` with the
+            registration metadata (artifact_path, registered_model_name,
+            signature) — Q3 Versioning gate
+          * the real ``log_model`` runs
+          * ``post_tool_call`` with the returned ModelInfo — Q13
+            Compliance registry record
+
+        Default arg ``None`` resolves the real ``mlflow.pyfunc.log_model``
+        lazily, so the adapter doesn't import mlflow at module load
+        (keeps the SDK light when Databricks isn't installed).
+
+        Usage::
+
+            from acp.adapters.databricks import DatabricksAdapter
+            adapter = DatabricksAdapter(guard)
+            governed_log_model = adapter.wrap_log_model_call()
+
+            with mlflow.start_run():
+                governed_log_model(
+                    artifact_path="my_agent",
+                    python_model=PortfolioAgent(),
+                    registered_model_name="catalog.schema.portfolio_agent",
+                )
+        """
+        guard = self.guard
+
+        if log_model_callable is None:
+            # Lazy import — adapter must NOT require mlflow at module load.
+            try:
+                import mlflow.pyfunc as _mlflow_pyfunc  # type: ignore
+                log_model_callable = _mlflow_pyfunc.log_model
+            except ImportError as e:
+                raise ImportError(
+                    "wrap_log_model_call() needs mlflow installed when called "
+                    "without an explicit log_model_callable argument; "
+                    f"got: {e}"
+                ) from e
+
+        @functools.wraps(log_model_callable)
+        def governed_log_model(*args: Any, **kwargs: Any) -> Any:
+            tool_name = "databricks.log_model"
+            audit_args = {
+                "artifact_path": kwargs.get("artifact_path", ""),
+                "registered_model_name": kwargs.get("registered_model_name", ""),
+                "signature_present": "signature" in kwargs,
+                "python_model_class": (
+                    type(kwargs.get("python_model")).__name__
+                    if kwargs.get("python_model") is not None
+                    else ""
+                ),
+            }
+            try:
+                guard.pre_tool_call(tool_name=tool_name, args=audit_args)
+            except ACPViolation:
+                raise
+            try:
+                result = log_model_callable(*args, **kwargs)
+                guard.post_tool_call(
+                    tool_name=tool_name, result=audit_args,
+                    tokens_used=0, cost_usd=0.0, success=True,
+                )
+                logger.info(
+                    f"[Databricks] log_model intercepted: artifact_path="
+                    f"{audit_args['artifact_path']!r} "
+                    f"registered_model_name={audit_args['registered_model_name']!r}"
+                )
+                return result
+            except Exception as e:
+                guard.post_tool_call(
+                    tool_name=tool_name, success=False,
+                    error=str(e), exception=e,
+                )
+                raise
+
+        governed_log_model._acp_wrapped = True  # type: ignore[attr-defined]
+        return governed_log_model
