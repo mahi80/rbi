@@ -101,8 +101,16 @@ class SemanticRateLimiter:
         # 1. Global limit check
         if len(self._global_window) >= self.global_limit:
             retry_ms = self._calc_retry_ms(self._global_window, self.global_limit)
+            # v0.4.3: structured emit so the dashboard auto_instrument
+            # layer can promote rate-limit hits to incidents (Q33's
+            # signal_pattern in _meta.py declares ``emit_warn``).
             logger.warning(
-                f"[Q33] RATE_LIMITED: global limit hit ({len(self._global_window)}/{self.global_limit})"
+                f"[Q33] RATE_LIMITED: global limit hit ({len(self._global_window)}/{self.global_limit})",
+                extra={"event": "control_fired", "acp_control_q": "Q33",
+                       "acp_limit_kind": "global",
+                       "acp_current_rate": len(self._global_window),
+                       "acp_limit": self.global_limit,
+                       "acp_retry_after_ms": retry_ms},
             )
             return RateLimitResult(
                 allowed=False, current_rate=len(self._global_window),
@@ -116,7 +124,11 @@ class SemanticRateLimiter:
         if agent_count >= agent_limit:
             retry_ms = self._calc_retry_ms(self._agent_windows[agent_name], agent_limit)
             logger.warning(
-                f"[Q33] RATE_LIMITED: agent={agent_name} ({agent_count}/{agent_limit})"
+                f"[Q33] RATE_LIMITED: agent={agent_name} ({agent_count}/{agent_limit})",
+                extra={"event": "control_fired", "acp_control_q": "Q33",
+                       "acp_limit_kind": "agent", "acp_agent": agent_name,
+                       "acp_current_rate": agent_count, "acp_limit": agent_limit,
+                       "acp_retry_after_ms": retry_ms},
             )
             return RateLimitResult(
                 allowed=False, current_rate=agent_count, limit=agent_limit,
@@ -130,7 +142,11 @@ class SemanticRateLimiter:
         if tool_count >= tool_limit:
             retry_ms = self._calc_retry_ms(self._tool_windows[tool_name], tool_limit)
             logger.warning(
-                f"[Q33] RATE_LIMITED: tool={tool_name} ({tool_count}/{tool_limit})"
+                f"[Q33] RATE_LIMITED: tool={tool_name} ({tool_count}/{tool_limit})",
+                extra={"event": "control_fired", "acp_control_q": "Q33",
+                       "acp_limit_kind": "tool", "acp_tool": tool_name,
+                       "acp_current_rate": tool_count, "acp_limit": tool_limit,
+                       "acp_retry_after_ms": retry_ms},
             )
             return RateLimitResult(
                 allowed=False, current_rate=tool_count, limit=tool_limit,
@@ -150,7 +166,11 @@ class SemanticRateLimiter:
         if is_burst:
             logger.warning(
                 f"[Q33] BURST_DETECTED: agent={agent_name} tool={tool_name} "
-                f"rate={agent_count + 1} exceeds {self.burst_threshold}x average"
+                f"rate={agent_count + 1} exceeds {self.burst_threshold}x average",
+                extra={"event": "control_fired", "acp_control_q": "Q33",
+                       "acp_limit_kind": "burst", "acp_agent": agent_name,
+                       "acp_tool": tool_name, "acp_rate": agent_count + 1,
+                       "acp_burst_threshold": self.burst_threshold},
             )
 
         return RateLimitResult(

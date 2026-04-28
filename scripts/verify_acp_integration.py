@@ -612,6 +612,133 @@ if __name__ == "__main__":
 '''
 
 
+_BEDROCK_AGENTCORE_PY = '''\
+"""Built-in AWS Bedrock AgentCore fixture (verify_acp_integration.py).
+
+Mirrors the AgentCore SDK shape: ``BedrockAgentCoreApp()`` constructed
+at module scope with ``@app.entrypoint`` decorated handler. The
+BedrockAgentCoreApp() instantiation is the integration point —
+govern() wraps the app before the runtime invokes the entrypoint.
+
+Distinct from the older "bedrock" fixture (Strands-based Agent class).
+This covers the new Oct-2025 AgentCore runtime.
+"""
+from __future__ import annotations
+
+import boto3
+from bedrock_agentcore.runtime import BedrockAgentCoreApp
+
+
+app = BedrockAgentCoreApp()
+client = boto3.client("bedrock-runtime", region_name="us-east-1")
+
+
+@app.entrypoint
+def procurement_handler(event: dict) -> dict:
+    """One AgentCore turn — invoke Bedrock once with the operator's request."""
+    response = client.invoke_model(
+        modelId="anthropic.claude-3-haiku-20240307-v1:0",
+        body=event.get("query", "").encode(),
+    )
+    return {"completion": response.get("body"), "model_id": "haiku"}
+
+
+if __name__ == "__main__":
+    app.run()
+'''
+
+
+_MSAF_PY = '''\
+"""Built-in Microsoft Agent Framework fixture (verify_acp_integration.py).
+
+Mirrors a real MSAF customer setup: ``Agent(client=..., name=..., tools=[...])``
+constructed at module scope with @tool-decorated functions. The
+Agent() instantiation is the integration point — govern() wraps the
+agent before agent.run() executes.
+
+Distinct from the Azure AI Foundry adapter (azure_ai.py), which
+targets the proprietary Azure AI Foundry Agent Service. MSAF is
+the new open-source framework at https://github.com/microsoft/agent-framework.
+"""
+from __future__ import annotations
+
+from agent_framework import Agent, tool
+from agent_framework.openai import OpenAIChatClient
+
+
+@tool(name="lookup_vendor", description="Lookup a vendor by ID")
+def lookup_vendor(vendor_id: str) -> dict:
+    return {"vendor_id": vendor_id, "name": "Acme Corp"}
+
+
+@tool(name="calculate_risk", description="Compute vendor risk score")
+def calculate_risk(vendor_id: str) -> dict:
+    return {"vendor_id": vendor_id, "risk_score": 0.23}
+
+
+client = OpenAIChatClient()
+
+procurement_agent = Agent(
+    client=client,
+    name="ProcurementAgent",
+    instructions="You help with vendor onboarding decisions.",
+    tools=[lookup_vendor, calculate_risk],
+)
+
+
+async def run(query: str) -> dict:
+    response = await procurement_agent.run(query)
+    return {"text": response.text}
+
+
+if __name__ == "__main__":
+    import asyncio
+    import sys
+    print(asyncio.run(run(sys.argv[1] if len(sys.argv) > 1 else "Test")))
+'''
+
+
+_COPILOT_WEBHOOK_PY = '''\
+"""Built-in Copilot Studio webhook-receiver fixture (verify_acp_integration.py).
+
+Mirrors the v0.4.4 Copilot Studio integration shape: a FastAPI app
+that receives Power Automate telemetry POSTs and forwards each event
+into the ACP audit pipeline via emit_copilot_event. The FastAPI()
+construction is the integration point — govern() wraps the app
+before it serves any request.
+
+Distinct from the Bot Framework fixture (`copilot_bot.py`) which
+covers the older ActivityHandler-based Copilot path. Both shapes
+ship in production; this fixture exercises the new webhook one.
+"""
+from __future__ import annotations
+
+from fastapi import FastAPI
+
+from acp.observability.providers.copilot_studio_webhook import emit_copilot_event
+
+
+app = FastAPI(title="Copilot Studio Webhook")
+
+
+@app.post("/api/copilot/telemetry")
+async def receive_copilot_event(event: dict) -> dict:
+    """Receive one Copilot turn from Power Automate."""
+    emitted = emit_copilot_event(event)
+    return {"ok": True, "emitted": emitted}
+
+
+@app.get("/healthz")
+def healthz() -> dict:
+    return {"status": "ok"}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=8765)
+'''
+
+
 _MCP_PY = '''\
 """Built-in MCP (Model Context Protocol) server fixture (verify_acp_integration.py).
 
@@ -785,6 +912,21 @@ BUILTIN_FIXTURES: dict[str, dict[str, str]] = {
         "filename": "copilot_bot.py",
         "py": _COPILOT_PY,
         "req": "botbuilder-core>=4.14.0\nbotbuilder-schema>=4.14.0\naiohttp>=3.9.0\n",
+    },
+    "copilot_webhook": {
+        "filename": "copilot_webhook.py",
+        "py": _COPILOT_WEBHOOK_PY,
+        "req": "fastapi>=0.110.0\nuvicorn>=0.27.0\n",
+    },
+    "microsoft_agent_framework": {
+        "filename": "msaf_agent.py",
+        "py": _MSAF_PY,
+        "req": "agent-framework>=1.0.0\nopenai>=1.0.0\n",
+    },
+    "bedrock_agentcore": {
+        "filename": "agentcore_app.py",
+        "py": _BEDROCK_AGENTCORE_PY,
+        "req": "bedrock-agentcore>=0.1.0\nboto3>=1.34.0\n",
     },
     "mcp": {
         "filename": "mcp_server.py",

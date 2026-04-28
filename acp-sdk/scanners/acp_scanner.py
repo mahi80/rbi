@@ -141,6 +141,11 @@ FRAMEWORK_IMPORTS = {
     ],
     "copilot": [
         "botbuilder", "microsoft.agents", "botframework",
+        # v0.4.4: customers can also host the Copilot telemetry webhook
+        # receiver as a FastAPI app — the integration point in that
+        # shape is the FastAPI() construction. Detected by the import
+        # of emit_copilot_event from the acp helper.
+        "acp.observability.providers.copilot_studio_webhook",
     ],
     "mcp": [
         "mcp", "mcp.server", "mcp.client", "mcp.server.fastmcp",
@@ -156,6 +161,17 @@ FRAMEWORK_IMPORTS = {
         "evoagentx", "evoagentx.workflow", "evoagentx.agents",
         "evoagentx.models", "evoagentx.workflow.workflow_graph",
     ],
+    "microsoft_agent_framework": [
+        # PyPI: agent-framework, repo: microsoft/agent-framework
+        "agent_framework", "agent_framework.agents",
+        "agent_framework.foundry", "agent_framework.openai",
+        "agent_framework.workflows",
+    ],
+    "bedrock_agentcore": [
+        # PyPI: bedrock-agentcore (new Oct-2025 AWS runtime). Distinct
+        # from the older "bedrock" framework (Strands-based) above.
+        "bedrock_agentcore", "bedrock_agentcore.runtime",
+    ],
 }
 
 FRAMEWORK_CLASSES = {
@@ -168,6 +184,8 @@ FRAMEWORK_CLASSES = {
     "mcp": {"Server", "FastMCP", "MCPServer", "ClientSession", "MCPClient", "ToolboxClient"},
     "a2a": {"A2AClient", "A2AServer", "AgentCard", "Agent", "App", "InMemoryRunner"},
     "evoagentx": {"WorkFlowGraph", "WorkFlowNode", "WorkFlowEdge", "WorkFlow", "CustomizeAgent", "AgentManager"},
+    "microsoft_agent_framework": {"BaseAgent", "AgentExecutor", "ChatAgent"},
+    "bedrock_agentcore": {"BedrockAgentCoreApp"},
 }
 
 FRAMEWORK_CALLS = {
@@ -260,6 +278,31 @@ FRAMEWORK_CALLS = {
     "evoagentx": {
         "execute": ("compilation", "Workflow execution — add govern() here"),
         "add_agent": ("definition", "Agent registration"),
+    },
+    "copilot": {
+        # FastAPI() construction is the integration point when the
+        # customer is hosting a Copilot telemetry webhook receiver.
+        # Gated by the import-detection rule below — only fires when
+        # acp.observability.providers.copilot_studio_webhook (or one
+        # of the Bot Framework imports) is present.
+        "FastAPI": ("compilation", "Copilot Studio webhook host — add govern() here"),
+    },
+    "microsoft_agent_framework": {
+        # MSAF's user-facing Agent class is the integration point —
+        # it's the stateful module-level object that govern() wraps
+        # before agent.run() executes. AgentExecutor wraps an Agent
+        # for use inside Workflows and is also a valid wrap target.
+        "Agent": ("compilation", "MSAF Agent — add govern() here"),
+        "AgentExecutor": ("compilation", "MSAF AgentExecutor — add govern() here"),
+        # `agent.run` and `agent.run_stream` are invocation, not the
+        # right wrap target. Listed for observability findings only.
+        "run": ("invocation", "MSAF agent execution"),
+        "run_stream": ("invocation", "MSAF agent streaming"),
+    },
+    "bedrock_agentcore": {
+        # BedrockAgentCoreApp() construction is the integration point —
+        # govern() wraps the app before @app.entrypoint runs.
+        "BedrockAgentCoreApp": ("compilation", "AgentCore App — add govern() here"),
     },
 }
 
@@ -1146,6 +1189,8 @@ FRAMEWORK_LABELS = {
     "mcp": "MCP (Model Context Protocol)",
     "a2a": "A2A (Agent-to-Agent)",
     "evoagentx": "EvoAgentX",
+    "microsoft_agent_framework": "Microsoft Agent Framework",
+    "bedrock_agentcore": "AWS Bedrock AgentCore",
 }
 
 

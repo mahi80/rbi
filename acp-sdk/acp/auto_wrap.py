@@ -68,6 +68,30 @@ def acp_protect(agent: Any, guard: Any, framework: str | None = None) -> Any:
         from .adapters.evoagentx import EvoAgentXAdapter
         adapter = EvoAgentXAdapter(guard)
         return adapter.wrap_workflow(agent)
+    elif fw == "microsoft_agent_framework":
+        from .adapters.microsoft_agent_framework import MicrosoftAgentFrameworkAdapter
+        adapter = MicrosoftAgentFrameworkAdapter(guard)
+        wrapped = adapter.wrap_agent(agent)
+        _auto_start_reporter(guard, framework="microsoft_agent_framework")
+        return wrapped
+    elif fw == "copilot_studio":
+        from .adapters.copilot_studio import CopilotStudioAdapter
+        adapter = CopilotStudioAdapter(guard)
+        wrapped = adapter.wrap_webhook_app(agent)
+        _auto_start_reporter(guard, framework="copilot_studio")
+        return wrapped
+    elif fw == "bedrock_agentcore":
+        from .adapters.bedrock_agentcore import BedrockAgentCoreAdapter
+        adapter = BedrockAgentCoreAdapter(guard)
+        wrapped = adapter.wrap_agentcore_app(agent)
+        _auto_start_reporter(guard, framework="bedrock_agentcore")
+        return wrapped
+    elif fw == "databricks_mosaic":
+        from .adapters.databricks import DatabricksAdapter
+        adapter = DatabricksAdapter(guard)
+        wrapped = adapter.wrap_chat_agent(agent)
+        _auto_start_reporter(guard, framework="databricks_mosaic")
+        return wrapped
     else:
         return _wrap_generic(agent, guard)
 
@@ -80,6 +104,37 @@ def _detect_framework(agent: Any) -> str:
     # LangGraph: CompiledGraph, CompiledStateGraph, StateGraph
     if "langgraph" in module or cls_name in ("CompiledGraph", "CompiledStateGraph", "StateGraph"):
         return "langgraph"
+
+    # Microsoft Agent Framework MUST be checked before CrewAI / OpenAI
+    # Agents because all three expose a class named "Agent". MSAF's
+    # module path is the disambiguator — only match when the agent's
+    # class actually lives under ``agent_framework.*``.
+    if module.startswith("agent_framework") or cls_name in (
+        "BaseAgent", "AgentExecutor", "AgentMiddlewareLayer",
+    ):
+        return "microsoft_agent_framework"
+
+    # Databricks Mosaic AI — ChatAgent / ResponsesAgent subclasses
+    # constructed at module scope. Detection by module path
+    # (databricks.* / mlflow.*) is the disambiguator vs CrewAI's
+    # generic class-name match. NOT confused with the older "bedrock"
+    # framework key (Strands `Agent`); Databricks classes are
+    # distinct (ChatAgent / ResponsesAgent live in databricks.agents
+    # or in mlflow.pyfunc).
+    if module.startswith("databricks") or module.startswith("mlflow") or cls_name in (
+        "ChatAgent", "ResponsesAgent",
+    ):
+        return "databricks_mosaic"
+
+    # AWS Bedrock AgentCore (the new Oct-2025 runtime, distinct from
+    # the older "bedrock" framework which is Strands-based). Detected
+    # via the bedrock_agentcore module path or the BedrockAgentCoreApp
+    # class name. Routed to its own _wrap_bedrock_agentcore branch
+    # above — DO NOT confuse with cls_name=="Agent" which is Strands.
+    if module.startswith("bedrock_agentcore") or cls_name in (
+        "BedrockAgentCoreApp",
+    ):
+        return "bedrock_agentcore"
 
     # CrewAI: Agent, Crew
     if "crewai" in module or cls_name in ("Agent", "Crew"):
@@ -100,6 +155,21 @@ def _detect_framework(agent: Any) -> str:
     # EvoAgentX: WorkFlow, WorkFlowGraph, CustomizeAgent
     if "evoagentx" in module or cls_name in ("WorkFlow", "WorkFlowGraph", "CustomizeAgent", "AgentManager"):
         return "evoagentx"
+
+    # Copilot Studio: customer hosts a FastAPI receiver that processes
+    # Power Automate POSTs (see acp.observability.providers.copilot_studio_webhook).
+    # Detect: a FastAPI app object with at least one /api/copilot/* route.
+    # Class-name check alone is too loose ("FastAPI" is generic) so we
+    # also require a copilot route to avoid false positives on plain
+    # FastAPI services.
+    if cls_name == "FastAPI" or "fastapi" in module.lower():
+        try:
+            for route in (getattr(agent, "routes", None) or []):
+                p = (getattr(route, "path", "") or "").lower()
+                if "/api/copilot" in p or "copilot/telemetry" in p:
+                    return "copilot_studio"
+        except Exception:
+            pass  # Best-effort; fall through to generic detection
 
     # Check for common tool patterns
     if hasattr(agent, "tools") and isinstance(getattr(agent, "tools"), (list, dict)):

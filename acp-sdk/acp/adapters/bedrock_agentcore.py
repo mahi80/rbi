@@ -17,8 +17,13 @@ Supports both Strands-based and LangGraph-based agents on AgentCore.
 from __future__ import annotations
 
 import functools
+import inspect
+import json
 import logging
+import os
 import time
+import urllib.error
+import urllib.request
 from typing import Any, Callable, TypeVar
 
 from ..config import AutonomyTier
@@ -26,6 +31,13 @@ from ..guard import ACPGuard, ACPViolation
 
 logger = logging.getLogger("acp.adapters.bedrock_agentcore")
 F = TypeVar("F", bound=Callable[..., Any])
+
+# Per-process counter for the dashboard heartbeat cadence. The adapter
+# emits one heartbeat every ``HEARTBEAT_EVERY_N_TOOLS`` governed tool
+# calls — same cadence as ``scripts/banking_demo_agent.py`` (the
+# LangGraph reference), so dashboard graphs stay comparable across
+# frameworks.
+HEARTBEAT_EVERY_N_TOOLS = 5
 
 
 class BedrockAgentCoreAdapter:
@@ -402,3 +414,248 @@ class BedrockAgentCoreAdapter:
             "pattern_library_size": 40,
             "api_endpoint": "/api/global-policies/generate",
         }
+
+    # ── Real customer-deploy validation (v0.5.1) ────────────────────
+    # Pre-v0.5.1 the adapter generated configs (runtime, gateway, IAM,
+    # CloudWatch metrics, SNS topics) but never reached out to the ACP
+    # dashboard at runtime. Live LangGraph agents on vm-mirofish send
+    # heartbeats every 5 tool calls; AgentCore agents had no equivalent
+    # path, so the dashboard ``/agents/{id}/monitor`` view stayed empty
+    # for AgentCore-hosted workloads. The two methods below close that
+    # gap: ``emit_dashboard_heartbeat`` for direct POSTs and
+    # ``wrap_agentcore_app`` to instrument the BedrockAgentCoreApp
+    # entrypoint so each invoke counts.
+
+    def emit_dashboard_heartbeat(
+        self,
+        *,
+        agent_id: str | None = None,
+        extra_metrics: dict[str, Any] | None = None,
+        timeout_seconds: float = 3.0,
+    ) -> bool:
+        """POST one heartbeat to the configured ACP dashboard.
+
+        Reads ``ACP_DASHBOARD_URL`` from the environment (or
+        ``self.guard.config.dashboard_url`` if set on the guard).
+        Returns True on a 2xx response, False otherwise — caller is
+        expected to treat heartbeats as best-effort: a failed
+        heartbeat must NOT break agent execution.
+
+        ``agent_id`` defaults to the guard's agent_name. ``extra_metrics``
+        is merged into the body so callers can attach AgentCore-specific
+        signals (session id, gateway interceptor counters, etc.).
+        """
+        dashboard_url = os.environ.get("ACP_DASHBOARD_URL", "").rstrip("/")
+        if not dashboard_url:
+            logger.debug("[AgentCore heartbeat] ACP_DASHBOARD_URL unset; skipping")
+            return False
+
+        agent = agent_id or self.guard.config.agent_name
+        metrics = self.guard.get_metrics()
+        body = {
+            "agent_id": agent,
+            "framework": "bedrock_agentcore",
+            "business_unit": self.guard.config.tenant.business_unit,
+            "iterations": metrics.get("iterations", 0),
+            "cost_usd": metrics.get("cost_usd", 0.0),
+            "override_rate": metrics.get("override_rate", 0.0),
+            "ts": time.time(),
+        }
+        if extra_metrics:
+            # Caller-supplied keys take precedence over guard metrics
+            # so AgentCore-specific telemetry (session_id, region) wins.
+            body.update(extra_metrics)
+
+        try:
+            req = urllib.request.Request(
+                url=f"{dashboard_url}/api/agents/{agent}/heartbeat",
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-API-Key": os.environ.get("ACP_API_KEY", ""),
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+                ok = 200 <= resp.status < 300
+                if ok:
+                    logger.debug(
+                        f"[AgentCore heartbeat] -> {dashboard_url} agent={agent} "
+                        f"iter={body['iterations']} cost=${body['cost_usd']:.4f}"
+                    )
+                else:
+                    logger.warning(
+                        f"[AgentCore heartbeat] non-2xx ({resp.status}) from dashboard"
+                    )
+                return ok
+        except (urllib.error.URLError, OSError, TimeoutError) as e:
+            # Network failures must NOT break agent execution. The
+            # AgentCore runtime keeps running; the heartbeat is
+            # best-effort observability, not a control-plane gate.
+            logger.debug(f"[AgentCore heartbeat] failed (non-fatal): {e}")
+            return False
+
+    def wrap_agentcore_app(self, app: Any) -> Any:
+        """Wrap a ``BedrockAgentCoreApp`` so each invocation is governed.
+
+        The AgentCore SDK pattern is::
+
+            from bedrock_agentcore.runtime import BedrockAgentCoreApp
+            app = BedrockAgentCoreApp()
+
+            @app.entrypoint
+            async def handler(event, context):
+                ...
+
+        ``app.entrypoint`` registers ``handler`` as the function the
+        runtime invokes. This wrap intercepts that registered function
+        with the same pre/post_tool_call shape ``guarded_tool`` uses,
+        plus a heartbeat every ``HEARTBEAT_EVERY_N_TOOLS`` invocations.
+
+        Returns the same app so the ``govern()`` contract holds. If
+        the app has no entrypoint registered (or no ``entrypoint``
+        attribute at all), warn and return unchanged — same graceful-
+        degradation contract as the EvoAgentX adapter.
+        """
+        # The entrypoint may live in different places depending on
+        # AgentCore SDK version. Check the common attributes.
+        ep = getattr(app, "_entrypoint", None) or getattr(app, "entrypoint_fn", None)
+        if ep is None:
+            # Some SDK versions store the entrypoint inside `app.handlers`
+            # as a dict keyed by name.
+            handlers = getattr(app, "handlers", None)
+            if isinstance(handlers, dict) and handlers:
+                first_name = next(iter(handlers))
+                ep = handlers[first_name]
+
+        if ep is None:
+            logger.warning(
+                "BedrockAgentCoreAdapter.wrap_agentcore_app: no entrypoint "
+                "registered on app; skipping governance wrap"
+            )
+            return app
+
+        if getattr(ep, "_acp_wrapped", False):
+            logger.debug("[AgentCore] entrypoint already wrapped; skipping re-wrap")
+            return app
+
+        guard = self.guard
+        adapter = self
+        is_async = inspect.iscoroutinefunction(ep)
+        ep_name = getattr(ep, "__name__", "agentcore_entrypoint")
+
+        if is_async:
+
+            @functools.wraps(ep)
+            async def async_governed(*args: Any, **kwargs: Any) -> Any:
+                tool_name = f"agentcore.{ep_name}"
+                try:
+                    guard.pre_tool_call(tool_name=tool_name, args=kwargs or {})
+                except ACPViolation:
+                    raise
+                try:
+                    result = await ep(*args, **kwargs)
+                    tokens, cost = _extract_tokens_cost(result)
+                    guard.post_tool_call(
+                        tool_name=tool_name, result=result,
+                        tokens_used=tokens, cost_usd=cost, success=True,
+                    )
+                    if guard.state.tool_call_count % HEARTBEAT_EVERY_N_TOOLS == 0:
+                        adapter.emit_dashboard_heartbeat()
+                    return result
+                except Exception as e:
+                    guard.post_tool_call(
+                        tool_name=tool_name, success=False,
+                        error=str(e), exception=e,
+                    )
+                    raise
+
+            async_governed._acp_wrapped = True  # type: ignore[attr-defined]
+            governed = async_governed
+        else:
+
+            @functools.wraps(ep)
+            def sync_governed(*args: Any, **kwargs: Any) -> Any:
+                tool_name = f"agentcore.{ep_name}"
+                try:
+                    guard.pre_tool_call(tool_name=tool_name, args=kwargs or {})
+                except ACPViolation:
+                    raise
+                try:
+                    result = ep(*args, **kwargs)
+                    tokens, cost = _extract_tokens_cost(result)
+                    guard.post_tool_call(
+                        tool_name=tool_name, result=result,
+                        tokens_used=tokens, cost_usd=cost, success=True,
+                    )
+                    if guard.state.tool_call_count % HEARTBEAT_EVERY_N_TOOLS == 0:
+                        adapter.emit_dashboard_heartbeat()
+                    return result
+                except Exception as e:
+                    guard.post_tool_call(
+                        tool_name=tool_name, success=False,
+                        error=str(e), exception=e,
+                    )
+                    raise
+
+            sync_governed._acp_wrapped = True  # type: ignore[attr-defined]
+            governed = sync_governed
+
+        # Update wherever the SDK looks for the entrypoint. We touch
+        # all the common storage locations defensively.
+        try:
+            if hasattr(app, "_entrypoint"):
+                app._entrypoint = governed
+            if hasattr(app, "entrypoint_fn"):
+                app.entrypoint_fn = governed
+            handlers = getattr(app, "handlers", None)
+            if isinstance(handlers, dict):
+                for k in list(handlers.keys()):
+                    if handlers[k] is ep:
+                        handlers[k] = governed
+        except (AttributeError, TypeError) as e:
+            logger.warning(f"[AgentCore] entrypoint swap partially failed: {e}")
+
+        # Pin the live guard onto the app so callers (and the Scope D
+        # verifier) can introspect post-govern state. Same convention
+        # the openai_agents and mcp wrappers use.
+        try:
+            setattr(app, "_acp_guard", self.guard)
+        except (AttributeError, TypeError):
+            pass
+
+        logger.info(
+            "[ACP] BedrockAgentCoreApp wrapped — entrypoint %s now governed",
+            ep_name,
+            extra={"event": "auto_wrap", "acp_framework": "bedrock_agentcore",
+                   "acp_wrapped_count": 1,
+                   "acp_agent": getattr(self.guard.config, "agent_name", "")},
+        )
+        return app
+
+
+# ── Helpers (module-private) ──────────────────────────────────────────
+
+
+def _extract_tokens_cost(result: Any) -> tuple[int, float]:
+    """Pull (tokens_used, cost_usd) out of an AgentCore invoke result.
+
+    Three sources tried in priority order:
+      1. ``result["_acp_tokens"]`` / ``result["_acp_cost"]`` — the
+         convention the LangGraph + MSAF adapters use.
+      2. ``result["usage"]["input_tokens"]`` etc. — Bedrock InvokeModel
+         response shape (Claude / Anthropic models).
+      3. Otherwise zero — caller is expected to set explicit values
+         on the result dict if it wants Q11 to track.
+    """
+    if not isinstance(result, dict):
+        return 0, 0.0
+    tokens = int(result.pop("_acp_tokens", 0) or 0)
+    cost = float(result.pop("_acp_cost", 0.0) or 0.0)
+    if not tokens:
+        usage = result.get("usage") or {}
+        if isinstance(usage, dict):
+            tokens = int(
+                (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
+            )
+    return tokens, cost
