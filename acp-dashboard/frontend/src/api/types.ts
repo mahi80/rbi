@@ -390,6 +390,15 @@ export interface OnboardingRequest {
   vuln_pdf_path?: string;
   vuln_pdf_data?: boolean;
   applied_branch?: string | null;
+  // Sandbox-verify-then-PR pipeline (v60) + zip-upload onboarding (v60.1)
+  pr_url?: string | null;
+  pipeline_run_id?: string | null;
+  last_error?: string;
+  source_type?: 'github' | 'zip';
+  uploaded_code_filename?: string | null;
+  patched_bundle_filename?: string | null;
+  has_patched_bundle?: boolean;
+  applied_confirmed_at?: string | null;
   agent_id?: string | null;
   setup_instructions?: string;
   bu_reviewer: string;

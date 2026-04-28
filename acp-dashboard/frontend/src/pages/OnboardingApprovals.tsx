@@ -12,7 +12,8 @@ import {
 } from '@ant-design/icons';
 import {
   useOnboardingRequests, useOnboardingRequest, useBUApprove, useCIOApprove,
-  useAuditTrail, downloadVulnPdf,
+  useAuditTrail, downloadVulnPdf, usePipelineStatus, useRetryPR,
+  useMarkApplied, downloadPatchBundle,
 } from '../api/hooks/useOnboarding';
 import { useAuth } from '../api/hooks/useAuth';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
@@ -30,6 +31,9 @@ const STATUS_STEPS: Record<string, { color: string; order: number }> = {
   ACP_APPLIED: { color: '#059669', order: 5 },
   REGISTERED: { color: '#16a34a', order: 6 },
   REJECTED: { color: '#dc2626', order: -1 },
+  // Sandbox-verify-then-PR pipeline (v60) audit actions
+  PIPELINE_DISPATCHED: { color: '#0891b2', order: 5 },
+  PR_RETRY_ATTEMPTED: { color: '#0891b2', order: 6 },
 };
 
 type AppliedState = 'enabled' | 'disabled' | 'always_on' | 'reserved';
@@ -143,6 +147,147 @@ function Section({ icon, title, tag, children, defaultOpen = true }: {
   );
 }
 
+/* ─── Sandbox-verify-then-PR pipeline status card (v60 + v60.1 zip) ─── */
+function PipelineStatusCard({
+  detail, pipelineStatus, isAdmin, retryPending, onRetry,
+  markAppliedPending, onMarkApplied, onDownloadBundle, downloadPending,
+}: {
+  detail: any;
+  pipelineStatus: any;
+  isAdmin: boolean;
+  retryPending: boolean;
+  onRetry: () => void;
+  markAppliedPending: boolean;
+  onMarkApplied: () => void;
+  onDownloadBundle: () => void;
+  downloadPending: boolean;
+}) {
+  const status: string = detail.status;
+  const sourceType: string = detail.source_type || 'github';
+  const isZip = sourceType === 'zip';
+  const sb = pipelineStatus?.sandbox_run;
+  const lastError: string = pipelineStatus?.last_error || detail.last_error || '';
+
+  // Style + headline per state. Headline copy differs for zip vs github
+  // because the success/failure semantics differ — zip never pushes, never
+  // opens a PR, just produces a downloadable bundle.
+  const headline =
+    status === 'SANDBOX_VERIFYING' ? 'Sandbox verification in progress'
+    : status === 'PR_OPEN' ? 'Pull request opened on customer repo'
+    : status === 'PATCH_READY' ? 'Patch bundle ready for download'
+    : status === 'SANDBOX_FAILED' ? (isZip
+        ? 'Sandbox failed — no patch bundle generated'
+        : 'Sandbox failed — no code pushed to your repo')
+    : status === 'PR_CREATE_FAILED' ? 'Sandbox passed, but PR creation failed'
+    : status === 'APPLY_FAILED' ? 'Apply failed — pipeline could not start'
+    : status;
+
+  const alertType: 'info' | 'success' | 'error' | 'warning' =
+    status === 'SANDBOX_VERIFYING' ? 'info'
+    : status === 'PR_OPEN' || status === 'PATCH_READY' ? 'success'
+    : status === 'PR_CREATE_FAILED' ? 'warning'
+    : 'error';
+
+  return (
+    <Alert
+      type={alertType}
+      showIcon
+      style={{ marginBottom: 12 }}
+      message={
+        <Space>
+          {status === 'SANDBOX_VERIFYING' && <Spin size="small" />}
+          <Text strong>{headline}</Text>
+        </Space>
+      }
+      description={
+        <div style={{ fontSize: 12 }}>
+          {sb && (
+            <div style={{ marginTop: 6 }}>
+              <Text strong style={{ fontSize: 11 }}>ACP probes:</Text>{' '}
+              <Tag color="green">{sb.passed} pass</Tag>
+              <Tag color="red">{sb.failed} fail</Tag>
+              <Tag>{sb.skipped} skip</Tag>
+              <Text type="secondary" style={{ fontSize: 11 }}>of {sb.total}</Text>
+              {sb.customer_pytest_total > 0 && (
+                <span style={{ marginLeft: 12 }}>
+                  <Text strong style={{ fontSize: 11 }}>Your pytest:</Text>{' '}
+                  <Tag color="green">{sb.customer_pytest_passed} pass</Tag>
+                  <Tag color="red">{sb.customer_pytest_failed} fail</Tag>
+                  <Text type="secondary" style={{ fontSize: 11 }}>of {sb.customer_pytest_total}</Text>
+                </span>
+              )}
+            </div>
+          )}
+          {pipelineStatus?.pr_url && (
+            <div style={{ marginTop: 6 }}>
+              <Button type="link" href={pipelineStatus.pr_url} target="_blank" icon={<GithubOutlined />}
+                style={{ padding: 0 }}>
+                Open PR on GitHub
+              </Button>
+            </div>
+          )}
+          {status === 'PATCH_READY' && (
+            <div style={{ marginTop: 8 }}>
+              <Space wrap>
+                <Button size="small" type="primary" icon={<DownloadOutlined />}
+                  loading={downloadPending} onClick={onDownloadBundle}>
+                  Download patch bundle
+                </Button>
+                <Button size="small" icon={<CheckCircleOutlined />}
+                  loading={markAppliedPending} onClick={onMarkApplied}>
+                  I've applied this — flip to ACTIVE
+                </Button>
+              </Space>
+              <div style={{ marginTop: 6, fontSize: 11, color: '#6b7280' }}>
+                The bundle contains a unified diff (<code>.acp_patch.diff</code>), the modified
+                files at their original repo paths, and an <code>APPLY.md</code> with two
+                apply paths (<code>git apply</code> or manual copy). Status stays in
+                PATCH_READY until you confirm — that's how the operator knows the rollout
+                isn't complete yet.
+              </div>
+            </div>
+          )}
+          {pipelineStatus?.applied_branch && status !== 'PR_OPEN' && (
+            <div style={{ marginTop: 4, fontSize: 11 }}>
+              <Text type="secondary">Apply branch pushed: </Text>
+              <Tag color="purple" style={{ fontFamily: 'monospace', fontSize: 10 }}>
+                {pipelineStatus.applied_branch}
+              </Tag>
+            </div>
+          )}
+          {lastError && (
+            <div style={{ marginTop: 6, padding: 8, background: '#fff1f0', borderRadius: 4,
+                          border: '1px solid #ffccc7', fontSize: 11, fontFamily: 'monospace',
+                          whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+              {lastError}
+            </div>
+          )}
+          {status === 'PR_CREATE_FAILED' && isAdmin && (
+            <div style={{ marginTop: 8 }}>
+              <Button size="small" type="primary" loading={retryPending} onClick={onRetry}
+                icon={<GithubOutlined />}>
+                Retry PR creation
+              </Button>
+              <Text type="secondary" style={{ marginLeft: 8, fontSize: 11 }}>
+                {lastError.startsWith('INSUFFICIENT_TOKEN_SCOPE')
+                  ? 'Customer must regenerate the token with `repo` scope, then click Retry.'
+                  : 'Branch is already on the customer\'s repo — only the PR call needs to retry.'}
+              </Text>
+            </div>
+          )}
+          {status === 'SANDBOX_FAILED' && (
+            <div style={{ marginTop: 6, fontSize: 11, color: '#6b7280' }}>
+              Nothing was pushed to the customer's repository. Address the failure above
+              and re-submit onboarding (or contact ACP support if the failure looks
+              environmental).
+            </div>
+          )}
+        </div>
+      }
+    />
+  );
+}
+
 export default function OnboardingApprovals() {
   // v34: default to 'pending_bu'. "All" was removed because no single role
   // holds both BU Head AND CIO approval rights — a BU Head sees Pending BU
@@ -159,6 +304,11 @@ export default function OnboardingApprovals() {
   const { data: auth } = useAuth();
   const buApprove = useBUApprove();
   const cioApprove = useCIOApprove();
+  // Sandbox-verify-then-PR pipeline state — polls every 3s while transient.
+  const { data: pipelineStatus } = usePipelineStatus(selectedId, detail?.status);
+  const retryPR = useRetryPR();
+  const markApplied = useMarkApplied();
+  const [bundleDownloadPending, setBundleDownloadPending] = useState(false);
 
   const userEmail = auth?.user?.email || '';
   const isAdmin = userEmail === 'kmsb80@gmail.com';
@@ -166,7 +316,9 @@ export default function OnboardingApprovals() {
   const filtered = (Array.isArray(requests) ? requests : []).filter(r => {
     if (filter === 'pending_bu') return r.status === 'VULN_SCANNED' || r.status === 'SCANNED' || r.status === 'PENDING_BU_REVIEW';
     if (filter === 'pending_cio') return r.status === 'BU_APPROVED' || r.status === 'PENDING_CIO_REVIEW' || r.status === 'PENDING_CIO_APPROVAL';
-    if (filter === 'approved') return r.status === 'CIO_APPROVED' || r.status === 'REGISTERED' || r.status === 'ACTIVE';
+    if (filter === 'approved') return r.status === 'CIO_APPROVED' || r.status === 'REGISTERED' || r.status === 'ACTIVE'
+      || r.status === 'SANDBOX_VERIFYING' || r.status === 'PR_OPEN' || r.status === 'PATCH_READY' || r.status === 'AWAITING_SETUP';
+    if (filter === 'pipeline_failed') return r.status === 'SANDBOX_FAILED' || r.status === 'PR_CREATE_FAILED' || r.status === 'APPLY_FAILED';
     if (filter === 'rejected') return r.status === 'REJECTED';
     return false;
   });
@@ -325,6 +477,12 @@ export default function OnboardingApprovals() {
             <Tag color="purple" style={{ fontFamily: 'monospace', fontSize: 13, padding: '2px 8px' }}>{detail.agent_code}</Tag>
             <Text strong style={{ fontSize: 16 }}>{detail.agent_name}</Text>
             <StatusBadge status={detail.status?.toLowerCase() || 'pending'} />
+            {/* v60.1 — surface the source so operators know whether to expect a PR or a patch bundle */}
+            {(detail as any).source_type === 'zip' ? (
+              <Tag color="cyan" icon={<FileSearchOutlined />} style={{ fontSize: 11 }}>Zip Upload</Tag>
+            ) : (
+              <Tag color="default" icon={<GithubOutlined />} style={{ fontSize: 11 }}>Git</Tag>
+            )}
           </Space>
 
           {/* Approval actions — top right */}
@@ -394,6 +552,46 @@ compiled = my_orchestrator.build(tools=[...])`}
                 )}
               </div>
             }
+          />
+        )}
+
+        {/* Sandbox-verify-then-PR pipeline status (v60) — only visible
+            once the request reaches a pipeline state. Polls every 3s
+            while the pipeline is running; quietens once terminal. */}
+        {(detail.status === 'SANDBOX_VERIFYING' || detail.status === 'PR_OPEN'
+          || detail.status === 'PATCH_READY'
+          || detail.status === 'SANDBOX_FAILED' || detail.status === 'PR_CREATE_FAILED'
+          || detail.status === 'APPLY_FAILED') && (
+          <PipelineStatusCard
+            detail={detail}
+            pipelineStatus={pipelineStatus}
+            isAdmin={isAdmin}
+            retryPending={retryPR.isPending}
+            onRetry={() => {
+              retryPR.mutate(detail.id, {
+                onSuccess: (d: any) => {
+                  if (d?.pr_url) message.success(`PR opened: ${d.pr_url}`);
+                  else message.info('Retry attempted');
+                },
+                onError: (e: any) => {
+                  message.error(e?.response?.data?.error || 'Retry failed');
+                },
+              });
+            }}
+            markAppliedPending={markApplied.isPending}
+            onMarkApplied={() => {
+              markApplied.mutate(detail.id, {
+                onSuccess: () => message.success('Marked as applied — agent now ACTIVE'),
+                onError: (e: any) => message.error(e?.response?.data?.error || 'Mark-applied failed'),
+              });
+            }}
+            downloadPending={bundleDownloadPending}
+            onDownloadBundle={() => {
+              setBundleDownloadPending(true);
+              downloadPatchBundle(detail.id, detail.patched_bundle_filename || undefined)
+                .catch((e: any) => message.error(e?.response?.data?.error || 'Download failed'))
+                .finally(() => setBundleDownloadPending(false));
+            }}
           />
         )}
 
@@ -625,7 +823,8 @@ compiled = govern(compiled, name="${detail.agent_name}",
             options={[
               { value: 'pending_bu', label: 'Pending BU Approval' },
               { value: 'pending_cio', label: 'Pending CIO Approval' },
-              { value: 'approved', label: 'Approved' },
+              { value: 'approved', label: 'Approved / Verifying / PR Open' },
+              { value: 'pipeline_failed', label: 'Pipeline Failed' },
               { value: 'rejected', label: 'Rejected' },
             ]}
           />

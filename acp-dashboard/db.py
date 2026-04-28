@@ -362,7 +362,16 @@ class OnboardingRequestModel(Base):
 
     id = Column(String(32), primary_key=True)
     status = Column(String(32), default="DRAFT", index=True)
-    # DRAFT → PENDING_BU_REVIEW → PENDING_CIO_APPROVAL → APPROVED → ACTIVE / AWAITING_SETUP / REJECTED
+    # DRAFT → PENDING_BU_REVIEW → PENDING_CIO_APPROVAL → APPROVED
+    #   → SANDBOX_VERIFYING
+    #     ├─ source_type=github  → (PR_OPEN | SANDBOX_FAILED | PR_CREATE_FAILED)
+    #     └─ source_type=zip     → (PATCH_READY | SANDBOX_FAILED | APPLY_FAILED)
+    #   → ACTIVE / AWAITING_SETUP / REJECTED
+    # PR_OPEN and PATCH_READY are terminal for v1. PR_OPEN flips agent to
+    # ACTIVE on PR open (merge webhook is v2); PATCH_READY waits for the
+    # customer to click "I've applied this" before flipping ACTIVE.
+    # SANDBOX_FAILED leaves nothing on the customer's repo; PR_CREATE_FAILED
+    # retains the apply branch in temp dir for retry.
 
     # Submitter
     submitted_by = Column(String(255), index=True)
@@ -428,6 +437,21 @@ class OnboardingRequestModel(Base):
 
     # Apply & Push
     applied_branch = Column(String(255), nullable=True)  # Branch where governed code was pushed
+    pr_url = Column(String(512), nullable=True)  # PR opened against the customer's repo
+
+    # Sandbox-verify-then-PR pipeline (v60)
+    pipeline_run_id = Column(String(64), nullable=True)  # FK soft-link to sandbox_test_runs.id
+    last_error = Column(Text, default="")  # surfaced to dashboard on SANDBOX_FAILED / PR_CREATE_FAILED
+
+    # v60.1 — zip-upload onboarding path (for customers who can't / won't
+    # share a GitHub PAT: regulated buyers, SAML-gated GHE, air-gapped).
+    # source_type discriminates which onboarding flow this request used.
+    source_type = Column(String(16), default="github")  # "github" | "zip"
+    uploaded_code_zip = Column(LargeBinary, nullable=True)  # original zip the developer uploaded
+    uploaded_code_filename = Column(String(256), nullable=True)
+    patched_bundle_data = Column(LargeBinary, nullable=True)  # downloadable patch bundle
+    patched_bundle_filename = Column(String(256), nullable=True)
+    applied_confirmed_at = Column(DateTime, nullable=True)  # set by "I've applied this" click
 
     # Result
     agent_id = Column(String(64), nullable=True)  # Created after approval
@@ -492,6 +516,16 @@ class OnboardingRequestModel(Base):
             "cio_comments": self.cio_comments,
             "agent_id": self.agent_id,
             "applied_branch": self.applied_branch,
+            "pr_url": self.pr_url,
+            "pipeline_run_id": self.pipeline_run_id,
+            "last_error": self.last_error,
+            "source_type": self.source_type or "github",
+            "uploaded_code_filename": self.uploaded_code_filename,
+            "patched_bundle_filename": self.patched_bundle_filename,
+            # bytes columns (uploaded_code_zip / patched_bundle_data) are NOT
+            # serialized — they go through dedicated streaming endpoints
+            "has_patched_bundle": bool(self.patched_bundle_data),
+            "applied_confirmed_at": self.applied_confirmed_at.isoformat() if self.applied_confirmed_at else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -627,13 +661,17 @@ class SandboxProbeResultModel(Base):
 
     id = Column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex[:16])
     run_id = Column(String(64), index=True)
-    control_id = Column(String(8), index=True)
+    control_id = Column(String(32), index=True)  # widened from 8 — "CUSTOMER_PYTEST" sentinel needs the room
     probe_name = Column(String(128))
     status = Column(String(16), default="pending")  # pending/running/pass/fail/skipped/timeout
     expected = Column(Text, default="")
     observed = Column(Text, default="")
     evidence_json = Column(Text, default="{}")
     duration_ms = Column(Integer, default=0)
+    # "acp" for the 30-probe library; "customer_pytest" for tests sourced from
+    # the customer's own pytest suite during sandbox-verify-then-PR. NULL on
+    # legacy rows written before alembic 038.
+    probe_kind = Column(String(32), nullable=True, default="acp")
     started_at = Column(DateTime, default=datetime.utcnow)
     completed_at = Column(DateTime, nullable=True)
 
