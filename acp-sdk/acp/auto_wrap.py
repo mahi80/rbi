@@ -419,14 +419,45 @@ def _make_guarded_async_node(guarded_sync_func: Callable, node_name: str, guard:
     LangGraph's RunnableCallable.afunc runs the sync function in a thread executor.
     We replace afunc with our own async function that calls the guarded sync wrapper,
     ensuring pre/post_tool_call fires even on ainvoke/astream paths.
+
+    v0.4.2 (2026-04-28): bridge cost_tracker state across the
+    async-task → executor-thread boundary. ``cost_tracker`` is backed by
+    ``contextvars.ContextVar``, which gives each asyncio Task its own
+    accumulator — but ``loop.run_in_executor`` does NOT propagate the
+    parent task's context to the worker thread (it gets a fresh root
+    context). So we explicitly capture the executor thread's
+    add(tokens, cost) calls and re-apply them to the parent task's
+    context after the work returns. Without this, every cost recorded
+    inside a sync LangGraph node — running on the default executor —
+    was silently dropped when the ainvoke wrapper later called flush().
     """
     import asyncio
 
+    from .cost_tracker import cost_tracker as _ct
+
     async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
         loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(
-            None, lambda: guarded_sync_func(*args, **kwargs)
+
+        def _exec_with_cost_capture():
+            # Inside the executor thread we run in a FRESH context (new
+            # thread, no parent inheritance). Drain anything left by a
+            # previous task on this thread, run the sync work, harvest
+            # whatever the work added, return the result + the delta.
+            _ct.flush()
+            try:
+                result = guarded_sync_func(*args, **kwargs)
+            finally:
+                tokens_added, cost_added = _ct.flush()
+            return result, tokens_added, cost_added
+
+        result, tokens_added, cost_added = await loop.run_in_executor(
+            None, _exec_with_cost_capture,
         )
+        # Bridge the executor's cost back to the parent task's
+        # context so the post_tool_call flush() sees it.
+        if tokens_added or cost_added:
+            _ct.add(tokens=tokens_added, cost_usd=cost_added)
+        return result
 
     async_wrapper._acp_wrapped = True
     return async_wrapper

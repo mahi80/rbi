@@ -1,4 +1,4 @@
-"""Thread-local LLM cost accumulator for ACP governance.
+"""Context-local LLM cost accumulator for ACP governance.
 
 Usage:
     # In your LLM service (after each call):
@@ -8,11 +8,22 @@ Usage:
     # In auto_wrap (after each node call):
     tokens, cost = cost_tracker.flush()
     guard.post_tool_call(..., tokens_used=tokens, cost_usd=cost)
+
+v0.4.2 (2026-04-28): switched from ``threading.local`` to
+``contextvars.ContextVar``. The old implementation silently lost cost
+data when sync work ran inside ``loop.run_in_executor`` (the default
+auto_wrap path for many LangGraph / AsyncIO agents): the executor
+thread saw a fresh empty ledger, recorded its work there, then threw
+it away when the thread returned. With contextvars, each asyncio Task
+AND each thread inherits the parent context (copy-on-write), so cost
+flows through async-to-sync hand-offs correctly. ``contextvars`` is a
+strict generalisation of ``threading.local`` for sync threads — no
+regression for existing sync callers.
 """
 
 from __future__ import annotations
 
-import threading
+from contextvars import ContextVar
 
 # Per-token costs (USD) for common models — input / output
 MODEL_PRICING: dict[str, tuple[float, float]] = {
@@ -54,25 +65,27 @@ def estimate_cost(
     return (prompt_tokens * input_cost) + (completion_tokens * output_cost)
 
 
+# Module-level ContextVars. Default 0 means a fresh context (new thread,
+# new asyncio Task) starts at zero — same first-touch semantics the old
+# threading.local _ensure() provided.
+_TOKENS_CTX: ContextVar[int] = ContextVar("acp_cost_tokens", default=0)
+_COST_CTX: ContextVar[float] = ContextVar("acp_cost_usd", default=0.0)
+
+
 class _CostTracker:
-    """Thread-local accumulator for LLM token usage and costs.
+    """Context-local accumulator for LLM token usage and costs.
 
-    Call add() after each LLM call. Call flush() to retrieve and reset.
+    Call ``add()`` after each LLM call. Call ``flush()`` to retrieve and
+    reset. Backed by ``contextvars.ContextVar`` so values are isolated
+    per asyncio Task AND per OS thread; child contexts (including
+    ``loop.run_in_executor`` worker threads) inherit the parent's
+    accumulator (copy-on-write).
     """
-
-    def __init__(self) -> None:
-        self._local = threading.local()
-
-    def _ensure(self) -> None:
-        if not hasattr(self._local, "tokens"):
-            self._local.tokens = 0
-            self._local.cost = 0.0
 
     def add(self, tokens: int = 0, cost_usd: float = 0.0) -> None:
         """Accumulate tokens and cost from an LLM call."""
-        self._ensure()
-        self._local.tokens += tokens
-        self._local.cost += cost_usd
+        _TOKENS_CTX.set(_TOKENS_CTX.get() + tokens)
+        _COST_CTX.set(_COST_CTX.get() + cost_usd)
 
     def add_from_usage(
         self,
@@ -87,18 +100,17 @@ class _CostTracker:
         self.add(tokens=total, cost_usd=cost)
 
     def flush(self) -> tuple[int, float]:
-        """Return accumulated (tokens, cost_usd) and reset to zero."""
-        self._ensure()
-        tokens = self._local.tokens
-        cost = self._local.cost
-        self._local.tokens = 0
-        self._local.cost = 0.0
+        """Return accumulated (tokens, cost_usd) and reset to zero in the
+        current context."""
+        tokens = _TOKENS_CTX.get()
+        cost = _COST_CTX.get()
+        _TOKENS_CTX.set(0)
+        _COST_CTX.set(0.0)
         return tokens, cost
 
     def peek(self) -> tuple[int, float]:
         """Read current values without resetting."""
-        self._ensure()
-        return self._local.tokens, self._local.cost
+        return _TOKENS_CTX.get(), _COST_CTX.get()
 
 
 # Singleton — import and use directly
