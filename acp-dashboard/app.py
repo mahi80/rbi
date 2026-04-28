@@ -5753,8 +5753,14 @@ async def cio_approve_onboarding(req_id: str, request: Request):
         # incident recovery only — remove once the pipeline is stable.
         applied_branch = None
         pipeline_disabled = os.environ.get("ACP_PIPELINE_DISABLED", "").strip() == "1"
+        # v60.1 — pipeline must dispatch for both source types: github
+        # (clone-then-PR) and zip (extract-then-bundle). The original
+        # `if onb.repo_url` condition silently dropped zip submissions
+        # because they store repo_url="" — the pipeline never started,
+        # and the dashboard's Download button never appeared.
+        has_pipeline_source = bool(onb.repo_url) or (onb.source_type == "zip" and onb.uploaded_code_zip)
 
-        if onb.repo_url and not pipeline_disabled:
+        if has_pipeline_source and not pipeline_disabled:
             scan_report = json.loads(onb.scan_report_json) if onb.scan_report_json else {}
             if scan_report.get("integration_points"):
                 onb.status = "SANDBOX_VERIFYING"

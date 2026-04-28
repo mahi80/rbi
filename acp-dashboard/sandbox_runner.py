@@ -1072,18 +1072,31 @@ def _filter_env_for_pytest(allowlist: list[str]) -> dict[str, str]:
     pass through.
     """
     SENSITIVE_SUFFIXES = ("_TOKEN", "_KEY", "_SECRET", "_PASSWORD", "_PWD", "_CREDENTIAL")
+    SENSITIVE_PREFIXES = ("ACP_", "AZURE_", "AWS_", "GCP_", "GOOGLE_", "OPENAI_", "ANTHROPIC_", "GROQ_")
     PASSTHROUGH = {"PATH", "HOME", "LANG", "LC_ALL", "PYTHONPATH", "PYTHONUNBUFFERED"}
     out: dict[str, str] = {}
     for k, v in os.environ.items():
+        upper = k.upper()
+        # NEVER let an allowlist override the sensitive-suffix/prefix block.
+        # If a customer's acp_sandbox.yaml lists ACP_LICENSE_KEY in
+        # env_allowlist, the prior version of this loop would punch it
+        # through. Drop those silently with a debug log so they don't
+        # silently leak into the customer pytest container's env.
+        is_sensitive = (
+            any(upper.endswith(s) for s in SENSITIVE_SUFFIXES)
+            or upper.startswith(SENSITIVE_PREFIXES)
+        )
+        if is_sensitive:
+            if k in allowlist:
+                logger.debug(
+                    f"[sandbox] dropping sensitive env {k!r} despite allowlist — "
+                    "use a non-sensitive name (no _TOKEN/_KEY/_SECRET suffix or "
+                    "ACP_/AZURE_/AWS_ prefix) to expose env vars to customer pytest"
+                )
+            continue
         if k in PASSTHROUGH or k in allowlist:
             out[k] = v
             continue
-        upper = k.upper()
-        if any(upper.endswith(s) for s in SENSITIVE_SUFFIXES):
-            continue
-        if upper.startswith(("ACP_", "AZURE_", "AWS_", "GCP_", "GOOGLE_", "OPENAI_", "ANTHROPIC_", "GROQ_")):
-            continue
-        out[k] = v
     return out
 
 
@@ -1180,7 +1193,6 @@ def _run_customer_pytest(ctx: dict, local_repo_path: str) -> list[dict]:
     working_dir = cfg.get("working_dir", "/app")
     timeout_s = int(cfg.get("timeout_sec", 300))
     env_allowlist = cfg.get("env_allowlist", []) or []
-    network = os.getenv("SANDBOX_RUNNER_NETWORK", "acp-net")
 
     try:
         image_tag = _apply_clone_build_image(ctx, local_repo_path)
@@ -1207,13 +1219,23 @@ def _run_customer_pytest(ctx: dict, local_repo_path: str) -> list[dict]:
         client = docker_sdk.from_env()
         container_name = f"acp-pytest-{ctx.get('run_id', 'x')}-{uuid.uuid4().hex[:6]}"
         try:
+            # SECURITY: customer pytest runs with NO network. The agent-under-test
+            # container (apply_clone mode) needs `acp-net` for the probe HTTP round-
+            # trip, but the pytest container is just running tests on the static
+            # source tree — it must NOT reach acp-postgres, acp-redis-cache, the
+            # license server, or any other container on the dashboard's docker
+            # network. A hostile test_command could otherwise exfiltrate secrets
+            # or scan internal services. Override via SANDBOX_PYTEST_NETWORK if a
+            # specific install genuinely needs network for tests, but that's
+            # opt-in per-install only.
+            pytest_network = os.getenv("SANDBOX_PYTEST_NETWORK", "none")
             container = client.containers.run(
                 image_tag,
                 command=["sh", "-c", wrapped],
                 name=container_name,
                 working_dir=working_dir,
                 volumes={junit_host_dir: {"bind": "/junit-out", "mode": "rw"}},
-                network=network,
+                network_mode=pytest_network,
                 detach=True,
                 remove=False,
                 environment=_filter_env_for_pytest(env_allowlist),

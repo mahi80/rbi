@@ -129,6 +129,66 @@ def test_extract_rejects_empty_zip(tmp_path):
     assert "no files" in str(exc_info.value).lower()
 
 
+# ─── PAT scrubbing on retained failed dirs (H1 fix) ───────────────────────
+
+
+def test_scrub_git_remote_token_removes_https_basic_auth(tmp_path):
+    """A retained failed-dir would otherwise leak the customer's PAT via
+    .git/config for 24h. _scrub_git_remote_token must replace any embedded
+    `<creds>@host` segment in https URLs with a placeholder."""
+    import onboarding_pipeline
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    config_path = git_dir / "config"
+    config_path.write_text(
+        '[remote "origin"]\n'
+        '    url = https://ghp_PLAINTEXTTOKEN12345@github.com/acme/widget.git\n'
+        '    fetch = +refs/heads/*:refs/remotes/origin/*\n'
+    )
+    onboarding_pipeline._scrub_git_remote_token(str(tmp_path))
+    after = config_path.read_text()
+    assert "ghp_PLAINTEXTTOKEN12345" not in after
+    assert "[ACP_TOKEN_SCRUBBED]" in after
+    assert "github.com/acme/widget.git" in after  # URL still parseable
+
+
+def test_scrub_git_remote_token_handles_oauth2_form(tmp_path):
+    """GitLab/Azure DevOps embed creds as oauth2:<token>@ or pat:<token>@.
+    Both must be scrubbed."""
+    import onboarding_pipeline
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    config_path = git_dir / "config"
+    config_path.write_text(
+        '[remote "origin"]\n'
+        '    url = https://oauth2:glpat_SECRET99@gitlab.com/acme/widget.git\n'
+    )
+    onboarding_pipeline._scrub_git_remote_token(str(tmp_path))
+    after = config_path.read_text()
+    assert "glpat_SECRET99" not in after
+    assert "oauth2" not in after  # the entire creds segment was replaced
+
+
+def test_scrub_git_remote_token_no_op_on_clean_url(tmp_path):
+    """If .git/config has no embedded auth (e.g. zip-source path), scrub
+    must be a clean no-op — content unchanged."""
+    import onboarding_pipeline
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    config_path = git_dir / "config"
+    original = '[core]\n    repositoryformatversion = 0\n'
+    config_path.write_text(original)
+    onboarding_pipeline._scrub_git_remote_token(str(tmp_path))
+    assert config_path.read_text() == original
+
+
+def test_scrub_git_remote_token_safe_when_no_git_dir(tmp_path):
+    """Zip-source path may not have .git/ if git_init_for_diff failed.
+    Scrub must handle this without raising."""
+    import onboarding_pipeline
+    onboarding_pipeline._scrub_git_remote_token(str(tmp_path))  # no .git/ — no-op
+
+
 def test_extract_skips_directory_entries(tmp_path):
     """Bare directory entries (path ending in /) should be silently skipped
     — they're metadata; the actual files inside trigger the dir creation

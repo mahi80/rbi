@@ -468,14 +468,52 @@ def _git_commit_and_push(
 
 # ─── failed-temp retention ─────────────────────────────────────────────────
 
+def _scrub_git_remote_token(repo_dir: str) -> None:
+    """Strip plaintext PATs from .git/config before a failed-pipeline temp
+    dir is retained for debug. The github-source clone uses an
+    auth-baked URL like `https://ghp_xxx@github.com/owner/repo`, and that
+    URL lands in .git/config — retaining the dir for 24h would leave the
+    customer's PAT readable on the dashboard host filesystem.
+
+    Idempotent + best-effort: any failure here is logged but the retain
+    proceeds anyway (debug visibility wins over a config-rewrite hiccup).
+    """
+    config_path = os.path.join(repo_dir, ".git", "config")
+    if not os.path.isfile(config_path):
+        return
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            text = f.read()
+        # Match `https://<token>@host/...` with token containing no `/` or `@`.
+        # Replace with `https://host/...` so the URL stays parseable but the
+        # secret is gone. Same shape works for `https://oauth2:<token>@`
+        # (gitlab) and `https://pat:<token>@` (azure_devops) — strip any
+        # `<creds>@` segment inside an `https://` URL.
+        scrubbed = re.sub(
+            r"(https?://)([^/\s@]+@)+",
+            r"\1[ACP_TOKEN_SCRUBBED]@",
+            text,
+        )
+        if scrubbed != text:
+            with open(config_path, "w", encoding="utf-8") as f:
+                f.write(scrubbed)
+            logger.info(f"[pipeline] scrubbed git remote token from {config_path}")
+    except Exception as e:
+        logger.warning(f"[pipeline] scrub git remote token failed: {e!r}")
+
+
 def _retain_failed_dir(src: str, req_id: str) -> str:
     """Move a failed-pipeline temp dir to /tmp/acp-failed-{req_id}-{ts}/.
+
+    Scrubs any plaintext PAT in .git/config before the move so 24h
+    debug retention doesn't leak credentials.
 
     Returns the retained path. On failure, returns "" and the orchestrator
     falls back to plain shutil.rmtree (cleanup wins over debug retention).
     """
     if not src or not os.path.isdir(src):
         return ""
+    _scrub_git_remote_token(src)
     ts = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
     dest = f"/tmp/acp-failed-{req_id}-{ts}"
     try:
