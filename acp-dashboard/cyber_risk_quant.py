@@ -53,11 +53,20 @@ def _bu_loss_factor(bu: str | None) -> int:
     return BU_LOSS_FACTOR_INR["default"]
 
 
+# v59.6 — total active ACP controls = 36 after wiring Q20/Q25/Q26/Q27/Q36
+# wrappers into ACPGuard. Mirrors the count in
+# `acp-sdk/acp/controls/_meta.py` (36 contiguous Q1-Q36 entries) and the
+# `controls_enabled` field in `LicenseInfo`. Q26 (DataResidency) is region-
+# gated (opt-in via ACP_AGENT_REGION) but counts as an active class for
+# coverage purposes.
+_TOTAL_CONTROLS = 36
+
+
 def _coverage_gap(agent: AgentModel) -> float:
     """Estimate the fraction of governance the agent does NOT have on.
 
     Uses governance_config.disabled_controls / enabled_controls. With
-    32 active ACP controls, all 32 enabled means coverage_gap = 0;
+    36 active ACP controls, all 36 enabled means coverage_gap = 0;
     halfway covered means 0.5; nothing on means 1.0.
 
     A conservative baseline of 0.2 is added — even fully-covered agents
@@ -70,8 +79,8 @@ def _coverage_gap(agent: AgentModel) -> float:
         if enabled:
             n_on = len(enabled)
         else:
-            n_on = max(0, 32 - len(disabled))
-        gap = max(0.0, min(1.0, 1.0 - (n_on / 32.0)))
+            n_on = max(0, _TOTAL_CONTROLS - len(disabled))
+        gap = max(0.0, min(1.0, 1.0 - (n_on / float(_TOTAL_CONTROLS))))
     except Exception:
         gap = 0.5
     return 0.2 + 0.8 * gap  # floor at 0.2, ceiling at 1.0

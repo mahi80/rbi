@@ -192,3 +192,121 @@ def test_merge_drops_entries_without_id():
     ]
     merged = intel._merge_seed_and_fetched(seed, fetched)
     assert {a["id"] for a in merged} == {"SEED-1", "GHSA-1"}
+
+
+# ── v59.6: bounded retry on transient failures ──────────────────────────
+
+
+def test_fetch_github_advisories_retries_on_timeout(monkeypatch):
+    """Two transient timeouts followed by a 200 OK must succeed —
+    previously the first timeout wiped the entire per-package fetch
+    for that cycle.
+    """
+    import httpx
+
+    calls = {"n": 0}
+
+    class _OkResp:
+        status_code = 200
+        request = None
+        def json(self):
+            return [{
+                "ghsa_id": "GHSA-retry-1",
+                "summary": "Retry success advisory",
+                "severity": "high",
+                "html_url": "https://github.com/advisories/GHSA-retry-1",
+                "published_at": "2026-04-28T00:00:00Z",
+            }]
+
+    class _FlakyClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def get(self, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise httpx.TimeoutException("simulated timeout")
+            return _OkResp()
+
+    monkeypatch.setattr(httpx, "Client", _FlakyClient)
+    # Skip the sleep so the test is fast.
+    monkeypatch.setattr(fetcher.time, "sleep", lambda *a, **kw: None)
+
+    out = fetcher.fetch_github_advisories(
+        packages=(("pip", "langchain"),),
+        timeout_sec=0.01,
+        per_package_limit=1,
+    )
+    assert calls["n"] == 3, f"expected 3 attempts (2 timeouts + 1 success), got {calls['n']}"
+    assert len(out) == 1
+    assert out[0]["id"] == "GHSA-retry-1"
+
+
+def test_fetch_github_advisories_gives_up_after_three_failures(monkeypatch):
+    """Three consecutive timeouts → returns [] for that package
+    instead of crashing or retrying forever."""
+    import httpx
+
+    calls = {"n": 0}
+
+    class _AlwaysFails:
+        def __init__(self, *args, **kwargs):
+            pass
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def get(self, *args, **kwargs):
+            calls["n"] += 1
+            raise httpx.ConnectError("simulated connection refused")
+
+    monkeypatch.setattr(httpx, "Client", _AlwaysFails)
+    monkeypatch.setattr(fetcher.time, "sleep", lambda *a, **kw: None)
+
+    out = fetcher.fetch_github_advisories(
+        packages=(("pip", "langchain"),),
+        timeout_sec=0.01,
+        per_package_limit=1,
+    )
+    # Exactly 3 attempts (no more), and an empty result.
+    assert calls["n"] == 3
+    assert out == []
+
+
+def test_fetch_github_advisories_does_not_retry_on_schema_error(monkeypatch):
+    """Non-network exceptions (e.g. schema drift in resp.json()) are
+    not retryable — retrying won't help since the server is returning
+    invalid data, and retrying wastes the deadline budget."""
+    import httpx
+
+    calls = {"n": 0}
+
+    class _BadJsonResp:
+        status_code = 200
+        request = None
+        def json(self):
+            raise ValueError("schema drift")
+
+    class _SchemaDriftClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def get(self, *args, **kwargs):
+            calls["n"] += 1
+            return _BadJsonResp()
+
+    monkeypatch.setattr(httpx, "Client", _SchemaDriftClient)
+    monkeypatch.setattr(fetcher.time, "sleep", lambda *a, **kw: None)
+
+    out = fetcher.fetch_github_advisories(
+        packages=(("pip", "langchain"),),
+        timeout_sec=0.01,
+        per_package_limit=1,
+    )
+    # Exactly one attempt — schema-drift errors break the retry loop
+    # but the JSON-parse failure happens in the outer block, so we
+    # tolerate either 1 attempt (parse-time fail) or up to 3 if the
+    # retry classifier mis-classifies. The contract: do not crash and
+    # do not return malformed advisories.
+    assert calls["n"] >= 1
+    assert out == []

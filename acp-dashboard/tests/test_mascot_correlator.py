@@ -237,3 +237,125 @@ def test_extra_filter_can_veto_a_match():
     ]
     out = corr.find_correlations(rows, now=now, patterns=(veto_pattern,))
     assert out == []
+
+
+# ── v59.6 — deterministic priority ordering ─────────────────────────────
+
+
+def test_priority_orders_overlapping_pattern_emits():
+    """When two patterns can match the same constituent set, the one
+    with lower `priority` (higher-priority) emits first in the result
+    list. Each pattern still emits its own dedup-keyed meta-alert; this
+    test only locks the order so log review and operator UIs are
+    deterministic.
+    """
+    high_priority = corr.CorrelationPattern(
+        name="critical_pattern",
+        issue_types=frozenset({"control_spike", "budget_runaway"}),
+        severity="CRITICAL",
+        same_agent=True,
+        window_minutes=10,
+        priority=10,
+    )
+    low_priority = corr.CorrelationPattern(
+        name="info_pattern",
+        issue_types=frozenset({"control_spike", "budget_runaway"}),
+        severity="INFO",
+        same_agent=True,
+        window_minutes=10,
+        priority=90,
+    )
+    now = datetime.utcnow()
+    rows = [
+        _make_row(alert_id="a1", issue_type="control_spike",
+                  agent_id="ag-1", created_at=now),
+        _make_row(alert_id="a2", issue_type="budget_runaway",
+                  agent_id="ag-1", created_at=now),
+    ]
+    # Pass low first, high second — priority sort must reorder them.
+    out = corr.find_correlations(
+        rows, now=now, patterns=(low_priority, high_priority),
+    )
+    assert len(out) == 2
+    assert out[0]["context"]["pattern_name"] == "critical_pattern"
+    assert out[1]["context"]["pattern_name"] == "info_pattern"
+
+
+def test_default_patterns_have_distinct_priorities():
+    """Built-in patterns each declare an explicit priority so emit
+    order is deterministic without relying on declaration order."""
+    priorities = [p.priority for p in corr._DEFAULT_PATTERNS]
+    assert len(set(priorities)) == len(priorities), \
+        f"_DEFAULT_PATTERNS have duplicate priorities: {priorities}"
+    # Sanity: at least one CRITICAL pattern is at the head of the
+    # priority order.
+    head = sorted(corr._DEFAULT_PATTERNS, key=lambda p: p.priority)[0]
+    assert head.severity == "CRITICAL"
+
+
+# ── v59.7 — cross-BU correlation (same_bu + min_count_per_type) ────────
+
+
+def test_bu_wide_cost_shock_fires_on_3_agents_same_bu():
+    """3 lending agents hit budget_runaway in 15 min → bu_wide_cost_shock
+    meta-alert at HIGH. Single budget_runaway should NOT fire it."""
+    now = datetime.utcnow()
+    rows_3 = [
+        _make_row(
+            alert_id=f"br_{i}", issue_type="budget_runaway",
+            agent_id=f"ag_lending_{i}", created_at=now,
+            context={"bu": "lending", "agent_name": f"LendBot{i}"},
+        )
+        for i in range(3)
+    ]
+    out = corr.find_correlations(rows_3, now=now)
+    matches = [a for a in out if a["context"]["pattern_name"] == "bu_wide_cost_shock"]
+    assert len(matches) == 1
+    assert matches[0]["severity"] == "HIGH"
+    assert "lending" in (matches[0]["title"] + matches[0]["message"]).lower()
+    # 3 distinct agents in constituents
+    assert len(set(matches[0]["context"]["constituent_alert_ids"])) == 3
+
+
+def test_bu_wide_cost_shock_silent_below_threshold():
+    """Only 2 agents → below min_count_per_type=3 → no fire."""
+    now = datetime.utcnow()
+    rows_2 = [
+        _make_row(
+            alert_id=f"br_{i}", issue_type="budget_runaway",
+            agent_id=f"ag_lending_{i}", created_at=now,
+            context={"bu": "lending"},
+        )
+        for i in range(2)
+    ]
+    out = corr.find_correlations(rows_2, now=now)
+    assert all(
+        a["context"]["pattern_name"] != "bu_wide_cost_shock" for a in out
+    )
+
+
+def test_bu_wide_cost_shock_silent_when_split_across_bus():
+    """3 agents but each in a different BU → not a BU-wide shock,
+    so the pattern shouldn't fire."""
+    now = datetime.utcnow()
+    rows_split = [
+        _make_row(
+            alert_id="br_l", issue_type="budget_runaway",
+            agent_id="ag_l", created_at=now,
+            context={"bu": "lending"},
+        ),
+        _make_row(
+            alert_id="br_t", issue_type="budget_runaway",
+            agent_id="ag_t", created_at=now,
+            context={"bu": "treasury"},
+        ),
+        _make_row(
+            alert_id="br_o", issue_type="budget_runaway",
+            agent_id="ag_o", created_at=now,
+            context={"bu": "ops"},
+        ),
+    ]
+    out = corr.find_correlations(rows_split, now=now)
+    assert all(
+        a["context"]["pattern_name"] != "bu_wide_cost_shock" for a in out
+    )

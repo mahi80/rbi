@@ -241,12 +241,15 @@ export default function Simulation3D() {
   const stageCountTag = inAgentMode
     ? `${(selectedAgent.sub_agents || []).length} SUB-AGENTS`
     : '7 STAGES';
-  // When governance_config.enabled_controls is empty/absent, the SDK defaults
-  // to "all 32 active controls" — showing the literal string "N CONTROLS"
-  // reads as a typo to any viewer. Fall back to "ALL 32 CONTROLS" instead.
+  // When governance_config.enabled_controls is empty/absent, the SDK
+  // defaults to "all 36 active controls" (Q1-Q36) — showing the literal
+  // string "N CONTROLS" reads as a typo to any viewer. Fall back to
+  // "ALL 36 CONTROLS" instead. The "30 CONTROLS" pipeline-mode default
+  // refers to the 30 stages of the credit-card underwriting demo
+  // (unrelated to the Q-control registry).
   const enabledCount = inAgentMode ? extractEnabledControls(selectedAgent).length : 0;
   const controlCountTag = inAgentMode
-    ? (enabledCount > 0 ? `${enabledCount} CONTROLS` : 'ALL 32 CONTROLS')
+    ? (enabledCount > 0 ? `${enabledCount} CONTROLS` : 'ALL 36 CONTROLS')
     : '30 CONTROLS';
 
   return (

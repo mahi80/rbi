@@ -188,6 +188,54 @@ def test_q28_detects_unsupported_claim():
     assert hasattr(result, "ungrounded_claims")
 
 
+# ── v59.6 — lock the dual-API contract (check() returns vs enforce() raises)
+
+def test_q28_check_returns_struct_even_for_full_hallucination():
+    """`check()` is the read-only API: it must NEVER raise, even when
+    the output is wholly ungrounded. Callers that want raise-on-violation
+    behaviour use `enforce()`. Locking this contract so future refactors
+    don't accidentally make Q28 inconsistent with Q1/Q11/Q29 (which only
+    raise) by making `check()` raise too.
+    """
+    guard = HallucinationGuard(threshold=0.99)
+    # No sources → cannot possibly be grounded.
+    result = guard.check(
+        output_text="Revenue grew 847% in Q3 2025.",
+        sources=[],
+    )
+    assert result.is_grounded is False
+    assert result.confidence < 1.0
+    # Crucially: no exception raised.
+
+
+def test_q28_enforce_raises_on_violation():
+    """`enforce()` is the strict-mode API: must raise HallucinationViolation
+    when threshold is breached, paralleling Q1/Q11/Q29 raise patterns."""
+    guard = HallucinationGuard(threshold=0.99)
+    with pytest.raises(HallucinationViolation) as exc_info:
+        guard.enforce(
+            output_text="Revenue grew 847% in Q3 2025.",
+            sources=[],
+        )
+    # The result struct is attached to the exception so callers can
+    # inspect ungrounded_claims without re-running check().
+    assert exc_info.value.result is not None
+    assert exc_info.value.result.is_grounded is False
+
+
+def test_q28_enforce_passes_through_grounded_text_unchanged():
+    """When grounded, enforce() returns the input string unchanged so
+    it composes with normal pipelines (`text = guard.enforce(text, ...)`).
+    """
+    guard = HallucinationGuard(threshold=0.1)
+    text = "Company reported steady performance."
+    out = guard.enforce(
+        output_text=text,
+        sources=["Company reported steady performance in Q3 2025."],
+    )
+    assert out == text
+
+
 # ── Q29 InjectionFirewall ──────────────────────────────────────────────
 
 
@@ -659,3 +707,179 @@ def test_q35_enforce_raises_on_blocked_flow():
     # The blocked flow is still recorded (evidence preserved)
     assert ctl.total_flows == 1
     assert ctl.blocked_flows == 1
+
+
+# ── v59.6 — wrappers for the 5 previously registry-only controls ────────
+
+
+def _make_guard(**flags):
+    """Build a guard with the new-wrapper flags toggled on."""
+    from acp import (
+        ACPConfig, ACPGuard, AutonomyConfig, AutonomyTier, CostConfig,
+        LoopGuardConfig, TenantConfig,
+    )
+    from acp.config import (
+        AgentAuthConfig, PIIScannerConfig, DataResidencyConfig,
+        IncidentManagerConfig, MCPServerTrustConfig,
+    )
+    config = ACPConfig(
+        agent_name="q-test-agent",
+        agent_version="1.0.0",
+        loop_guard=LoopGuardConfig(max_iterations=10),
+        cost=CostConfig(budget_per_task_usd=1.0),
+        autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
+        tenant=TenantConfig(business_unit="treasury"),
+        agent_auth=AgentAuthConfig(
+            enable_agent_identity=flags.get("agent_auth", False),
+            enable_intent_signing=flags.get("intent_signing", False),
+        ),
+        pii_scanner=PIIScannerConfig(
+            enabled=flags.get("pii", False),
+            mode=flags.get("pii_mode", "block"),
+        ),
+        data_residency=DataResidencyConfig(
+            enabled=flags.get("residency", False),
+            agent_region=flags.get("region", "IN"),
+            strict=True,
+        ),
+        incident_manager=IncidentManagerConfig(
+            enabled=flags.get("incident", False),
+        ),
+        mcp_server_trust=MCPServerTrustConfig(
+            enabled=flags.get("mcp_trust", False),
+            mode=flags.get("mcp_mode", "tofu"),
+        ),
+    )
+    return ACPGuard(config)
+
+
+def test_q20_agent_auth_wrapper_registers_identity_when_enabled():
+    """Q20 — _AgentAuthControl auto-registers the governed agent so
+    verify_intent has a known identity to compare against. Disabled by
+    default; opt in via agent_auth.enable_agent_identity."""
+    guard = _make_guard(agent_auth=True)
+    auth_controls = [
+        c for c in guard._controls if type(c).__name__ == "_AgentAuthControl"
+    ]
+    assert len(auth_controls) == 1
+    ctl = auth_controls[0]
+    assert ctl._auth is not None
+    assert ctl._identity is not None
+    assert ctl._identity.agent_name == "q-test-agent"
+    assert ctl._identity.business_unit == "treasury"
+
+
+def test_q20_agent_auth_blocks_unsigned_tool_call_when_intent_signing_on():
+    """When intent_signing=True, every tool call must arrive with a
+    signed intent or the wrapper raises ACPViolation."""
+    from acp import ACPViolation
+    guard = _make_guard(agent_auth=True, intent_signing=True)
+    auth = next(c for c in guard._controls if type(c).__name__ == "_AgentAuthControl")
+    with pytest.raises(ACPViolation) as exc_info:
+        auth.pre_check(args={}, tool_name="any_tool")
+    assert "Q20_AGENT_AUTH" in str(exc_info.value)
+    assert "missing signed intent" in str(exc_info.value).lower()
+
+
+def test_q25_pii_scanner_wrapper_blocks_pii_in_output():
+    """Q25 — _PIIScannerControl runs in post_check and raises ACPViolation
+    on detected PII when mode='block'."""
+    from acp import ACPViolation
+    guard = _make_guard(pii=True, pii_mode="block")
+    pii = next(c for c in guard._controls if type(c).__name__ == "_PIIScannerControl")
+    # Output containing a clear US SSN pattern
+    bad_output = "Customer SSN is 123-45-6789, please process the loan."
+    with pytest.raises(ACPViolation) as exc_info:
+        pii.post_check(result=bad_output)
+    assert "Q25_PII_DLP" in str(exc_info.value)
+
+
+def test_q25_pii_scanner_wrapper_allows_clean_output():
+    """Clean strings should pass through post_check without raising."""
+    guard = _make_guard(pii=True, pii_mode="block")
+    pii = next(c for c in guard._controls if type(c).__name__ == "_PIIScannerControl")
+    pii.post_check(result="Loan application approved, customer notified.")
+    # No exception → pass
+
+
+def test_q26_data_residency_wrapper_blocks_out_of_region_endpoint():
+    """Q26 — _DataResidencyControl raises ACPViolation when a tool call
+    targets an endpoint that fails the region's residency rules."""
+    from acp import ACPViolation
+    # Indian agent calling a US-region S3 bucket — strict mode blocks
+    guard = _make_guard(residency=True, region="IN")
+    res = next(c for c in guard._controls if type(c).__name__ == "_DataResidencyControl")
+    with pytest.raises(ACPViolation) as exc_info:
+        res.pre_check(
+            args={"endpoint": "https://s3.us-east-1.amazonaws.com/customer-data"},
+            tool_name="s3_put_object",
+        )
+    assert "Q26_DATA_RESIDENCY" in str(exc_info.value)
+
+
+def test_q26_data_residency_wrapper_allows_local_calls():
+    """Localhost / internal IPs should pass through (operator's own infra)."""
+    guard = _make_guard(residency=True, region="IN")
+    res = next(c for c in guard._controls if type(c).__name__ == "_DataResidencyControl")
+    res.pre_check(args={"url": "http://localhost:8080/api"}, tool_name="local_api")
+    # No exception → pass
+
+
+def test_q27_incident_manager_wrapper_attaches_to_guard():
+    """Q27 — _IncidentManagerControl is passive: its only job is to
+    attach `IncidentManager` to `guard._incident_manager` so other
+    controls can call `.report()` to auto-page on violations."""
+    guard = _make_guard(incident=True)
+    inc_controls = [
+        c for c in guard._controls if type(c).__name__ == "_IncidentManagerControl"
+    ]
+    assert len(inc_controls) == 1
+    assert inc_controls[0]._inner is not None
+    # Guard now exposes the incident manager for cross-control firing
+    assert hasattr(guard, "_incident_manager")
+    assert guard._incident_manager is inc_controls[0]._inner
+
+
+def test_q36_mcp_server_trust_wrapper_blocks_unknown_server_in_strict_mode():
+    """Q36 — _MCPServerTrustControl blocks tool calls to MCP servers
+    not on the per-BU allowlist when mode='strict'."""
+    from acp import ACPViolation
+    guard = _make_guard(mcp_trust=True, mcp_mode="strict")
+    mcp = next(c for c in guard._controls if type(c).__name__ == "_MCPServerTrustControl")
+    with pytest.raises(ACPViolation) as exc_info:
+        mcp.pre_check(
+            tool_name="mcp:call_tool",
+            args={"server_url": "https://untrusted-mcp.example.com"},
+        )
+    assert "Q36_MCP_TRUST" in str(exc_info.value)
+
+
+def test_q36_mcp_server_trust_wrapper_skips_non_mcp_tools():
+    """Tool calls that aren't MCP-prefixed should pass through silently
+    — Q36 only governs the MCP supply chain."""
+    guard = _make_guard(mcp_trust=True, mcp_mode="strict")
+    mcp = next(c for c in guard._controls if type(c).__name__ == "_MCPServerTrustControl")
+    # Non-MCP tool — wrapper should not even consult the trust store
+    mcp.pre_check(tool_name="sap_query", args={"server_url": "anything"})
+
+
+def test_disabled_controls_can_filter_new_q_numbers():
+    """Operator-disabled list (governance_config.disabled_controls) must
+    work for the 5 new Q-numbers too — q_to_class map covers them."""
+    from acp import (
+        ACPConfig, ACPGuard, AutonomyConfig, AutonomyTier, TenantConfig,
+    )
+    from acp.config import PIIScannerConfig, IncidentManagerConfig
+    config = ACPConfig(
+        agent_name="q-disable-test",
+        autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
+        tenant=TenantConfig(business_unit="treasury"),
+        pii_scanner=PIIScannerConfig(enabled=True),
+        incident_manager=IncidentManagerConfig(enabled=True),
+        disabled_controls=["Q25"],  # explicitly disable PII
+    )
+    guard = ACPGuard(config)
+    class_names = {type(c).__name__ for c in guard._controls}
+    assert "_PIIScannerControl" not in class_names
+    # Q27 stays because it wasn't disabled
+    assert "_IncidentManagerControl" in class_names

@@ -120,12 +120,14 @@ class LicenseClient:
                 if self._info and self._info.valid:
                     self._start_daily_check()
         elif self._dashboard_url:
-            # Embedded PRO: no license key but dashboard is running → PRO tier (50 agents, 32 active controls)
-            self._info = LicenseInfo(valid=True, tier="PRO", max_agents=50, controls_enabled=35,
+            # Embedded PRO: no license key but dashboard is running → PRO tier
+            # (50 agents, 36 active controls — v59.6 wired the previously
+            # registry-only Q20/Q25/Q26/Q27/Q36 wrappers into ACPGuard).
+            self._info = LicenseInfo(valid=True, tier="PRO", max_agents=50, controls_enabled=36,
                                      features=["all_controls", "red_team", "evolution",
                                                "mcp_gateway", "dashboard_full"],
                                      days_remaining=9999)
-            logger.info("[License] Embedded PRO — 50 agents, 32 active controls, no license server required")
+            logger.info("[License] Embedded PRO — 50 agents, 36 active controls, no license server required")
         else:
             # No license, no dashboard = FREE tier
             self._info = LicenseInfo(valid=True, tier="FREE", max_agents=5, controls_enabled=10,

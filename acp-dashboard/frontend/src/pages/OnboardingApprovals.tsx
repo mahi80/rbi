@@ -726,7 +726,7 @@ ${ips[0].variable || 'compiled'} = govern(
     bu="${bu}", budget=${budget},
     dashboard_url=os.environ.get("ACP_DASHBOARD_URL"),
     license_key=os.environ.get("ACP_LICENSE_KEY"),
-)  # 32 active controls`
+)  # 36 active controls`
   : `from acp import govern
 compiled = govern(compiled, name="${detail.agent_name}",
     bu="${bu}", budget=${budget})`

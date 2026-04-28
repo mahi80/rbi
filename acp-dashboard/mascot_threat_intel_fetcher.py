@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -160,40 +161,84 @@ def fetch_github_advisories(
         logger.debug("httpx unavailable (%s); skipping GitHub fetch", e)
         return []
 
+    # v59.6 — bounded retry on transient failures. Without this, a
+    # single slow / 503 / connection-reset response wiped the entire
+    # per-package fetch for the cycle, leaving the threat-intel table
+    # 24 h stale on intermittent GitHub issues.
+    deadline = time.monotonic() + 60.0   # cap whole-call wall time
     out: list[dict] = []
     for ecosystem, package in packages:
-        try:
-            url = (
-                "https://api.github.com/advisories"
-                f"?ecosystem={ecosystem}&affects={package}&per_page={per_package_limit}"
-            )
-            with httpx.Client(timeout=timeout_sec, follow_redirects=True) as client:
-                resp = client.get(url, headers={
-                    "Accept": "application/vnd.github+json",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                })
-            if resp.status_code != 200:
-                logger.warning(
-                    "github advisories returned %d for %s/%s (skipping)",
-                    resp.status_code, ecosystem, package,
-                )
-                continue
-            payload = resp.json()
-            if not isinstance(payload, list):
-                continue
-            for entry in payload[:per_package_limit]:
-                if not isinstance(entry, dict):
-                    continue
-                advisory = _ghsa_to_advisory(
-                    entry, ecosystem=ecosystem, package=package,
-                )
-                if advisory:
-                    out.append(advisory)
-        except Exception as e:  # noqa: BLE001
+        if time.monotonic() > deadline:
             logger.warning(
-                "github fetch failed for %s/%s: %s", ecosystem, package, e,
+                "github advisories deadline reached; aborting after "
+                "%d advisories — remaining packages will be retried "
+                "next cycle", len(out),
+            )
+            break
+
+        url = (
+            "https://api.github.com/advisories"
+            f"?ecosystem={ecosystem}&affects={package}&per_page={per_package_limit}"
+        )
+        resp = None
+        for attempt in range(3):
+            try:
+                with httpx.Client(timeout=timeout_sec, follow_redirects=True) as client:
+                    resp = client.get(url, headers={
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    })
+                # 429/503 are transient — retry. Anything else (200, 4xx)
+                # we keep so the outer status-code branch below handles it.
+                if resp.status_code in (429, 503):
+                    raise httpx.HTTPStatusError(
+                        f"transient {resp.status_code}",
+                        request=resp.request, response=resp,
+                    )
+                break
+            except (httpx.TimeoutException, httpx.ConnectError,
+                    httpx.HTTPStatusError) as e:
+                if attempt == 2:
+                    logger.warning(
+                        "github fetch retries exhausted for %s/%s: %s",
+                        ecosystem, package, e,
+                    )
+                    resp = None
+                    break
+                # 0.5s, 1s, 2s exponential backoff with light jitter.
+                time.sleep(0.5 * (2 ** attempt))
+            except Exception as e:  # noqa: BLE001
+                # Schema-drift / parse-level failures aren't retryable.
+                logger.warning(
+                    "github fetch failed (non-retryable) for %s/%s: %s",
+                    ecosystem, package, e,
+                )
+                resp = None
+                break
+
+        if resp is None:
+            continue
+        if resp.status_code != 200:
+            logger.warning(
+                "github advisories returned %d for %s/%s (skipping)",
+                resp.status_code, ecosystem, package,
             )
             continue
+        try:
+            payload = resp.json()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("github advisories JSON parse failed: %s", e)
+            continue
+        if not isinstance(payload, list):
+            continue
+        for entry in payload[:per_package_limit]:
+            if not isinstance(entry, dict):
+                continue
+            advisory = _ghsa_to_advisory(
+                entry, ecosystem=ecosystem, package=package,
+            )
+            if advisory:
+                out.append(advisory)
     return out
 
 

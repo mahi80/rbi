@@ -16,7 +16,7 @@ import type { RuntimeControlEntry, RuntimeAuditEntry, RuntimeTraceEntry } from '
 
 const { Text, Title } = Typography;
 
-/* 32 active controls metadata */
+/* 36 active controls metadata (Q1-Q36) */
 const CONTROLS_META: Record<string, { q: string; name: string; cat: string }> = {
   Q1_LoopGuard: { q: 'Q1', name: 'Loop Guard', cat: 'critical' },
   _LoopGuardControl: { q: 'Q1', name: 'Loop Guard', cat: 'critical' },
@@ -78,6 +78,13 @@ const CONTROLS_META: Record<string, { q: string; name: string; cat: string }> = 
   Q33_RateLimiter: { q: 'Q33', name: 'Rate Limiter', cat: 'warning' },
   Q34_Confidentiality: { q: 'Q34', name: 'Confidentiality', cat: 'critical' },
   Q35_DataFlow: { q: 'Q35', name: 'Data Flow Control', cat: 'critical' },
+  // v59.6 — wrappers landed; bind both Q36_* and the SDK class name for
+  // status reporting symmetry with other entries.
+  Q36_MCPTrust: { q: 'Q36', name: 'MCP Server Trust', cat: 'critical' },
+  _MCPServerTrustControl: { q: 'Q36', name: 'MCP Server Trust', cat: 'critical' },
+  _PIIScannerControl: { q: 'Q25', name: 'PII/DLP Scanner', cat: 'critical' },
+  _DataResidencyControl: { q: 'Q26', name: 'Data Residency', cat: 'critical' },
+  _IncidentManagerControl: { q: 'Q27', name: 'Incident Escalation', cat: 'critical' },
 };
 
 const catColor = (c: string) => c === 'critical' ? 'red' : c === 'warning' ? 'orange' : c === 'ops' ? 'green' : 'blue';

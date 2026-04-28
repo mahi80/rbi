@@ -1,4 +1,4 @@
-"""ACPGuard — Main orchestrator that enforces all 32 active governance controls."""
+"""ACPGuard — Main orchestrator that enforces all 36 active governance controls."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ class ACPViolation(Exception):
 
 
 class ACPGuard:
-    """Main orchestrator that enforces all 32 active ACP governance controls.
+    """Main orchestrator that enforces all 36 active ACP governance controls.
 
     Usage:
         config = ACPConfig(
@@ -115,14 +115,22 @@ class ACPGuard:
         # ``guard._incident_manager.report_from_exception(exc)``. Customer
         # opts into webhooks + email by calling
         # ``guard._incident_manager.slack_webhook = "..."`` after init.
-        try:
-            from .controls.incident_manager import IncidentManager
-            self._incident_manager = IncidentManager(guard=self)
-        except Exception as e:
-            # Never let an incident-manager init failure break the guard —
-            # the incident pipeline is best-effort, not a hard dep.
-            self._incident_manager = None
-            logger.debug(f"[ACP Q27] IncidentManager init skipped: {e}")
+        #
+        # v59.6 — `_init_controls` may have already attached an instance
+        # via the `_IncidentManagerControl` wrapper when
+        # `config.incident_manager.enabled=True`. In that case, keep the
+        # wrapper's instance (it carries operator-configured webhooks)
+        # and skip the default. Falls back to a fresh default-args
+        # IncidentManager when no wrapper was created.
+        if not getattr(self, "_incident_manager", None):
+            try:
+                from .controls.incident_manager import IncidentManager
+                self._incident_manager = IncidentManager(guard=self)
+            except Exception as e:
+                # Never let an incident-manager init failure break the guard —
+                # the incident pipeline is best-effort, not a hard dep.
+                self._incident_manager = None
+                logger.debug(f"[ACP Q27] IncidentManager init skipped: {e}")
 
         # Production readiness: control circuit breaker + health
         self._control_errors: dict[str, int] = {}
@@ -267,6 +275,50 @@ class ACPGuard:
         if self.config.data_flow.taint_propagation:
             controls.append(_DataFlowControl(self.config, self.state))
 
+        # ── v59.6 — wire the 5 previously registry-only controls. ─────
+        # Each gates on its config's `enabled` flag so existing agents
+        # keep their current 32-control footprint until operators
+        # explicitly opt in.
+
+        # Q20: Agent Auth — identity + intent signing
+        if self.config.agent_auth.enable_agent_identity:
+            controls.append(_AgentAuthControl(self.config, self.state))
+
+        # Q25: PII / DLP — multi-jurisdiction PII detection
+        if self.config.pii_scanner.enabled:
+            controls.append(_PIIScannerControl(self.config, self.state))
+
+        # Q26: Data Residency — per-region egress enforcement
+        if self.config.data_residency.enabled:
+            controls.append(_DataResidencyControl(self.config, self.state))
+
+        # Q27: Incident Manager — centralized incident detection +
+        # escalation. Passive — other controls call into it via
+        # `guard._incident_manager.report(...)`. We capture a reference
+        # in the post-pass below.
+        if self.config.incident_manager.enabled:
+            controls.append(_IncidentManagerControl(self.config, self.state))
+
+        # Q36: MCP Server Trust — supply-chain manifest pinning
+        if self.config.mcp_server_trust.enabled:
+            controls.append(_MCPServerTrustControl(self.config, self.state))
+
+        # Cross-firing wire-up — IncidentManager attaches to the guard
+        # so Q14/Q25/Q26/Q29 can call `guard._incident_manager.report()`
+        # to auto-page on detected violations. Mirrors the convention
+        # the public-API classes (PIIScanner, DataResidencyGuard) already
+        # check via `getattr(self.guard, "_incident_manager", None)`.
+        for c in controls:
+            if isinstance(c, _IncidentManagerControl) and c._inner is not None:
+                self._incident_manager = c._inner
+                # Link other controls' inner public-API instances to the
+                # guard so their audit-emission paths work too.
+                for other in controls:
+                    inner = getattr(other, "_scanner", None) or getattr(other, "_guard_cls", None) or getattr(other, "_trust", None)
+                    if inner is not None and getattr(inner, "guard", None) is None:
+                        inner.guard = self
+                break
+
         # Filter out user-disabled controls (from dashboard checkbox selection)
         disabled = set(self.config.disabled_controls)
         if disabled:
@@ -278,12 +330,17 @@ class ACPGuard:
                 'Q11': '_CostControl', 'Q12': '_FeedbackControl', 'Q13': '_ComplianceControl',
                 'Q14': '_FairnessControl', 'Q15': '_ExplainabilityControl', 'Q16': '_DependencyControl',
                 'Q17': '_ExperimentControl', 'Q18': '_TenantControl', 'Q19': '_ConsentControl',
+                'Q20': '_AgentAuthControl',
                 'Q21': '_DisasterRecoveryControl', 'Q22': '_SLAControl', 'Q23': '_RedTeamControl',
-                'Q24': '_OrchestratorControl', 'Q28': '_HallucinationGuardControl',
+                'Q24': '_OrchestratorControl',
+                'Q25': '_PIIScannerControl', 'Q26': '_DataResidencyControl',
+                'Q27': '_IncidentManagerControl',
+                'Q28': '_HallucinationGuardControl',
                 'Q29': '_InjectionFirewallControl', 'Q30': '_ToolPermissionControl',
                 'Q31': '_MemoryGovernanceControl', 'Q32': '_ProvenanceControl',
                 'Q33': '_RateLimiterControl', 'Q34': '_ConfidentialityControl',
                 'Q35': '_DataFlowControl',
+                'Q36': '_MCPServerTrustControl',
             }
             disabled_classes = {q_to_class[q] for q in disabled if q in q_to_class}
             # Also match class names directly (for flexibility)
@@ -882,6 +939,16 @@ _CONTROL_PRIORITIES = {
     "_ProvenanceControl": PRIORITY_PASSIVE,
     "_PromptRegistryControl": PRIORITY_PASSIVE,
     "_RedTeamControl": PRIORITY_PASSIVE,
+
+    # v59.6 — wrappers for the 5 previously registry-only controls.
+    # CRITICAL: identity check + supply-chain trust (block-fast path)
+    "_AgentAuthControl": PRIORITY_CRITICAL,
+    "_MCPServerTrustControl": PRIORITY_CRITICAL,
+    # HIGH: PII scan + residency egress check (regex / URL parse, fast)
+    "_PIIScannerControl": PRIORITY_HIGH,
+    "_DataResidencyControl": PRIORITY_HIGH,
+    # PASSIVE: incident manager has no per-call hook, just attaches to guard
+    "_IncidentManagerControl": PRIORITY_PASSIVE,
 }
 
 
@@ -2790,3 +2857,328 @@ class _DataFlowControl(_Control):
         if not self._controller:
             return "inactive"
         return "warning" if self._blocked_flows > 0 else "active"
+
+
+# ── v59.6 — wrappers for the 5 previously registry-only controls. ──────
+# Public-API classes (AgentAuthenticator, PIIScanner, DataResidencyGuard,
+# IncidentManager, MCPServerTrust) shipped earlier; these wrappers expose
+# them as `_Control` instances so ACPGuard auto-instantiates them via
+# `_install_controls`. Each wrapper:
+#   - lazy-imports the public class to avoid coupling at module load
+#   - logs `control_initialized` / `control_unavailable` per the existing
+#     telemetry contract used by every other `_Control` subclass
+#   - raises `ACPViolation` on enforcement failures (NOT the public-API
+#     exception types) so the framework's blocking semantics stay uniform
+
+
+class _AgentAuthControl(_Control):
+    """Q20: Agent identity + intent signing.
+
+    When ``enable_intent_signing=True``, every tool call is verified to
+    have a corresponding signed intent before execution. Auto-registers
+    the agent on first init so simple deployments don't need to call
+    ``AgentAuthenticator.register()`` manually.
+    """
+
+    Q = "Q20"
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._auth = None
+        self._identity = None
+        try:
+            from .controls.agent_auth import AgentAuthenticator
+            self._auth = AgentAuthenticator()
+            # Auto-register the governed agent so verify_intent has something
+            # to compare against. Safe to call multiple times — register()
+            # generates a fresh id each time, but we only keep the first.
+            try:
+                self._identity = self._auth.register(
+                    config.agent_name,
+                    config.tenant.business_unit or "default",
+                )
+            except Exception:
+                pass
+            logger.info(
+                f"[ACP Q20] Agent auth active (provider={config.agent_auth.identity_provider})",
+                extra=self._log_extra("control_initialized", q="Q20",
+                                      acp_provider=config.agent_auth.identity_provider,
+                                      acp_intent_signing=config.agent_auth.enable_intent_signing),
+            )
+        except Exception as e:
+            logger.debug(
+                f"[ACP Q20] AgentAuthenticator not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q20",
+                                      acp_error=str(e)[:200]),
+            )
+
+    def pre_check(self, **kwargs: Any) -> None:
+        # Intent-signing enforcement is opt-in. With it off this control
+        # is a passive identity registry only — the audit row is enough.
+        if not self._auth or not self.config.agent_auth.enable_intent_signing:
+            return
+        intent = kwargs.get("intent")
+        if intent is None:
+            raise ACPViolation(
+                "Q20_AGENT_AUTH",
+                "Tool call missing signed intent (enable_intent_signing=True). "
+                "Use AgentAuthenticator.sign_intent(...) before invoking the tool.",
+                severity="CRITICAL",
+                code="ACP-720",
+            )
+        if not self._auth.verify_intent(intent):
+            raise ACPViolation(
+                "Q20_AGENT_AUTH",
+                f"Intent signature failed verification (action={getattr(intent, 'action', '?')})",
+                severity="CRITICAL",
+                code="ACP-720",
+            )
+
+    def get_status(self) -> str:
+        return "active" if self._auth else "inactive"
+
+
+class _PIIScannerControl(_Control):
+    """Q25: Multi-jurisdiction PII detection (PII / DLP).
+
+    Runs after every tool call (post_check) on string results. Raises
+    when ``mode='block'`` and PII is detected; redacts in-place and
+    rewrites ``state.last_result`` in ``mode='redact'`` so callers see
+    the cleaned output.
+    """
+
+    Q = "Q25"
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._scanner = None
+        self._detections = 0
+        try:
+            from .controls.pii_scanner import PIIScanner
+            self._scanner = PIIScanner(
+                mode=config.pii_scanner.mode,
+                regions=config.pii_scanner.regions,
+                min_confidence=config.pii_scanner.min_confidence,
+            )
+            logger.info(
+                f"[ACP Q25] PII scanner active (mode={config.pii_scanner.mode}, "
+                f"regions={','.join(config.pii_scanner.regions)})",
+                extra=self._log_extra("control_initialized", q="Q25",
+                                      acp_mode=config.pii_scanner.mode,
+                                      acp_regions=list(config.pii_scanner.regions)),
+            )
+        except Exception as e:
+            logger.debug(
+                f"[ACP Q25] PIIScanner not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q25",
+                                      acp_error=str(e)[:200]),
+            )
+
+    def post_check(self, **kwargs: Any) -> None:
+        if not self._scanner:
+            return
+        result = kwargs.get("result")
+        if not result or not isinstance(result, str):
+            return
+        try:
+            self._scanner.check_and_enforce(result, context="tool_output")
+        except Exception as e:
+            # Public class raises PIIViolation; re-wrap as ACPViolation
+            # so the framework's blocking contract is uniform.
+            from .controls.pii_scanner import PIIViolation
+            if isinstance(e, PIIViolation):
+                self._detections += 1
+                raise ACPViolation(
+                    "Q25_PII_DLP",
+                    str(e),
+                    severity="CRITICAL",
+                    code="ACP-725",
+                ) from e
+            raise
+
+    def get_status(self) -> str:
+        if not self._scanner:
+            return "inactive"
+        return "warning" if self._detections > 0 else "active"
+
+
+class _DataResidencyControl(_Control):
+    """Q26: Per-region data egress enforcement.
+
+    Inspects tool-call args for endpoint URLs (``url`` / ``endpoint`` /
+    ``server`` keys) and raises when ``strict=True`` and the URL targets
+    a region not allowed for the agent's home region. Empty/unparseable
+    args fall through silently — the control is opt-in.
+    """
+
+    Q = "Q26"
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._guard_cls = None
+        self._violations = 0
+        try:
+            from .controls.data_residency import DataResidencyGuard
+            self._guard_cls = DataResidencyGuard(
+                agent_region=config.data_residency.agent_region,
+                strict=config.data_residency.strict,
+            )
+            logger.info(
+                f"[ACP Q26] Data residency active (region={config.data_residency.agent_region}, "
+                f"strict={config.data_residency.strict})",
+                extra=self._log_extra("control_initialized", q="Q26",
+                                      acp_region=config.data_residency.agent_region,
+                                      acp_strict=config.data_residency.strict),
+            )
+        except Exception as e:
+            logger.debug(
+                f"[ACP Q26] DataResidencyGuard not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q26",
+                                      acp_error=str(e)[:200]),
+            )
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._guard_cls:
+            return
+        args = kwargs.get("args", {})
+        if not isinstance(args, dict):
+            return
+        # Extract any URL-shaped value the caller passed; check_endpoint
+        # is a no-op when no rules apply, so we err on the side of
+        # checking everything that looks like an endpoint.
+        endpoint = (
+            args.get("url") or args.get("endpoint") or args.get("server")
+            or args.get("base_url") or ""
+        )
+        if not endpoint or not isinstance(endpoint, str):
+            return
+        try:
+            self._guard_cls.enforce(endpoint, context=kwargs.get("tool_name", "tool_call"))
+        except Exception as e:
+            from .controls.data_residency import DataResidencyException
+            if isinstance(e, DataResidencyException):
+                self._violations += 1
+                raise ACPViolation(
+                    "Q26_DATA_RESIDENCY",
+                    str(e),
+                    severity="CRITICAL",
+                    code="ACP-726",
+                ) from e
+            raise
+
+    def get_status(self) -> str:
+        if not self._guard_cls:
+            return "inactive"
+        return "warning" if self._violations > 0 else "active"
+
+
+class _IncidentManagerControl(_Control):
+    """Q27: Centralized incident detection + escalation.
+
+    Passive control — has no per-tool-call hook; it exists on the guard
+    so other controls (Q14 Fairness, Q25 PII, Q26 DataResidency, Q29
+    Injection) can call ``guard._incident_manager.report(...)`` to page
+    the on-call team on detected violations. ACPGuard's ``_install_controls``
+    sets ``self._incident_manager = control._inner`` after instantiation
+    so the cross-firing path is wired automatically.
+    """
+
+    Q = "Q27"
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._inner = None
+        try:
+            from .controls.incident_manager import IncidentManager
+            self._inner = IncidentManager(
+                dashboard_url=config.incident_manager.dashboard_url,
+                slack_webhook=config.incident_manager.slack_webhook,
+                teams_webhook=config.incident_manager.teams_webhook,
+                certin_webhook=config.incident_manager.certin_webhook,
+            )
+            logger.info(
+                "[ACP Q27] Incident manager active (auto-page on P1/P2 incidents)",
+                extra=self._log_extra("control_initialized", q="Q27"),
+            )
+        except Exception as e:
+            logger.debug(
+                f"[ACP Q27] IncidentManager not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q27",
+                                      acp_error=str(e)[:200]),
+            )
+
+    def get_status(self) -> str:
+        return "active" if self._inner else "inactive"
+
+
+class _MCPServerTrustControl(_Control):
+    """Q36: MCP supply-chain trust + manifest pinning.
+
+    Checks every MCP tool call against the per-BU allowlist (strict mode)
+    or pins the server's manifest fingerprint on first connect (TOFU mode).
+    Drift on a previously-seen MCP server raises ``ACPViolation``.
+    """
+
+    Q = "Q36"
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._trust = None
+        self._blocks = 0
+        try:
+            from .controls.mcp_trust import MCPServerTrust
+            self._trust = MCPServerTrust(
+                mode=config.mcp_server_trust.mode,
+                allowlist=config.mcp_server_trust.allowlist,
+            )
+            logger.info(
+                f"[ACP Q36] MCP server trust active (mode={config.mcp_server_trust.mode})",
+                extra=self._log_extra("control_initialized", q="Q36",
+                                      acp_mode=config.mcp_server_trust.mode),
+            )
+        except Exception as e:
+            logger.debug(
+                f"[ACP Q36] MCPServerTrust not available: {e}",
+                extra=self._log_extra("control_unavailable", q="Q36",
+                                      acp_error=str(e)[:200]),
+            )
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._trust:
+            return
+        # Only enforce on tool calls that look MCP-shaped — the
+        # auto-wrap pipeline tags MCP tool calls with `mcp:` prefix
+        # in `tool_name`. Other tools fall through silently.
+        tool_name = kwargs.get("tool_name", "") or ""
+        if not tool_name.startswith("mcp:"):
+            return
+        args = kwargs.get("args", {})
+        if not isinstance(args, dict):
+            return
+        mcp_url = args.get("server_url") or args.get("url") or ""
+        if not mcp_url:
+            return
+        try:
+            self._trust.check_connection(
+                agent_id=self.config.agent_name,
+                bu=self.config.tenant.business_unit or "default",
+                mcp_url=mcp_url,
+                tls_fingerprint_sha256=args.get("tls_fingerprint_sha256", ""),
+                tool_manifest_sha256=args.get("tool_manifest_sha256", ""),
+            )
+        except Exception as e:
+            from .controls.mcp_trust import MCPServerBlocked
+            if isinstance(e, MCPServerBlocked):
+                self._blocks += 1
+                raise ACPViolation(
+                    "Q36_MCP_TRUST",
+                    str(e),
+                    severity="CRITICAL",
+                    code="ACP-736",
+                ) from e
+            raise
+
+    def get_status(self) -> str:
+        if not self._trust:
+            return "inactive"
+        return "warning" if self._blocks > 0 else "active"

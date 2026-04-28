@@ -1022,7 +1022,7 @@ class UniversalScanner:
             if method == "load_model":
                 return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
             elif method == "save_model":
-                return f'from acp import govern\n# ACP: Wrap model with 32 active governance controls before saving\nmodel = govern(model, "{name}", bu="{bu}", budget={budget})'
+                return f'from acp import govern\n# ACP: Wrap model with 36 active governance controls before saving\nmodel = govern(model, "{name}", bu="{bu}", budget={budget})'
             return f'from acp import govern\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
 
         elif framework == "crewai":
@@ -1058,7 +1058,7 @@ class UniversalScanner:
 
         elif framework == "evoagentx":
             v = var or "workflow"
-            return f'from acp import govern\n# ACP: Govern EvoAgentX workflow with 32 active controls\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
+            return f'from acp import govern\n# ACP: Govern EvoAgentX workflow with 36 active controls\n{v} = govern({v}, "{name}", bu="{bu}", budget={budget})'
 
         # Generic fallback
         v = var or "agent"
@@ -1281,7 +1281,7 @@ def print_report(report: ScanReport) -> None:
 
     # Controls
     print()
-    print("   CONTROLS THAT WILL ACTIVATE (32 active):")
+    print("   CONTROLS THAT WILL ACTIVATE (36 active):")
     print(f"   Q1  Loop Guard ........... max_iterations={reqs.get('node_count', 15) + 6}")
     print(f"   Q8  Data Security ........ PII/credential scanning")
     print(f"   Q11 Cost ................. ${report.recommended_config.get('budget', 3.0):.2f} budget")

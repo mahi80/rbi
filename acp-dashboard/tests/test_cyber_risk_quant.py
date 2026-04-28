@@ -55,7 +55,7 @@ def test_coverage_gap_floor_at_0_2_when_all_controls_on():
     a = AgentModel(
         id="x", name="x",
         governance_config_json=json.dumps({
-            "enabled_controls": [f"Q{i}" for i in range(1, 33)],  # all 32 on
+            "enabled_controls": [f"Q{i}" for i in range(1, 37)],  # all 36 on
         }),
     )
     gap = cyber_risk_quant._coverage_gap(a)
@@ -63,14 +63,14 @@ def test_coverage_gap_floor_at_0_2_when_all_controls_on():
 
 
 def test_coverage_gap_ceiling_at_1_0_when_all_disabled():
-    """All 32 controls explicitly disabled → coverage_gap should land at
+    """All 36 controls explicitly disabled → coverage_gap should land at
     the 1.0 ceiling. (Empty enabled_controls alone defaults to "all
-    32 on" via the disabled_controls fallback path — see
+    36 on" via the disabled_controls fallback path — see
     cyber_risk_quant._coverage_gap.)"""
     a = AgentModel(
         id="x", name="x",
         governance_config_json=json.dumps({
-            "disabled_controls": [f"Q{i}" for i in range(1, 33)],
+            "disabled_controls": [f"Q{i}" for i in range(1, 37)],
         }),
     )
     gap = cyber_risk_quant._coverage_gap(a)
@@ -98,7 +98,7 @@ def test_compute_quant_uses_documented_ale_formula(session):
         cyber_risk_score=80,
         governance_config_json=json.dumps({
             "tool_permissions": {"allow_list": ["transfer_funds"]},  # blast=4
-            "enabled_controls": [f"Q{i}" for i in range(1, 17)],     # 16/32 = 0.5
+            "enabled_controls": [f"Q{i}" for i in range(1, 19)],     # 18/36 = 0.5
         }),
         policies_json="[]",
         is_test_agent=False, canary_enabled=True,
@@ -111,7 +111,7 @@ def test_compute_quant_uses_documented_ale_formula(session):
     assert out["max_blast_radius"] == 4
     assert out["bu_loss_factor_inr"] == 40_000_000
     assert out["sle_inr"] == 4 * 40_000_000
-    # 16/32 controls → 1 - 0.5 = 0.5; gap = 0.2 + 0.8*0.5 = 0.6
+    # 18/36 controls → 1 - 0.5 = 0.5; gap = 0.2 + 0.8*0.5 = 0.6
     assert out["coverage_gap"] == pytest.approx(0.6, rel=1e-6)
     # ARO = 0.8 * 0.6 * baseline (BASELINE_EVENTS_PER_YEAR=0.6 in module)
     expected_aro = 0.8 * 0.6 * cyber_risk_quant.BASELINE_EVENTS_PER_YEAR

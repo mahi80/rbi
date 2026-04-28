@@ -4,7 +4,7 @@ Revision ID: 007
 Revises: 006
 Create Date: 2026-04-12
 
-Adds per-agent governance configuration (32 active controls), unique agent codes,
+Adds per-agent governance configuration (36 active controls, Q1-Q36), unique agent codes,
 template linkage, and the governance_templates repository table.
 """
 from typing import Sequence, Union

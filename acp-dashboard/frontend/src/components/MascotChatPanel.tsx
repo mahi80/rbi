@@ -75,7 +75,7 @@ const CAPABILITIES: Capability[] = [
   {
     icon: '🚨',
     title: 'Alerts',
-    subtitle: 'I pop a bubble the moment any of the 32 controls fires — no asking needed',
+    subtitle: 'I pop a bubble the moment any of the 36 controls fires — no asking needed',
     color: '#f59e0b',
     examples: [],
   },
@@ -258,7 +258,7 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
                   ? `watching · scanned ${scanner.last_scan_age_seconds}s ago`
                   : scanner?.running
                     ? 'watching · scanning…'
-                    : 'watching 32 controls · live'}
+                    : 'watching 36 controls · live'}
                 {learningBadge(learning) && (
                   <Tooltip title={learningTooltip(learning)}>
                     <span style={{
@@ -340,7 +340,7 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
               <div style={{ fontWeight: 700, color: '#0f172a', marginBottom: 4, fontSize: 14 }}>
                 👋 I am Q.
               </div>
-              The Continuum sent me to watch 32 controls across 8 frameworks. Tap an example or type your own — I am rather good at this.
+              The Continuum sent me to watch 36 controls across 8 frameworks. Tap an example or type your own — I am rather good at this.
             </div>
           )}
 
@@ -772,6 +772,13 @@ function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelPro
         const isRelax = alert.issue_type === 'relaxation_opportunity';
         const tint = SEVERITY_TINT[alert.severity] || SEVERITY_TINT.INFO;
         const nthToday = (alert.context as { nth_today?: number } | null)?.nth_today;
+        // v59.6 — show which narration layer wrote this alert.
+        // ollama (green) / groq (blue) / rules (grey) — operators
+        // can tell at a glance whether they're seeing SLM narration
+        // or the deterministic floor.
+        const narrationProvider = (
+          alert.context as { narration_provider?: string } | null
+        )?.narration_provider;
         return (
           <div
             key={alert.id}
@@ -826,6 +833,32 @@ function WatchPanel({ alerts, loading, scanner, onAck, onAction }: WatchPanelPro
                       padding: '2px 6px', borderRadius: 999, lineHeight: 1.2,
                     }}>
                       ×{nthToday}
+                    </span>
+                  </Tooltip>
+                )}
+                {!isDigest && !isRelax && narrationProvider && (
+                  <Tooltip
+                    title={
+                      narrationProvider === 'ollama'
+                        ? 'Narrated by local Ollama SLM (gemma3:4b on this VM — no data egress)'
+                        : narrationProvider === 'groq'
+                          ? 'Narrated by Groq cloud SLM (Ollama unavailable — fell back to cloud)'
+                          : 'Deterministic rule-based fallback (both Ollama and Groq are unreachable)'
+                    }
+                  >
+                    <span style={{
+                      background:
+                        narrationProvider === 'ollama' ? '#dcfce7'
+                          : narrationProvider === 'groq' ? '#dbeafe'
+                            : '#e2e8f0',
+                      color:
+                        narrationProvider === 'ollama' ? '#166534'
+                          : narrationProvider === 'groq' ? '#1e40af'
+                            : '#475569',
+                      fontSize: 9, fontWeight: 600, letterSpacing: 0.2,
+                      padding: '2px 6px', borderRadius: 4, lineHeight: 1.2,
+                    }}>
+                      {narrationProvider}
                     </span>
                   </Tooltip>
                 )}

@@ -52,6 +52,17 @@ RECALL_DEFAULT_DAYS: int = 90   # how far back recall() looks
 # so re-embedding on upgrade can detect "this row was hashed, swap it".
 FALLBACK_MODEL_ID = "fallback-hash:v1"
 
+# v59.6 — log dim-mismatch errors at most once per process (one log per
+# distinct (model_id, returned_dim) pair). Spamming the log on every tick
+# when the operator changed `ACP_OLLAMA_EMBED_MODEL` to a different-dim
+# model would obscure real errors.
+_DIM_MISMATCH_LOGGED: set[tuple[str, int]] = set()
+
+# v59.6 — log recall-drift warnings at most once per (skipped-count) per
+# process. When the operator changes the embedding model, existing rows
+# carry stale vectors; recall() filters them out and logs once.
+_RECALL_DRIFT_LOGGED: set[int] = set()
+
 
 # ── Embedding ───────────────────────────────────────────────────────────
 
@@ -91,6 +102,25 @@ def _embed_via_ollama(text: str) -> tuple[list[float], str] | None:
             return None
         # Coerce ints / numpy floats to plain Python floats for json-serialisation.
         vec = [float(x) for x in embedding]
+        # v59.6 — guard against operator swapping ACP_OLLAMA_EMBED_MODEL to
+        # a model with different output dim (e.g. mxbai-embed-large is
+        # 1024). Cosine similarity against existing 384-dim rows would
+        # silently truncate; recall results would be junk. Refuse the
+        # vector → caller falls back to the hash embedder which always
+        # honours DEFAULT_DIM.
+        if len(vec) != DEFAULT_DIM:
+            key = (OLLAMA_EMBED_MODEL, len(vec))
+            if key not in _DIM_MISMATCH_LOGGED:
+                _DIM_MISMATCH_LOGGED.add(key)
+                logger.error(
+                    "ollama embedding dim mismatch: model=%r returned %d-dim "
+                    "vector, expected %d (DEFAULT_DIM). Falling back to hash "
+                    "embedder. Set ACP_OLLAMA_EMBED_MODEL to a 384-dim model "
+                    "(e.g. nomic-embed-text) or re-embed all rows for the "
+                    "new dim.",
+                    OLLAMA_EMBED_MODEL, len(vec), DEFAULT_DIM,
+                )
+            return None
         return vec, f"{OLLAMA_EMBED_MODEL}:ollama"
     except Exception as e:  # noqa: BLE001
         logger.debug("ollama embed failed (%s)", e)
@@ -243,7 +273,7 @@ def recall(
     limit: int = 5,
     days: int = RECALL_DEFAULT_DAYS,
     now: datetime | None = None,
-    min_score: float = 0.05,
+    min_score: float = 0.30,
 ) -> list[dict]:
     """Return up to ``limit`` past mascot_alerts most-similar to ``query``.
 
@@ -257,7 +287,14 @@ def recall(
     When the query embedder produces a zero vector (e.g., empty query
     after tokenisation), returns []. When NO past alert has an
     embedding yet (cold-start), returns [] — caller should handle the
-    "no memory yet" state in the UI/chat."""
+    "no memory yet" state in the UI/chat.
+
+    ``min_score`` default is 0.30 (v59.6). The hash-fallback embedder
+    is bag-of-tokens; two unrelated alerts that share a single common
+    token can score around 0.05–0.20, so the previous 0.05 threshold
+    surfaced many false-positive matches. Real semantic matches via
+    nomic-embed-text comfortably reach ≥ 0.30. Callers that want
+    looser matching can pass ``min_score=0.1`` explicitly."""
     if not query or not query.strip():
         return []
 
@@ -266,7 +303,7 @@ def recall(
     except Exception:  # noqa: BLE001
         return []
 
-    query_vec, _query_model = embed_text(query)
+    query_vec, query_model = embed_text(query)
     if not any(query_vec):
         return []
 
@@ -284,17 +321,46 @@ def recall(
         logger.warning("recall query failed: %s", e)
         return []
 
+    # v59.6 — embedding-model-drift guard. When the operator switches
+    # `ACP_OLLAMA_EMBED_MODEL` to a different model (or upgrades from
+    # the hash-fallback to real Ollama), existing rows carry the OLD
+    # model's vectors. Their dimensions may differ; even when they
+    # match, comparing across models produces meaningless cosine scores.
+    # Skip rows whose embedding_model differs from the current query
+    # model. The operator can re-embed via the embed-tick worker (which
+    # already uses the current model on every call). Logged once per
+    # process to surface the drift without spamming.
+    query_dim = len(query_vec)
+    skipped_drift = 0
     scored: list[tuple[float, MascotAlertModel, str]] = []
     for row in rows:
         try:
+            row_model = (row.embedding_model or "").strip()
+            if row_model and row_model != query_model:
+                skipped_drift += 1
+                continue
             vec = json.loads(row.embedding_json or "[]") or []
             if not isinstance(vec, list):
+                continue
+            # Defence-in-depth: even when model_id matches, ensure dims
+            # line up. Mismatched dims would torrent garbage similarity
+            # scores; cosine() truncates to min(len), so a 384-vs-768
+            # comparison would silently use only the first 384 floats.
+            if len(vec) != query_dim:
+                skipped_drift += 1
                 continue
             score = cosine(query_vec, vec)
             if score >= min_score:
                 scored.append((score, row, row.embedding_model or ""))
         except Exception:  # noqa: BLE001
             continue
+    if skipped_drift and skipped_drift not in _RECALL_DRIFT_LOGGED:
+        _RECALL_DRIFT_LOGGED.add(skipped_drift)
+        logger.warning(
+            "recall: skipped %d row(s) with embedding_model != %r — "
+            "re-run the embed-tick to refresh stale vectors",
+            skipped_drift, query_model,
+        )
 
     scored.sort(key=lambda t: t[0], reverse=True)
     out: list[dict] = []

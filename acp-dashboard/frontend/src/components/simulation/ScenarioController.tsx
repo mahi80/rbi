@@ -12,7 +12,12 @@ export type AgentState = 'idle' | 'running' | 'paused' | 'blocked' | 'killed';
 export type ControlState = 'active' | 'firing' | 'blocking' | 'idle';
 export type ScenarioName = 'none' | 'normal' | 'pii' | 'budget' | 'kill';
 
-// All 32 controls with their ring assignment
+// All 36 controls (Q1-Q36) with their ring assignment.
+// v59.6 — was 32; now mirrors the SDK's _meta.py registry which has 36
+// contiguous entries. Ring split is 12/12/12 (safety/compliance/monitor)
+// for visual balance; ring assignment follows each control's _meta.py
+// category (Safety/Security → safety, Compliance/Access → compliance,
+// Observability/Metrics/Operations/Reliability → monitor).
 export interface ControlDef {
   q: string;
   name: string;
@@ -20,20 +25,25 @@ export interface ControlDef {
 }
 
 export const CONTROLS: ControlDef[] = [
-  // Ring 1: Safety (inner)
+  // Ring 1: Safety (inner) — 12 controls
   { q: 'Q1',  name: 'Loop Guard',        ring: 'safety' },
   { q: 'Q2',  name: 'Policy Engine',     ring: 'safety' },
   { q: 'Q5',  name: 'Saga Pattern',      ring: 'safety' },
   { q: 'Q8',  name: 'Data Security',     ring: 'safety' },
   { q: 'Q9',  name: 'Determinism',       ring: 'safety' },
   { q: 'Q16', name: 'Dependency Mgr',    ring: 'safety' },
+  { q: 'Q20', name: 'Agent Auth',        ring: 'safety' },
   { q: 'Q21', name: 'Disaster Recovery', ring: 'safety' },
   { q: 'Q24', name: 'Orchestrator',      ring: 'safety' },
+  { q: 'Q25', name: 'PII / DLP',         ring: 'safety' },
   { q: 'Q33', name: 'Rate Limiter',      ring: 'safety' },
-  // Ring 2: Compliance (middle)
-  { q: 'Q13', name: 'Compliance',        ring: 'compliance' },
-  { q: 'Q14', name: 'Fairness',          ring: 'compliance' },
-  { q: 'Q19', name: 'Consent',           ring: 'compliance' },
+  { q: 'Q36', name: 'MCP Server Trust',  ring: 'safety' },
+  // Ring 2: Compliance (middle) — 12 controls
+  { q: 'Q6',  name: 'Autonomy Tiers',      ring: 'compliance' },
+  { q: 'Q13', name: 'Compliance',          ring: 'compliance' },
+  { q: 'Q14', name: 'Fairness',            ring: 'compliance' },
+  { q: 'Q19', name: 'Consent',             ring: 'compliance' },
+  { q: 'Q26', name: 'Data Residency',      ring: 'compliance' },
   { q: 'Q28', name: 'Hallucination Guard', ring: 'compliance' },
   { q: 'Q29', name: 'Injection Firewall',  ring: 'compliance' },
   { q: 'Q30', name: 'Tool Permissions',    ring: 'compliance' },
@@ -41,7 +51,7 @@ export const CONTROLS: ControlDef[] = [
   { q: 'Q32', name: 'Provenance',          ring: 'compliance' },
   { q: 'Q34', name: 'Confidentiality',     ring: 'compliance' },
   { q: 'Q35', name: 'Data Flow',           ring: 'compliance' },
-  // Ring 3: Monitor (outer)
+  // Ring 3: Monitor (outer) — 12 controls
   { q: 'Q3',  name: 'Prompt Registry',   ring: 'monitor' },
   { q: 'Q4',  name: 'Tracing',           ring: 'monitor' },
   { q: 'Q7',  name: 'Quality Tracker',   ring: 'monitor' },
@@ -53,6 +63,7 @@ export const CONTROLS: ControlDef[] = [
   { q: 'Q18', name: 'Multi-Tenancy',     ring: 'monitor' },
   { q: 'Q22', name: 'SLA Monitor',       ring: 'monitor' },
   { q: 'Q23', name: 'Red Team',          ring: 'monitor' },
+  { q: 'Q27', name: 'Incident Escalation', ring: 'monitor' },
 ];
 
 export interface SimState {
@@ -118,7 +129,7 @@ export const useSimStore = create<SimState>((set, get) => ({
       // Activate all controls
       const allActive: Record<string, ControlState> = {};
       CONTROLS.forEach((c) => (allActive[c.q] = 'active'));
-      s({ controlStates: allActive, message: 'All 32 controls armed' });
+      s({ controlStates: allActive, message: 'All 36 controls armed' });
       await delay(800);
 
       // Run 10 iterations
