@@ -68,6 +68,12 @@ def acp_protect(agent: Any, guard: Any, framework: str | None = None) -> Any:
         from .adapters.evoagentx import EvoAgentXAdapter
         adapter = EvoAgentXAdapter(guard)
         return adapter.wrap_workflow(agent)
+    elif fw == "copilot_studio":
+        from .adapters.copilot_studio import CopilotStudioAdapter
+        adapter = CopilotStudioAdapter(guard)
+        wrapped = adapter.wrap_webhook_app(agent)
+        _auto_start_reporter(guard, framework="copilot_studio")
+        return wrapped
     else:
         return _wrap_generic(agent, guard)
 
@@ -100,6 +106,21 @@ def _detect_framework(agent: Any) -> str:
     # EvoAgentX: WorkFlow, WorkFlowGraph, CustomizeAgent
     if "evoagentx" in module or cls_name in ("WorkFlow", "WorkFlowGraph", "CustomizeAgent", "AgentManager"):
         return "evoagentx"
+
+    # Copilot Studio: customer hosts a FastAPI receiver that processes
+    # Power Automate POSTs (see acp.observability.providers.copilot_studio_webhook).
+    # Detect: a FastAPI app object with at least one /api/copilot/* route.
+    # Class-name check alone is too loose ("FastAPI" is generic) so we
+    # also require a copilot route to avoid false positives on plain
+    # FastAPI services.
+    if cls_name == "FastAPI" or "fastapi" in module.lower():
+        try:
+            for route in (getattr(agent, "routes", None) or []):
+                p = (getattr(route, "path", "") or "").lower()
+                if "/api/copilot" in p or "copilot/telemetry" in p:
+                    return "copilot_studio"
+        except Exception:
+            pass  # Best-effort; fall through to generic detection
 
     # Check for common tool patterns
     if hasattr(agent, "tools") and isinstance(getattr(agent, "tools"), (list, dict)):

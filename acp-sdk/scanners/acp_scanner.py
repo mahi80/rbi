@@ -141,6 +141,11 @@ FRAMEWORK_IMPORTS = {
     ],
     "copilot": [
         "botbuilder", "microsoft.agents", "botframework",
+        # v0.4.4: customers can also host the Copilot telemetry webhook
+        # receiver as a FastAPI app — the integration point in that
+        # shape is the FastAPI() construction. Detected by the import
+        # of emit_copilot_event from the acp helper.
+        "acp.observability.providers.copilot_studio_webhook",
     ],
     "mcp": [
         "mcp", "mcp.server", "mcp.client", "mcp.server.fastmcp",
@@ -260,6 +265,14 @@ FRAMEWORK_CALLS = {
     "evoagentx": {
         "execute": ("compilation", "Workflow execution — add govern() here"),
         "add_agent": ("definition", "Agent registration"),
+    },
+    "copilot": {
+        # FastAPI() construction is the integration point when the
+        # customer is hosting a Copilot telemetry webhook receiver.
+        # Gated by the import-detection rule below — only fires when
+        # acp.observability.providers.copilot_studio_webhook (or one
+        # of the Bot Framework imports) is present.
+        "FastAPI": ("compilation", "Copilot Studio webhook host — add govern() here"),
     },
 }
 
