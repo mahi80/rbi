@@ -1,8 +1,11 @@
 """Zip-upload onboarding path (v60.1).
 
-Revision ID: 039
-Revises: 038
+Revision ID: 041
+Revises: 040
 Create Date: 2026-04-28
+
+Renumbered from 039 → 041 because PR #24 collided with our 038/039.
+Chains off 040_sandbox_verify_pipeline (which itself chains off 039).
 
 Adds the columns that let a developer onboard by uploading a zip instead
 of pointing at a GitHub repo. Same pipeline downstream (apply_clone +
@@ -38,8 +41,8 @@ from alembic import op
 from sqlalchemy import inspect
 
 
-revision: str = "039"
-down_revision: Union[str, None] = "038"
+revision: str = "041"
+down_revision: Union[str, None] = "040"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
