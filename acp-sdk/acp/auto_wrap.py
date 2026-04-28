@@ -80,6 +80,12 @@ def acp_protect(agent: Any, guard: Any, framework: str | None = None) -> Any:
         wrapped = adapter.wrap_webhook_app(agent)
         _auto_start_reporter(guard, framework="copilot_studio")
         return wrapped
+    elif fw == "bedrock_agentcore":
+        from .adapters.bedrock_agentcore import BedrockAgentCoreAdapter
+        adapter = BedrockAgentCoreAdapter(guard)
+        wrapped = adapter.wrap_agentcore_app(agent)
+        _auto_start_reporter(guard, framework="bedrock_agentcore")
+        return wrapped
     else:
         return _wrap_generic(agent, guard)
 
@@ -101,6 +107,16 @@ def _detect_framework(agent: Any) -> str:
         "BaseAgent", "AgentExecutor", "AgentMiddlewareLayer",
     ):
         return "microsoft_agent_framework"
+
+    # AWS Bedrock AgentCore (the new Oct-2025 runtime, distinct from
+    # the older "bedrock" framework which is Strands-based). Detected
+    # via the bedrock_agentcore module path or the BedrockAgentCoreApp
+    # class name. Routed to its own _wrap_bedrock_agentcore branch
+    # above — DO NOT confuse with cls_name=="Agent" which is Strands.
+    if module.startswith("bedrock_agentcore") or cls_name in (
+        "BedrockAgentCoreApp",
+    ):
+        return "bedrock_agentcore"
 
     # CrewAI: Agent, Crew
     if "crewai" in module or cls_name in ("Agent", "Crew"):

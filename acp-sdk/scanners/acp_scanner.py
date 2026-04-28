@@ -167,6 +167,11 @@ FRAMEWORK_IMPORTS = {
         "agent_framework.foundry", "agent_framework.openai",
         "agent_framework.workflows",
     ],
+    "bedrock_agentcore": [
+        # PyPI: bedrock-agentcore (new Oct-2025 AWS runtime). Distinct
+        # from the older "bedrock" framework (Strands-based) above.
+        "bedrock_agentcore", "bedrock_agentcore.runtime",
+    ],
 }
 
 FRAMEWORK_CLASSES = {
@@ -180,6 +185,7 @@ FRAMEWORK_CLASSES = {
     "a2a": {"A2AClient", "A2AServer", "AgentCard", "Agent", "App", "InMemoryRunner"},
     "evoagentx": {"WorkFlowGraph", "WorkFlowNode", "WorkFlowEdge", "WorkFlow", "CustomizeAgent", "AgentManager"},
     "microsoft_agent_framework": {"BaseAgent", "AgentExecutor", "ChatAgent"},
+    "bedrock_agentcore": {"BedrockAgentCoreApp"},
 }
 
 FRAMEWORK_CALLS = {
@@ -292,6 +298,11 @@ FRAMEWORK_CALLS = {
         # right wrap target. Listed for observability findings only.
         "run": ("invocation", "MSAF agent execution"),
         "run_stream": ("invocation", "MSAF agent streaming"),
+    },
+    "bedrock_agentcore": {
+        # BedrockAgentCoreApp() construction is the integration point —
+        # govern() wraps the app before @app.entrypoint runs.
+        "BedrockAgentCoreApp": ("compilation", "AgentCore App — add govern() here"),
     },
 }
 
@@ -1179,6 +1190,7 @@ FRAMEWORK_LABELS = {
     "a2a": "A2A (Agent-to-Agent)",
     "evoagentx": "EvoAgentX",
     "microsoft_agent_framework": "Microsoft Agent Framework",
+    "bedrock_agentcore": "AWS Bedrock AgentCore",
 }
 
 
