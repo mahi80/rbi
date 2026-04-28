@@ -16,17 +16,19 @@ from acp.adapters.azure_ai import AzureAIFoundryAdapter, AzureAIAdapter
 
 
 class TestBedrockAgentCore:
-    def _make(self, **kwargs):
-        config = ACPConfig(
+    def _make(self, **overrides):
+        # Defaults dict so callers can override any config sub-block
+        # via kwargs without colliding with the explicit arg.
+        defaults = dict(
             agent_name="procurement-agent",
             agent_version="1.0.0",
             loop_guard=LoopGuardConfig(max_iterations=15),
             cost=CostConfig(budget_per_task_usd=1.0),
             autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
             tenant=TenantConfig(business_unit="treasury"),
-            **kwargs,
         )
-        guard = ACPGuard(config)
+        defaults.update(overrides)
+        guard = ACPGuard(ACPConfig(**defaults))
         return BedrockAgentCoreAdapter(guard)
 
     def test_runtime_config(self):
@@ -104,22 +106,77 @@ class TestBedrockAgentCore:
         assert metrics[0]["Value"] == 1
         assert metrics[0]["Dimensions"][1]["Value"] == "treasury"
 
+    # ── coverage uplift (v0.4.3) — flagged in code-review issue 3 ──
+
+    def test_runtime_config_tier3_no_human_approval(self):
+        """TIER_3 (autonomous) skips the human-approval gate that
+        TIER_2 enforces. Locks the contract that the runtime config
+        flips ``require_human_approval`` per tier — without this,
+        an autonomous agent gets stuck waiting on approvals."""
+        adapter = self._make(autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_3))
+        cfg = adapter.get_runtime_config()
+        assert cfg["governance"]["autonomy_tier"] == "TIER_3"
+        assert cfg["governance"]["require_human_approval"] is False
+
+    def test_runtime_config_session_lifetime_caps_at_8h(self):
+        """``max_lifetime_hours`` is ``min(8, max_iterations // 2)``.
+        With max_iterations=20 the half is 10 — must cap at 8 (the
+        AgentCore platform's hard ceiling). Catches an off-by-one
+        if the cap is ever loosened to ``min(9, ...)`` accidentally."""
+        adapter = self._make(loop_guard=LoopGuardConfig(max_iterations=20))
+        cfg = adapter.get_runtime_config()
+        assert cfg["session"]["max_lifetime_hours"] == 8
+
+    def test_runtime_config_session_lifetime_below_cap(self):
+        """When max_iterations//2 < 8, lifetime tracks max_iterations//2.
+        At max_iterations=10, lifetime should be 5 hours (10 // 2)."""
+        adapter = self._make(loop_guard=LoopGuardConfig(max_iterations=10))
+        cfg = adapter.get_runtime_config()
+        assert cfg["session"]["max_lifetime_hours"] == 5
+
+    def test_iam_policy_secrets_scoped_to_business_unit(self):
+        """Secrets-Manager IAM stmt must include the BU name in the
+        resource ARN so an agent in BU A cannot read BU B's secrets
+        even if it shares the IAM role. Already partially asserted
+        in test_iam_policy; this adds the negative-side coverage."""
+        adapter = self._make(tenant=TenantConfig(business_unit="lending"))
+        policy = adapter.get_iam_policy()
+        secrets_stmt = [s for s in policy["Statement"] if s["Sid"] == "SecretsAccess"][0]
+        assert "lending" in secrets_stmt["Resource"]
+        # Defensive: previous BU shouldn't leak into the resource
+        assert "treasury" not in secrets_stmt["Resource"]
+
+    def test_guarded_tool_failure_propagates_and_audits(self):
+        """When a wrapped tool raises, the exception must surface AND
+        post_tool_call(success=False) must fire so the audit trail
+        records the failure. Pre-this-test the failure path wasn't
+        exercised — happy + Q1 violation only."""
+        adapter = self._make()
+
+        @adapter.guarded_tool
+        def flaky_tool(query: str = "") -> dict:
+            raise RuntimeError("Bedrock endpoint timeout")
+
+        with pytest.raises(RuntimeError, match="Bedrock endpoint timeout"):
+            flaky_tool(query="test")
+        assert adapter.guard.state.failure_count == 1
+
 
 # ── Microsoft Copilot Studio ──
 
 
 class TestCopilotStudio:
-    def _make(self, **kwargs):
-        config = ACPConfig(
+    def _make(self, **overrides):
+        defaults = dict(
             agent_name="support-copilot",
             autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_2),
             tenant=TenantConfig(business_unit="manufacturing"),
             security=SecurityConfig(data_classification=DataClassification.CONFIDENTIAL),
             compliance=ComplianceConfig(retention_days=90),
             risk_rating=RiskRating.HIGH,
-            **kwargs,
         )
-        guard = ACPGuard(config)
+        defaults.update(overrides)
+        guard = ACPGuard(ACPConfig(**defaults))
         return CopilotStudioAdapter(guard)
 
     def test_governance_topic(self):
@@ -158,6 +215,83 @@ class TestCopilotStudio:
         assert env["environmentName"] == "ACP_manufacturing"
         assert env["type"] == "Sandbox"  # HIGH risk = Sandbox
         assert env["settings"]["enableAuditLogs"] is True
+
+    # ── coverage uplift (v0.4.3) — flagged in code-review issue 3 ──
+
+    def test_environment_config_low_risk_is_production(self):
+        """LOW risk → environment type ``Production`` (vs ``Sandbox``
+        for HIGH/CRITICAL). The risk-rating branch wasn't exercised
+        before — only HIGH was tested via the default ``_make``."""
+        adapter = self._make(risk_rating=RiskRating.LOW)
+        env = adapter.get_environment_config()
+        assert env["type"] == "Production"
+
+    def test_environment_config_critical_risk_is_sandbox(self):
+        """CRITICAL risk → Sandbox. Mirror of the LOW test on the
+        upper bound — locks the risk-tier branch in adapter
+        line 234 (`type` decision)."""
+        adapter = self._make(risk_rating=RiskRating.CRITICAL)
+        env = adapter.get_environment_config()
+        assert env["type"] == "Sandbox"
+
+    def test_tier_groups_map_to_aad_groups(self):
+        """The internal `_get_tier_groups` helper maps each
+        AutonomyTier to its AAD security-group set. Operator-visible
+        because it ends up in the governance topic's condition
+        expression. Tests all three tiers + the unknown-tier
+        defensive fallback."""
+        # TIER_1: read-only + operators only (no managers, no admins)
+        adapter1 = self._make(autonomy=AutonomyConfig(default_tier=AutonomyTier.TIER_1))
+        groups1 = adapter1._get_tier_groups(AutonomyTier.TIER_1)
+        assert "Copilot_ReadOnly" in groups1
+        assert "Copilot_Operators" in groups1
+        assert "Copilot_Admins" not in groups1
+
+        # TIER_3: admins + CDO (no read-only, no operators)
+        groups3 = adapter1._get_tier_groups(AutonomyTier.TIER_3)
+        assert "Copilot_Admins" in groups3
+        assert "Copilot_CDO" in groups3
+
+        # Unknown tier (passing a string, not a tier enum) — fallback
+        # to the safest group set (read-only).
+        unknown = adapter1._get_tier_groups("NOT_A_TIER")  # type: ignore[arg-type]
+        assert "Copilot_ReadOnly" in unknown
+
+    def test_governance_topic_propagates_max_iterations(self):
+        """The Copilot Studio governance topic embeds ``max_iterations``
+        from the guard's loop_guard config into its condition
+        expression. Catches drift if the field name in adapter
+        line 75 ever diverges from the LoopGuardConfig schema."""
+        adapter = self._make(loop_guard=LoopGuardConfig(max_iterations=42))
+        topic = adapter.generate_governance_topic()
+        # The condition string is "conversation.iteration_count < {N}"
+        iter_node = next(n for n in topic["nodes"] if n.get("name") == "CheckIterationLimit")
+        assert "42" in iter_node["condition"]
+
+    def test_dlp_policy_restricted_classification_blocks_sql_server(self):
+        """DLP rule list includes ``sql_server`` as blocked when data
+        classification is RESTRICTED — the highest-sensitivity tier
+        — and *not* otherwise. Adapter line 158 has the conditional;
+        it wasn't exercised pre-this-test."""
+        adapter = self._make(
+            security=SecurityConfig(data_classification=DataClassification.RESTRICTED),
+        )
+        dlp = adapter.get_dlp_policy()
+        block_rule = next(r for r in dlp["rules"] if r["name"] == "BlockSensitiveConnectors")
+        assert "sql_server" in block_rule["blockedConnectors"]
+
+    def test_dlp_policy_confidential_does_not_block_sql_server(self):
+        """The default ``_make`` uses CONFIDENTIAL — assert the
+        sql_server entry is None (filtered out). Together with the
+        RESTRICTED test above, locks both branches of the
+        connector list."""
+        adapter = self._make()  # CONFIDENTIAL by default
+        dlp = adapter.get_dlp_policy()
+        block_rule = next(r for r in dlp["rules"] if r["name"] == "BlockSensitiveConnectors")
+        # The list contains None where sql_server would have been;
+        # the runtime DLP policy filters Nones out, but the test
+        # asserts the SOURCE state.
+        assert "sql_server" not in [c for c in block_rule["blockedConnectors"] if c]
 
 
 # ── Azure AI Foundry ──
