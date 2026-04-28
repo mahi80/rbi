@@ -2,15 +2,16 @@ import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   Typography, Steps, Card, Form, Input, Select, Radio, InputNumber, Switch,
   Button, Space, Checkbox, Descriptions, Tag, Alert, message, Divider, Tooltip,
-  Statistic, Badge, Row, Col, Collapse, Spin,
+  Statistic, Badge, Row, Col, Collapse, Spin, Upload,
 } from 'antd';
 import {
   PlusOutlined, MinusCircleOutlined, QuestionCircleOutlined,
   DollarOutlined, RobotOutlined, SafetyCertificateOutlined,
-  ThunderboltOutlined, ApiOutlined,
+  ThunderboltOutlined, ApiOutlined, InboxOutlined, CloudUploadOutlined,
+  GithubOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import { useSubmitOnboarding } from '../api/hooks/useOnboarding';
+import { useSubmitOnboarding, useUploadOnboarding } from '../api/hooks/useOnboarding';
 import { useTemplates } from '../api/hooks/useTemplates';
 import { useQuery } from '@tanstack/react-query';
 import api from '../api/client';
@@ -93,6 +94,10 @@ export default function OnboardAgent() {
   const [customFw, setCustomFw] = useState('');
   const navigate = useNavigate();
   const submitOnboarding = useSubmitOnboarding();
+  // v60.1 — zip-upload onboarding for customers without a GitHub PAT
+  const uploadOnboarding = useUploadOnboarding();
+  const [sourceType, setSourceType] = useState<'github' | 'zip'>('github');
+  const [uploadedZip, setUploadedZip] = useState<File | null>(null);
   const { data: templates } = useTemplates();
 
   // Enterprise config (BUs, processes, frameworks)
@@ -451,6 +456,30 @@ export default function OnboardAgent() {
       vector_store: agentType === 'rag' ? v.vector_store : undefined,
       embedding_model: agentType === 'rag' ? v.embedding_model : undefined,
     };
+    // v60.1 — branch on source. Zip-upload customers don't share a PAT
+    // and there's no repo to clone, so we POST multipart with the file
+    // bytes + JSON metadata to a separate endpoint.
+    if (sourceType === 'zip') {
+      if (!uploadedZip) {
+        message.error('Please upload a zip file first');
+        return;
+      }
+      // Strip the git fields the upload endpoint will ignore — keeps the
+      // metadata payload tight and avoids leaking anything sensitive that
+      // happened to land in form state for the github path.
+      const { repo_url, repo_subdir, git_branch, git_token, ...uploadMetadata } = payload as any;
+      void repo_url; void repo_subdir; void git_branch; void git_token;
+      uploadOnboarding.mutate({ codeZip: uploadedZip, metadata: uploadMetadata }, {
+        onSuccess: () => {
+          setUploadedZip(null);
+          message.success('Zip uploaded! AEGIS vulnerability scan running on extracted code...');
+          navigate('/onboarding');
+        },
+        onError: (err: any) => message.error(err?.response?.data?.error || 'Upload failed'),
+      });
+      return;
+    }
+
     submitOnboarding.mutate(payload, {
       onSuccess: (data: any) => {
         // H4 fix (2026-04-27): clear the GitHub/GitLab PAT from form
@@ -581,14 +610,86 @@ export default function OnboardAgent() {
               <Input placeholder="e.g. lending-investment-advisory" />
             </Form.Item>
 
-            <Divider>Connect Repository</Divider>
+            <Divider>Connect Source Code</Divider>
 
+            {/* v60.1 — source toggle. Default Git for the existing flow.
+                Zip upload exists for buyers who can't share a PAT
+                (corporate policy, SAML/SSO friction, air-gapped). */}
+            <Form.Item label="Source" extra={
+              sourceType === 'zip'
+                ? "Upload a .zip of your repo. ACP runs AEGIS + sandbox-verify in an isolated container, then produces a downloadable patch bundle you apply to your repo manually. No PAT required."
+                : "Connect to GitHub/GitLab. ACP clones, scans, and (post-CIO approval) opens a PR on your repo with the governance patch."
+            }>
+              <Radio.Group
+                value={sourceType}
+                onChange={e => { setSourceType(e.target.value); setUploadedZip(null); setRepos(null); }}
+                optionType="button" buttonStyle="solid"
+              >
+                <Radio.Button value="github"><GithubOutlined /> Connect to Git</Radio.Button>
+                <Radio.Button value="zip"><CloudUploadOutlined /> Upload zip file</Radio.Button>
+              </Radio.Group>
+            </Form.Item>
+
+            {sourceType === 'zip' && (
+              <>
+                <Form.Item label="Code zip" required extra={
+                  uploadedZip
+                    ? `${uploadedZip.name} — ${(uploadedZip.size / 1024 / 1024).toFixed(2)} MB`
+                    : 'Zip the root of your agent repo. Max 50 MB. Must include a Dockerfile (or we\'ll synthesize a Python/FastAPI default).'
+                }>
+                  <Upload.Dragger
+                    accept=".zip,application/zip,application/x-zip-compressed"
+                    maxCount={1}
+                    multiple={false}
+                    showUploadList={false}
+                    beforeUpload={(file) => {
+                      const sizeMB = file.size / 1024 / 1024;
+                      if (sizeMB > 50) {
+                        message.error(`Zip is ${sizeMB.toFixed(1)} MB — exceeds 50 MB cap`);
+                        return Upload.LIST_IGNORE;
+                      }
+                      setUploadedZip(file);
+                      return false;  // never auto-upload; we POST it on Submit
+                    }}
+                  >
+                    <p className="ant-upload-drag-icon"><InboxOutlined /></p>
+                    <p className="ant-upload-text">
+                      {uploadedZip ? `Replace: ${uploadedZip.name}` : 'Click or drag your code .zip here'}
+                    </p>
+                    <p className="ant-upload-hint" style={{ fontSize: 11 }}>
+                      Stays on the dashboard host until CIO approval. Sandbox runs in an isolated Docker container.
+                    </p>
+                  </Upload.Dragger>
+                </Form.Item>
+
+                <Form.Item name="framework" label="Framework" initialValue="LangGraph"
+                  extra="Auto-detection isn't possible without a clone — please confirm.">
+                  <Select options={[
+                    { value: 'LangGraph', label: 'LangGraph' },
+                    { value: 'CrewAI', label: 'CrewAI' },
+                    { value: 'Microsoft Agent Framework', label: 'Microsoft Agent Framework' },
+                    { value: 'Bedrock AgentCore', label: 'AWS Bedrock AgentCore' },
+                    { value: 'Databricks Mosaic AI', label: 'Databricks Mosaic AI' },
+                    { value: 'Copilot Studio', label: 'Microsoft Copilot Studio' },
+                    { value: 'OpenAI Agents', label: 'OpenAI Agents SDK' },
+                    { value: 'Azure AI Agent', label: 'Azure AI Agent' },
+                    { value: 'MCP', label: 'Model Context Protocol' },
+                    { value: 'A2A', label: 'A2A' },
+                    { value: 'EvoAgentX', label: 'EvoAgentX' },
+                    { value: 'Other', label: 'Other / Custom' },
+                  ]} />
+                </Form.Item>
+              </>
+            )}
+
+            {sourceType === 'github' && (
             <Form.Item name="git_access_token" label="Git Access Token" rules={[{ required: true }]}
               extra="Enter your GitHub/GitLab token to browse repos. Stored encrypted.">
               <Input.Password placeholder="ghp_... or glpat-..." onChange={(e) => { setRepos(null); setHasToken(!!e.target.value); }} />
             </Form.Item>
+            )}
 
-            {!repos && hasToken && (
+            {sourceType === 'github' && !repos && hasToken && (
               <Button type="primary" icon={<PlusOutlined />} style={{ marginBottom: 16 }}
                 loading={reposLoading}
                 onClick={async () => {
@@ -608,7 +709,7 @@ export default function OnboardAgent() {
               </Button>
             )}
 
-            {repos && repos.length > 0 && (
+            {sourceType === 'github' && repos && repos.length > 0 && (
               <Form.Item name="repo_url" label={`Select Repository (${repos.length} found)`} rules={[{ required: true }]}>
                 <Select showSearch placeholder="Search and select repo..." optionFilterProp="label"
                   onChange={async (val: string) => {
@@ -637,7 +738,7 @@ export default function OnboardAgent() {
               </Form.Item>
             )}
 
-            {branches && branches.length > 0 && (
+            {sourceType === 'github' && branches && branches.length > 0 && (
               <Form.Item name="git_branch" label={`Branch (${branches.length} found)`}>
                 <Select showSearch placeholder="Select branch"
                   onChange={() => { setDirs(null); setCurrentPath(''); }}
@@ -648,7 +749,7 @@ export default function OnboardAgent() {
               </Form.Item>
             )}
 
-            {selectedRepo && (
+            {sourceType === 'github' && selectedRepo && (
               <Space style={{ marginBottom: 16 }}>
                 <Button size="small" loading={dirsLoading} onClick={() => loadDirs(currentPath)}>
                   {dirs ? 'Refresh' : 'Browse Folders'}
@@ -665,7 +766,7 @@ export default function OnboardAgent() {
               </Space>
             )}
 
-            {dirs && dirs.length > 0 && (
+            {sourceType === 'github' && dirs && dirs.length > 0 && (
               <div style={{ marginBottom: 16 }}>
                 <Space wrap size={4}>
                   {dirs.map((d: any) => (
@@ -683,16 +784,22 @@ export default function OnboardAgent() {
               </div>
             )}
 
-            <Form.Item name="repo_subdir" label="Subdirectory" extra="Selected from browser or type manually">
-              <Input placeholder="e.g. clients/nivesh" />
-            </Form.Item>
+            {sourceType === 'github' && (
+              <Form.Item name="repo_subdir" label="Subdirectory" extra="Selected from browser or type manually">
+                <Input placeholder="e.g. clients/nivesh" />
+              </Form.Item>
+            )}
             {/* git_branch set by branch selector above */}
 
             <Alert type="info" style={{ marginTop: 8 }}
-              message="On submit: AEGIS vulnerability scan runs immediately. Framework, sub-agents, and protocols auto-detected from code." />
+              message={
+                sourceType === 'zip'
+                  ? "On submit: zip extracted, AEGIS vulnerability scan + ACP scanner run on extracted code. Post-CIO approval, sandbox-verify produces a downloadable patch bundle."
+                  : "On submit: AEGIS vulnerability scan runs immediately. Framework, sub-agents, and protocols auto-detected from code."
+              } />
 
             {/* ── Framework Auto-Detection Badge ── */}
-            {selectedRepo && (
+            {sourceType === 'github' && selectedRepo && (
               <Card size="small" style={{
                 marginTop: 16, background: '#fafafa',
                 borderLeft: `4px solid ${detectedFramework ? '#6366f1' : '#d1d5db'}`,
@@ -1138,7 +1245,8 @@ export default function OnboardAgent() {
           {step > 0 && <Button onClick={() => setStep(s => s - 1)}>Previous</Button>}
           {step < 3 && <Button type="primary" onClick={() => setStep(s => s + 1)}>Next</Button>}
           {step === 3 && (
-            <Button type="primary" size="large" onClick={handleSubmit} loading={submitOnboarding.isPending}>
+            <Button type="primary" size="large" onClick={handleSubmit}
+              loading={submitOnboarding.isPending || uploadOnboarding.isPending}>
               Submit for BU Head Approval
             </Button>
           )}

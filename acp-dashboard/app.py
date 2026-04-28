@@ -5210,6 +5210,330 @@ async def submit_onboarding(request: Request):
             "next": "PENDING_BU_REVIEW"}
 
 
+# ─── Zip-upload onboarding (v60.1) ────────────────────────────────────────
+
+def _extract_and_scan_zip(zip_bytes: bytes, req_id: str) -> tuple[dict, list, dict, bytes | str, str]:
+    """Mirror of _clone_and_scan for the zip-upload path. Extracts the
+    uploaded zip into a temp dir, runs the ACP scanner + AEGIS, cleans up.
+
+    Returns (acp_report, vuln_findings, vuln_summary, vuln_pdf, error_string)
+    — same shape as _clone_and_scan so the submit-side logic stays uniform.
+    """
+    import shutil
+    tmpdir = f"/tmp/acp_upload_scan_{req_id}"
+    if os.path.isdir(tmpdir):
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    os.makedirs(tmpdir, exist_ok=True)
+
+    try:
+        # Use the orchestrator's safety-guarded extract — same caps protect
+        # the submit endpoint as protect the pipeline. Catches zipbombs +
+        # path traversal before AEGIS even sees the bytes.
+        try:
+            from onboarding_pipeline import extract_zip_safe, ZipExtractError
+            extract_zip_safe(zip_bytes, tmpdir)
+        except ZipExtractError as e:
+            return {}, [], {}, "", f"zip rejected: {e!s}"
+        except Exception as e:
+            return {}, [], {}, "", f"zip extract error: {e!s}"
+
+        scan_dir = tmpdir
+
+        # ── ACP Governance Scanner ──
+        acp_report = {}
+        import sys
+        sys.path.insert(0, "/app/acp-sdk/scanners")
+        try:
+            from acp_scanner import UniversalScanner
+        except ImportError:
+            sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "acp-sdk", "scanners"))
+            try:
+                from acp_scanner import UniversalScanner
+            except ImportError:
+                UniversalScanner = None
+        if UniversalScanner:
+            scanner = UniversalScanner(scan_dir)
+            report = scanner.scan()
+            from dataclasses import asdict
+            acp_report = asdict(report)
+
+        # ── AEGIS Vulnerability Scanner ──
+        vuln_findings = []
+        vuln_summary = {}
+        vuln_pdf = ""
+        aegis_error = ""
+        try:
+            from vuln_scanner import run_vuln_scan
+            vuln_findings, vuln_summary, vuln_pdf = run_vuln_scan(scan_dir, req_id)
+        except Exception as ve:
+            aegis_error = str(ve)[:200]
+            logger.warning(f"[AEGIS] Zip scan failed for {req_id}: {ve}")
+            vuln_summary = {"error": aegis_error}
+        if isinstance(vuln_summary, dict):
+            vuln_summary["_aegis_error"] = aegis_error
+
+        return acp_report, vuln_findings, vuln_summary, vuln_pdf, ""
+    except Exception as e:
+        return {}, [], {}, "", str(e)[:500]
+    finally:
+        if os.path.exists(tmpdir):
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@app.post("/api/onboarding/upload")
+async def submit_onboarding_upload(request: Request):
+    """Multipart upload variant of /api/onboarding for customers who can't
+    or won't share a GitHub PAT (v60.1). Accepts a code zip + a JSON
+    metadata field with the same shape the wizard would have POSTed to
+    /api/onboarding.
+
+    Form fields:
+      - code_zip: UploadFile  (the zip; required)
+      - metadata: str         (JSON-encoded: bu_name, process_name,
+                               agent_code, agent_name, framework,
+                               governance_config, criticality, etc.)
+
+    On success: identical response shape to /api/onboarding.
+    """
+    user, role = _get_user_role(request)
+    form = await request.form()
+
+    upload = form.get("code_zip")
+    if upload is None or not hasattr(upload, "filename"):
+        return JSONResponse({"error": "missing code_zip file"}, 400)
+
+    # Pre-cap: read the upload bytes with a hard size ceiling so a malicious
+    # client can't OOM the dashboard by streaming an enormous payload.
+    max_bytes = int(os.environ.get("ACP_UPLOAD_MAX_BYTES", str(50 * 1024 * 1024)))
+    zip_bytes = b""
+    try:
+        # Starlette's UploadFile.read() loads everything; we cap by reading
+        # in chunks and bailing if we exceed max_bytes.
+        chunk_size = 1024 * 1024
+        while True:
+            chunk = await upload.read(chunk_size)
+            if not chunk:
+                break
+            zip_bytes += chunk
+            if len(zip_bytes) > max_bytes:
+                return JSONResponse(
+                    {"error": f"upload exceeds {max_bytes} bytes — increase ACP_UPLOAD_MAX_BYTES if intentional"},
+                    413,
+                )
+    finally:
+        try:
+            await upload.close()
+        except Exception:
+            pass
+
+    if not zip_bytes:
+        return JSONResponse({"error": "uploaded code_zip is empty"}, 400)
+
+    # Parse metadata JSON
+    metadata_raw = form.get("metadata", "{}")
+    if hasattr(metadata_raw, "filename"):  # accidentally a file
+        metadata_raw = (await metadata_raw.read()).decode("utf-8", errors="replace")
+    try:
+        body = json.loads(metadata_raw) if isinstance(metadata_raw, str) else {}
+    except Exception as e:
+        return JSONResponse({"error": f"metadata is not valid JSON: {e!s}"}, 400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "metadata must be a JSON object"}, 400)
+
+    req_id = f"onb_{uuid.uuid4().hex[:8]}"
+    upload_filename = (getattr(upload, "filename", "") or "upload.zip")[:256]
+
+    # Build governance config — same logic as the JSON endpoint
+    gc = {}
+    tmpl_id = str(body.get("template_id", "")).strip() or None
+    if tmpl_id:
+        t = _get_template(tmpl_id)
+        if t:
+            gc = t.get("config", {})
+    if body.get("governance_config"):
+        custom = body["governance_config"]
+        gc = custom if isinstance(custom, dict) else json.loads(custom)
+    sub_agents = body.get("sub_agents", [])
+    if isinstance(sub_agents, str):
+        sub_agents = json.loads(sub_agents)
+    criticality = str(body.get("criticality", "STANDARD")).strip().upper()
+    gc = _apply_criticality_to_config(gc, criticality)
+    workflow_budget = float(body.get("workflow_budget_usd", 50.0))
+    per_million = float(body.get("per_million_tokens_usd", 3.0))
+    gc.setdefault("cost", {})["workflow_budget_usd"] = workflow_budget
+    gc.setdefault("cost", {})["per_million_tokens_usd"] = per_million
+
+    with _db_session() as s:
+        onb = OnboardingRequestModel(
+            id=req_id,
+            status="PENDING_BU_REVIEW",
+            submitted_by=user.get("email", "anonymous"),
+            submitted_at=datetime.utcnow(),
+            bu_name=str(body.get("bu_name", "")).strip(),
+            process_name=str(body.get("process_name", "")).strip(),
+            subprocess_name=str(body.get("subprocess_name", "")).strip(),
+            agent_code=str(body.get("agent_code", "")).strip().upper(),
+            agent_name=str(body.get("agent_name", "")).strip(),
+            agent_description=str(body.get("agent_description", "")).strip(),
+            framework=str(body.get("framework", "LangGraph")).strip(),
+            repo_url="",  # zip path has no remote
+            endpoint=str(body.get("endpoint", "")).strip(),
+            git_provider="",
+            git_branch="",
+            git_token_encrypted="",  # no PAT for zip path
+            criticality=criticality,
+            workflow_budget_usd=workflow_budget,
+            per_million_tokens_usd=per_million,
+            budget_extendable=body.get("budget_extendable", True),
+            budget_extension_limit_usd=float(body.get("budget_extension_limit_usd", 200.0)),
+            risk_level=str(body.get("risk_level", "MEDIUM")).strip(),
+            risk_justification=str(body.get("risk_justification", "")).strip(),
+            template_id=tmpl_id,
+            governance_config_json=json.dumps(gc),
+            sub_agents_json=json.dumps(sub_agents),
+            # v60.1 zip fields
+            source_type="zip",
+            uploaded_code_zip=zip_bytes,
+            uploaded_code_filename=upload_filename,
+        )
+
+        onb.scan_status = "scanning"
+        s.add(onb)
+        s.commit()
+
+        scan_report, vuln_findings, vuln_summary, vuln_pdf, scan_error = _extract_and_scan_zip(
+            zip_bytes, req_id,
+        )
+        if scan_error:
+            onb.scan_status = "failed"
+            onb.scan_error = scan_error
+        else:
+            onb.scan_status = "completed"
+            onb.scan_report_json = json.dumps(scan_report)
+            detected_fw = scan_report.get("primary_framework", "")
+            if detected_fw and detected_fw != "unknown":
+                onb.framework = detected_fw
+            detected_edges = scan_report.get("workflow_edges", [])
+            if detected_edges:
+                onb.workflow_edges_json = json.dumps(detected_edges)
+            # Same scan-quality warnings as the github path
+            scan_warnings = []
+            if not scan_report.get("frameworks_detected"):
+                scan_warnings.append("FRAMEWORK_NOT_DETECTED: No AI framework found in codebase")
+            if scan_report.get("primary_framework") == "unknown":
+                scan_warnings.append("UNKNOWN_FRAMEWORK: Could not identify primary framework")
+            if not scan_report.get("integration_points"):
+                scan_warnings.append("NO_INTEGRATION_POINTS: No govern() insertion points found")
+            if scan_warnings:
+                onb.scan_status = "warning"
+                scan_report["scan_warnings"] = scan_warnings
+                onb.scan_report_json = json.dumps(scan_report)
+
+        # Vuln results
+        aegis_error = (vuln_summary or {}).get("_aegis_error", "") if isinstance(vuln_summary, dict) else ""
+        onb.vuln_report_json = json.dumps(vuln_findings or [])
+        onb.vuln_summary_json = json.dumps(vuln_summary or {})
+        if aegis_error or scan_error:
+            onb.vuln_scan_status = "failed"
+        elif vuln_findings:
+            onb.vuln_scan_status = "completed"
+            if isinstance(vuln_pdf, bytes) and vuln_pdf:
+                onb.vuln_pdf_data = vuln_pdf
+                onb.vuln_pdf_path = f"db://vuln_report_{req_id}.pdf"
+            else:
+                onb.vuln_pdf_path = vuln_pdf if isinstance(vuln_pdf, str) else ""
+        else:
+            onb.vuln_scan_status = "no_findings"
+
+        s.commit()
+
+        _log_onboarding_audit(req_id, "SUBMITTED", user, role, details={
+            "bu_name": onb.bu_name, "agent_code": onb.agent_code, "agent_name": onb.agent_name,
+            "criticality": criticality, "workflow_budget": workflow_budget, "framework": onb.framework,
+            "source_type": "zip", "upload_size_bytes": len(zip_bytes),
+            "upload_filename": upload_filename, "sub_agent_count": len(sub_agents),
+        })
+        if onb.scan_status in ("completed", "warning"):
+            _log_onboarding_audit(req_id, "SCANNED", {"email": "system", "provider": "system"}, "system",
+                                  metadata={"frameworks_detected": scan_report.get("frameworks_detected", []),
+                                            "files_scanned": scan_report.get("python_files_scanned", 0),
+                                            "source_type": "zip"})
+        if vuln_findings:
+            _log_onboarding_audit(req_id, "VULN_SCANNED", {"email": "system", "provider": "system"}, "system",
+                                  metadata={"vuln_summary": vuln_summary,
+                                            "total_findings": len(vuln_findings),
+                                            "source_type": "zip"})
+        result_scan_status = onb.scan_status
+
+    return {"status": "submitted", "request_id": req_id, "scan_status": result_scan_status,
+            "source_type": "zip", "next": "PENDING_BU_REVIEW"}
+
+
+@app.get("/api/onboarding/{req_id}/patch-bundle")
+async def download_patch_bundle(req_id: str, request: Request):
+    """Stream the generated patch bundle as application/zip. Only valid
+    when the request is in PATCH_READY state with bundle bytes populated.
+
+    Access: submitter, admin, or CIO role. Random req_id (8 hex chars) is
+    not enumerable but defense-in-depth checks role anyway."""
+    from starlette.responses import Response
+    user, role = _get_user_role(request)
+    user_roles = user.get("roles", [role])
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        if onb.source_type != "zip":
+            return JSONResponse({"error": "patch-bundle only available for zip-source requests"}, 400)
+        if not onb.patched_bundle_data:
+            return JSONResponse(
+                {"error": f"no patch bundle yet — current status is {onb.status}"},
+                404,
+            )
+        is_submitter = (onb.submitted_by or "") == user.get("email", "")
+        is_admin_or_cio = any(r in user_roles for r in ("admin", "cio"))
+        if not (is_submitter or is_admin_or_cio):
+            return JSONResponse({"error": "not authorized"}, 403)
+        filename = onb.patched_bundle_filename or f"acp-patch-{req_id}.zip"
+        return Response(
+            content=onb.patched_bundle_data,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+
+@app.post("/api/onboarding/{req_id}/mark-applied")
+async def mark_patch_applied(req_id: str, request: Request):
+    """Customer confirms they've applied the downloaded bundle to their
+    repo and redeployed. Flips status PATCH_READY → ACTIVE so the
+    dashboard stops showing 'rollout incomplete' to the operator.
+
+    Auth: submitter, admin, or CIO. The submitter usually IS the developer
+    who downloaded the bundle, so this is the natural path."""
+    user, role = _get_user_role(request)
+    user_roles = user.get("roles", [role])
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        if onb.status != "PATCH_READY":
+            return JSONResponse(
+                {"error": f"mark-applied only valid from PATCH_READY, current status is {onb.status}"},
+                400,
+            )
+        is_submitter = (onb.submitted_by or "") == user.get("email", "")
+        is_admin_or_cio = any(r in user_roles for r in ("admin", "cio"))
+        if not (is_submitter or is_admin_or_cio):
+            return JSONResponse({"error": "not authorized — must be submitter, admin, or CIO"}, 403)
+        onb.status = "ACTIVE"
+        onb.applied_confirmed_at = datetime.utcnow()
+        onb.updated_at = datetime.utcnow()
+        s.commit()
+    _log_onboarding_audit(req_id, "MARK_APPLIED", user, role,
+                          comments="customer confirmed patch bundle was applied")
+    return {"status": "ACTIVE", "request_id": req_id, "applied_at": datetime.utcnow().isoformat()}
+
+
 def _git_token(request: Request, token_q: str = "") -> str:
     """Read the GitHub/GitLab token from Authorization (preferred) or query
     string (legacy, deprecated). Fix #7 (2026-04-27): the frontend now
@@ -5441,21 +5765,71 @@ async def cio_approve_onboarding(req_id: str, request: Request):
         req_dict["governance_config"] = gc
         onb.setup_instructions = _generate_setup_instructions(req_dict)
 
-        # ── Post-CIO: Run ACP Scanner + Apply + Push branch ──
+        # ── Post-CIO: hand off to sandbox-verify-then-PR pipeline (v60) ──
+        # The earlier flow ran apply+push synchronously, then fired sandbox
+        # async. That pushed broken code to the customer's repo if apply
+        # produced something the agent's runtime didn't accept. The pipeline
+        # flips the order — verify in a local clone first, push+PR only on
+        # green sandbox. See onboarding_pipeline.run_pipeline() for the
+        # full sequence.
+        #
+        # Rollback escape hatch: ACP_PIPELINE_DISABLED=1 routes back to
+        # the legacy synchronous _apply_and_push call. Intended for live
+        # incident recovery only — remove once the pipeline is stable.
         applied_branch = None
-        if onb.repo_url:
+        pipeline_disabled = os.environ.get("ACP_PIPELINE_DISABLED", "").strip() == "1"
+        # v60.1 — pipeline must dispatch for both source types: github
+        # (clone-then-PR) and zip (extract-then-bundle). The original
+        # `if onb.repo_url` condition silently dropped zip submissions
+        # because they store repo_url="" — the pipeline never started,
+        # and the dashboard's Download button never appeared.
+        has_pipeline_source = bool(onb.repo_url) or (onb.source_type == "zip" and onb.uploaded_code_zip)
+
+        if has_pipeline_source and not pipeline_disabled:
+            scan_report = json.loads(onb.scan_report_json) if onb.scan_report_json else {}
+            if scan_report.get("integration_points"):
+                onb.status = "SANDBOX_VERIFYING"
+                onb.last_error = ""
+                # Pipeline runs in a daemon thread; return immediately so the
+                # CIO endpoint doesn't block on a 5-min sandbox build.
+                try:
+                    import onboarding_pipeline
+                    threading.Thread(
+                        target=onboarding_pipeline.run_pipeline,
+                        args=(req_id,),
+                        kwargs={
+                            "mode": "onboard",
+                            "push_on_green": True,
+                            "db_session_factory": agent_store._Session,
+                            "dashboard_url": os.environ.get("OAUTH_REDIRECT_BASE", ""),
+                        },
+                        name=f"acp-pipeline-{req_id}",
+                        daemon=True,
+                    ).start()
+                    logger.info(f"[pipeline] dispatched for req {req_id}, agent {agent_id}")
+                except Exception as e:
+                    # If we couldn't even start the thread, mark APPLY_FAILED
+                    # so the dashboard surfaces a real error instead of an
+                    # eternal SANDBOX_VERIFYING.
+                    onb.status = "APPLY_FAILED"
+                    onb.last_error = f"pipeline dispatch failed: {e!s}"[:4000]
+                    logger.warning(f"[pipeline] dispatch failed: {e!r}")
+            else:
+                # Scanner didn't find integration points — nothing to apply,
+                # nothing to verify. Drop to AWAITING_SETUP so the customer
+                # follows the manual install instructions.
+                onb.status = "AWAITING_SETUP"
+
+        elif onb.repo_url and pipeline_disabled:
+            # ── LEGACY PATH (rollback escape hatch only) ──
             git_token = ""
             try:
                 git_token = _decrypt_token(onb.git_token_encrypted) if onb.git_token_encrypted else ""
             except Exception:
                 pass
-
             scan_report = json.loads(onb.scan_report_json) if onb.scan_report_json else {}
             if scan_report.get("integration_points") and git_token:
                 try:
-                    # Pass the CIO-approved governance_config through so it
-                    # gets baked into the injected govern() call. `gc` was
-                    # loaded above from onb.governance_config_json.
                     applied_branch, apply_error = _apply_and_push(
                         onb.repo_url, onb.git_branch or "main", git_token, onb.git_provider or "github",
                         scan_report, onb.agent_code, onb.bu_name,
@@ -5463,16 +5837,12 @@ async def cio_approve_onboarding(req_id: str, request: Request):
                         governance_config=gc if isinstance(gc, dict) and gc else None)
                     if applied_branch:
                         onb.applied_branch = applied_branch
-                        logger.info(f"[ACP_APPLY] Post-CIO: govern() pushed to branch: {applied_branch}")
+                        logger.info(f"[ACP_APPLY] LEGACY: govern() pushed to branch: {applied_branch}")
                     elif apply_error:
-                        logger.warning(f"[ACP_APPLY] Post-CIO apply failed: {apply_error}")
+                        logger.warning(f"[ACP_APPLY] LEGACY apply failed: {apply_error}")
                 except Exception as e:
-                    logger.warning(f"[ACP_APPLY] Post-CIO apply error: {e}")
-
+                    logger.warning(f"[ACP_APPLY] LEGACY apply error: {e}")
             onb.status = "ACTIVE"
-
-            # Fire-and-forget: sandbox integration-test runner.
-            # Non-fatal on failure — must never block onboarding finalization.
             try:
                 from sandbox_runner import run_sandbox
                 sb_run_id = run_sandbox(
@@ -5480,11 +5850,11 @@ async def cio_approve_onboarding(req_id: str, request: Request):
                     agent_id=agent_id,
                     agent_code=onb.agent_code,
                     branch=applied_branch or "",
-                    trigger_reason="cio_approve",
+                    trigger_reason="cio_approve_legacy",
                 )
-                logger.info(f"[sandbox] triggered run {sb_run_id} for agent {agent_id}")
+                logger.info(f"[sandbox] LEGACY triggered run {sb_run_id} for agent {agent_id}")
             except Exception as _sb_e:
-                logger.warning(f"[sandbox] trigger failed (non-fatal): {_sb_e}")
+                logger.warning(f"[sandbox] LEGACY trigger failed (non-fatal): {_sb_e}")
         else:
             onb.status = "AWAITING_SETUP"
         final_status = onb.status
@@ -5497,6 +5867,11 @@ async def cio_approve_onboarding(req_id: str, request: Request):
         _log_onboarding_audit(req_id, "ACP_APPLIED", {"email": "system", "provider": "system"}, "system",
                               metadata={"branch": applied_branch, "agent_id": agent_id},
                               comments=f"govern() injected and pushed to branch: {applied_branch}")
+    elif final_status == "SANDBOX_VERIFYING":
+        _log_onboarding_audit(req_id, "PIPELINE_DISPATCHED",
+                              {"email": "system", "provider": "system"}, "system",
+                              metadata={"agent_id": agent_id, "mode": "sandbox_verify_then_pr"},
+                              comments="sandbox-verify-then-PR pipeline dispatched async")
     _log_onboarding_audit(req_id, "REGISTERED", {"email": "system", "provider": "system"}, "system",
                           metadata={"agent_id": agent_id, "status": final_status})
     return {"status": final_status, "request_id": req_id, "agent_id": agent_id,
@@ -5509,7 +5884,16 @@ async def get_setup_instructions(req_id: str):
         onb = s.get(OnboardingRequestModel, req_id)
         if not onb:
             return JSONResponse({"error": "Not found"}, 404)
-        if onb.status not in ("APPROVED", "ACTIVE", "AWAITING_SETUP"):
+        # Setup instructions become available the moment the request reaches
+        # any post-CIO terminal-or-transient state. Pipeline failures (SANDBOX_FAILED,
+        # PR_CREATE_FAILED, APPLY_FAILED) still expose the instructions — they
+        # describe the manual fallback the customer can use if auto-apply
+        # didn't land cleanly.
+        if onb.status not in (
+            "APPROVED", "ACTIVE", "AWAITING_SETUP",
+            "SANDBOX_VERIFYING", "PR_OPEN",
+            "SANDBOX_FAILED", "PR_CREATE_FAILED", "APPLY_FAILED",
+        ):
             return JSONResponse({"error": "Not yet approved"}, 400)
         return {"request_id": req_id, "instructions": onb.setup_instructions}
 
@@ -5521,6 +5905,86 @@ async def get_onboarding_audit_trail(req_id: str):
             request_id=req_id
         ).order_by(OnboardingAuditTrailModel.timestamp).all()
         return {"request_id": req_id, "audit_trail": [e.to_dict() for e in entries]}
+
+
+# ─── Sandbox-verify-then-PR pipeline endpoints (v60) ───────────────────────
+
+@app.get("/api/onboarding/{req_id}/pipeline-status")
+async def get_pipeline_status(req_id: str):
+    """Snapshot of pipeline state. Used by the dashboard to rehydrate after
+    a WS reconnect — never rely on WS alone for state we want to be sure of."""
+    from db import SandboxTestRunModel, SandboxProbeResultModel
+    with _db_session() as s:
+        onb = s.get(OnboardingRequestModel, req_id)
+        if not onb:
+            return JSONResponse({"error": "Not found"}, 404)
+        result = {
+            "request_id": req_id,
+            "status": onb.status,
+            "applied_branch": onb.applied_branch,
+            "pr_url": onb.pr_url,
+            "pipeline_run_id": onb.pipeline_run_id,
+            "last_error": onb.last_error or "",
+        }
+        if onb.pipeline_run_id:
+            run = s.get(SandboxTestRunModel, onb.pipeline_run_id)
+            if run:
+                # Per-kind counts for the dashboard split (probes vs pytest)
+                customer_total = customer_passed = customer_failed = 0
+                rows = s.query(SandboxProbeResultModel).filter_by(
+                    run_id=onb.pipeline_run_id
+                ).all()
+                for r in rows:
+                    if (r.probe_kind or "acp") == "customer_pytest":
+                        customer_total += 1
+                        if r.status == "pass":
+                            customer_passed += 1
+                        elif r.status == "fail":
+                            customer_failed += 1
+                result["sandbox_run"] = {
+                    "id": run.id,
+                    "status": run.status,
+                    "total": run.total_probes,
+                    "passed": run.passed_probes,
+                    "failed": run.failed_probes,
+                    "skipped": run.skipped_probes,
+                    "customer_pytest_total": customer_total,
+                    "customer_pytest_passed": customer_passed,
+                    "customer_pytest_failed": customer_failed,
+                }
+        return result
+
+
+@app.post("/api/onboarding/{req_id}/retry-pr",
+          dependencies=[require_role("admin", "cio")])
+async def retry_pr_endpoint(req_id: str, request: Request):
+    """Re-attempt PR creation for a request stuck in PR_CREATE_FAILED.
+    Common case: customer's PAT lacked `repo` scope on first try and they
+    regenerated it. Apply branch was already pushed — only the PR call
+    needs to retry."""
+    user, role = _get_user_role(request)
+    try:
+        import onboarding_pipeline
+    except Exception as e:
+        return JSONResponse({"error": f"pipeline import failed: {e!s}"}, 500)
+
+    # Run synchronously — retry is fast (one HTTPS POST to GitHub).
+    result = onboarding_pipeline.retry_pr_only(
+        req_id,
+        db_session_factory=agent_store._Session,
+        dashboard_url=os.environ.get("OAUTH_REDIRECT_BASE", ""),
+    )
+
+    _log_onboarding_audit(req_id, "PR_RETRY_ATTEMPTED", user, role,
+                          metadata={"outcome": result.status,
+                                    "pr_url": result.pr_url or ""},
+                          comments=result.last_error or "ok")
+
+    if result.status == "PR_OPEN":
+        return {"status": result.status, "pr_url": result.pr_url}
+    return JSONResponse(
+        {"status": result.status, "error": result.last_error}, 422
+    )
 
 
 @app.get("/api/onboarding/{req_id}/vuln-report")
@@ -10473,6 +10937,79 @@ async def seed_cyber_playbooks():
         logger.info(f"[playbooks] seeded {len(playbooks)} cyber-IR playbooks")
     except Exception as e:
         logger.warning(f"[playbooks] seed failed: {e}")
+
+
+@app.on_event("startup")
+async def sandbox_pipeline_startup_sweep():
+    """Recovery sweep for the sandbox-verify-then-PR pipeline (v60).
+
+    Two failure modes this addresses on dashboard restart:
+
+    1. Sandbox runs left in `status="running"` because the dashboard was
+       SIGKILLed mid-probe. We mark them INTERRUPTED so the UI doesn't
+       show eternal spinners and so the polling client gives up cleanly.
+
+    2. Onboarding requests left in `status="SANDBOX_VERIFYING"` for the
+       same reason — the daemon thread didn't survive restart, so the
+       request is functionally dead. Flip them to APPLY_FAILED with a
+       clear last_error so the operator knows to resubmit.
+
+    Threshold: 10 minutes. Anything older than that on a fresh boot
+    couldn't possibly be a still-active run from this process. Cheap to
+    run — one indexed query each, no joins.
+
+    Also clears /tmp/acp-failed-* and /tmp/acp-pipeline-* dirs older
+    than 24h so the disk doesn't fill from accumulated debug retention.
+    """
+    if not _db_available:
+        return
+    try:
+        from db import SandboxTestRunModel, OnboardingRequestModel
+        cutoff = datetime.utcnow() - timedelta(minutes=10)
+        with _db_session() as s:
+            stale_runs = s.query(SandboxTestRunModel).filter(
+                SandboxTestRunModel.status == "running",
+                SandboxTestRunModel.started_at < cutoff,
+            ).all()
+            for run in stale_runs:
+                run.status = "interrupted"
+                run.error = (run.error or "") + (
+                    "\n[startup-sweep] dashboard restarted while this run was active; "
+                    "the daemon thread did not survive."
+                )
+                run.completed_at = datetime.utcnow()
+
+            stale_requests = s.query(OnboardingRequestModel).filter(
+                OnboardingRequestModel.status == "SANDBOX_VERIFYING",
+                OnboardingRequestModel.updated_at < cutoff,
+            ).all()
+            for req in stale_requests:
+                req.status = "APPLY_FAILED"
+                req.last_error = (
+                    "Dashboard restarted while the sandbox-verify pipeline was "
+                    "running. The daemon thread did not survive the restart. "
+                    "Re-submit onboarding to retry — no code was pushed to your repo."
+                )
+                req.updated_at = datetime.utcnow()
+
+            n_runs, n_requests = len(stale_runs), len(stale_requests)
+            if n_runs or n_requests:
+                s.commit()
+                logger.info(
+                    f"[pipeline] startup sweep: {n_runs} sandbox runs marked interrupted, "
+                    f"{n_requests} onboarding requests rolled back from SANDBOX_VERIFYING"
+                )
+    except Exception as e:
+        logger.warning(f"[pipeline] startup sweep failed: {e!r}")
+
+    # Disk cleanup — pipeline + failed-retention dirs older than 24h
+    try:
+        import onboarding_pipeline
+        removed = onboarding_pipeline.cleanup_old_failed_dirs()
+        if removed:
+            logger.info(f"[pipeline] startup sweep: removed {removed} stale /tmp dirs")
+    except Exception as e:
+        logger.debug(f"[pipeline] /tmp sweep failed: {e!r}")
 
 
 # ── Cyber Risk: Threat Detections (Phase 3) ─────────────

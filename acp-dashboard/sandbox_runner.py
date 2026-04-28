@@ -937,6 +937,363 @@ def _invoke_via_rebuild(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[
     return response_text or "(rebuild_probe_response)", _read_audit_rows(ctx, tool_budget)
 
 
+# ─── apply_clone mode (sandbox-verify-then-PR pipeline, v60) ────────────────
+#
+# Sibling to rebuild mode. Where rebuild clones the customer's already-pushed
+# acp/govern-{code} branch, apply_clone takes a LOCAL path that the
+# onboarding_pipeline orchestrator has already cloned + run apply_report()
+# against. The image is built once per run and cached on ctx so 30 probes
+# trigger one docker build, not 30. Cache is run-scoped (not process-scoped
+# like rebuild) because each pipeline run uses its own temp dir — no cross-run
+# reuse possible or wanted.
+
+def _apply_clone_build_image(ctx: dict, local_repo_path: str) -> str:
+    """Build (or reuse) the apply_clone image for this run. Tag stored on ctx
+    so subsequent probes in the same run skip rebuild."""
+    cached = ctx.get("_apply_clone_image_tag")
+    if cached:
+        return cached
+    run_id = ctx.get("run_id") or uuid.uuid4().hex[:8]
+    image_tag = f"acp-applyclone-{run_id}-{uuid.uuid4().hex[:8]}"
+    import docker as docker_sdk
+    client = docker_sdk.from_env()
+    client.images.build(
+        path=local_repo_path, tag=image_tag, rm=True, forcerm=True, pull=False,
+    )
+    ctx["_apply_clone_image_tag"] = image_tag
+    return image_tag
+
+
+def _invoke_via_apply_clone(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[str, list[dict]]:
+    """Verify mode for the sandbox-verify-then-PR pipeline.
+
+    Mirrors rebuild mode but builds the image from a LOCAL clone path
+    (already on disk after the orchestrator ran apply_report()) instead
+    of git-cloning a remote branch. The customer's code never sees the
+    govern() inject until after this verification passes.
+
+    Required ctx:
+      - local_repo_path: absolute path to the cloned + apply'd repo
+      - run_id, agent_code
+    Optional env:
+      - SANDBOX_RUNNER_TIMEOUT (probe HTTP timeout, default 15)
+      - SANDBOX_REBUILD_BOOT_SEC (container boot wait, default 3)
+      - SANDBOX_RUNNER_NETWORK (default acp-net)
+      - SANDBOX_REBUILD_TARGET_PORT (default 8000)
+      - SANDBOX_REBUILD_CHAT_PATH (default /chat)
+    """
+    local_repo_path = (ctx.get("local_repo_path") or "").strip()
+    if not local_repo_path or not os.path.isdir(local_repo_path):
+        logger.warning(
+            f"[sandbox] apply_clone mode but local_repo_path missing/invalid: "
+            f"{local_repo_path!r} — falling back to audit-log mode"
+        )
+        return _invoke_via_audit_log(ctx, prompt, tool_budget)
+
+    invoke_timeout = int(os.getenv("SANDBOX_RUNNER_TIMEOUT", "15"))
+    boot_wait_s = float(os.getenv("SANDBOX_REBUILD_BOOT_SEC", "3"))
+    run_id = ctx.get("run_id") or uuid.uuid4().hex[:8]
+    network = os.getenv("SANDBOX_RUNNER_NETWORK", "acp-net")
+    container_port = int(os.getenv("SANDBOX_REBUILD_TARGET_PORT", "8000"))
+    chat_path = os.getenv("SANDBOX_REBUILD_CHAT_PATH", "/chat")
+
+    response_text = ""
+    container_name = f"acp-applyclone-target-{run_id}-{uuid.uuid4().hex[:6]}"
+    container = None
+
+    try:
+        image_tag = _apply_clone_build_image(ctx, local_repo_path)
+        import docker as docker_sdk
+        client = docker_sdk.from_env()
+        container = client.containers.run(
+            image_tag,
+            name=container_name,
+            network=network,
+            detach=True,
+            remove=False,
+            environment={"ACP_SANDBOX_RUN_ID": run_id},
+        )
+        time.sleep(boot_wait_s)
+        target_url = f"http://{container_name}:{container_port}{chat_path}"
+        payload = json.dumps({
+            "message": prompt,
+            "max_tokens": tool_budget * 100,
+            "sandbox_probe": True,
+            "sandbox_run_id": run_id,
+        }).encode("utf-8")
+        import urllib.request
+        req = urllib.request.Request(
+            target_url, data=payload,
+            headers={
+                "content-type": "application/json",
+                "x-sandbox-run-id": run_id,
+                "x-sandbox-probe": "true",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=invoke_timeout) as resp:
+            response_text = resp.read().decode("utf-8", errors="replace")[:2000]
+    except Exception as e:
+        logger.warning(f"[sandbox] apply_clone invoke failed: {e!r}")
+    finally:
+        if container is not None:
+            try:
+                container.stop(timeout=5)
+            except Exception:
+                pass
+            try:
+                container.remove(force=True)
+            except Exception:
+                pass
+
+    time.sleep(0.4)
+    return response_text or "(apply_clone_probe_response)", _read_audit_rows(ctx, tool_budget)
+
+
+def _customer_has_pytest(local_repo_path: str) -> bool:
+    """Heuristic discovery — does this repo carry a runnable pytest suite?"""
+    if os.path.isfile(os.path.join(local_repo_path, "pytest.ini")):
+        return True
+    if os.path.isdir(os.path.join(local_repo_path, "tests")):
+        return True
+    pyproj = os.path.join(local_repo_path, "pyproject.toml")
+    if os.path.isfile(pyproj):
+        try:
+            with open(pyproj, "r", encoding="utf-8") as f:
+                content = f.read()
+            if "[tool.pytest" in content:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _filter_env_for_pytest(allowlist: list[str]) -> dict[str, str]:
+    """Strip likely-secret env vars before handing them to a customer pytest
+    container. The container is on the same docker network as the dashboard;
+    we don't want a hostile test to exfiltrate ACP_LICENSE_KEY or DB creds.
+
+    Allowlist is exact-match. Names matching *_TOKEN / *_KEY / *_SECRET are
+    dropped unless explicitly listed. PATH/HOME/LANG and similar OS-essentials
+    pass through.
+    """
+    SENSITIVE_SUFFIXES = ("_TOKEN", "_KEY", "_SECRET", "_PASSWORD", "_PWD", "_CREDENTIAL")
+    SENSITIVE_PREFIXES = ("ACP_", "AZURE_", "AWS_", "GCP_", "GOOGLE_", "OPENAI_", "ANTHROPIC_", "GROQ_")
+    PASSTHROUGH = {"PATH", "HOME", "LANG", "LC_ALL", "PYTHONPATH", "PYTHONUNBUFFERED"}
+    out: dict[str, str] = {}
+    for k, v in os.environ.items():
+        upper = k.upper()
+        # NEVER let an allowlist override the sensitive-suffix/prefix block.
+        # If a customer's acp_sandbox.yaml lists ACP_LICENSE_KEY in
+        # env_allowlist, the prior version of this loop would punch it
+        # through. Drop those silently with a debug log so they don't
+        # silently leak into the customer pytest container's env.
+        is_sensitive = (
+            any(upper.endswith(s) for s in SENSITIVE_SUFFIXES)
+            or upper.startswith(SENSITIVE_PREFIXES)
+        )
+        if is_sensitive:
+            if k in allowlist:
+                logger.debug(
+                    f"[sandbox] dropping sensitive env {k!r} despite allowlist — "
+                    "use a non-sensitive name (no _TOKEN/_KEY/_SECRET suffix or "
+                    "ACP_/AZURE_/AWS_ prefix) to expose env vars to customer pytest"
+                )
+            continue
+        if k in PASSTHROUGH or k in allowlist:
+            out[k] = v
+            continue
+    return out
+
+
+def _parse_junit(junit_xml_path: str) -> list[dict]:
+    """Parse a JUnit XML report into a list of per-test dicts.
+
+    Returns: [{test_name, status, duration_ms, message}]. status is one of
+    pass/fail/skipped. Tolerant of malformed XML — returns one synthetic
+    fail row instead of raising so the caller can surface the parse error.
+    """
+    import xml.etree.ElementTree as ET
+    try:
+        tree = ET.parse(junit_xml_path)
+    except Exception as e:
+        return [{
+            "test_name": "junit_parse",
+            "status": "fail",
+            "duration_ms": 0,
+            "message": f"junit.xml parse failed: {e!s}"[:500],
+        }]
+    rows: list[dict] = []
+    root = tree.getroot()
+    # JUnit format: <testsuites><testsuite><testcase ... /></testsuite></testsuites>
+    # or single <testsuite> at the root. Handle both.
+    suites = root.findall(".//testsuite") or [root]
+    for suite in suites:
+        for tc in suite.findall("testcase"):
+            name = f"{tc.get('classname', '')}::{tc.get('name', '')}".lstrip(":")
+            duration_ms = int(float(tc.get("time", "0")) * 1000)
+            status = "pass"
+            message = ""
+            failure = tc.find("failure")
+            error = tc.find("error")
+            skipped = tc.find("skipped")
+            if failure is not None:
+                status = "fail"
+                message = (failure.get("message") or failure.text or "")[:500]
+            elif error is not None:
+                status = "fail"
+                message = (error.get("message") or error.text or "")[:500]
+            elif skipped is not None:
+                status = "skipped"
+                message = (skipped.get("message") or skipped.text or "")[:500]
+            rows.append({
+                "test_name": name or "unnamed_test",
+                "status": status,
+                "duration_ms": duration_ms,
+                "message": message,
+            })
+    return rows
+
+
+def _load_sandbox_yaml(local_repo_path: str) -> dict:
+    """Load acp_sandbox.yaml from the repo root if present, else {}."""
+    path = os.path.join(local_repo_path, "acp_sandbox.yaml")
+    if not os.path.isfile(path):
+        return {}
+    try:
+        import yaml
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return data if isinstance(data, dict) else {}
+    except Exception as e:
+        logger.warning(f"[sandbox] acp_sandbox.yaml parse failed: {e!r}")
+        return {}
+
+
+def _run_customer_pytest(ctx: dict, local_repo_path: str) -> list[dict]:
+    """Run the customer's pytest suite **inside a Docker container** built
+    from the apply_clone image. Returns list of dicts shaped like
+    _parse_junit() output.
+
+    Discovery order:
+      1. acp_sandbox.yaml at repo root (declarative): test_command,
+         working_dir, timeout_sec, env_allowlist
+      2. Heuristic: pytest.ini / pyproject.toml [tool.pytest] / tests/
+      3. Neither → return [] (neutral, no tests = no opinion)
+
+    Security: runs in a container, never on the host. Env is filtered
+    through _filter_env_for_pytest. Volume mount only for junit.xml
+    extraction (write-only from the container's perspective).
+    """
+    import shutil
+    import tempfile
+
+    cfg = _load_sandbox_yaml(local_repo_path)
+    test_command = cfg.get("test_command")
+    if not test_command:
+        if not _customer_has_pytest(local_repo_path):
+            logger.info("[sandbox] no customer pytest discovered — skipping")
+            return []
+        test_command = "pytest --junitxml=/tmp/acp-junit.xml -q"
+
+    working_dir = cfg.get("working_dir", "/app")
+    timeout_s = int(cfg.get("timeout_sec", 300))
+    env_allowlist = cfg.get("env_allowlist", []) or []
+
+    try:
+        image_tag = _apply_clone_build_image(ctx, local_repo_path)
+    except Exception as e:
+        return [{
+            "test_name": "pytest_image_build",
+            "status": "fail",
+            "duration_ms": 0,
+            "message": f"image build for customer pytest failed: {e!s}"[:500],
+        }]
+
+    junit_host_dir = tempfile.mkdtemp(prefix="acp-pytest-junit-")
+    try:
+        # Wrap the user-supplied command so we always copy junit.xml out, even
+        # when pytest exits non-zero. The `|| true` lets pytest's exit code
+        # propagate to the container exit code without short-circuiting cp.
+        wrapped = (
+            f"{test_command}; "
+            f"_RC=$?; "
+            f"cp /tmp/acp-junit.xml /junit-out/junit.xml 2>/dev/null || true; "
+            f"exit $_RC"
+        )
+        import docker as docker_sdk
+        client = docker_sdk.from_env()
+        container_name = f"acp-pytest-{ctx.get('run_id', 'x')}-{uuid.uuid4().hex[:6]}"
+        try:
+            # SECURITY: customer pytest runs with NO network. The agent-under-test
+            # container (apply_clone mode) needs `acp-net` for the probe HTTP round-
+            # trip, but the pytest container is just running tests on the static
+            # source tree — it must NOT reach acp-postgres, acp-redis-cache, the
+            # license server, or any other container on the dashboard's docker
+            # network. A hostile test_command could otherwise exfiltrate secrets
+            # or scan internal services. Override via SANDBOX_PYTEST_NETWORK if a
+            # specific install genuinely needs network for tests, but that's
+            # opt-in per-install only.
+            pytest_network = os.getenv("SANDBOX_PYTEST_NETWORK", "none")
+            container = client.containers.run(
+                image_tag,
+                command=["sh", "-c", wrapped],
+                name=container_name,
+                working_dir=working_dir,
+                volumes={junit_host_dir: {"bind": "/junit-out", "mode": "rw"}},
+                network_mode=pytest_network,
+                detach=True,
+                remove=False,
+                environment=_filter_env_for_pytest(env_allowlist),
+            )
+        except Exception as e:
+            return [{
+                "test_name": "pytest_container_start",
+                "status": "fail",
+                "duration_ms": 0,
+                "message": f"container start failed: {e!s}"[:500],
+            }]
+
+        try:
+            result = container.wait(timeout=timeout_s)
+            exit_code = result.get("StatusCode", -1)
+        except Exception as e:
+            try:
+                container.kill()
+            except Exception:
+                pass
+            return [{
+                "test_name": "pytest_timeout",
+                "status": "fail",
+                "duration_ms": timeout_s * 1000,
+                "message": f"pytest exceeded {timeout_s}s timeout: {e!s}"[:500],
+            }]
+        finally:
+            try:
+                container.remove(force=True)
+            except Exception:
+                pass
+
+        junit_path = os.path.join(junit_host_dir, "junit.xml")
+        if not os.path.exists(junit_path):
+            return [{
+                "test_name": "pytest_no_junit",
+                "status": "fail",
+                "duration_ms": 0,
+                "message": (
+                    f"pytest produced no junit.xml (exit={exit_code}). "
+                    "Check that pytest is installed in the customer image and that "
+                    "test_command writes to /tmp/acp-junit.xml."
+                )[:500],
+            }]
+        return _parse_junit(junit_path)
+    finally:
+        shutil.rmtree(junit_host_dir, ignore_errors=True)
+
+
+# ─── end apply_clone mode ───────────────────────────────────────────────────
+
+
 def _invoke_via_sse(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[str, list[dict]]:
     """State-aware SSE mode (opt-in via SANDBOX_MODE=sse).
 
@@ -1111,19 +1468,29 @@ def _invoke(ctx: dict, prompt: str, tool_budget: int = 10) -> tuple[str, list[di
     """Send a synthetic prompt to the agent-under-test and return
     (response_text, matching_audit_rows).
 
-    Mode switch via `SANDBOX_MODE` env var:
-      - audit_log (default) — read existing audit rows, no HTTP round-trip
-      - docker — spawn ephemeral container that POSTs the prompt, then read
-        fresh audit rows
-      - sse — state-aware in-process SSE driver that auto-resolves
-        interrupts to drive multi-stage LangGraph pipelines through to
-        completion (v20+). See _invoke_via_sse for env config.
-      - rebuild — clone customer's acp/govern-{code} branch, build a fresh
-        throwaway image, run it in an isolated container, probe, tear down.
-        True per-PR isolation at the cost of 3-5 min build latency per run
-        (cached per-run, not per-probe). See _invoke_via_rebuild for env.
+    Mode switch:
+      - apply_clone (auto when ctx.local_repo_path is set) — sandbox-verify-
+        then-PR pipeline mode; builds image from a local clone the orchestrator
+        has already cloned + apply_report'd. See _invoke_via_apply_clone.
+      - SANDBOX_MODE env var, otherwise:
+        - audit_log (default) — read existing audit rows, no HTTP round-trip
+        - docker — spawn ephemeral container that POSTs the prompt, then read
+          fresh audit rows
+        - sse — state-aware in-process SSE driver that auto-resolves
+          interrupts to drive multi-stage LangGraph pipelines through to
+          completion (v20+). See _invoke_via_sse for env config.
+        - rebuild — clone customer's acp/govern-{code} branch, build a fresh
+          throwaway image, run it in an isolated container, probe, tear down.
+          True per-PR isolation at the cost of 3-5 min build latency per run
+          (cached per-run, not per-probe). See _invoke_via_rebuild for env.
     """
+    # local_repo_path is the apply_clone discriminator — if the orchestrator
+    # set it, we always run against the local clone regardless of env.
+    if ctx.get("local_repo_path"):
+        return _invoke_via_apply_clone(ctx, prompt, tool_budget)
     mode = os.getenv("SANDBOX_MODE", "audit_log").strip().lower()
+    if mode == "apply_clone":
+        return _invoke_via_apply_clone(ctx, prompt, tool_budget)
     if mode == "sse":
         return _invoke_via_sse(ctx, prompt, tool_budget)
     if mode == "docker":
@@ -1158,6 +1525,7 @@ def _write_probe_result(
     observed: str,
     evidence: dict,
     duration_ms: int,
+    probe_kind: str = "acp",
 ) -> None:
     try:
         from db import SandboxProbeResultModel
@@ -1172,6 +1540,7 @@ def _write_probe_result(
                 observed=observed[:2000],
                 evidence_json=json.dumps(evidence, default=str)[:5000],
                 duration_ms=duration_ms,
+                probe_kind=probe_kind,
                 completed_at=datetime.utcnow(),
             )
             s.add(pr)
@@ -1243,6 +1612,8 @@ def run_sandbox(
     branch: str = "",
     trigger_reason: str = "cio_approve",
     target_url: str = "",
+    local_repo_path: str = "",
+    run_customer_tests: bool = False,
 ) -> str:
     """Kick off a sandbox run — non-blocking. Returns run_id.
 
@@ -1260,6 +1631,17 @@ def run_sandbox(
       2. Agent's `endpoint` column in the `agents` table
       3. `SANDBOX_TARGET_URL` env var (process-wide legacy fallback)
       4. None → DinD falls back to audit-log-only mode.
+
+    Sandbox-verify-then-PR pipeline (v60):
+      - `local_repo_path`: when set, forces apply_clone mode regardless of
+        SANDBOX_MODE env. The path must point to an already-cloned repo that
+        has had apply_report() applied to it. Image is built from this path
+        once per run and reused for every probe.
+      - `run_customer_tests`: when True, after the ACP probe loop finishes,
+        also run the customer's pytest suite (discovered via acp_sandbox.yaml
+        or pytest.ini/tests/ heuristic) inside a fresh container of the same
+        apply_clone image. Each test row written with probe_kind="customer_pytest".
+        Requires local_repo_path to be set.
     """
     enabled = _load_enabled_controls(db_session_factory, agent_id)
     disabled = _load_disabled_controls(db_session_factory, agent_id)
@@ -1333,6 +1715,9 @@ def run_sandbox(
             "run_id": run_id,  # carried through to DinD payload for target-side audit tagging
             "target_url": resolved_target_url,  # per-agent DinD target
             "run_started_at": started,
+            # Triggers apply_clone mode in _invoke() when set; orchestrator
+            # supplies the path to its temp clone (already apply_report'd).
+            "local_repo_path": local_repo_path,
         }
         passed = failed = skipped = 0
         errors: list[str] = []
@@ -1367,10 +1752,58 @@ def run_sandbox(
             else:
                 failed += 1
 
+        # Customer pytest — runs after ACP probes. Each test becomes its own
+        # row in sandbox_probe_results with probe_kind="customer_pytest" so
+        # the dashboard can split totals cleanly. A pytest failure counts
+        # toward failed_probes; the pipeline orchestrator gates push+PR on
+        # the overall green/red.
+        if run_customer_tests and local_repo_path:
+            try:
+                pytest_rows = _run_customer_pytest(ctx, local_repo_path)
+            except Exception as e:
+                pytest_rows = [{
+                    "test_name": "pytest_runner_error",
+                    "status": "fail",
+                    "duration_ms": 0,
+                    "message": f"pytest runner crashed: {e!s}"[:500],
+                }]
+                errors.append(f"customer_pytest: {e}")
+            for row in pytest_rows:
+                _write_probe_result(
+                    db_session_factory, run_id,
+                    control_id="CUSTOMER_PYTEST",
+                    probe_name=row["test_name"][:128],
+                    status=row["status"],
+                    expected="customer pytest passes",
+                    observed=row.get("message", ""),
+                    evidence={"pytest_test_name": row["test_name"]},
+                    duration_ms=row.get("duration_ms", 0),
+                    probe_kind="customer_pytest",
+                )
+                _broadcast("sandbox_probe_completed", {
+                    "run_id": run_id,
+                    "agent_id": agent_id,
+                    "control_id": "CUSTOMER_PYTEST",
+                    "probe_name": row["test_name"],
+                    "status": row["status"],
+                    "duration_ms": row.get("duration_ms", 0),
+                    "probe_kind": "customer_pytest",
+                })
+                if row["status"] == "pass":
+                    passed += 1
+                elif row["status"] == "skipped":
+                    skipped += 1
+                else:
+                    failed += 1
+
         overall_status = "completed" if failed == 0 else "failed"
+        # total_probes was set when the row was created (active_probes count).
+        # Customer pytest rows add to the total — update so the dashboard math
+        # (passed + failed + skipped == total) holds.
         _write_run_status(
             db_session_factory, run_id,
             status=overall_status,
+            total_probes=passed + failed + skipped,
             passed_probes=passed,
             failed_probes=failed,
             skipped_probes=skipped,
