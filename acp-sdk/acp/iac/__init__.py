@@ -10,10 +10,13 @@ of hand-translating each JSON block into YAML/HCL.
 Per-framework modules:
   - ``acp.iac.databricks``  → Asset Bundles (``databricks.yml``) +
                                Terraform Databricks Provider HCL
+                               (PR #21, v0.6.0)
+  - ``acp.iac.bedrock``     → CloudFormation YAML/JSON +
+                               AWS CDK Python source +
+                               Terraform AWS Provider HCL
+                               (PR #22, v0.7.0)
 
 Future modules (planned):
-  - ``acp.iac.bedrock``     → CloudFormation YAML + CDK Python +
-                               Terraform AWS Provider HCL
   - ``acp.iac.copilot``     → Power Platform admin-API CLI
                                (no canonical IaC format)
 
@@ -21,28 +24,44 @@ Usage::
 
     from acp import ACPGuard, ACPConfig
     from acp.adapters.databricks import DatabricksAdapter
-    from acp.iac.databricks import generate_asset_bundle, generate_terraform
+    from acp.adapters.bedrock_agentcore import BedrockAgentCoreAdapter
+    from acp.iac.databricks import generate_asset_bundle
+    from acp.iac.bedrock import (
+        generate_cloudformation,
+        generate_cdk_python,
+    )
 
     guard = ACPGuard(ACPConfig(agent_name="procurement", ...))
-    adapter = DatabricksAdapter(guard)
 
-    bundle = generate_asset_bundle(adapter)
-    terraform = generate_terraform(adapter)
+    # Databricks deployment
+    db_bundle = generate_asset_bundle(DatabricksAdapter(guard))
+
+    # Bedrock deployment
+    cfn = generate_cloudformation(BedrockAgentCoreAdapter(guard))
+    cdk_src = generate_cdk_python(BedrockAgentCoreAdapter(guard))
 
 The library API returns dicts/strings directly. A CLI wrapper
-(``acp-sdk iac generate ...``) is a separate follow-up — for v1
-the dashboard onboarding wizard and customer scripts will consume
-the library API.
+(``acp-sdk iac generate ...``) is a separate follow-up.
 """
 
 from .databricks import (
     generate_asset_bundle,
-    generate_terraform,
+    generate_terraform as generate_databricks_terraform,
     to_yaml_string,
+)
+from .bedrock import (
+    generate_cloudformation,
+    generate_cdk_python,
+    generate_terraform as generate_bedrock_terraform,
 )
 
 __all__ = [
+    # Databricks
     "generate_asset_bundle",
-    "generate_terraform",
+    "generate_databricks_terraform",
     "to_yaml_string",
+    # Bedrock
+    "generate_cloudformation",
+    "generate_cdk_python",
+    "generate_bedrock_terraform",
 ]
