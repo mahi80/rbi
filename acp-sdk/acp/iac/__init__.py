@@ -15,10 +15,12 @@ Per-framework modules:
                                AWS CDK Python source +
                                Terraform AWS Provider HCL
                                (PR #22, v0.7.0)
-
-Future modules (planned):
   - ``acp.iac.copilot``     → Power Platform admin-API CLI
-                               (no canonical IaC format)
+                               (PR #23, v0.7.1) — Power Platform has
+                               no canonical IaC story, so the
+                               "generator" emits a self-contained
+                               Python CLI that calls admin REST
+                               APIs in sequence.
 
 Usage::
 
@@ -54,6 +56,7 @@ from .bedrock import (
     generate_cdk_python,
     generate_terraform as generate_bedrock_terraform,
 )
+from .copilot import generate_admin_cli
 
 __all__ = [
     # Databricks
@@ -64,4 +67,6 @@ __all__ = [
     "generate_cloudformation",
     "generate_cdk_python",
     "generate_bedrock_terraform",
+    # Copilot Studio
+    "generate_admin_cli",
 ]
