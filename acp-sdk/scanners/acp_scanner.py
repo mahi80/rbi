@@ -161,6 +161,12 @@ FRAMEWORK_IMPORTS = {
         "evoagentx", "evoagentx.workflow", "evoagentx.agents",
         "evoagentx.models", "evoagentx.workflow.workflow_graph",
     ],
+    "microsoft_agent_framework": [
+        # PyPI: agent-framework, repo: microsoft/agent-framework
+        "agent_framework", "agent_framework.agents",
+        "agent_framework.foundry", "agent_framework.openai",
+        "agent_framework.workflows",
+    ],
 }
 
 FRAMEWORK_CLASSES = {
@@ -173,6 +179,7 @@ FRAMEWORK_CLASSES = {
     "mcp": {"Server", "FastMCP", "MCPServer", "ClientSession", "MCPClient", "ToolboxClient"},
     "a2a": {"A2AClient", "A2AServer", "AgentCard", "Agent", "App", "InMemoryRunner"},
     "evoagentx": {"WorkFlowGraph", "WorkFlowNode", "WorkFlowEdge", "WorkFlow", "CustomizeAgent", "AgentManager"},
+    "microsoft_agent_framework": {"BaseAgent", "AgentExecutor", "ChatAgent"},
 }
 
 FRAMEWORK_CALLS = {
@@ -273,6 +280,18 @@ FRAMEWORK_CALLS = {
         # acp.observability.providers.copilot_studio_webhook (or one
         # of the Bot Framework imports) is present.
         "FastAPI": ("compilation", "Copilot Studio webhook host — add govern() here"),
+    },
+    "microsoft_agent_framework": {
+        # MSAF's user-facing Agent class is the integration point —
+        # it's the stateful module-level object that govern() wraps
+        # before agent.run() executes. AgentExecutor wraps an Agent
+        # for use inside Workflows and is also a valid wrap target.
+        "Agent": ("compilation", "MSAF Agent — add govern() here"),
+        "AgentExecutor": ("compilation", "MSAF AgentExecutor — add govern() here"),
+        # `agent.run` and `agent.run_stream` are invocation, not the
+        # right wrap target. Listed for observability findings only.
+        "run": ("invocation", "MSAF agent execution"),
+        "run_stream": ("invocation", "MSAF agent streaming"),
     },
 }
 
@@ -1159,6 +1178,7 @@ FRAMEWORK_LABELS = {
     "mcp": "MCP (Model Context Protocol)",
     "a2a": "A2A (Agent-to-Agent)",
     "evoagentx": "EvoAgentX",
+    "microsoft_agent_framework": "Microsoft Agent Framework",
 }
 
 

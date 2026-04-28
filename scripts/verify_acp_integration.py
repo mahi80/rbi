@@ -612,6 +612,56 @@ if __name__ == "__main__":
 '''
 
 
+_MSAF_PY = '''\
+"""Built-in Microsoft Agent Framework fixture (verify_acp_integration.py).
+
+Mirrors a real MSAF customer setup: ``Agent(client=..., name=..., tools=[...])``
+constructed at module scope with @tool-decorated functions. The
+Agent() instantiation is the integration point — govern() wraps the
+agent before agent.run() executes.
+
+Distinct from the Azure AI Foundry adapter (azure_ai.py), which
+targets the proprietary Azure AI Foundry Agent Service. MSAF is
+the new open-source framework at https://github.com/microsoft/agent-framework.
+"""
+from __future__ import annotations
+
+from agent_framework import Agent, tool
+from agent_framework.openai import OpenAIChatClient
+
+
+@tool(name="lookup_vendor", description="Lookup a vendor by ID")
+def lookup_vendor(vendor_id: str) -> dict:
+    return {"vendor_id": vendor_id, "name": "Acme Corp"}
+
+
+@tool(name="calculate_risk", description="Compute vendor risk score")
+def calculate_risk(vendor_id: str) -> dict:
+    return {"vendor_id": vendor_id, "risk_score": 0.23}
+
+
+client = OpenAIChatClient()
+
+procurement_agent = Agent(
+    client=client,
+    name="ProcurementAgent",
+    instructions="You help with vendor onboarding decisions.",
+    tools=[lookup_vendor, calculate_risk],
+)
+
+
+async def run(query: str) -> dict:
+    response = await procurement_agent.run(query)
+    return {"text": response.text}
+
+
+if __name__ == "__main__":
+    import asyncio
+    import sys
+    print(asyncio.run(run(sys.argv[1] if len(sys.argv) > 1 else "Test")))
+'''
+
+
 _COPILOT_WEBHOOK_PY = '''\
 """Built-in Copilot Studio webhook-receiver fixture (verify_acp_integration.py).
 
@@ -831,6 +881,11 @@ BUILTIN_FIXTURES: dict[str, dict[str, str]] = {
         "filename": "copilot_webhook.py",
         "py": _COPILOT_WEBHOOK_PY,
         "req": "fastapi>=0.110.0\nuvicorn>=0.27.0\n",
+    },
+    "microsoft_agent_framework": {
+        "filename": "msaf_agent.py",
+        "py": _MSAF_PY,
+        "req": "agent-framework>=1.0.0\nopenai>=1.0.0\n",
     },
     "mcp": {
         "filename": "mcp_server.py",

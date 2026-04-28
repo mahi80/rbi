@@ -68,6 +68,12 @@ def acp_protect(agent: Any, guard: Any, framework: str | None = None) -> Any:
         from .adapters.evoagentx import EvoAgentXAdapter
         adapter = EvoAgentXAdapter(guard)
         return adapter.wrap_workflow(agent)
+    elif fw == "microsoft_agent_framework":
+        from .adapters.microsoft_agent_framework import MicrosoftAgentFrameworkAdapter
+        adapter = MicrosoftAgentFrameworkAdapter(guard)
+        wrapped = adapter.wrap_agent(agent)
+        _auto_start_reporter(guard, framework="microsoft_agent_framework")
+        return wrapped
     elif fw == "copilot_studio":
         from .adapters.copilot_studio import CopilotStudioAdapter
         adapter = CopilotStudioAdapter(guard)
@@ -86,6 +92,15 @@ def _detect_framework(agent: Any) -> str:
     # LangGraph: CompiledGraph, CompiledStateGraph, StateGraph
     if "langgraph" in module or cls_name in ("CompiledGraph", "CompiledStateGraph", "StateGraph"):
         return "langgraph"
+
+    # Microsoft Agent Framework MUST be checked before CrewAI / OpenAI
+    # Agents because all three expose a class named "Agent". MSAF's
+    # module path is the disambiguator — only match when the agent's
+    # class actually lives under ``agent_framework.*``.
+    if module.startswith("agent_framework") or cls_name in (
+        "BaseAgent", "AgentExecutor", "AgentMiddlewareLayer",
+    ):
+        return "microsoft_agent_framework"
 
     # CrewAI: Agent, Crew
     if "crewai" in module or cls_name in ("Agent", "Crew"):
