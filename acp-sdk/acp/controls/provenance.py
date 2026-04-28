@@ -138,6 +138,20 @@ class ProvenanceMarker:
                 "content_hash": content_hash,
             })
 
+        # v0.4.3: structured emit so the dashboard audit_log gets a row
+        # per AI-output watermark application (Q32's signal_pattern in
+        # _meta.py declares ``emit_info``). Required by EU AI Act Art. 50
+        # for downstream verification that the disclosure happened.
+        logger.info(
+            "[Q32] Watermark applied: agent=%s model=%s trace=%s hash=%s",
+            agent_name, model or "unknown", trace_id, content_hash,
+            extra={"event": "control_action", "acp_control_q": "Q32",
+                   "acp_action": "watermark_applied",
+                   "acp_agent": agent_name, "acp_model": model or "",
+                   "acp_trace_id": trace_id, "acp_content_hash": content_hash,
+                   "acp_bu": bu or ""},
+        )
+
         tagged = output_text
 
         # Add disclosure watermark

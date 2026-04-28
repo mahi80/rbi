@@ -1,5 +1,72 @@
 # acp-sdk changelog
 
+## 0.4.3 — 2026-04-28
+
+Headline: **control signal-pattern convention documented + contract-tested.**
+
+External code review flagged that some controls raise typed exceptions
+on violation while others emit structured logs — and 5 controls were
+described as "silent". Investigation showed the 5 weren't actually
+silent (they emit structured logs with `extra={"event": ...,
+"acp_control_q": "Qn"}`), but the convention had never been written
+down — and Q32 ProvenanceMarker + Q33 SemanticRateLimiter genuinely
+DID lack governance signals. v0.4.3:
+
+1. **Documents the 4-channel convention** in `acp/controls/_meta.py`
+   module docstring:
+   - `"raise"` — block-severity, halts execution (typed exception)
+   - `"emit_warn"` — warn-severity, observability alert
+     (`logger.warning(... extra={"event": "control_fired", ...})`)
+   - `"emit_info"` — info-severity, audit trail
+     (`logger.info(... extra={"event": "control_action", ...})`)
+   - `"passive"` — pure utility / helper, no governance signal
+2. **Adds `signal_pattern: tuple[str, ...]` to `ControlMeta`** —
+   declarative field on every entry in `CONTROL_REGISTRY`. All 36
+   controls classified.
+3. **Fills in the 2 actually-silent controls**:
+   - Q32 ProvenanceMarker: `tag_output()` now emits `control_action`
+     with `acp_action="watermark_applied"` so the audit_log records
+     every EU AI Act Art. 50 disclosure.
+   - Q33 SemanticRateLimiter: each rate-limit-hit branch
+     (global/agent/tool/burst) now emits `control_fired` with
+     structured fields (limit kind, current rate, retry_after_ms) so
+     the dashboard can promote rate-limit hits to incidents.
+
+### New tests
+
+- `tests/test_control_signal_contract.py` — 39 cases:
+  - Every channel value in any signal_pattern is in the allowlist
+  - "passive" can't combine with other channels
+  - Every control declares a signal_pattern (no undeclared)
+  - Per-control: declared pattern matches actual source (parametrised
+    over 36 controls; grep-asserts the file contains the markers it
+    claims). Locks the contract — adding a new control without
+    declaring its pattern, or removing a raise/emit while leaving
+    the registry stale, will fail CI.
+
+### Tests
+
+- Full SDK suite: 459 passed (was 420 + 39 new = 459).
+
+### Breaking
+
+- None. `ControlMeta.signal_pattern` defaults to `()` for backward
+  compatibility; runtime behaviour of every control is unchanged
+  except for the new emits in Q32 + Q33 (additive — they couldn't
+  break existing code that didn't observe the previously-absent
+  signal).
+
+### Upgrading
+
+```bash
+pip install --upgrade git+https://github.com/mahi80/rbi.git@acp-sdk-v0.4.3#subdirectory=acp-sdk
+```
+
+If you author custom controls outside the registry: declare a
+`signal_pattern` so future readers (and the dashboard's auto_instrument
+layer) understand your control's signal model. See `_meta.py` module
+docstring for the full convention.
+
 ## 0.4.2 — 2026-04-28
 
 Headline: **`cost_tracker` correctly accumulates cost under asyncio.**
