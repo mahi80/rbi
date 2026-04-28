@@ -92,7 +92,7 @@ def get_mcp_integration_advice(findings: list[dict]) -> dict[str, Any]:
         advice["recommendations"].append({
             "action": "Wrap MCP client with MCPAdapter",
             "code": 'from acp.adapters.mcp import MCPAdapter\nadapter = MCPAdapter(guard)\ngoverned_client = adapter.wrap_client(mcp_client)',
-            "controls": "All 32 active controls applied to every call_tool()",
+            "controls": "All 36 active controls applied to every call_tool()",
         })
 
     if has_server:

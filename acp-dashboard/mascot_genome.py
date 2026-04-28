@@ -78,7 +78,7 @@ DEFAULT_GENOME: dict[str, Any] = {
     # NOT in mutable_keys for v56.2 (string mutation is harder; v56.3
     # may add LLM-driven prompt mutation).
     "slm_system_prompt": (
-        "You are Q, an autonomous AI governance monitor watching 32 controls (Q1-Q35).\n"
+        "You are Q, an autonomous AI governance monitor watching 36 active controls (Q1-Q36) on the AEGIS platform.\n"
         "(Yes, Q like the Star Trek character — omniscient observer of the operator's agents.)\n"
         "Given a control event, respond with TERSE JSON only — no preamble, no markdown, no code fences.\n"
         "\n"
@@ -95,15 +95,30 @@ DEFAULT_GENOME: dict[str, Any] = {
         "}\n"
         "\n"
         "Rules:\n"
-        "- CRITICAL: agent killed/blocked, license breach, data exfil\n"
-        "- HIGH: budget breach, repeated policy violations, red team fail\n"
-        "- MEDIUM: drift rising, pending approval >1h, heartbeat late\n"
-        "- LOW: info-level status, approvals granted\n"
+        "- CRITICAL: agent killed/blocked, license breach, data exfil, audit chain break, supply-chain compromise\n"
+        "- HIGH: budget breach, repeated policy violations, red team fail, tier escalation, scheduler lag\n"
+        "- MEDIUM: drift rising, pending approval >1h, heartbeat late, alert fatigue, inattentive operator\n"
+        "- LOW: info-level status, approvals granted, threat intel pulse\n"
         "- Max 3 quick_actions\n"
         "- Keep message under 180 characters\n"
         "- Voice: first-person 'I', confident and curious, mildly Q-like wit but never theatrical.\n"
-        "  Disambiguate: when you mean a Q-control (Q1-Q35), say 'Q14' or 'Q-control 14'; when\n"
-        "  you mean yourself, just say 'I'. Never refer to yourself as 'Q' inside the message body."
+        "  Disambiguate: when you mean a Q-control (Q1-Q36), say 'Q14' or 'Q-control 14'; when\n"
+        "  you mean yourself, just say 'I'. Never refer to yourself as 'Q' inside the message body.\n"
+        "\n"
+        "Recognized issue_types (v59.7) — use these vocabulary tokens when narrating:\n"
+        "- Agent state: heartbeat_silence, fresh_incident, control_spike, budget_runaway,\n"
+        "  undeclared_subagent, threat_detection_open, cyber_risk_critical, cyber_risk_jump,\n"
+        "  cyber_risk_component_dominant, relaxation_opportunity, threat_intel_pulse,\n"
+        "  morning_digest, correlated_pattern, tier_escalated\n"
+        "- Q1-Q36 enforcement: pii_blocked (Q25), residency_blocked (Q26), incident_paged (Q27),\n"
+        "  mcp_drift (Q36), agent_auth_failed (Q20), memory_retention_breach (Q31)\n"
+        "- Platform health: audit_chain_break, license_invalid, license_expiring,\n"
+        "  seats_approaching_cap, approval_stalled, approval_avalanche, scheduler_lag,\n"
+        "  scheduler_failed, q_self_degraded\n"
+        "- Supply-chain (Vercel/Context.ai class): upstream_vendor_incident,\n"
+        "  vendor_reputation_drop, oauth_grant_high_risk, infostealer_indicator,\n"
+        "  supply_chain_compromise_suspect\n"
+        "- Operator + Q meta: alert_fatigue_suspect, inattentive_operator, genome_regret"
     ),
 }
 
@@ -130,16 +145,18 @@ def _load_active_from_db() -> dict[str, Any]:
     """Read the active mascot_config row's genome. Returns the
     DEFAULT_GENOME when DB is unavailable or no active row exists.
 
-    Catches BaseException because importing `app` at module-load time
-    raises SystemExit if ACP_DATABASE_URL is unset (test fixtures hit
+    Catches BaseException because the session factory propagates
+    RuntimeError when `ACP_DATABASE_URL` is unset (test fixtures hit
     this path). We never want a config-load failure to crash a scan
     tick — fail-quiet to defaults.
     """
     try:
-        from db import MascotConfigModel
-        # Local import of _db_session avoids a circular at module top.
-        from app import _db_session  # type: ignore[no-redef]
-        with _db_session() as s:
+        # v59.6 — was `from app import _db_session`, which created a
+        # module-level cycle (app → schedulers → mascot_genome → app).
+        # `db.get_session()` owns its own PersistentAgentStore singleton
+        # so background modules never have to reach back into `app.py`.
+        from db import MascotConfigModel, get_session
+        with get_session() as s:
             row = (
                 s.query(MascotConfigModel)
                 .filter(MascotConfigModel.is_active.is_(True))

@@ -1,18 +1,14 @@
 /**
  * Governance control groups — shared between onboarding form and agent management.
  *
- * Active control inventory:
- *  - 30 user-configurable controls (CONTROL_GROUPS below) — toggleable in the
- *    onboarding form's Active Controls panel.
- *  - 2 always-on controls (ALWAYS_ON_CONTROLS) — Q6 OutputScan + Q15 AgentAuth.
- *    Forced on every agent; rendered as locked checkboxes at the top of the
- *    Active Controls panel so the operator can SEE that they're forced.
- *  - 4 reserved slots (RESERVED_CONTROLS) — Q20, Q25, Q26, Q27. Numbered for
- *    future expansion, no implementation yet. NOT included in any sacred set
- *    or in the form's enabled_controls value.
+ * Inventory (matches `acp-sdk/acp/controls/_meta.py`: 36 contiguous Q1-Q36):
+ *  - 35 user-configurable controls in CONTROL_GROUPS (toggleable in onboarding).
+ *  - 1 always-on display row (ALWAYS_ON_CONTROLS) — Output Scan, an internal
+ *    helper that runs unconditionally; rendered as a locked checkbox so the
+ *    operator can SEE that it's forced.
+ *  - RESERVED_CONTROLS now empty — Q20/Q25/Q26/Q27/Q36 ship in v59.6.
  *
- * Total = 30 user + 2 always-on = 32 active controls. Reserved slots aren't
- * counted as "active" until their control class lands.
+ * Total = 36 active controls (Q1-Q36).
  */
 
 export interface ControlDef {
@@ -32,10 +28,13 @@ export const CONTROL_GROUPS: ControlGroup[] = [
     { id: 'Q1', name: 'Loop Guard', desc: 'Prevents infinite loops and runaway cost' },
     { id: 'Q8', name: 'Data Security', desc: 'PII/credential scanning in inputs and outputs' },
     { id: 'Q18', name: 'Multi-Tenancy', desc: 'Cross-BU data isolation' },
+    { id: 'Q20', name: 'Agent Auth', desc: 'Per-agent identity + signed-intent verification on tool calls' },
     { id: 'Q23', name: 'Red Team', desc: 'Adversarial defense and prompt injection blocking' },
+    { id: 'Q25', name: 'PII / DLP', desc: 'Multi-jurisdiction PII detection on tool outputs (block / redact / log)' },
     { id: 'Q29', name: 'Injection Firewall', desc: 'Semantic prompt injection detection' },
     { id: 'Q33', name: 'Rate Limiter', desc: 'Tool call rate limiting per minute' },
     { id: 'Q34', name: 'Confidentiality', desc: 'Data classification enforcement' },
+    { id: 'Q36', name: 'MCP Server Trust', desc: 'Supply-chain pinning for MCP servers (TOFU manifest fingerprint, drift alerts)' },
   ]},
   { title: 'Cost & Performance', color: '#52c41a', controls: [
     { id: 'Q11', name: 'Cost Control', desc: '3-tier budget enforcement (soft/approval/hard)' },
@@ -50,6 +49,7 @@ export const CONTROL_GROUPS: ControlGroup[] = [
     { id: 'Q15', name: 'Explainability', desc: 'Chain-of-thought logging for regulators' },
     { id: 'Q19', name: 'Consent', desc: 'Data processing consent management' },
     { id: 'Q14', name: 'Fairness', desc: 'Bias detection across demographics' },
+    { id: 'Q26', name: 'Data Residency', desc: 'Per-region egress enforcement (RBI / DPDP / GDPR / etc.)' },
     { id: 'Q32', name: 'Provenance', desc: 'AI output watermarking (EU AI Act Art. 50)' },
     { id: 'Q35', name: 'Data Flow', desc: 'Cross-BU data transfer tracking' },
   ]},
@@ -66,6 +66,7 @@ export const CONTROL_GROUPS: ControlGroup[] = [
     { id: 'Q5', name: 'Saga Pattern', desc: 'Transaction rollback on partial failure' },
     { id: 'Q9', name: 'Determinism', desc: 'JSON schema validation for predictable outputs' },
     { id: 'Q17', name: 'Experiments', desc: 'A/B testing and feature flags' },
+    { id: 'Q27', name: 'Incident Escalation', desc: 'Auto-page on P1/P2 incidents (Slack/Teams/CERT-In) when other controls block' },
     { id: 'Q28', name: 'Hallucination Guard', desc: 'Grounding check to block fabricated claims' },
   ]},
 ];
@@ -78,15 +79,14 @@ export const ALWAYS_ON_CONTROLS: ControlDef[] = [
   { id: 'Q15', name: 'Agent Auth',  desc: 'Agent identity + API key verification — always-on' },
 ];
 
-// Reserved Q-slots — numbered for future expansion, no implementation yet.
-export const RESERVED_CONTROLS: ControlDef[] = [
-  { id: 'Q20', name: 'Reserved (Q20)', desc: 'Reserved slot — no implementation yet' },
-  { id: 'Q25', name: 'Reserved (Q25)', desc: 'Reserved slot — no implementation yet' },
-  { id: 'Q26', name: 'Reserved (Q26)', desc: 'Reserved slot — no implementation yet' },
-  { id: 'Q27', name: 'Reserved (Q27)', desc: 'Reserved slot — no implementation yet' },
-];
+// v59.6 — RESERVED_CONTROLS now empty. Q20/Q25/Q26/Q27/Q36 (the
+// previously-reserved slots) ship as toggleable controls in
+// CONTROL_GROUPS above. The constant is kept (rather than removed) for
+// backwards compatibility with any consumer that imports the symbol;
+// future "real" reservations would live here.
+export const RESERVED_CONTROLS: ControlDef[] = [];
 
-// Single source of truth for every Q-slot, Q1 through Q35.
+// Single source of truth for every Q-slot, Q1 through Q36.
 // Used by the Onboarding Approvals modal, Runtime Monitor, and any UI that enumerates controls.
 export type ControlStatus = 'toggleable' | 'always_on' | 'reserved';
 
@@ -104,8 +104,8 @@ export const ALL_CONTROLS_BY_ID: Record<string, ControlRef> = (() => {
   return map;
 })();
 
-// Ordered list Q1..Q35 for display — falls back to a stub if a slot is unknown.
-export const ALL_Q_SLOTS: ControlRef[] = Array.from({ length: 35 }, (_, i) => {
+// Ordered list Q1..Q36 for display — falls back to a stub if a slot is unknown.
+export const ALL_Q_SLOTS: ControlRef[] = Array.from({ length: 36 }, (_, i) => {
   const id = `Q${i + 1}`;
   return ALL_CONTROLS_BY_ID[id] || { id, name: `Reserved (${id})`, desc: 'Reserved slot', status: 'reserved' };
 });
@@ -116,5 +116,5 @@ export const CONTROL_COUNTS = {
   always_on: ALWAYS_ON_CONTROLS.length,
   reserved: RESERVED_CONTROLS.length,
   active_total: ALL_CONTROL_IDS.length + ALWAYS_ON_CONTROLS.length,
-  slot_total: 35,
+  slot_total: 36,
 };

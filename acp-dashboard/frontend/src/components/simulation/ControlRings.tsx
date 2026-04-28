@@ -1,7 +1,8 @@
 /**
- * ControlRings — arranges 32 control orbs in 3 concentric rings
- * (Safety inner, Compliance middle, Monitor outer). Each ring
- * rotates at a different speed.
+ * ControlRings — arranges 36 control orbs in 3 concentric rings of 12
+ * (Safety inner, Compliance middle, Monitor outer). Each ring rotates
+ * at a different speed. Orb positions are computed from the CONTROLS
+ * array length, so adding/removing controls auto-rebalances the ring.
  */
 import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';

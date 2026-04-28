@@ -1,4 +1,4 @@
-"""ACP Controls — 32 active governance control implementations (Q1-Q35 with 5 reserved slots).
+"""ACP Controls — 36 active governance control implementations (Q1-Q36).
 
 Q1:  LoopGuard            Q13: ComplianceTracker     Q25: PIIScanner
 Q2:  PolicyEngine         Q14: FairnessChecker       Q26: DataResidencyGuard

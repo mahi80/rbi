@@ -8,6 +8,7 @@ Covers:
 """
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta
 
 import pytest
@@ -195,6 +196,147 @@ def test_enrich_alert_skips_slm_when_disabled(session, monkeypatch):
                                    now=datetime(2026, 4, 26, 10, 0),
                                    narrate_with_slm=False)
     assert called["n"] == 0
+
+
+# ── v59.6: narration_provider plumbing ──────────────────────────────────
+
+
+@pytest.mark.parametrize("provider_tag", ["ollama", "groq", "rules"])
+def test_enrich_alert_threads_narration_provider_into_context(
+    session, monkeypatch, provider_tag,
+):
+    """Every code path through enrich_alert must surface a
+    `narration_provider` chip on the alert context so the Watch tab
+    shows the operator which layer wrote the message.
+    """
+    import ai_rogue_detector
+
+    def fake_slm(alert, current_message):
+        return ("narrated message via " + provider_tag, provider_tag)
+
+    monkeypatch.setattr(ai_rogue_detector, "_slm_narrate", fake_slm)
+    alert = {
+        "severity": "HIGH", "issue_type": "heartbeat_silence",
+        "agent_id": "ag_np", "title": "t", "message": "m",
+        "action_cta": [], "signature": "heartbeat_silence:ag_np",
+        "context": {},
+    }
+    out = ai_rogue_detector.enrich_alert(
+        session, alert,
+        now=datetime(2026, 4, 26, 10, 0),
+        narrate_with_slm=True,
+    )
+    assert out["context"]["narration_provider"] == provider_tag
+    assert "narrated message via " + provider_tag in out["message"]
+
+
+def test_enrich_alert_omits_provider_when_slm_returns_none(session, monkeypatch):
+    """When _slm_narrate fails (returns None) we keep the rule-based
+    message; we should NOT stamp a misleading provider tag on the
+    context."""
+    import ai_rogue_detector
+    monkeypatch.setattr(ai_rogue_detector, "_slm_narrate", lambda *a, **kw: None)
+    alert = {
+        "severity": "HIGH", "issue_type": "heartbeat_silence",
+        "agent_id": "ag_npf", "title": "t", "message": "rule msg",
+        "action_cta": [], "signature": "heartbeat_silence:ag_npf",
+        "context": {},
+    }
+    out = ai_rogue_detector.enrich_alert(
+        session, alert,
+        now=datetime(2026, 4, 26, 10, 0),
+        narrate_with_slm=True,
+    )
+    assert "narration_provider" not in out["context"]
+
+
+def test_ai_monitor_cache_thread_safety_under_concurrent_clear():
+    """Stress test: 50 threads racing summarize_event + clear_cache.
+    With v59.6's _cache_lock, no thread should see a torn read or
+    raise KeyError, and the final state must be internally consistent
+    (every entry's value is a valid dict).
+    """
+    import ai_monitor
+    import threading
+
+    # Force every call into the rule-based fallback so we don't hit
+    # the network from inside the test.
+    original_chain = ai_monitor._provider_chain
+    ai_monitor._provider_chain = lambda: []
+    try:
+        ai_monitor.clear_cache()
+        errors: list[BaseException] = []
+
+        def writer(idx: int):
+            try:
+                for _ in range(40):
+                    ai_monitor.summarize_event("control_fired", {
+                        "control_name": f"Q{idx}", "agent_id": f"ag-{idx}",
+                        "name": f"Bot{idx}",
+                    })
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        def clearer():
+            try:
+                for _ in range(20):
+                    ai_monitor.clear_cache()
+                    time.sleep(0)  # yield
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        threads = (
+            [threading.Thread(target=writer, args=(i,)) for i in range(48)]
+            + [threading.Thread(target=clearer) for _ in range(2)]
+        )
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+
+        assert not errors, f"thread errors under concurrent cache ops: {errors!r}"
+        # Every remaining entry must be (expires_at: float, dict).
+        for k, entry in ai_monitor._cache.items():
+            assert isinstance(entry, tuple) and len(entry) == 2, k
+            expires_at, value = entry
+            assert isinstance(expires_at, float)
+            assert isinstance(value, dict)
+            assert value.get("narration_provider") == "rules"
+    finally:
+        ai_monitor._provider_chain = original_chain
+        ai_monitor.clear_cache()
+
+
+def test_ai_monitor_summarize_event_tags_each_provider(monkeypatch):
+    """Direct-call test for ai_monitor.summarize_event — when both
+    Ollama and Groq fail, the rule-based fallback must tag the result
+    with `narration_provider="rules"` so the Watch tab can show the
+    operator we're on the deterministic floor.
+    """
+    import ai_monitor
+
+    # Force every provider to fail.
+    monkeypatch.setattr(ai_monitor, "_provider_chain", lambda: [])
+    ai_monitor.clear_cache()
+
+    out = ai_monitor.summarize_event("control_fired", {
+        "control_name": "Q11", "agent_id": "ag-1", "name": "TestBot",
+    })
+    assert out["narration_provider"] == "rules"
+
+    # Now plug in a fake "ollama" provider; the tag must reflect it.
+    def fake_ollama(payload):
+        return {
+            "severity": "HIGH", "issue_type": "x", "action": "y",
+            "message": "z", "quick_actions": [],
+            "narration_provider": "ollama",
+        }
+    monkeypatch.setattr(ai_monitor, "_provider_chain", lambda: [fake_ollama])
+    ai_monitor.clear_cache()
+    out2 = ai_monitor.summarize_event("control_fired", {
+        "control_name": "Q12", "agent_id": "ag-2", "name": "OtherBot",
+    })
+    assert out2["narration_provider"] == "ollama"
 
 
 # ── Morning digest ──────────────────────────────────────────────────────

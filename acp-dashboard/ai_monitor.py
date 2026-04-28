@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
 from typing import Any
 
@@ -47,7 +48,7 @@ try:
 except Exception:  # noqa: BLE001
     _groq_client = None
 
-_SYSTEM_PROMPT_FALLBACK = """You are AEGIS, an autonomous AI governance monitor watching 32 controls (Q1-Q35).
+_SYSTEM_PROMPT_FALLBACK = """You are Q, an autonomous AI governance monitor watching 36 active controls (Q1-Q36) on the AEGIS platform.
 Given a control event, respond with TERSE JSON only — no preamble, no markdown, no code fences.
 
 Schema:
@@ -63,12 +64,25 @@ Schema:
 }
 
 Rules:
-- CRITICAL: agent killed/blocked, license breach, data exfil
-- HIGH: budget breach, repeated policy violations, red team fail
-- MEDIUM: drift rising, pending approval >1h, heartbeat late
-- LOW: info-level status, approvals granted
+- CRITICAL: agent killed/blocked, license breach, data exfil, audit chain break, supply-chain compromise
+- HIGH: budget breach, repeated policy violations, red team fail, tier escalation, scheduler lag
+- MEDIUM: drift rising, pending approval >1h, heartbeat late, alert fatigue, inattentive operator
+- LOW: info-level status, approvals granted, threat intel pulse
 - Max 3 quick_actions
-- Keep message under 180 characters"""
+- Keep message under 180 characters
+
+Recognized issue_types (v59.7) — use these vocabulary tokens when narrating:
+- Agent state: heartbeat_silence, fresh_incident, control_spike, budget_runaway, undeclared_subagent,
+  threat_detection_open, cyber_risk_critical, cyber_risk_jump, cyber_risk_component_dominant,
+  relaxation_opportunity, threat_intel_pulse, morning_digest, correlated_pattern, tier_escalated
+- Q1-Q36 enforcement: pii_blocked (Q25), residency_blocked (Q26), incident_paged (Q27),
+  mcp_drift (Q36), agent_auth_failed (Q20), memory_retention_breach (Q31)
+- Platform health: audit_chain_break, license_invalid, license_expiring, seats_approaching_cap,
+  approval_stalled, approval_avalanche, scheduler_lag, scheduler_failed,
+  q_self_degraded
+- Supply-chain (Vercel/Context.ai class): upstream_vendor_incident, vendor_reputation_drop,
+  oauth_grant_high_risk, infostealer_indicator, supply_chain_compromise_suspect
+- Operator + Q meta: alert_fatigue_suspect, inattentive_operator, genome_regret"""
 
 
 # v56.1 — _SYSTEM_PROMPT now reads from the active mascot_config genome
@@ -91,8 +105,13 @@ def _system_prompt() -> str:
 # (currently nothing does outside this module).
 _SYSTEM_PROMPT = _SYSTEM_PROMPT_FALLBACK
 
-# In-process cache: {key: (expires_at, response_dict)}
+# In-process cache: {key: (expires_at, response_dict)}.
+# Single-key dict ops are GIL-atomic in CPython, but a clear_cache()
+# (testing helper, also called on genome rotation) racing with a
+# concurrent _cache_put can leave the cache inconsistent — the lock
+# ensures a clear is observed atomically by all readers/writers.
 _cache: dict[str, tuple[float, dict]] = {}
+_cache_lock = threading.Lock()
 
 
 def _cache_key(event_type: str, data: dict) -> str:
@@ -103,18 +122,20 @@ def _cache_key(event_type: str, data: dict) -> str:
 
 
 def _cache_get(key: str) -> dict | None:
-    entry = _cache.get(key)
-    if not entry:
-        return None
-    expires_at, value = entry
-    if expires_at < time.time():
-        _cache.pop(key, None)
-        return None
+    with _cache_lock:
+        entry = _cache.get(key)
+        if not entry:
+            return None
+        expires_at, value = entry
+        if expires_at < time.time():
+            _cache.pop(key, None)
+            return None
     return value
 
 
 def _cache_put(key: str, value: dict) -> None:
-    _cache[key] = (time.time() + _CACHE_TTL, value)
+    with _cache_lock:
+        _cache[key] = (time.time() + _CACHE_TTL, value)
 
 
 # ── Rule-based fallback (covers every known event type) ──────────────────
@@ -258,7 +279,9 @@ def _ollama_chat(payload: dict) -> dict | None:
         with urllib.request.urlopen(req, timeout=_TIMEOUT_SEC) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         raw = (data.get("message") or {}).get("content") or "{}"
-        return _validate_payload(json.loads(raw))
+        result = _validate_payload(json.loads(raw))
+        result["narration_provider"] = "ollama"
+        return result
     except Exception as e:  # noqa: BLE001
         logger.warning("ollama narration failed (%s); will fall back", e)
         return None
@@ -282,7 +305,9 @@ def _groq_chat(payload: dict) -> dict | None:
             timeout=_TIMEOUT_SEC,
         )
         raw = completion.choices[0].message.content or "{}"
-        return _validate_payload(json.loads(raw))
+        result = _validate_payload(json.loads(raw))
+        result["narration_provider"] = "groq"
+        return result
     except Exception as e:  # noqa: BLE001
         logger.warning("groq narration failed (%s); will fall back", e)
         return None
@@ -333,11 +358,17 @@ def summarize_event(
             return result
 
     # Bottom layer: deterministic rule-based response.
+    # v59.6 — surface that we're on the deterministic floor so the
+    # operator UI (Watch tab chip) can show "running on rules" instead
+    # of silently looking like a normal SLM-narrated alert.
     result = _fallback(event_type, event_data)
+    result["narration_provider"] = "rules"
     _cache_put(key, result)
     return result
 
 
 def clear_cache() -> None:
-    """Testing helper."""
-    _cache.clear()
+    """Testing helper. Also called on genome rotation so cached
+    narrations from the previous prompt can't leak into the new world."""
+    with _cache_lock:
+        _cache.clear()

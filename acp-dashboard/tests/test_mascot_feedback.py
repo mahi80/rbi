@@ -126,6 +126,78 @@ def test_record_feedback_is_idempotent(session):
     assert session.query(MascotAlertFeedbackModel).count() == 2
 
 
+def test_record_feedback_unique_constraint_blocks_dupes(session):
+    """v59.6 — alembic 038 adds UNIQUE(alert_id, event_type). Verify the
+    DB rejects duplicate inserts and that record_feedback recovers
+    gracefully by returning the winner row instead of crashing.
+
+    This is the race-correctness test: simulate a second concurrent
+    transaction landing the row between our fast-path query and our
+    INSERT, by inserting a row through a second session before calling
+    record_feedback.
+    """
+    from sqlalchemy.exc import IntegrityError as _IE
+    _seed_alert(session, alert_id="ma_race")
+
+    # Insert the "winner" row directly via a side channel. Bypass
+    # record_feedback's fast-path query by patching it out so we
+    # exercise the INSERT-then-IntegrityError recovery path.
+    pre_existing = MascotAlertFeedbackModel(
+        id="maf_winner000000",
+        alert_id="ma_race",
+        event_type="kill",
+        operator_email="winner@example.com",
+        notes="raced and won",
+        created_at=datetime.utcnow(),
+    )
+    session.add(pre_existing)
+    session.commit()
+
+    # Now patch the fast-path query to return None so record_feedback
+    # falls through to INSERT, which must hit the UNIQUE and recover.
+    real_query = session.query
+
+    class _LosingQuery:
+        def __init__(self, q):
+            self._q = q
+            self._is_feedback = False
+
+        def filter(self, *args, **kwargs):
+            return _LosingQuery(self._q.filter(*args, **kwargs))
+
+        def first(self):
+            # Only neutralise the first .first() call (the fast-path);
+            # the recovery .first() must return the winner row.
+            if not self._is_feedback:
+                _LosingQuery._first_calls += 1
+                if _LosingQuery._first_calls == 1:
+                    return None
+            return self._q.first()
+
+    _LosingQuery._first_calls = 0
+
+    def _patched_query(model):
+        q = real_query(model)
+        if model is MascotAlertFeedbackModel:
+            return _LosingQuery(q)
+        return q
+
+    session.query = _patched_query  # type: ignore[assignment]
+    try:
+        out = mascot_feedback.record_feedback(
+            session, alert_id="ma_race", event_type="kill",
+            operator_email="loser@example.com",
+        )
+    finally:
+        session.query = real_query  # type: ignore[assignment]
+
+    # The recovered row is the winner, not our INSERT attempt.
+    assert out["id"] == "maf_winner000000"
+    assert out["operator_email"] == "winner@example.com"
+    # Exactly one row remains.
+    assert real_query(MascotAlertFeedbackModel).count() == 1
+
+
 def test_record_feedback_rejects_unknown_event_type(session):
     _seed_alert(session, alert_id="ma_x")
     with pytest.raises(ValueError):

@@ -26,9 +26,9 @@ class TestEmbeddedPRO:
         client = LicenseClient(license_key="", server_url="")
         assert client.max_agents == 50
 
-    def test_controls_35(self):
+    def test_controls_36(self):
         client = LicenseClient(license_key="", server_url="")
-        assert client.get_info().get("controls") == 35
+        assert client.get_info().get("controls") == 36
 
     def test_is_valid(self):
         client = LicenseClient(license_key="", server_url="")

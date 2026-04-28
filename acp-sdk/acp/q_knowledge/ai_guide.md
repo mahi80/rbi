@@ -199,7 +199,7 @@ Use this when an operator asks "what does X mean?" or "how do I pick a value for
 
 ## Dashboard pages that expose controls
 
-- `/governance-map` — live view of all 32 controls across all agents
+- `/governance-map` — live view of all 36 active controls across all agents
 - `/agents/{id}/monitor` — per-agent runtime monitor, including per-control status
 - `/controls` — catalog with framework mappings
 - `/compliance` — framework scorecards (EU AI Act, GDPR, OWASP, RBI, NIST, UK)
@@ -328,7 +328,7 @@ Each PASS = scanner detects framework from imports + generates valid `code_to_ad
 - **Hosted demo**: `https://dashboard.acpgovernance.com` — already hosted on Azure; operator just logs in. Embedded PRO license for 50 agents, no key needed.
 - **Self-host one-click**: `git clone <acp-repo-url> && cd <acp-repo>/deploy/one-click && ./setup.sh`. Comes up at `https://your-domain:3000`. Bundles Postgres + Redis + the dashboard container.
 - **Self-host on Azure / AWS / GCP**: see `docs/client-installation-guide.md` (Azure VM + managed PG + ACR), `docs/databricks-production-setup.md` (Databricks-side agent), `docs/production-deployment.md` (29 KB end-to-end).
-- **Bring an existing agent under governance**: `pip install acp-sdk` (or pin to a git tag — `pip install git+https://<git-host>/<your-org>/acp-sdk.git@acp-sdk-v0.4.1`). One line in code: `from acp import govern; agent = govern(agent, "my-agent", bu="lending", budget=5.0)`. All 33 controls auto-activate.
+- **Bring an existing agent under governance**: `pip install acp-sdk` (or pin to a git tag — `pip install git+https://<git-host>/<your-org>/acp-sdk.git@acp-sdk-v0.4.1`). One line in code: `from acp import govern; agent = govern(agent, "my-agent", bu="lending", budget=5.0)`. All 36 active controls auto-activate.
 - **Onboard via UI** (no code change): operator fills `/onboard-agent` form, AEGIS vuln scanner runs, BU + CIO approve, sandbox tests, PR opens against the agent's repo, operator merges, agent registers on first heartbeat.
 - **Deploy a new platform tag**: `ssh <ops-user>@<acp-host> "sudo /usr/local/bin/acp-deploy.sh vXX.Y-monolith"` — handles git pull, docker build, container swap, alembic upgrade, health check in ~90 s.
 
@@ -387,7 +387,7 @@ Then on top: I narrate each card locally on Gemma 3 4B (no API egress), remember
 - We're not your DLP at the file/email layer (Symantec / Microsoft Purview stays).
 
 **What we ARE:**
-The **AI-agent-specific governance layer**. We sit on top of every existing security control — not in front, not in place of. The agent runs inside your perimeter, on your VMs, behind your IAM, talking to your APIs. AEGIS wraps that agent with 33 controls (Q1–Q36) at the **prompt / tool-call / output / memory level** that nothing else in your stack covers:
+The **AI-agent-specific governance layer**. We sit on top of every existing security control — not in front, not in place of. The agent runs inside your perimeter, on your VMs, behind your IAM, talking to your APIs. AEGIS wraps that agent with 36 active controls (Q1–Q36) at the **prompt / tool-call / output / memory level** that nothing else in your stack covers:
 
 - Endpoint security defends the OS. We defend the agent's *decision-making*.
 - IAM authenticates the user. We authenticate the agent (Q20) + sign every intent (HMAC).
@@ -405,7 +405,7 @@ The **AI-agent-specific governance layer**. We sit on top of every existing secu
    │                                                  │   (we don't touch this)
    ├──────────────────────────────────────────────────┤
    │ AEGIS / Q — AI agent governance (us)              │   ← the layer we add
-   │   • 33 Q-controls at prompt/tool/output/memory    │
+   │   • 36 active Q-controls (Q1-Q36) at prompt/tool/output/memory    │
    │   • Q's 11 detectors, 30 s tick                   │
    │   • Local Gemma 3 4B narration (no egress)        │
    │   • RLHF self-evolution (operator-gated)          │
@@ -491,7 +491,7 @@ The Reserve Bank of India's FREE-AI Committee Report (released Aug 2025, chaired
 - **Rec 16 — AI System Governance**: Q1/Q2/Q3/Q6/Q14 are the runtime substrate — every model action is bounded by loop-guard, policy-engine, prompt-version pinning, autonomy-gate, fairness-check. RBI specifically calls out *"strong governance before deploying autonomous AI systems capable of acting independently"* — Q6 is exactly that, with TIER_0/1/2 gating + sacred-set guard against silent escalation.
 - **Rec 17 — Product Approval**: `/onboarding-approvals` with mandatory CIO sign-off + Q23 pre-deploy red-team + sandbox 30-probe suite. Nothing reaches production without these gates.
 - **Rec 18 — Consumer Protection**: `/grievances` page + 72h SLA + Q15 right-to-explanation generator. Public POST `/api/grievances` (no auth) so customers can file; auto-routes to the responsible BU + agent_id.
-- **Rec 19 — Cybersecurity Measures (Sitharaman's emphasis)**: This is where AEGIS shines. RBI's text: *"REs must identify potential security risks on account of their use of AI and strengthen their cybersecurity ecosystems (hardware, software, processes) to address them."* Most banks have hardware+software covered (CrowdStrike, Okta, Splunk) but the AI-process layer is a known gap. AEGIS closes it specifically: 33 controls at the agent decision boundary, 11 detectors firing 30s, MITRE ATLAS technique mapping, Q36 MCP supply-chain trust, all signed in audit_log. The Sitharaman directive is satisfied not by adding another EDR but by adding the AI-specific layer — which is what we are.
+- **Rec 19 — Cybersecurity Measures (Sitharaman's emphasis)**: This is where AEGIS shines. RBI's text: *"REs must identify potential security risks on account of their use of AI and strengthen their cybersecurity ecosystems (hardware, software, processes) to address them."* Most banks have hardware+software covered (CrowdStrike, Okta, Splunk) but the AI-process layer is a known gap. AEGIS closes it specifically: 36 active controls at the agent decision boundary, 11 detectors firing 30s, MITRE ATLAS technique mapping, Q36 MCP supply-chain trust, all signed in audit_log. The Sitharaman directive is satisfied not by adding another EDR but by adding the AI-specific layer — which is what we are.
 - **Rec 20 — Red Teaming**: RBI mandates *"semi-annual at least"* for medium/high-risk + pre-deploy + post-update + on-vulnerability-detection + on-environment-change. Q23 RedTeamRunner + the canary scheduler runs structured red-team probes every 6h with documented findings. Every probe result is in `redteam_runs` table with CVSS, evidence, attack_type — exactly the audit format RBI's Annex IV expects.
 - **Rec 21 — BCP for AI**: RBI distinguishes *"traditional system failures"* (server outages — covered by your existing BCP) from *"AI-specific failures"* (silent model degradation, distribution shift, bias drift). `/bcp-drills` page handles AI-specific drills; Q10 DriftDetector + Q14 FairnessChecker raise alarms when models silently degrade. The "model declares itself unavailable" pattern RBI describes — that's Q's `cyber_risk_critical` detector at score ≥81.
 - **Rec 22 — Incident Reporting**: *"Tiered incident reporting at entity, sector, national levels"*. Q's incidents table + auto-promotion to RBI-reportable when severity=P1 or category in (PII_LEAK, MODEL_THEFT, PROMPT_INJECTION). Filing template auto-generated per RBI Annexure VI. Tolerant good-faith timing: Q can hold a draft incident for operator review before submission so the RBI 6h CERT-In window isn't missed AND the report is accurate.
@@ -499,7 +499,7 @@ The Reserve Bank of India's FREE-AI Committee Report (released Aug 2025, chaired
 - **Rec 24 — AI Audit (risk-tier-based cadence)**: `agents.risk_tier` drives audit cadence (LOW=annual, MEDIUM=semi-annual, HIGH=quarterly, CRITICAL=monthly + mandatory third-party). Q4 tracing + Q23 red-team + Q13 compliance evidence chain feed the audit. Every probe + every alert + every operator action is in the trail.
 - **Rec 25 — Disclosures**: Q15 generates the customer-facing 6-section RBI Rec 25 disclosure document. Refreshed quarterly; downloadable as `AEGIS_AIDisclosures_<bu>_<period>.pdf`.
 
-**Net pitch in one sentence**: AEGIS is the only platform built **specifically against the RBI FREE-AI 26-recommendation framework** with a working dashboard, a runtime SDK that wraps any agent in 33 controls in one line of code, signed compliance evidence, and an autonomous SOC analyst (Q) that watches every agent on a 30-second cadence — all without disturbing your existing endpoint / IAM / SIEM stack.
+**Net pitch in one sentence**: AEGIS is the only platform built **specifically against the RBI FREE-AI 26-recommendation framework** with a working dashboard, a runtime SDK that wraps any agent in 36 active controls in one line of code, signed compliance evidence, and an autonomous SOC analyst (Q) that watches every agent on a 30-second cadence — all without disturbing your existing endpoint / IAM / SIEM stack.
 
 ## "What more would a CISO ask?" — objection-handling Q&A
 
@@ -536,10 +536,10 @@ A: Yes. 8 frameworks verified end-to-end (LangGraph Supervisor, Azure AI Agent, 
 A: Embedded PRO ships with 50 agents, no key required. Enterprise license (10,000 agents, multi-tenant, support) via the License Server. Infrastructure footprint: ~$25/month on a single small Azure VM (B2s) running the dashboard + local Postgres container.
 
 **Q: "Do I need to change my agent's code?"**
-A: One line: `from acp import govern; agent = govern(agent, "my-agent", bu="lending", budget=5.0)`. All 33 controls auto-activate. For UI-driven onboarding, even that line is auto-injected via the apply pipeline — operator sees a PR opened against their agent's repo with the exact change.
+A: One line: `from acp import govern; agent = govern(agent, "my-agent", bu="lending", budget=5.0)`. All 36 active controls auto-activate. For UI-driven onboarding, even that line is auto-injected via the apply pipeline — operator sees a PR opened against their agent's repo with the exact change.
 
 **Q: "What about new attack patterns we haven't seen yet?"**
 A: Q evolves. Every operator pause/kill/dismiss feeds the RewardSignal table; the genetic evolver replays 7 days of feedback against candidate detector thresholds every 6h. Operator-gated promote on every evolution. So if an attack pattern repeats, Q's threshold tightens against it without a code change. Threat-intel fetcher (when enabled) pulls fresh CVE / advisories daily and surfaces the agent-relevant ones in the morning digest.
 
 **Q: "Can I get a free trial?"**
-A: The Embedded PRO mode IS the free trial: 50 agents, all 33 controls active, indefinite. Spin up via `git clone … && ./setup.sh` or onboard against the hosted demo at `dashboard.acpgovernance.com`.
+A: The Embedded PRO mode IS the free trial: 50 agents, all 36 active controls active, indefinite. Spin up via `git clone … && ./setup.sh` or onboard against the hosted demo at `dashboard.acpgovernance.com`.

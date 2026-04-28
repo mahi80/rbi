@@ -47,12 +47,13 @@ class ControlMeta:
     aliases: tuple[str, ...] = field(default_factory=tuple)  # alternate class names / legacy names
 
 
-# ── Canonical registry — Q1 through Q35 ────────────────────────────────
+# ── Canonical registry — Q1 through Q36 ────────────────────────────────
 #
-# 5 slots are intentionally reserved empty per CLAUDE.md ("32 active
-# controls, 5 reserved slots: Q6 is Autonomy which IS filled, so the
-# reserved set today is Q6 isn't reserved — count is 32 active, 3 reserved
-# based on real file count"). This registry reflects what actually ships.
+# 36 metadata entries, contiguous, no reserved slots. v59.6 wired the
+# previously registry-only Q20/Q25/Q26/Q27/Q36 into `ACPGuard` via
+# `_AgentAuthControl`, `_PIIScannerControl`, `_DataResidencyControl`,
+# `_IncidentManagerControl`, and `_MCPServerTrustControl`, so the
+# enforcement count now matches the registry: 36 active controls.
 
 CONTROL_REGISTRY: dict[str, ControlMeta] = {
     "Q1":  ControlMeta("Q1",  "LoopGuard",               "Loop Guard",            "Safety",
