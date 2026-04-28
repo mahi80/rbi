@@ -662,23 +662,32 @@ export default function OnboardAgent() {
                   </Upload.Dragger>
                 </Form.Item>
 
-                <Form.Item name="framework" label="Framework" initialValue="LangGraph"
-                  extra="Auto-detection isn't possible without a clone — please confirm.">
-                  <Select options={[
-                    { value: 'LangGraph', label: 'LangGraph' },
-                    { value: 'CrewAI', label: 'CrewAI' },
-                    { value: 'Microsoft Agent Framework', label: 'Microsoft Agent Framework' },
-                    { value: 'Bedrock AgentCore', label: 'AWS Bedrock AgentCore' },
-                    { value: 'Databricks Mosaic AI', label: 'Databricks Mosaic AI' },
-                    { value: 'Copilot Studio', label: 'Microsoft Copilot Studio' },
-                    { value: 'OpenAI Agents', label: 'OpenAI Agents SDK' },
-                    { value: 'Azure AI Agent', label: 'Azure AI Agent' },
-                    { value: 'MCP', label: 'Model Context Protocol' },
-                    { value: 'A2A', label: 'A2A' },
-                    { value: 'EvoAgentX', label: 'EvoAgentX' },
-                    { value: 'Other', label: 'Other / Custom' },
-                  ]} />
-                </Form.Item>
+                {/* Framework auto-detection IS available for the zip path —
+                    the backend extracts the zip and runs the same ACP scanner
+                    on the unpacked code (vuln_scanner._extract_and_scan_zip
+                    → UniversalScanner.scan() → primary_framework).
+                    The detection result overrides anything the form provides
+                    at app.py:5413, so a dropdown here is purely cosmetic.
+                    Show the user that auto-detect will fire, on the same
+                    /api/onboarding/detect-framework code path the github flow
+                    relies on after clone. */}
+                <Alert
+                  type="info"
+                  showIcon
+                  icon={<ApiOutlined />}
+                  style={{ marginBottom: 16 }}
+                  message="Framework auto-detected after upload"
+                  description={
+                    <span style={{ fontSize: 12 }}>
+                      Once you submit, ACP extracts your zip and the scanner
+                      identifies the framework (LangGraph, CrewAI, Bedrock
+                      AgentCore, Microsoft Agent Framework, OpenAI Agents,
+                      MCP, etc.). The detected framework appears on your
+                      onboarding request page within seconds of submit and
+                      is what the BU and CIO reviewers see.
+                    </span>
+                  }
+                />
               </>
             )}
 
