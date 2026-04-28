@@ -1,8 +1,12 @@
 """sandbox-verify-then-PR pipeline columns (v60).
 
-Revision ID: 038
-Revises: 037
+Revision ID: 040
+Revises: 039
 Create Date: 2026-04-28
+
+Renumbered from 038 → 040 because PR #24 (v59.6 → v60.0) merged to main
+with its own 038/039 migrations while this work was open. Chained off
+039_mascot_genome_persona_refresh now.
 
 Additive schema changes for the sandbox-verify-then-PR onboarding flow:
 
@@ -34,8 +38,8 @@ from alembic import op
 from sqlalchemy import inspect
 
 
-revision: str = "038"
-down_revision: Union[str, None] = "037"
+revision: str = "040"
+down_revision: Union[str, None] = "039"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
