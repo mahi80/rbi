@@ -612,6 +612,42 @@ if __name__ == "__main__":
 '''
 
 
+_BEDROCK_AGENTCORE_PY = '''\
+"""Built-in AWS Bedrock AgentCore fixture (verify_acp_integration.py).
+
+Mirrors the AgentCore SDK shape: ``BedrockAgentCoreApp()`` constructed
+at module scope with ``@app.entrypoint`` decorated handler. The
+BedrockAgentCoreApp() instantiation is the integration point —
+govern() wraps the app before the runtime invokes the entrypoint.
+
+Distinct from the older "bedrock" fixture (Strands-based Agent class).
+This covers the new Oct-2025 AgentCore runtime.
+"""
+from __future__ import annotations
+
+import boto3
+from bedrock_agentcore.runtime import BedrockAgentCoreApp
+
+
+app = BedrockAgentCoreApp()
+client = boto3.client("bedrock-runtime", region_name="us-east-1")
+
+
+@app.entrypoint
+def procurement_handler(event: dict) -> dict:
+    """One AgentCore turn — invoke Bedrock once with the operator's request."""
+    response = client.invoke_model(
+        modelId="anthropic.claude-3-haiku-20240307-v1:0",
+        body=event.get("query", "").encode(),
+    )
+    return {"completion": response.get("body"), "model_id": "haiku"}
+
+
+if __name__ == "__main__":
+    app.run()
+'''
+
+
 _MSAF_PY = '''\
 """Built-in Microsoft Agent Framework fixture (verify_acp_integration.py).
 
@@ -886,6 +922,11 @@ BUILTIN_FIXTURES: dict[str, dict[str, str]] = {
         "filename": "msaf_agent.py",
         "py": _MSAF_PY,
         "req": "agent-framework>=1.0.0\nopenai>=1.0.0\n",
+    },
+    "bedrock_agentcore": {
+        "filename": "agentcore_app.py",
+        "py": _BEDROCK_AGENTCORE_PY,
+        "req": "bedrock-agentcore>=0.1.0\nboto3>=1.34.0\n",
     },
     "mcp": {
         "filename": "mcp_server.py",
