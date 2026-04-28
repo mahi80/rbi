@@ -612,6 +612,47 @@ if __name__ == "__main__":
 '''
 
 
+_COPILOT_WEBHOOK_PY = '''\
+"""Built-in Copilot Studio webhook-receiver fixture (verify_acp_integration.py).
+
+Mirrors the v0.4.4 Copilot Studio integration shape: a FastAPI app
+that receives Power Automate telemetry POSTs and forwards each event
+into the ACP audit pipeline via emit_copilot_event. The FastAPI()
+construction is the integration point — govern() wraps the app
+before it serves any request.
+
+Distinct from the Bot Framework fixture (`copilot_bot.py`) which
+covers the older ActivityHandler-based Copilot path. Both shapes
+ship in production; this fixture exercises the new webhook one.
+"""
+from __future__ import annotations
+
+from fastapi import FastAPI
+
+from acp.observability.providers.copilot_studio_webhook import emit_copilot_event
+
+
+app = FastAPI(title="Copilot Studio Webhook")
+
+
+@app.post("/api/copilot/telemetry")
+async def receive_copilot_event(event: dict) -> dict:
+    """Receive one Copilot turn from Power Automate."""
+    emitted = emit_copilot_event(event)
+    return {"ok": True, "emitted": emitted}
+
+
+@app.get("/healthz")
+def healthz() -> dict:
+    return {"status": "ok"}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=8765)
+'''
+
+
 _MCP_PY = '''\
 """Built-in MCP (Model Context Protocol) server fixture (verify_acp_integration.py).
 
@@ -785,6 +826,11 @@ BUILTIN_FIXTURES: dict[str, dict[str, str]] = {
         "filename": "copilot_bot.py",
         "py": _COPILOT_PY,
         "req": "botbuilder-core>=4.14.0\nbotbuilder-schema>=4.14.0\naiohttp>=3.9.0\n",
+    },
+    "copilot_webhook": {
+        "filename": "copilot_webhook.py",
+        "py": _COPILOT_WEBHOOK_PY,
+        "req": "fastapi>=0.110.0\nuvicorn>=0.27.0\n",
     },
     "mcp": {
         "filename": "mcp_server.py",
