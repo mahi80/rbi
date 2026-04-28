@@ -1,5 +1,52 @@
 # acp-sdk changelog
 
+## 0.4.2 — 2026-04-28
+
+Headline: **`cost_tracker` correctly accumulates cost under asyncio.**
+
+External code review flagged that `acp/cost_tracker.py` used
+`threading.local()` — fine for synchronous threads, but it silently
+lost cost data when sync work ran inside `loop.run_in_executor` (the
+default auto-wrap path for many LangGraph and AsyncIO agents). The
+executor thread saw a FRESH empty ledger, recorded its work there, and
+threw it away when the thread returned. Customer impact: Q11 CostGate
+reported under-counted totals; budget enforcement was silently broken
+on async agents.
+
+### Fixes
+
+- **`acp/cost_tracker.py`** — migrated from `threading.local` to
+  `contextvars.ContextVar`. Each asyncio Task AND each OS thread now
+  inherits the parent context (copy-on-write), so cost flows through
+  async-to-sync hand-offs correctly. Public API (`add`, `add_from_usage`,
+  `flush`, `peek`) is unchanged. No private-attribute access existed in
+  the codebase, so no callers break.
+
+### Tests
+
+- **`tests/test_cost_tracker_async.py`** (NEW) — 4 regression tests:
+  1. Sync round-trip (no regression vs. the old behaviour)
+  2. Bare-thread isolation (`threading.Thread` target sees a fresh ledger)
+  3. Concurrent asyncio Tasks isolated (each has its own accumulator)
+  4. `loop.run_in_executor` worker thread inherits parent context — the
+     load-bearing assertion that locks in the bug fix.
+
+### Breaking
+
+- None. ContextVar is a strict generalisation of threading.local for
+  sync callers; existing sync code paths behave identically. Async
+  callers (which were silently buggy) now work correctly.
+
+### Upgrading
+
+```bash
+pip install --upgrade git+https://github.com/mahi80/rbi.git@acp-sdk-v0.4.2#subdirectory=acp-sdk
+```
+
+If you were working around the bug by reading `cost_tracker._local`
+directly: that attribute is gone in 0.4.2 (it never existed in the
+public API). Use `cost_tracker.peek()` instead.
+
 ## 0.4.1 — 2026-04-27
 
 Headline: **PyPI release prep** — Apache-2.0 LICENSE shipped in the wheel,
