@@ -156,6 +156,12 @@ jobs:
 
       - name: Run alembic upgrade head (fails on chain forks or runtime errors)
         working-directory: acp-dashboard
+        # alembic/env.py does `from db import Base` with no relative path —
+        # the alembic console_scripts shim doesn't put cwd on sys.path, so
+        # PYTHONPATH must include acp-dashboard/. Same fix as v59.5.4
+        # (commit 918a790).
+        env:
+          PYTHONPATH: ${{ github.workspace }}/acp-dashboard
         run: alembic upgrade head
 
       - name: Verify SQLAlchemy models match DB schema after upgrade
