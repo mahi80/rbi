@@ -785,6 +785,29 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 
 ---
 
+## SDK Roadmap
+
+Tracked in detail with full rationale per item in [acp-sdk/README.md#roadmap](acp-sdk/README.md#roadmap).
+Status snapshot:
+
+**High priority — closes the adapter test-coverage gap**
+- [ ] CrewAI adapter test file (~0.5 day) — last of two adapters with no test gate at CI time
+- [ ] A2A adapter test file (~0.5 day) — completes the 9/9 adapter-test matrix
+
+**Medium priority — improves customer experience**
+- [ ] Bedrock Gateway interceptor Lambda code (~1 day) — IaC ships the gateway resource but the interceptor body is a stub
+- [ ] Reconcile `databricks` ↔ `databricks_mosaic` framework-key naming (~30 min) — scanner emits one, IaC registers the other; breaks Mosaic AI handoff
+
+**Low priority — codebase hygiene**
+- [ ] Extract `acp/iac/_hcl.py` shared helpers (~30 min) — ~80 lines of HCL plumbing duplicated across 3 IaC generators
+
+**Gated on external triggers**
+- [ ] PyPI upload of `acp-sdk` v0.7.1+ — gated on namespace claim + stable-API decision
+- [ ] `mahi80/acp-sdk` public-repo split (~1–2 days) — gated on enterprise-sales motion (a real prospect asking)
+- [ ] Real-tenant / real-cloud / real-workspace per-release validation runs (~4 hr + $5–15 each) — gated on audit need + paid-tenant access
+
+---
+
 ## Blocked / Deferred
 
 ### Waiting on customer-provided agents
