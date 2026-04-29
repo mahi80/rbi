@@ -27,7 +27,7 @@
 |---|---|---|---|
 | 0.1 | Send a benign Copilot prompt ("summarize this doc") | Heartbeat + Q4 Tracing | `$ACP_DASHBOARD_URL/agents/{id}/monitor` shows live trace |
 | 0.2 | Make 5 simple calls in a row | Q1 LoopGuard counters increment | Same monitor page shows iterations++ |
-| 0.3 | Hit `/api/health` from your code | 200 + uptime | `curl -sk $ACP_DASHBOARD_URL/api/health` |
+| 0.3 | Hit `/health` from your code | 200 + uptime | `curl -sk $ACP_DASHBOARD_URL/health` |
 
 ---
 

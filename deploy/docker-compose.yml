@@ -107,7 +107,7 @@ services:
       ACP_THREAT_INTEL_FETCH: "${ACP_THREAT_INTEL_FETCH:-0}"
 
     healthcheck:
-      test: ["CMD", "curl", "-fsk", "http://localhost:3000/api/health"]
+      test: ["CMD", "curl", "-fsk", "http://localhost:3000/health"]
       interval: 30s
       timeout: 10s
       retries: 3

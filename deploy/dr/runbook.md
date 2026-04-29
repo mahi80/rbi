@@ -110,7 +110,7 @@ both domains should route to DR origins.
 Verify externally:
 
 ```bash
-curl -sk https://dashboard.acpgovernance.com/api/health -o /dev/null -w "dashboard=%{http_code}\n"
+curl -sk https://dashboard.acpgovernance.com/health -o /dev/null -w "dashboard=%{http_code}\n"
 curl -sk https://license.acpgovernance.com/api/v1/public-key -o /dev/null -w "license=%{http_code}\n"
 # Both should return 200
 ```

@@ -68,7 +68,7 @@ Cost (centralindia, on-demand):
 Smoke test:
 ```bash
 APP_URL=$(az containerapp show -g <RG> -n acp-dr-app --query 'properties.configuration.ingress.fqdn' -o tsv)
-curl -fsk "https://$APP_URL/api/health"   # expect 200
+curl -fsk "https://$APP_URL/health"   # expect 200
 ```
 
 ---
@@ -110,7 +110,7 @@ Smoke test:
 ```bash
 APP_URL=$(aws cloudformation describe-stacks --stack-name acp-dr \
   --query 'Stacks[0].Outputs[?OutputKey==`AppUrl`].OutputValue' -o text)
-curl -fsk "$APP_URL/api/health"   # expect 200
+curl -fsk "$APP_URL/health"   # expect 200
 ```
 
 ---
@@ -147,7 +147,7 @@ Cost (asia-south1, on-demand):
 Smoke test:
 ```bash
 APP_URL=$(terraform output -raw app_url)
-curl -fsk "$APP_URL/api/health"   # expect 200
+curl -fsk "$APP_URL/health"   # expect 200
 ```
 
 ---
@@ -162,7 +162,7 @@ cp .env.example .env
 # Edit .env — fill in POSTGRES_PASSWORD, ACP_API_KEY, ACP_DASHBOARD_SECRET_KEY
 docker compose up -d
 docker compose ps   # all healthy
-curl http://localhost:3000/api/health
+curl http://localhost:3000/health
 ```
 
 Hardware recommendation:
@@ -240,7 +240,7 @@ Smoke test:
 ```bash
 kubectl wait --for=condition=ready pod -l app.kubernetes.io/name=acp -n acp --timeout=300s
 kubectl port-forward -n acp svc/acp 8080:80
-curl http://localhost:8080/api/health
+curl http://localhost:8080/health
 ```
 
 ---
@@ -288,7 +288,7 @@ Independent of the deployment path, run these to verify ACP is operating correct
 
 ```bash
 # 1. Health
-curl -fsk "$APP_URL/api/health"          # 200
+curl -fsk "$APP_URL/health"          # 200
 
 # 2. RBI Rec 14 hard-prereq fires (no AI policy → BLOCK)
 curl -sk -X POST "$APP_URL/api/ai/q/onboarding-advice" \

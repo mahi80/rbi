@@ -192,13 +192,13 @@ resource "google_cloud_run_v2_service" "acp" {
       env { name = "AUTH_ENABLED",                  value = "false" }
 
       startup_probe {
-        http_get { path = "/api/health", port = 3000 }
+        http_get { path = "/health", port = 3000 }
         initial_delay_seconds = 30
         period_seconds        = 10
         failure_threshold     = 6
       }
       liveness_probe {
-        http_get { path = "/api/health", port = 3000 }
+        http_get { path = "/health", port = 3000 }
         period_seconds    = 30
         failure_threshold = 3
       }

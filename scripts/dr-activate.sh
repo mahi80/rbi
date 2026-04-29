@@ -181,7 +181,7 @@ fi
 sleep 25
 log "=== HEALTH CHECKS ==="
 docker ps --format '{{.Names}}: {{.Status}}' | head -10
-curl -sk http://localhost:8080/api/health -o /dev/null -w "dashboard health=%{http_code}\n" || true
+curl -sk http://localhost:8080/health -o /dev/null -w "dashboard health=%{http_code}\n" || true
 
 PIP=$(curl -s https://ipinfo.io/ip)
 log ""

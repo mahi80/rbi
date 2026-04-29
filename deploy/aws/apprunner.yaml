@@ -217,7 +217,7 @@ Resources:
           VpcConnectorArn: !GetAtt AppRunnerVpcConnector.VpcConnectorArn
       HealthCheckConfiguration:
         Protocol: HTTP
-        Path: /api/health
+        Path: /health
         Interval: 20
         Timeout: 5
         HealthyThreshold: 2

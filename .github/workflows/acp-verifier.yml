@@ -88,15 +88,117 @@ jobs:
             --fixture-only \
             --framework ${{ matrix.framework }}
 
+  probe-paths:
+    name: probe-path consistency
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify deploy probe paths match registered backend routes
+        run: python scripts/check_probe_paths.py
+
+  frontend-api:
+    name: frontend API contract
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify frontend api.* calls match registered backend routes
+        run: python scripts/check_frontend_api.py
+
+  alembic-schema:
+    name: alembic chain + model drift
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: acp
+          POSTGRES_PASSWORD: acp
+          POSTGRES_DB: acp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U acp -d acp"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      ACP_DATABASE_URL: postgresql://acp:acp@localhost:5432/acp
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: acp-dashboard/requirements.txt
+
+      - name: Install acp-dashboard backend deps
+        working-directory: acp-dashboard
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run alembic upgrade head (fails on chain forks or runtime errors)
+        working-directory: acp-dashboard
+        # alembic/env.py does `from db import Base` with no relative path —
+        # the alembic console_scripts shim doesn't put cwd on sys.path, so
+        # PYTHONPATH must include acp-dashboard/. Same fix as v59.5.4
+        # (commit 918a790).
+        env:
+          PYTHONPATH: ${{ github.workspace }}/acp-dashboard
+        run: alembic upgrade head
+
+      - name: Verify SQLAlchemy models match DB schema after upgrade
+        run: python scripts/check_model_schema.py
+
+  frontend-depcheck:
+    name: frontend dependency-cruiser
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: acp-dashboard/frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: acp-dashboard/frontend
+        run: npm install --no-audit --no-fund
+
+      - name: Run dependency-cruiser (forbidden rules fail the build)
+        working-directory: acp-dashboard/frontend
+        run: npm run depcheck
+
   # A single "all green" gate that PR branch protection can point at.
   # Saves you from picking individual job statuses as required checks
-  # — just require this one and it transitively requires the 9 above.
+  # — just require this one and it transitively requires the others.
   scope-d-gate:
     name: Scope D gate (all checks green)
     runs-on: ubuntu-latest
-    needs: [pytest, verifier]
+    needs: [pytest, verifier, probe-paths, frontend-api, alembic-schema, frontend-depcheck]
     steps:
-      - name: All Scope D checks passed
+      - name: All checks passed
         run: |
-          echo "All 8 framework verifications + acp-sdk pytest are green."
+          echo "pytest + 8-framework verifier + probe-paths + frontend-api +"
+          echo "alembic-schema + frontend-depcheck — all green."
           echo "Scope D regression gate: PASS."

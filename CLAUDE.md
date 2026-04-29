@@ -17,7 +17,7 @@
 - **ACP Dashboard**: `https://dashboard.acpgovernance.com` (vm-mirofish, 20.219.134.205, **Standard_B4ms** [4 vCPU / 16 GB], image `acpgovernance/acp:v59.5.3-monolith` since 2026-04-26 23:52 UTC). VM size verified live via `az vm show` 2026-04-26 18:30 UTC; earlier "B2s downgrade" notes were stale.
 - **Monitoring**: `https://monitor.acpgovernance.com` (acp-monitoring, 168.62.160.14, B2s — Grafana + Langfuse + Prometheus)
 - **License Server**: `https://license.acpgovernance.com` (AWS EC2, 34.233.166.175)
-- **Database**: `acp-postgres` container on vm-mirofish (Postgres 16-alpine; cutover from Azure Managed Flexible Server completed 2026-04-26 16:18 UTC). Azure Managed PG `acp-postgres-db` retained for 24–48 h as rollback safety net, then decommissioned.
+- **Database**: `acp-postgres` container on vm-mirofish (Postgres 16-alpine; cutover from Azure Managed Flexible Server completed 2026-04-26 16:18 UTC). Azure Managed PG `acp-postgres-db` retained 24–48 h as rollback safety net, then **DELETED 2026-04-29** (3 days post-cutover, zero issues).
 - **Redis**: still on Azure Cache for Redis (`acp-redis-cache.redis.cache.windows.net`). Migration to local container deferred — out of scope for the 2026-04-26 PG cutover.
 
 ## Deleted (April 16, 2026)
@@ -32,6 +32,10 @@
 - vm-acp-dashboard (B2ms, duplicate unused VM) — saved ~$60/mo
 - acp-monitoring (B2s, standalone monitoring VM) — saved ~$30/mo (Grafana can be re-added as container on vm-mirofish when needed)
 
+## Deleted (April 29, 2026 — post-cutover cleanup)
+- Azure Managed PG `acp-postgres-db` (Standard_B1ms, 32 GB) — saved ~$25/mo. 3 days post-cutover with zero issues; 6 databases deleted with it (`acp` stale post-cutover, `acp_licenses` migrated to container, `langfuse` orphan after 2026-04-17 monitor VM deletion, 3 system DBs).
+- DR Azure Container Apps stack (`acp-dr-app`, `acp-dr-pg-9766`, `acp-dr-env`, `acp-dr-law`, `acpdracr0374`, `acpdrbackups31845`) — torn down between 2026-04-27 and 2026-04-29; saved ~$50/mo. Code retained at `deploy/dr/azure-dr.tf` for re-activation. To re-deploy: `cd deploy/dr && terraform apply` + push canonical image to fresh ACR.
+
 ## Cutover (2026-04-26): Azure Managed PG → local `acp-postgres` container
 The earlier "PostgreSQL now containerized" claim was aspirational until today.
 The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
@@ -40,25 +44,18 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 - psql restore: alembic 034 + 50,334 compliance_scores + 8,389 drift_snapshots + 192 audit_log + all other tables
 - Updated `/root/acp-google.env` ACP_DATABASE_URL → `postgresql://acpadmin:***@acp-postgres:5432/acp?sslmode=disable`
 - Backup of prior env at `/root/acp-google.env.bak.azure-pg-2026-04-26`
-- /api/health=200 within 25 s of restart; rogue + cyber-risk + threat-detection schedulers all firing
-**Rollback**: restore `/root/acp-google.env.bak.azure-pg-2026-04-26` → `docker restart acp-google`. Azure Managed PG kept alive 24–48 h for this window, then `az postgres flexible-server delete -g RG-ACP-DASHBOARD -n acp-postgres-db --yes`.
+- /health=200 within 25 s of restart; rogue + cyber-risk + threat-detection schedulers all firing
+**Rollback**: window CLOSED 2026-04-29. Azure Managed PG was deleted after 3 days of stable container-PG operation. No rollback path remains; container PG (`acp-postgres` on vm-mirofish) is the only source of truth.
 
-## Monthly Azure Cost: ~$166/mo (vm-mirofish prod + DR App on Container Apps + DR PG + ACR + DR storage)
+## Monthly Azure Cost: ~$120/mo (vm-mirofish prod only — DR torn down 2026-04-29)
 - **Prod**: vm-mirofish (Standard_B4ms, 4 vCPU / 16 GB; auto-shutdown OFF since prod-minimal cutover 2026-04-22): ~$120
-- **DR target (Azure Container Apps)** in AEGIS RG (centralindia, sub `4fe20df0...`):
-  - `acp-dr-app` Container App (1 vCPU / 2 GB, 1 replica): ~$15/mo
-  - `acp-dr-pg-9766` Postgres Flex Server (B1ms / Burstable, 32 GB): ~$25/mo
-  - `acp-dr-env` Container Apps Environment + `acp-dr-law` Log Analytics: ~$5/mo
-  - `acpdracr0374` Container Registry (Basic tier): ~$5/mo
-  - `acpdrbackups31845` Standard_LRS Hot blob storage (containers `pg-dumps` + `prod-images`): ~$1/mo
-- DR endpoint: `https://acp-dr-app.calmground-6bb1773b.centralindia.azurecontainerapps.io`
-- DR test posture (parallel to prod, NOT yet receiving traffic): validates the migration story before prod cutover.
+- **DR**: NOT currently deployed. Code retained at `deploy/dr/azure-dr.tf` for re-activation. Stack (`acp-dr-app`, `acp-dr-pg-9766`, `acp-dr-env`, `acp-dr-law`, `acpdracr0374`, `acpdrbackups31845`) was torn down between 2026-04-27 and 2026-04-29 — saved ~$50/mo. Re-activate via `cd deploy/dr && terraform apply` + push canonical image to fresh ACR.
 
 ## DR smoke-test (2026-04-27 00:56 UTC — first end-to-end against live ACA)
 
 | # | Test | Result |
 |---|---|---|
-| 1 | `/api/health` | ✅ 200 in 232 ms |
+| 1 | `/health` | ✅ 200 in 232 ms |
 | 2 | RBI Rec 14 hard-prereq (`POST /api/ai/q/onboarding-advice` with `bu=lending`) | ✅ Returns NO_POLICY_EXISTS BLOCK + NO_FRAMEWORK WARN — Q correctly hard-blocks onboarding on a fresh-org DR with zero AI policies |
 | 3 | RBI Rec 23 inventory (`GET /api/agents`) | ✅ Returns clean (0 agents — DR is fresh) |
 | 4 | RBI Rec 19/22 threat-impact scan (`POST /api/cyber-risk/threat-impact-scan`) | ⚠️ Failed: `column agents.workflow_edges_json does not exist`. Pre-existing drift between AgentModel + alembic chain — `workflow_edges_json` was added to the model but no migration adds the column. vm-mirofish PG was hand-patched at some point; fresh DBs hit this. v59.5.5 follow-up: write missing migration. |
@@ -69,7 +66,7 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 - Redis still on Azure Cache for Redis (Basic tier ~$15/mo) — migration deferred to a future change-control
 - AI agent dev infra (pay-per-use): ~$10
 - Storage + backups + IPs: ~$5
-- Azure managed PostgreSQL `acp-postgres-db`: NO LONGER USED as of 2026-04-26 16:18 UTC; alive for 24–48 h rollback only, then DELETE.
+- Azure managed PostgreSQL `acp-postgres-db`: **DELETED 2026-04-29** (was retained 24–48 h post-cutover for rollback; window closed). Saved ~$25/mo.
 
 **Production capacity recovery (30 min):**
 - Upgrade vm-mirofish B2s → B4ms: `az vm resize -g RG-ACP-DASHBOARD -n vm-mirofish --size Standard_B4ms`
