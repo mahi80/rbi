@@ -47,20 +47,14 @@ DECORATOR_RE = re.compile(
 # API or a route served by an unmerged branch.
 ALLOWLIST_ROUTES: set[str] = {
     # acp-evolve module — implementation lives on feat/evolution-ui branch
-    # and isn't merged to main. UI hooks are dormant on main; calling them
-    # 404s. Tracked but not blocking.
+    # and isn't merged to main. UI hooks ARE imported by pages/Evolution.tsx
+    # (so deleting them would break the page); the page is intentionally
+    # left in place as a placeholder for the unmerged feature. Calling
+    # these in production would 404 — feat/evolution-ui needs to land.
     "/api/evolution/runs",
     "/api/evolution/runs/{id}",
     "/api/evolution/run/{id}",
     "/api/evolution/promote/{id}",
-    # Legacy SSR endpoint replaced by /api/audit (JSON). useAudit.ts still
-    # references it but discards the result — useAuditJSON is the live path.
-    # TODO: delete the dead-code call in useAudit.ts.
-    "/partials/audit",
-    # useControlDetail hook is declared in useControls.ts:13 but never
-    # imported anywhere. Backend has /api/controls (list) but no per-id
-    # GET. TODO: either delete the dead hook or implement the route.
-    "/api/controls/{id}",
 }
 
 
