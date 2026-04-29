@@ -10,6 +10,12 @@ acp-delivery-*.zip
 # Python build output
 acp-sdk/dist/
 
+# Diagnostic outputs (regenerated on demand by scripts/deps_graph.sh + npm run depgraph)
+/deps_graph.svg
+/deps_graph.dot
+/acp-dashboard/frontend/deps.dot
+/acp-dashboard/frontend/deps.svg
+
 # Terraform local state + tfvars (often contain secrets)
 *.tfvars
 *.tfstate

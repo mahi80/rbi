@@ -88,15 +88,52 @@ jobs:
             --fixture-only \
             --framework ${{ matrix.framework }}
 
+  probe-paths:
+    name: probe-path consistency
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify deploy probe paths match registered backend routes
+        run: python scripts/check_probe_paths.py
+
+  frontend-depcheck:
+    name: frontend dependency-cruiser
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: acp-dashboard/frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: acp-dashboard/frontend
+        run: npm ci
+
+      - name: Run dependency-cruiser (forbidden rules fail the build)
+        working-directory: acp-dashboard/frontend
+        run: npm run depcheck
+
   # A single "all green" gate that PR branch protection can point at.
   # Saves you from picking individual job statuses as required checks
-  # — just require this one and it transitively requires the 9 above.
+  # — just require this one and it transitively requires the others.
   scope-d-gate:
     name: Scope D gate (all checks green)
     runs-on: ubuntu-latest
-    needs: [pytest, verifier]
+    needs: [pytest, verifier, probe-paths, frontend-depcheck]
     steps:
-      - name: All Scope D checks passed
+      - name: All checks passed
         run: |
-          echo "All 8 framework verifications + acp-sdk pytest are green."
+          echo "pytest + 8-framework verifier + probe-path consistency + frontend depcheck all green."
           echo "Scope D regression gate: PASS."
