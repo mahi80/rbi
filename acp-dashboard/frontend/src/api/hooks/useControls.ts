@@ -9,11 +9,3 @@ export function useControls() {
     refetchInterval: 60000,
   });
 }
-
-export function useControlDetail(controlId: string) {
-  return useQuery({
-    queryKey: ['control-detail', controlId],
-    queryFn: () => api.get(`/api/controls/${controlId}`).then(r => r.data),
-    enabled: !!controlId,
-  });
-}
