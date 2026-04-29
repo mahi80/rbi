@@ -56,21 +56,12 @@ from sqlalchemy import create_engine, inspect  # noqa: E402
 # and removing the entry from this set.
 #
 # Format: "<table>" for a missing table, "<table>.<column>" for a column.
-KNOWN_DRIFT: set[str] = {
-    # Documented in CLAUDE.md DR smoke-test 2026-04-27 row 4 — the
-    # canonical workflow_edges_json bug. vm-mirofish PG was hand-patched
-    # so prod works; fresh DBs (DR, dev) hit "column does not exist".
-    # Tracked as v59.5.5 follow-up.
-    "agents.workflow_edges_json",
-    "onboarding_requests.workflow_edges_json",
-    # Same drift class — model column added without a migration.
-    "agents.updated_at",
-    "notification_config.updated_at",
-    # Whole-table drift — ComplaintModel declared but no migration creates
-    # the `complaints` table. Frontend has /api/complaints hooks so this
-    # has been hand-patched in prod.
-    "complaints",
-}
+KNOWN_DRIFT: set[str] = set()
+# Cleared 2026-04-29 by alembic migration 042_clear_known_drift.py (PR
+# followup to #30) — adds workflow_edges_json + updated_at columns and
+# the complaints table idempotently. If new drift is introduced and you
+# need a temporary allowlist, populate this set with a one-line reason
+# above each entry.
 
 
 def main() -> int:
