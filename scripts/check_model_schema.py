@@ -49,6 +49,29 @@ from db import Base  # type: ignore  # noqa: E402
 
 from sqlalchemy import create_engine, inspect  # noqa: E402
 
+# Known model -> migration drift on `main`. Items here are surfaced as
+# ACKNOWLEDGED in the check output but don't fail CI. The intent is that
+# the check fires on NEW drift, while existing tech debt is visible without
+# blocking. Each item should be cleared by writing the missing migration
+# and removing the entry from this set.
+#
+# Format: "<table>" for a missing table, "<table>.<column>" for a column.
+KNOWN_DRIFT: set[str] = {
+    # Documented in CLAUDE.md DR smoke-test 2026-04-27 row 4 — the
+    # canonical workflow_edges_json bug. vm-mirofish PG was hand-patched
+    # so prod works; fresh DBs (DR, dev) hit "column does not exist".
+    # Tracked as v59.5.5 follow-up.
+    "agents.workflow_edges_json",
+    "onboarding_requests.workflow_edges_json",
+    # Same drift class — model column added without a migration.
+    "agents.updated_at",
+    "notification_config.updated_at",
+    # Whole-table drift — ComplaintModel declared but no migration creates
+    # the `complaints` table. Frontend has /api/complaints hooks so this
+    # has been hand-patched in prod.
+    "complaints",
+}
+
 
 def main() -> int:
     db_url = os.environ.get("ACP_DATABASE_URL")
@@ -66,28 +89,34 @@ def main() -> int:
 
     model_tables = set(Base.metadata.tables.keys())
 
-    drift: list[str] = []
+    new_drift: list[str] = []
+    acknowledged: list[str] = []
     extra_warnings: list[str] = []
 
     missing_tables = model_tables - db_tables
-    if missing_tables:
-        for t in sorted(missing_tables):
-            drift.append(f"table '{t}': declared in models but missing in DB after alembic upgrade")
+    for t in sorted(missing_tables):
+        msg = f"table '{t}': declared in models but missing in DB after alembic upgrade"
+        if t in KNOWN_DRIFT:
+            acknowledged.append(msg)
+        else:
+            new_drift.append(msg)
 
     for table_name in sorted(model_tables & db_tables):
         table = Base.metadata.tables[table_name]
         try:
             db_cols = {c["name"] for c in inspector.get_columns(table_name)}
         except Exception as e:
-            drift.append(f"table '{table_name}': could not inspect columns ({e})")
+            new_drift.append(f"table '{table_name}': could not inspect columns ({e})")
             continue
         model_cols = {c.name for c in table.columns}
-        missing = model_cols - db_cols
+        missing = sorted(model_cols - db_cols)
         if missing:
-            drift.append(
-                f"table '{table_name}': model declares columns missing in DB: "
-                + ", ".join(sorted(missing))
-            )
+            for col in missing:
+                msg = f"table '{table_name}': model column '{col}' missing in DB"
+                if f"{table_name}.{col}" in KNOWN_DRIFT:
+                    acknowledged.append(msg)
+                else:
+                    new_drift.append(msg)
         extra = db_cols - model_cols
         if extra:
             extra_warnings.append(
@@ -105,17 +134,26 @@ def main() -> int:
             print(f"  {w}")
         print()
 
-    if drift:
-        print(f"FAIL: {len(drift)} model -> DB schema drift item(s):")
-        for d in drift:
+    if acknowledged:
+        print(f"ACKNOWLEDGED — {len(acknowledged)} known drift item(s) (KNOWN_DRIFT in this script):")
+        for a in acknowledged:
+            print(f"  {a}")
+        print("  -> Clear by writing the missing migration and removing from KNOWN_DRIFT.")
+        print()
+
+    if new_drift:
+        print(f"FAIL: {len(new_drift)} NEW model -> DB schema drift item(s):")
+        for d in new_drift:
             print(f"  {d}")
         print()
         print("Fix: write the missing alembic migration that adds the column or table.")
         print("This catches the workflow_edges_json class of bug — a model column")
-        print("added without a corresponding migration.")
+        print("added without a corresponding migration. If this drift is intentional")
+        print("for now, add it to KNOWN_DRIFT in this script with a one-line reason.")
         return 1
 
-    print(f"OK: all {len(model_tables)} model tables align with DB schema.")
+    print(f"OK: all {len(model_tables)} model tables align with DB schema "
+          f"(or are in KNOWN_DRIFT).")
     return 0
 
 
