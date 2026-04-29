@@ -37,7 +37,7 @@ standby). `cloudflare-flip.sh` toggles the enabled flags on activation.
 
 | Pool | Path | Expected codes |
 |---|---|---|
-| `pool-dashboard` | `GET /api/health` | 200 |
+| `pool-dashboard` | `GET /health` | 200 |
 | `pool-license`   | `GET /api/v1/public-key` | 200 |
 
 (Both: HTTPS, 60s interval, 5s timeout, 2 retries, no redirect follow.)
@@ -51,13 +51,13 @@ export CF_TOKEN="<your-cloudflare-api-token>"
 export CF_ZONE="<acpgovernance.com zone ID>"
 export CF_ACCOUNT="<your cloudflare account ID>"
 
-# 1. Monitor for dashboard pool (expects /api/health)
+# 1. Monitor for dashboard pool (expects /health)
 MON_DASH=$(curl -sX POST https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/load_balancers/monitors \
   -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" \
   -d '{
     "type": "https",
     "description": "ACP dashboard health",
-    "method": "GET", "path": "/api/health",
+    "method": "GET", "path": "/health",
     "expected_codes": "200",
     "interval": 60, "retries": 2, "timeout": 5,
     "follow_redirects": false

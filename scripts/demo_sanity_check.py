@@ -10,7 +10,7 @@ Usage:
 
 Checks (each fails independently, report at end):
     1. Dashboard /login returns 200/307
-    2. Dashboard /api/health/detailed returns 200 with db+redis up
+    2. Dashboard /health/detailed returns 200 with db+redis up
     3. /api/license/check returns valid with agents_remaining > 0
     4. Loan-agent https://loan.acpgovernance.com returns 200
     5. audit_log has the new span_type / framework / duration_ms columns

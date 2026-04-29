@@ -155,7 +155,7 @@ az vm run-command invoke -g RG-ACP-DASHBOARD -n vm-mirofish --command-id RunShel
   --query "value[0].message" -o tsv
 
 # Then hit health externally
-curl -sk https://dashboard.acpgovernance.com/api/health -o /dev/null -w "health=%{http_code}\n"
+curl -sk https://dashboard.acpgovernance.com/health -o /dev/null -w "health=%{http_code}\n"
 # Expect: acpgovernance/acp:v58.4-monolith | Up XXX (healthy)
 #         health=200
 ```

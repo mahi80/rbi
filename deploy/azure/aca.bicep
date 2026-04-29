@@ -164,8 +164,8 @@ resource acaApp 'Microsoft.App/containerApps@2024-03-01' = {
             { name: 'AUTH_ENABLED', value: 'false' }
           ]
           probes: [
-            { type: 'Liveness',  httpGet: { path: '/api/health', port: 3000 }, periodSeconds: 30, initialDelaySeconds: 60 }
-            { type: 'Readiness', httpGet: { path: '/api/health', port: 3000 }, periodSeconds: 10, initialDelaySeconds: 30 }
+            { type: 'Liveness',  httpGet: { path: '/health', port: 3000 }, periodSeconds: 30, initialDelaySeconds: 60 }
+            { type: 'Readiness', httpGet: { path: '/health', port: 3000 }, periodSeconds: 10, initialDelaySeconds: 30 }
           ]
         }
       ]

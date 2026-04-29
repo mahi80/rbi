@@ -42,7 +42,7 @@ Pulled from `dashboard.acpgovernance.com` at the time of writing (2026-04-26 ~15
 | Metric | Value |
 |---|---|
 | Live container | `acpgovernance/acp:v58.2-monolith` |
-| Health | `/api/health` = **200** |
+| Health | `/health` = **200** |
 | Non-test agents under governance | 1 (loan-app, LangGraph, lending BU, TIER_2) |
 | Q-detectors running | **9** (heartbeat / incidents / control_spike / budget / sub_agents / threat_detections / cyber_risk_critical / cyber_risk_jump / threat_intel_pulse / **+ relaxation_opportunity**) |
 | Q-schedulers active | rogue 30s + morning_digest 8h + cyber_risk 5min + threat_detection 60s + auto_evolve 6h |
@@ -88,8 +88,8 @@ ssh azureuser@20.219.134.205 "docker logs acp-google 2>&1 | grep 'registered\\|i
 ssh azureuser@20.219.134.205 "docker exec acp-google env | grep -E '^ACP_(OLLAMA|NARRATION|MASCOT)'"
 # expected: ACP_OLLAMA_URL, ACP_NARRATION_PROVIDER=ollama, ACP_OLLAMA_MODEL=gemma3:4b
 
-# 4. /api/health
-curl -sk $ACP_DASHBOARD_URL/api/health
+# 4. /health
+curl -sk $ACP_DASHBOARD_URL/health
 # expected: {"status":"ok",...} (200)
 
 # 5. /api/agents/{id}/relax requires admin/CIO auth (not anonymous)
@@ -154,7 +154,7 @@ The platform you're evaluating today is materially different from 2026-04-22:
 
 > *Q watches every Q-control on every agent every 30 seconds, narrates threats locally without API egress, evolves with operator feedback while keeping PII / Injection / Compliance / Hallucination / financial Fairness as sacred-set invariants, and asks before changing anything.*
 
-If your bank's CISO walks away with that sentence and a verified `/api/health=200`, the brief did its job.
+If your bank's CISO walks away with that sentence and a verified `/health=200`, the brief did its job.
 
 ---
 
