@@ -110,16 +110,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Node 20
+      - name: Set up Node 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: acp-dashboard/frontend/package-lock.json
 
       - name: Install frontend dependencies
         working-directory: acp-dashboard/frontend
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Run dependency-cruiser (forbidden rules fail the build)
         working-directory: acp-dashboard/frontend
