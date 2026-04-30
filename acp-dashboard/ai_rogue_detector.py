@@ -2754,6 +2754,138 @@ def detect_infostealer_indicator(
     return []
 
 
+def detect_eu_ai_act_compliance_drop(
+    session, *, now: datetime | None = None,
+    drop_threshold: float = 0.10,
+    absolute_floor: float = 0.70,
+) -> list[dict]:
+    """High-risk EU AI Act agents whose compliance scorecard regressed.
+
+    Fires when either:
+      a) the latest assessment dropped ``drop_threshold`` (default 10 pp)
+         vs the previous assessment for the same agent, OR
+      b) the latest assessment is below ``absolute_floor`` (default 0.70)
+         AND the agent is classified ``high_risk``.
+
+    Catches the bug class where someone disables a control (Q14 Fairness,
+    Q4 Tracing, Q5 HumanInLoop) on a high-risk agent and silently breaks
+    Articles 10/12/14 — without this detector the next conformity-pack
+    export would be the first place the gap surfaces, by which time a
+    notified body has likely received the prior pack.
+
+    Skipped:
+      - test agents
+      - agents whose tier is not ``high_risk`` (other tiers have
+        no Article 9-15 obligations to regress against)
+      - agents with only one assessment ever (no baseline to compare)
+    """
+    try:
+        from db import AgentModel, EuAiActAssessmentModel
+        now = now or datetime.utcnow()
+
+        # Pull every assessment in date-desc order. Small table; OK to scan.
+        all_rows = (
+            session.query(EuAiActAssessmentModel)
+            .order_by(EuAiActAssessmentModel.assessed_at.desc())
+            .all()
+        )
+        # Bucket by agent_id, preserve order (latest first).
+        by_agent: dict[str, list] = {}
+        for r in all_rows:
+            by_agent.setdefault(r.agent_id, []).append(r)
+
+        out: list[dict] = []
+        for agent_id, rows in by_agent.items():
+            agent = session.get(AgentModel, agent_id)
+            if not agent or getattr(agent, "is_test_agent", False):
+                continue
+            if (agent.eu_ai_act_risk_tier or "") != "high_risk":
+                continue
+            latest = rows[0]
+            latest_score = latest.overall_score
+            if latest_score is None:
+                continue
+
+            prior_score = rows[1].overall_score if len(rows) >= 2 else None
+            drop = (prior_score - latest_score) if prior_score is not None else 0.0
+
+            triggers = []
+            if drop >= drop_threshold:
+                triggers.append("regression")
+            if latest_score < absolute_floor:
+                triggers.append("below_floor")
+            if not triggers:
+                continue
+
+            # Severity escalates with the size of the problem.
+            if drop >= 0.20 or latest_score < 0.50:
+                severity = "HIGH"
+            elif drop >= 0.15 or latest_score < 0.60:
+                severity = "MEDIUM"
+            else:
+                severity = "LOW"
+
+            missing_articles = []
+            try:
+                if latest.gaps_json:
+                    gaps = json.loads(latest.gaps_json) or []
+                    missing_articles = [str(g.get("article")) for g in gaps[:5]
+                                         if g.get("article")]
+            except Exception:
+                missing_articles = []
+
+            # Bucket signature by hour so the detector doesn't fire every
+            # 30s tick — Mythos sweeps fast, but this class of issue
+            # needs operator attention, not noise.
+            sig_bucket = now.replace(minute=0, second=0, microsecond=0).isoformat()
+            out.append({
+                "severity": severity,
+                "issue_type": "eu_ai_act_compliance_drop",
+                "agent_id": agent.id,
+                "title": (
+                    f"{agent.name}: EU AI Act score "
+                    f"{int(latest_score * 100)}%"
+                    + (f" (down {int(drop * 100)} pp)" if drop >= drop_threshold else "")
+                ),
+                "message": (
+                    f"{agent.name} ({agent.bu}) is classified high-risk under the EU AI Act "
+                    f"and its compliance scorecard is "
+                    + ("regressing — " if drop >= drop_threshold else "below the audit-ready floor — ")
+                    + (f"prior {int((prior_score or 0) * 100)}% → latest {int(latest_score * 100)}%. "
+                       if prior_score is not None
+                       else f"latest {int(latest_score * 100)}%, target ≥ 85% for a notified-body pack. ")
+                    + ("Open the agent and re-enable the missing runtime controls; "
+                       "the gap analysis PDF in the next pack will list each one.")
+                ),
+                "action_cta": [
+                    {"label": "Open EU AI Act page",
+                     "href": f"/eu-ai-act"},
+                    {"label": "Re-assess",
+                     "action": "eu_ai_act_assess", "agent_id": agent.id},
+                    {"label": "Generate fresh pack",
+                     "action": "eu_ai_act_pack", "agent_id": agent.id},
+                ],
+                "signature": f"eu_ai_act_compliance_drop:{agent.id}:{sig_bucket}",
+                "context": {
+                    "agent_id": agent.id,
+                    "agent_name": agent.name,
+                    "bu": _agent_bu(agent),
+                    "process_name": _agent_process_name(agent, session),
+                    "sub_agent_name": None,
+                    "tier": "high_risk",
+                    "latest_score": round(latest_score, 3),
+                    "prior_score": round(prior_score, 3) if prior_score is not None else None,
+                    "drop_points": round(drop * 100, 1),
+                    "triggers": triggers,
+                    "missing_articles": missing_articles,
+                },
+            })
+        return out
+    except Exception as e:  # noqa: BLE001
+        logger.warning("eu_ai_act_compliance_drop detector failed: %s", e)
+        return []
+
+
 # ── Entry point ──────────────────────────────────────────────────────────
 
 def scan_all(session, *, now: datetime | None = None) -> list[dict]:
@@ -2800,6 +2932,11 @@ def scan_all(session, *, now: datetime | None = None) -> list[dict]:
     _run(detect_threat_intel_pulse)
     # v58.0 — weekly relaxation opportunity per calm-streak agent.
     _run(detect_relaxation_opportunity)
+    # Sprint 3 of EU AI Act Compliance Pack — fires when a high-risk
+    # agent's compliance scorecard regresses or drops below the audit-
+    # ready floor (85% by convention). Catches silent control disables
+    # before they show up in the next conformity-pack export.
+    _run(detect_eu_ai_act_compliance_drop)
     # v59.7 — surface enforcement events from the 5 v59.6 wrappers
     # (Q20/Q25/Q26/Q27/Q36). Reads audit_log; deduped per (issue, agent, day).
     _run(detect_q20q25q26q27q36_signals)
