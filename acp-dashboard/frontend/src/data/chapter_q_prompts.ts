@@ -13,7 +13,6 @@
  */
 
 export interface ChapterQPrompts {
-  id: string;
   opener: string;
   prompts: string[];
   pageOpener: string;
