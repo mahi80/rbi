@@ -34,7 +34,6 @@
  */
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Spin, Tag } from 'antd';
-import { PushpinFilled } from '@ant-design/icons';
 // 3D scene is lazy-split out so the page shell + chapter panel paint
 // instantly. Three.js + drei (~500 KB gzipped) downloads in parallel and
 // streams in once ready. The placeholder below the import shows a static
@@ -50,14 +49,13 @@ export default function Guide3D() {
   const stats = useGuideStats();
   const liveAgentCount = stats.data?.agents ?? 0;
 
-  // Chapter selection + pin state live in the cross-route store. The 3D scene
-  // and the floating companion both read/write here, so they stay in sync.
+  // Chapter selection lives in the cross-route store. The 3D scene, the
+  // inline panel here, and the Guide tab in the mascot panel all read/write
+  // the same currentChapterId so they never disagree.
   const currentChapterId = useGuideStore((s) => s.currentChapterId);
   const setCurrentChapter = useGuideStore((s) => s.setCurrentChapter);
   const advance = useGuideStore((s) => s.advance);
   const retreat = useGuideStore((s) => s.retreat);
-  const pinned = useGuideStore((s) => s.pinned);
-  const togglePin = useGuideStore((s) => s.togglePin);
 
   const [autoTour, setAutoTour] = useState(false);
 
@@ -167,8 +165,8 @@ export default function Guide3D() {
           />
         </div>
 
-        {/* Chapter panel — right zone. Hides when the floating companion is
-            pinned; a placeholder explains where it went. */}
+        {/* Chapter panel — right zone, always visible on /guide. The mascot
+            panel's Guide tab is a separate surface for off-page navigation. */}
         <div
           style={{
             flex: '0 0 420px',
@@ -178,11 +176,7 @@ export default function Guide3D() {
             flexDirection: 'column',
           }}
         >
-          {pinned ? (
-            <DockedOutPlaceholder onDock={() => togglePin(false)} />
-          ) : (
-            <ChapterPanel chapter={selectedChapter} stats={stats.data} />
-          )}
+          <ChapterPanel chapter={selectedChapter} stats={stats.data} />
         </div>
       </div>
 
@@ -222,50 +216,6 @@ export default function Guide3D() {
           <Tag color="purple">"what does article 14 require"</Tag>
         </div>
       </div>
-    </div>
-  );
-}
-
-function DockedOutPlaceholder({ onDock }: { onDock: () => void }) {
-  return (
-    <div
-      style={{
-        background: 'rgba(14, 15, 22, 0.6)',
-        border: '1px dashed rgba(99, 102, 241, 0.35)',
-        borderRadius: 12,
-        padding: 24,
-        height: '100%',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        textAlign: 'center',
-        color: '#9096ab',
-      }}
-    >
-      <PushpinFilled style={{ fontSize: 32, color: '#6366f1', marginBottom: 16 }} />
-      <div style={{ fontSize: 14, fontWeight: 600, color: '#e2e5ed', marginBottom: 8 }}>
-        Companion is floating
-      </div>
-      <div style={{ fontSize: 12, lineHeight: 1.6, maxWidth: 280, marginBottom: 16 }}>
-        The chapter panel is now a draggable window that follows you across
-        every page. Use Prev / Next inside it to advance through chapters.
-      </div>
-      <button
-        onClick={onDock}
-        style={{
-          background: 'transparent',
-          border: '1px solid #6366f1',
-          color: '#6366f1',
-          padding: '6px 14px',
-          borderRadius: 6,
-          fontSize: 12,
-          fontWeight: 600,
-          cursor: 'pointer',
-        }}
-      >
-        Dock it back here
-      </button>
     </div>
   );
 }

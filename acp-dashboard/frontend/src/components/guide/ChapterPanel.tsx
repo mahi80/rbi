@@ -1,28 +1,29 @@
 /**
  * ChapterPanel — single-chapter detail pane shown either inline on /guide
- * or wrapped inside the floating GuideCompanion that follows the user
- * across route changes.
+ * or wrapped inside the Guide tab of the mascot panel.
  *
  * Composition top-to-bottom:
- *   - Header strip: ← Prev | Chapter N of 12 — title | Next → | (📌 ✕ if floating)
- *   - Section number + title + icon
- *   - Live data tile (real number from useGuideStats — agents, controls, etc.)
+ *   - Header strip: ← Prev | "Code · Chapter N of 12" | Next →
+ *   - Big chapter header (code badge + title + icon)
+ *   - Live data tile (real number from useGuideStats)
  *   - 3-line blurb
  *   - Optional inline mini-preview widget
- *   - Embedded Q narrator card (ChapterQCard) — opener + 3 starter prompts +
- *     free-form input. Powered by the existing /ai/ask endpoint.
- *   - "Open full page →" button — auto-pins the companion so it tags along
- *     to the destination page; appends ?q=help so FloatingMascot also
- *     auto-opens Q chat there.
+ *   - Q narrator card (inline mode only — when floating, the Chat tab
+ *     of the mascot panel handles Q dialogue, no need for a duplicate)
+ *   - Context-aware bottom CTA:
+ *       - if NOT on chapter.href → "Go to <cta>" (navigates + opens Guide tab)
+ *       - if already on chapter.href → "Done — Next: <next chapter>"
+ *         (advances chapter + navigates to its href; gives the user a clear
+ *          forward path through onboarding)
  */
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { useMemo } from 'react';
 import { Button, Statistic, Tooltip } from 'antd';
 import {
   ArrowRightOutlined,
+  CheckCircleFilled,
   LeftOutlined,
   RightOutlined,
-  PushpinFilled,
-  CloseOutlined,
 } from '@ant-design/icons';
 import ChapterQCard from './ChapterQCard';
 import {
@@ -42,15 +43,12 @@ export type { ChapterCard };
 interface Props {
   chapter: ChapterCard;
   stats: GuideStats | undefined;
-  /** Render without surrounding card chrome — for use inside GuideCompanion. */
+  /** Render without surrounding card chrome — for use inside the mascot's
+   *  Guide tab. Also drops the embedded Q card (redundant with Chat tab). */
   floating?: boolean;
   /** When provided, header strip shows Prev/Next buttons. */
   onPrev?: () => void;
   onNext?: () => void;
-  /** When floating, show pin + close controls in the header. */
-  pinned?: boolean;
-  onTogglePin?: () => void;
-  onClose?: () => void;
 }
 
 function renderMiniPreview(
@@ -83,21 +81,38 @@ export default function ChapterPanel({
   floating = false,
   onPrev,
   onNext,
-  onTogglePin,
-  onClose,
 }: Props) {
   const navigate = useNavigate();
+  const location = useLocation();
   const stat = chapter.stat ? chapter.stat(stats) : undefined;
   const qPrompts = CHAPTER_Q_PROMPTS[chapter.id];
   const preview = renderMiniPreview(chapter.id, stats);
   const totalChapters = CHAPTERS.length;
 
-  const onOpenFull = () => {
-    // Auto-pin so the companion follows the user to the destination page.
-    // ?q=help tells FloatingMascot on the destination to auto-open chat.
-    // ?from=<chapterId> lets it look up the right pageOpener message.
-    useGuideStore.getState().togglePin(true);
-    navigate(`${chapter.href}?q=help&from=${chapter.id}`);
+  // Are we already on this chapter's destination? If so, show "Done →
+  // Next chapter" instead of "Go to {cta}". The next-chapter pointer
+  // gives the user a clear forward path through onboarding.
+  const onChapterPage = location.pathname === chapter.href;
+  const nextChapter = useMemo(() => {
+    const idx = CHAPTERS.findIndex((c) => c.id === chapter.id);
+    return CHAPTERS[(idx + 1) % CHAPTERS.length];
+  }, [chapter.id]);
+
+  const goToCurrentChapter = () => {
+    // Open the mascot panel on the Guide tab so the chapter content
+    // travels with the user; ?q=help wakes the mascot's auto-opener.
+    useGuideStore.getState().setActiveTab('guide');
+    navigate(`${chapter.href}?q=help&tab=guide&from=${chapter.id}`);
+  };
+
+  const completeAndNext = () => {
+    // Advance the store so the panel + 3D scene + Guide tab all reflect
+    // the next chapter, then navigate to its destination so the user keeps
+    // moving through onboarding without a context switch.
+    const store = useGuideStore.getState();
+    store.setCurrentChapter(nextChapter.id);
+    store.setActiveTab('guide');
+    navigate(`${nextChapter.href}?q=help&tab=guide&from=${nextChapter.id}`);
   };
 
   return (
@@ -113,93 +128,67 @@ export default function ChapterPanel({
         animation: 'chapterFadeIn 280ms ease-out',
         display: 'flex',
         flexDirection: 'column',
+        color: floating ? '#0f172a' : undefined,
       }}
     >
-      {/* ── Header strip: Prev / chapter ribbon / Next  +  pin / close (floating) ── */}
-      {(onPrev || onNext || floating) && (
+      {/* ── Header strip: Prev / chapter ribbon / Next ── */}
+      {(onPrev || onNext) && (
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
+            gap: 6,
             marginBottom: 14,
             paddingBottom: 10,
-            borderBottom: '1px solid rgba(99, 102, 241, 0.18)',
+            borderBottom: floating
+              ? '1px solid rgba(15, 23, 42, 0.08)'
+              : '1px solid rgba(99, 102, 241, 0.18)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}>
-            {onPrev && (
-              <Tooltip title="Previous chapter (←)">
-                <Button
-                  icon={<LeftOutlined />}
-                  size="small"
-                  type="text"
-                  onClick={onPrev}
-                  style={{ color: '#9096ab' }}
-                />
-              </Tooltip>
-            )}
-            <div
-              style={{
-                fontSize: 11,
-                color: '#9096ab',
-                letterSpacing: 0.5,
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                flex: 1,
-                minWidth: 0,
-                textAlign: 'center',
-              }}
-            >
-              <span style={{ color: chapter.color, fontWeight: 600 }}>
-                {chapter.code}
-              </span>
-              {' · '}Chapter {chapter.num} of {totalChapters}
-            </div>
-            {onNext && (
-              <Tooltip title="Next chapter (→)">
-                <Button
-                  icon={<RightOutlined />}
-                  size="small"
-                  type="text"
-                  onClick={onNext}
-                  style={{ color: '#9096ab' }}
-                />
-              </Tooltip>
-            )}
+          {onPrev && (
+            <Tooltip title="Previous chapter (←)">
+              <Button
+                icon={<LeftOutlined />}
+                size="small"
+                type="text"
+                onClick={onPrev}
+                style={{ color: floating ? '#475569' : '#9096ab' }}
+              />
+            </Tooltip>
+          )}
+          <div
+            style={{
+              fontSize: 11,
+              color: floating ? '#475569' : '#9096ab',
+              letterSpacing: 0.5,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              flex: 1,
+              minWidth: 0,
+              textAlign: 'center',
+            }}
+          >
+            <span style={{ color: chapter.color, fontWeight: 700 }}>
+              {chapter.code}
+            </span>
+            {' · '}Chapter {chapter.num} of {totalChapters}
           </div>
-          {floating && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-              {onTogglePin && (
-                <Tooltip title="Dock back to /guide">
-                  <Button
-                    icon={<PushpinFilled />}
-                    size="small"
-                    type="text"
-                    onClick={onTogglePin}
-                    style={{ color: '#6366f1' }}
-                  />
-                </Tooltip>
-              )}
-              {onClose && (
-                <Tooltip title="Close companion">
-                  <Button
-                    icon={<CloseOutlined />}
-                    size="small"
-                    type="text"
-                    onClick={onClose}
-                    style={{ color: '#9096ab' }}
-                  />
-                </Tooltip>
-              )}
-            </div>
+          {onNext && (
+            <Tooltip title="Next chapter (→)">
+              <Button
+                icon={<RightOutlined />}
+                size="small"
+                type="text"
+                onClick={onNext}
+                style={{ color: floating ? '#475569' : '#9096ab' }}
+              />
+            </Tooltip>
           )}
         </div>
       )}
 
-      {/* Header */}
+      {/* Big chapter header */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 6 }}>
         <div
           style={{
@@ -223,7 +212,7 @@ export default function ChapterPanel({
           <div
             style={{
               fontSize: 11,
-              color: '#9096ab',
+              color: floating ? '#64748b' : '#9096ab',
               letterSpacing: 1.2,
               textTransform: 'uppercase',
             }}
@@ -232,7 +221,7 @@ export default function ChapterPanel({
           </div>
           <div
             style={{
-              color: '#ffffff',
+              color: floating ? '#0f172a' : '#ffffff',
               fontSize: 20,
               fontWeight: 600,
               display: 'flex',
@@ -250,8 +239,10 @@ export default function ChapterPanel({
       {stat && (
         <div
           style={{
-            background: 'rgba(99, 102, 241, 0.08)',
-            border: '1px solid rgba(99, 102, 241, 0.2)',
+            background: floating ? 'rgba(99, 102, 241, 0.06)' : 'rgba(99, 102, 241, 0.08)',
+            border: floating
+              ? '1px solid rgba(99, 102, 241, 0.18)'
+              : '1px solid rgba(99, 102, 241, 0.2)',
             borderRadius: 6,
             padding: '10px 14px',
             margin: '14px 0',
@@ -259,13 +250,13 @@ export default function ChapterPanel({
         >
           <Statistic
             title={
-              <span style={{ color: '#9096ab', fontSize: 11 }}>
+              <span style={{ color: floating ? '#64748b' : '#9096ab', fontSize: 11 }}>
                 {stat.label}
               </span>
             }
             value={stat.value}
             valueStyle={{
-              color: stat.color || '#e2e5ed',
+              color: stat.color || (floating ? '#0f172a' : '#e2e5ed'),
               fontSize: 24,
               fontWeight: 600,
             }}
@@ -276,7 +267,7 @@ export default function ChapterPanel({
       {/* Blurb */}
       <p
         style={{
-          color: '#c7cad6',
+          color: floating ? '#475569' : '#c7cad6',
           fontSize: 13,
           lineHeight: 1.6,
           margin: '0 0 12px',
@@ -288,27 +279,52 @@ export default function ChapterPanel({
       {/* Optional mini preview */}
       {preview}
 
-      {/* Q narrator card */}
-      {qPrompts && <ChapterQCard chapterId={chapter.id} prompts={qPrompts} />}
+      {/* Q narrator card — inline mode only. When floating inside the mascot
+          panel, the user can switch to the Chat tab for Q dialogue, no need
+          for an embedded duplicate. */}
+      {!floating && qPrompts && (
+        <ChapterQCard chapterId={chapter.id} prompts={qPrompts} />
+      )}
 
-      {/* Escape hatch */}
+      {/* Bottom CTA — context-aware */}
       <div style={{ marginTop: 'auto', paddingTop: 14 }}>
-        <Tooltip title={`Navigate to ${chapter.href} — Q + companion tag along`}>
-          <Button
-            type="primary"
-            block
-            icon={<ArrowRightOutlined />}
-            onClick={onOpenFull}
-            style={{
-              background: chapter.color,
-              borderColor: chapter.color,
-              color: '#0a0b10',
-              fontWeight: 600,
-            }}
+        {onChapterPage ? (
+          <Tooltip
+            title={`Mark this chapter complete and continue to ${nextChapter.title}`}
           >
-            {chapter.cta} (companion follows)
-          </Button>
-        </Tooltip>
+            <Button
+              type="primary"
+              block
+              icon={<CheckCircleFilled />}
+              onClick={completeAndNext}
+              style={{
+                background: '#16a34a',
+                borderColor: '#16a34a',
+                color: '#fff',
+                fontWeight: 600,
+              }}
+            >
+              Done — Next: {nextChapter.title}
+            </Button>
+          </Tooltip>
+        ) : (
+          <Tooltip title={`Open ${chapter.href} — Q tags along on the Guide tab`}>
+            <Button
+              type="primary"
+              block
+              icon={<ArrowRightOutlined />}
+              onClick={goToCurrentChapter}
+              style={{
+                background: chapter.color,
+                borderColor: chapter.color,
+                color: '#0a0b10',
+                fontWeight: 600,
+              }}
+            >
+              {chapter.cta}
+            </Button>
+          </Tooltip>
+        )}
       </div>
 
       {/* Cross-fade keyframe */}

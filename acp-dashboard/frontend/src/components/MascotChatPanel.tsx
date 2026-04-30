@@ -17,10 +17,15 @@ import { Input, Button, Table, Tag, Tooltip, Modal, Checkbox, message as antdMes
 import {
   SendOutlined, FileTextOutlined, DatabaseOutlined, CloseOutlined,
   BulbOutlined, EyeOutlined, MessageOutlined, BellOutlined,
+  ReadOutlined,
 } from '@ant-design/icons';
 import api from '../api/client';
 import { useAiAsk } from '../api/hooks/useAiAsk';
 import { useRogueAlerts } from '../api/hooks/useRogueAlerts';
+import { useGuideStats } from '../api/hooks/useGuideStats';
+import { useGuideStore } from '../store/useGuideStore';
+import { CHAPTERS } from '../data/guide_chapters';
+import ChapterPanel from './guide/ChapterPanel';
 import type { AiQuickAction, MascotAlert } from '../api/types';
 
 interface Props {
@@ -85,16 +90,29 @@ const POPUP_W = 420;
 const POPUP_H = 600;
 const MASCOT_SIZE = 110;
 
-type PanelTab = 'chat' | 'watch';
-
 export default function MascotChatPanel({ open, anchor, onClose }: Props) {
   const navigate = useNavigate();
   const { turns, sending, send } = useAiAsk();
   const [input, setInput] = useState('');
   const [mounted, setMounted] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
-  const [tab, setTab] = useState<PanelTab>('chat');
+  // Active tab lives in the cross-route guide store so that:
+  //   1. The mascot remembers which tab the user was on across sessions
+  //   2. The "Go to {chapter.cta}" button on /guide can pre-select Guide tab
+  // before the panel opens (q:auto-open writes to the store, panel reads).
+  const tab = useGuideStore((s) => s.activeTab);
+  const setTab = useGuideStore((s) => s.setActiveTab);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Guide tab — chapter selection + navigation pulled from the store.
+  const currentChapterId = useGuideStore((s) => s.currentChapterId);
+  const advance = useGuideStore((s) => s.advance);
+  const retreat = useGuideStore((s) => s.retreat);
+  const guideStats = useGuideStats();
+  const currentChapter = useMemo(
+    () => CHAPTERS.find((c) => c.id === currentChapterId) ?? CHAPTERS[0],
+    [currentChapterId],
+  );
 
   // Mythos rogue scanner — pause polling while panel is closed.
   const { alerts, scanner, loading: alertsLoading, ack, runAction } = useRogueAlerts({
@@ -317,6 +335,12 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
             label="Chat"
           />
           <TabButton
+            active={tab === 'guide'}
+            onClick={() => setTab('guide')}
+            icon={<ReadOutlined />}
+            label="Guide"
+          />
+          <TabButton
             active={tab === 'watch'}
             onClick={() => setTab('watch')}
             icon={<EyeOutlined />}
@@ -507,6 +531,18 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
           />
         </div>
         </>
+        )}
+
+        {tab === 'guide' && (
+          <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: '#fafbfc' }}>
+            <ChapterPanel
+              chapter={currentChapter}
+              stats={guideStats.data}
+              floating
+              onPrev={retreat}
+              onNext={advance}
+            />
+          </div>
         )}
 
         {tab === 'watch' && (
