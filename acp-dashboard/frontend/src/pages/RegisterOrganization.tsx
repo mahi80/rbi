@@ -2,13 +2,31 @@ import { useState } from 'react';
 import {
   Typography, Card, Form, Input, InputNumber, Button, Space, Table, Tag, Modal,
   Select, message, Divider, Row, Col, Alert, Tooltip, Switch, Upload, Avatar,
+  Collapse,
 } from 'antd';
 import {
   PlusOutlined, BankOutlined, ApartmentOutlined, SaveOutlined, QuestionCircleOutlined,
-  UploadOutlined, PictureOutlined,
+  UploadOutlined, PictureOutlined, ThunderboltFilled,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../api/client';
+import { useOrgDraft } from '../store/useOrgDraft';
+import { useGuideStore } from '../store/useGuideStore';
+
+// The /organization industry select uses slightly different codes than
+// the synthesizer's industry pills (e.g. "banking" vs "bank"). This map
+// normalises the synthesizer codes to the form's option values.
+const INDUSTRY_CODE_MAP: Record<string, string> = {
+  bank: 'banking',
+  nbfc: 'banking',
+  insurance: 'insurance',
+  fintech: 'banking',
+  healthcare: 'healthcare',
+  manufacturing: 'manufacturing',
+  tech: 'technology',
+  govt: 'government',
+  other: 'other',
+};
 
 const { Title, Text } = Typography;
 
@@ -61,6 +79,43 @@ export default function RegisterOrganization() {
   const bus: BUConfig[] = (config?.business_units || []).map((b: any) => ({ ...b, active: b.active !== false }));
   const orgName = config?.organization_name || '';
   const orgIndustry = config?.industry || '';
+
+  // ── Q smart-interview org draft consumer (Phase 3) ──
+  const orgDraft = useOrgDraft((s) => s.draft);
+  const orgDraftReasoning = useOrgDraft((s) => s.reasoning);
+  const orgDraftProfile = useOrgDraft((s) => s.profile);
+  const clearOrgDraft = useOrgDraft((s) => s.clearDraft);
+
+  const applyOrgDraft = () => {
+    if (!orgDraft) return;
+    // Merge Q's draft into the existing config — keep any BUs the user
+    // already added (de-duped on name), pull in starter BUs the user
+    // doesn't have. Industry uses the normalised code so the form's
+    // Select displays the right label.
+    const existingBuNames = new Set((config?.business_units || []).map((b: any) => (b.name || '').toLowerCase()));
+    const mergedBUs = [
+      ...(config?.business_units || []),
+      ...(orgDraft.starter_business_units || []).filter(
+        (sb) => !existingBuNames.has((sb.name || '').toLowerCase()),
+      ),
+    ];
+    const merged = {
+      ...(config || {}),
+      organization_name: orgDraft.organization_name || config?.organization_name,
+      industry: INDUSTRY_CODE_MAP[orgDraft.industry || 'other'] || orgDraft.industry,
+      jurisdictions: orgDraft.regions || config?.jurisdictions,
+      compliance_frameworks: orgDraft.compliance_frameworks || config?.compliance_frameworks,
+      primary_regulator: orgDraft.primary_regulator || config?.primary_regulator,
+      business_units: mergedBUs,
+    };
+    saveConfig.mutate(merged);
+    orgForm.setFieldsValue({
+      org_name: merged.organization_name,
+      industry: merged.industry,
+    });
+    clearOrgDraft();
+    message.success("Q's organisation draft applied — review and refine the BUs as needed.");
+  };
 
   // ── BU Actions ──
   const handleAddBU = () => {
@@ -151,6 +206,88 @@ export default function RegisterOrganization() {
         Configure your enterprise structure. Only <strong>active</strong> BUs and Processes appear in the Agent Onboarding wizard.
         Deactivated items are preserved for audit trail but hidden from new onboarding.
       </Text>
+
+      {/* Q smart-interview draft banner. Renders only when the user landed
+          here from the org-setup interview (orgDraft is non-null). */}
+      {orgDraft && (
+        <Alert
+          type="info"
+          showIcon
+          icon={<ThunderboltFilled style={{ color: '#6366f1' }} />}
+          style={{
+            marginBottom: 16,
+            background: 'rgba(99, 102, 241, 0.08)',
+            border: '1px solid rgba(99, 102, 241, 0.4)',
+          }}
+          message={
+            <Space>
+              <span style={{ fontWeight: 600 }}>
+                Q drafted your organisation setup
+              </span>
+              {orgDraftProfile && (
+                <Tag color="purple" style={{ margin: 0 }}>
+                  {orgDraftProfile} org
+                </Tag>
+              )}
+              <Tag color="blue" style={{ margin: 0 }}>
+                {(orgDraft.starter_business_units || []).length} starter BUs
+              </Tag>
+              <Tag color="cyan" style={{ margin: 0 }}>
+                {(orgDraft.compliance_frameworks || []).length} frameworks
+              </Tag>
+            </Space>
+          }
+          description={
+            <div>
+              <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
+                Apply Q's draft to pre-fill industry, frameworks, and starter BUs in one click — or dismiss and configure manually.
+              </div>
+              {orgDraftReasoning.length > 0 && (
+                <Collapse
+                  size="small"
+                  ghost
+                  items={[{
+                    key: 'why',
+                    label: <span style={{ fontSize: 12, color: '#6366f1' }}>Why these settings?</span>,
+                    children: (
+                      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.5 }}>
+                        {orgDraftReasoning.map((r, i) => (
+                          <li key={i} style={{ marginBottom: 4 }}>{r.why}</li>
+                        ))}
+                      </ul>
+                    ),
+                  }]}
+                />
+              )}
+              <Space style={{ marginTop: 6 }}>
+                <Button type="primary" size="small" onClick={applyOrgDraft}>
+                  Apply Q's draft
+                </Button>
+                <Button
+                  size="small"
+                  type="link"
+                  onClick={() => {
+                    clearOrgDraft();
+                    useGuideStore.getState().setActiveTab('guide');
+                    window.dispatchEvent(new CustomEvent('q:auto-open', { detail: { tab: 'guide' } }));
+                  }}
+                  style={{ padding: 0 }}
+                >
+                  🪄 Re-run interview
+                </Button>
+                <Button
+                  size="small"
+                  type="link"
+                  onClick={clearOrgDraft}
+                  style={{ padding: 0, color: '#94a3b8' }}
+                >
+                  Dismiss
+                </Button>
+              </Space>
+            </div>
+          }
+        />
+      )}
 
       {/* Org Info */}
       <Card title="Organization Profile" size="small" style={{ marginBottom: 16 }}>

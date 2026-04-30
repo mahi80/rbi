@@ -17,15 +17,17 @@
  *          forward path through onboarding)
  */
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Button, Statistic, Tooltip } from 'antd';
 import {
   ArrowRightOutlined,
   CheckCircleFilled,
   LeftOutlined,
   RightOutlined,
+  ThunderboltFilled,
 } from '@ant-design/icons';
 import ChapterQCard from './ChapterQCard';
+import QSmartInterview from './QSmartInterview';
 import {
   CompliancePreview,
   CyberRiskPreview,
@@ -36,6 +38,14 @@ import type { GuideStats } from '../../api/hooks/useGuideStats';
 import { CHAPTER_Q_PROMPTS } from '../../data/chapter_q_prompts';
 import { CHAPTERS, type ChapterCard } from '../../data/guide_chapters';
 import { useGuideStore } from '../../store/useGuideStore';
+
+// Chapter IDs where Q's smart-interview configurator is available, mapped
+// to the backend chapter key for the question tree.
+// Phase 1 added 'onboard'. Phase 3 added 'organization-setup'.
+const SMART_INTERVIEW_CHAPTERS: Record<string, 'onboard' | 'organization-setup'> = {
+  'onboard': 'onboard',
+  'organization-setup': 'organization-setup',
+};
 
 // Re-export ChapterCard for any legacy importers.
 export type { ChapterCard };
@@ -89,6 +99,12 @@ export default function ChapterPanel({
   const preview = renderMiniPreview(chapter.id, stats);
   const totalChapters = CHAPTERS.length;
 
+  // Smart-interview mode — when active, replaces the chapter content with
+  // Q's conversational configurator. Reset whenever the chapter changes.
+  const [showInterview, setShowInterview] = useState(false);
+  const interviewChapterKey = SMART_INTERVIEW_CHAPTERS[chapter.id];
+  const smartInterviewAvailable = !!interviewChapterKey;
+
   // Are we already on this chapter's destination? If so, show "Done →
   // Next chapter" instead of "Go to {cta}". The next-chapter pointer
   // gives the user a clear forward path through onboarding.
@@ -114,6 +130,29 @@ export default function ChapterPanel({
     store.setActiveTab('guide');
     navigate(`${nextChapter.href}?q=help&tab=guide&from=${nextChapter.id}`);
   };
+
+  // Smart-interview takes over the panel content when active. Same outer
+  // chrome (so Prev/Next chapter ribbon stays visible) but the body is
+  // QSmartInterview's chat bubbles instead of the chapter detail.
+  if (showInterview && floating && interviewChapterKey) {
+    return (
+      <div
+        key={`${chapter.id}-interview`}
+        style={{
+          background: 'transparent',
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          color: '#0f172a',
+        }}
+      >
+        <QSmartInterview
+          chapter={interviewChapterKey}
+          onExit={() => setShowInterview(false)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -286,8 +325,36 @@ export default function ChapterPanel({
         <ChapterQCard chapterId={chapter.id} prompts={qPrompts} />
       )}
 
+      {/* Q smart-interview — only in floating mode + chapters that support it. */}
+      {smartInterviewAvailable && floating && (
+        <div style={{ marginTop: 14 }}>
+          <Tooltip title="Q interviews you in 3-5 questions and pre-fills the form with the right tier, controls, and budget for your use case.">
+            <Button
+              block
+              icon={<ThunderboltFilled />}
+              onClick={() => setShowInterview(true)}
+              style={{
+                background: 'rgba(99, 102, 241, 0.08)',
+                border: '1.5px dashed rgba(99, 102, 241, 0.5)',
+                color: '#6366f1',
+                fontWeight: 600,
+                height: 'auto',
+                padding: '10px 14px',
+                whiteSpace: 'normal',
+                textAlign: 'left',
+              }}
+            >
+              <div style={{ fontWeight: 700 }}>🪄 Help me configure</div>
+              <div style={{ fontSize: 11, color: '#64748b', fontWeight: 400 }}>
+                Q asks 3-5 questions and drafts the form for you
+              </div>
+            </Button>
+          </Tooltip>
+        </div>
+      )}
+
       {/* Bottom CTA — context-aware */}
-      <div style={{ marginTop: 'auto', paddingTop: 14 }}>
+      <div style={{ marginTop: smartInterviewAvailable && floating ? 8 : 'auto', paddingTop: 14 }}>
         {onChapterPage ? (
           <Tooltip
             title={`Mark this chapter complete and continue to ${nextChapter.title}`}

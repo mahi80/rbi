@@ -5412,6 +5412,60 @@ async def q_onboarding_advice(request: Request):
     }
 
 
+# ── v60.14 Q smart interview ─────────────────────────────────────────────
+# Conversational configurator: Q interviews the operator in 3-5 questions
+# (one_liner, action_class, public/internal, volume) and synthesizes a
+# complete onboarding config payload that pre-fills the OnboardAgent form.
+#
+# Stateless — the frontend is the source of truth for the running ``turns``
+# list and POSTs the full conversation each call. We just decide what
+# question comes next (or synthesize the final config) based on what's
+# been answered. ack_codes pattern from /api/ai/q/onboarding-advice could
+# layer on later if we add "skip this question" semantics.
+#
+# Hard refusal: if the one-liner matches an EU AI Act Article 5 prohibited
+# practice, we return done=True with blocked=True and no config payload.
+# The synthesizer documents *why* in block_reason so the operator
+# understands the platform isn't being arbitrary.
+@app.post("/api/ai/q/smart-interview",
+          dependencies=[Depends(require_api_key)])
+async def q_smart_interview(request: Request):
+    """Conversational configurator. Returns next question OR final config."""
+    from starlette.responses import JSONResponse
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > 50_000:
+        return JSONResponse(status_code=413, content={
+            "error": "interview payload too large (max 50 KB)",
+        })
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    turns = body.get("turns") or []
+    chapter = str(body.get("chapter") or "onboard")
+    if not isinstance(turns, list):
+        return JSONResponse(status_code=400, content={
+            "error": "turns must be a list of {question_id, answer} objects",
+        })
+    # belt-and-suspenders size cap on the parsed turns list (50 KB)
+    try:
+        if len(json.dumps(turns, default=str)) > 50_000:
+            return JSONResponse(status_code=413, content={
+                "error": "interview payload too large (max 50 KB)",
+            })
+    except Exception:
+        pass
+    try:
+        import q_smart_interview as _qsi
+        step = _qsi.next_step(turns, chapter=chapter)
+    except Exception as exc:
+        logger.warning(f"[Q-interview] state-machine crashed: {exc}")
+        return JSONResponse(status_code=500, content={
+            "error": "interview_internal_error",
+        })
+    return step
+
+
 @app.post("/api/onboarding")
 async def submit_onboarding(request: Request):
     user, role = _get_user_role(request)

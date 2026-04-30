@@ -12,6 +12,20 @@ agent = govern(agent, "my-agent", bu="lending", budget=5.0)
 
 ---
 
+## Morning startup (vm-mirofish)
+
+`vm-mirofish` auto-deallocates around **18:00 UTC daily** (DevTestLab schedule we haven't pinned down yet — fires from a `vmstartshutdown` SP that has no schedule resource in this RG). Run this each morning to bring the dashboard + loan agent back:
+
+```bash
+az vm start -g RG-ACP-DASHBOARD -n vm-mirofish && sleep 90 && curl -sS https://dashboard.acpgovernance.com/health
+```
+
+Expect `{"status":"healthy",...}` after ~90 s. The loan-app containers have `restart: unless-stopped` set on them, so they auto-recover with the VM — no separate `docker compose up` needed.
+
+If `/health` doesn't return after 2 min, ssh into the VM and check `sudo docker ps` — redeploy with `sudo /usr/local/bin/acp-deploy.sh v60.13-monolith` if the dashboard container failed to come up.
+
+---
+
 ## Enterprise deployment — pick your cloud
 
 ACP is **cloud-portable by design**. The same `acpgovernance/acp:v59.5.3-monolith` image runs unchanged on:
