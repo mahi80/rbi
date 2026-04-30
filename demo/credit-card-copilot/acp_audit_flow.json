@@ -1,0 +1,156 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "name": "ACP_Audit_Flow",
+  "description": "ACP audit + approval flow for cc-copilot. Switched by trigger body field flow_purpose: audit | approval.",
+  "connectionReferences": {
+    "shared_http": {"connectionName": "shared-http-acp", "connectorId": "/providers/Microsoft.PowerApps/apis/shared_http"},
+    "shared_approvals": {"connectionName": "shared-approvals-acp", "connectorId": "/providers/Microsoft.PowerApps/apis/shared_approvals"},
+    "shared_office365users": {"connectionName": "shared-office365users-acp", "connectorId": "/providers/Microsoft.PowerApps/apis/shared_office365users"}
+  },
+  "parameters": {
+    "acp_dashboard_url": {"type": "String", "defaultValue": "https://dashboard.acpgovernance.com"},
+    "acp_bu": {"type": "String", "defaultValue": "credit_card"},
+    "acp_api_key": {"type": "SecureString", "defaultValue": "PASTE_VIA_FLOW_HEADER_AT_RUNTIME", "metadata": {"description": "Set in HTTP action header at edit time. Stored encrypted by Power Automate; never commit back to JSON."}},
+    "approvers_aad_group_name": {"type": "String", "defaultValue": "acp-approvers"},
+    "agent_id": {"type": "String", "defaultValue": "SET_FROM_TOPIC", "metadata": {"description": "Bound from Topic.acp_agent_id at trigger time (Stage 4 step 5)."}}
+  },
+  "triggers": {
+    "When_a_HTTP_request_is_received": {
+      "type": "Request",
+      "kind": "Http",
+      "inputs": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "flow_purpose": {"type": "string", "enum": ["audit", "approval"]},
+            "conversation_id": {"type": "string"},
+            "agent_id": {"type": "string"},
+            "event_type": {"type": "string"},
+            "user_message": {"type": "string"},
+            "bot_reply": {"type": "string"},
+            "model": {"type": "string"},
+            "input_tokens": {"type": "integer"},
+            "output_tokens": {"type": "integer"},
+            "latency_ms": {"type": "integer"},
+            "tool_name": {"type": "string"},
+            "tool_input": {"type": "object"},
+            "tool_output": {"type": "string"},
+            "iteration": {"type": "integer"},
+            "action_description": {"type": "string"},
+            "user_email": {"type": "string"}
+          },
+          "required": ["flow_purpose", "conversation_id"]
+        }
+      }
+    }
+  },
+  "actions": {
+    "Switch_on_flow_purpose": {
+      "type": "Switch",
+      "expression": "@triggerBody()?['flow_purpose']",
+      "cases": {
+        "audit_branch": {
+          "case": "audit",
+          "actions": {
+            "Compose_audit_payload": {
+              "type": "Compose",
+              "inputs": {
+                "agent_id": "@triggerBody()?['agent_id']",
+                "tool_name": "@concat('copilot.', coalesce(triggerBody()?['tool_name'], triggerBody()?['event_type'], 'turn'))",
+                "bu": "@parameters('acp_bu')",
+                "user_role": "default",
+                "allowed": true,
+                "reason": "",
+                "args": {"conversation_id": "@triggerBody()?['conversation_id']", "iteration": "@triggerBody()?['iteration']"},
+                "query_text": "@coalesce(triggerBody()?['user_message'], '')",
+                "result_summary": "@coalesce(triggerBody()?['bot_reply'], triggerBody()?['tool_output'], '')",
+                "cost_usd": 0.0,
+                "tokens": "@add(coalesce(triggerBody()?['input_tokens'], 0), coalesce(triggerBody()?['output_tokens'], 0))",
+                "span_type": "@if(equals(triggerBody()?['event_type'], 'tool_invoked'), 'tool_call', 'llm_call')",
+                "framework": "copilot_studio",
+                "duration_ms": "@coalesce(triggerBody()?['latency_ms'], 0)"
+              }
+            },
+            "POST_to_telemetry_endpoint": {
+              "type": "Http",
+              "runAfter": {"Compose_audit_payload": ["Succeeded"]},
+              "inputs": {
+                "method": "POST",
+                "uri": "@{parameters('acp_dashboard_url')}/api/copilot/telemetry",
+                "headers": {"Content-Type": "application/json", "X-API-Key": "@parameters('acp_api_key')"},
+                "body": "@triggerBody()"
+              }
+            },
+            "Return_block_decision": {
+              "type": "Response",
+              "runAfter": {"POST_to_telemetry_endpoint": ["Succeeded", "Failed"]},
+              "inputs": {
+                "statusCode": 200,
+                "body": "@body('POST_to_telemetry_endpoint')",
+                "headers": {"Content-Type": "application/json"}
+              }
+            }
+          }
+        },
+        "approval_branch": {
+          "case": "approval",
+          "actions": {
+            "Lookup_approvers_group": {
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {"connectionName": "shared_office365users", "operationId": "SearchUserV2"},
+                "parameters": {"searchTerm": "@parameters('approvers_aad_group_name')", "top": 5}
+              }
+            },
+            "Send_Teams_approval": {
+              "type": "OpenApiConnectionWebhook",
+              "runAfter": {"Lookup_approvers_group": ["Succeeded"]},
+              "inputs": {
+                "host": {"connectionName": "shared_approvals", "operationId": "StartAndWaitForAnApproval"},
+                "parameters": {
+                  "approvalType": "Reject",
+                  "WebhookApprovalCreationInput/title": "@{concat('ACP cc-copilot: ', triggerBody()?['action_description'])}",
+                  "WebhookApprovalCreationInput/assignedTo": "@{first(body('Lookup_approvers_group')?['value'])?['mail']}",
+                  "WebhookApprovalCreationInput/details": "@{concat('Agent: cc-copilot\nBU: ', parameters('acp_bu'), '\nAction: ', triggerBody()?['action_description'], '\nUser: ', triggerBody()?['user_email'], '\nConversation: ', triggerBody()?['conversation_id'])}"
+                }
+              }
+            },
+            "Audit_the_approval_decision": {
+              "type": "Http",
+              "runAfter": {"Send_Teams_approval": ["Succeeded"]},
+              "inputs": {
+                "method": "POST",
+                "uri": "@{parameters('acp_dashboard_url')}/api/audit/batch",
+                "headers": {"Content-Type": "application/json", "X-API-Key": "@parameters('acp_api_key')"},
+                "body": [{"agent_id": "@triggerBody()?['agent_id']", "tool_name": "copilot.approval_decision", "bu": "@parameters('acp_bu')", "user_role": "cio", "allowed": "@equals(body('Send_Teams_approval')?['response']?['outcome'], 'Approve')", "reason": "@{concat('approval ', body('Send_Teams_approval')?['response']?['outcome'], ' by ', body('Send_Teams_approval')?['response']?['responder']?['email'])}", "framework": "copilot_studio", "span_type": "approval"}]
+              }
+            },
+            "Return_approval_outcome": {
+              "type": "Response",
+              "runAfter": {"Audit_the_approval_decision": ["Succeeded", "Failed"]},
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "Approved": "@equals(body('Send_Teams_approval')?['response']?['outcome'], 'Approve')",
+                  "approver": "@body('Send_Teams_approval')?['response']?['responder']?['email']",
+                  "comments": "@body('Send_Teams_approval')?['response']?['comments']"
+                },
+                "headers": {"Content-Type": "application/json"}
+              }
+            }
+          }
+        }
+      },
+      "default": {
+        "actions": {
+          "Return_bad_request": {
+            "type": "Response",
+            "inputs": {"statusCode": 400, "body": {"error": "flow_purpose must be 'audit' or 'approval'"}}
+          }
+        }
+      }
+    }
+  },
+  "outputs": {}
+}

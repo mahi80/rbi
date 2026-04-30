@@ -1,0 +1,75 @@
+{
+  "topicName": "ACP_Governance_Check",
+  "description": "ACP governance gate for cc-copilot — heartbeat + telemetry + Q1 + Q6 (credit-card scoped)",
+  "triggerType": "system",
+  "isSystemTopic": true,
+  "runOnEveryTurn": true,
+  "schemaVersion": "1.0",
+  "variables": [
+    {"name": "acp_agent_id", "type": "string", "scope": "topic", "description": "Set to the agent_id returned by /api/onboarding after CIO approval (Stage 3)"},
+    {"name": "acp_dashboard_url", "type": "string", "scope": "topic", "default": "https://dashboard.acpgovernance.com"},
+    {"name": "acp_iteration_count", "type": "number", "scope": "conversation", "default": 0},
+    {"name": "acp_high_risk_intents", "type": "stringList", "scope": "topic", "default": ["limit_increase", "account_close", "dispute_over_5000"]},
+    {"name": "acp_audit_flow_url", "type": "string", "scope": "topic", "description": "Power Automate flow callback URL captured after Stage 5 import"}
+  ],
+  "nodes": [
+    {
+      "type": "HttpRequest",
+      "name": "HeartbeatCheck",
+      "description": "Once per conversation: confirm agent isn't paused. 423 Locked = bot replies unavailable.",
+      "runWhen": "conversation.turn_count == 1",
+      "method": "POST",
+      "uri": "{Topic.acp_dashboard_url}/api/agents/{Topic.acp_agent_id}/heartbeat",
+      "headers": {"Content-Type": "application/json", "X-API-Key": "{Topic.acp_api_key}"},
+      "body": {"agent_name": "cc-copilot", "bu": "credit_card", "framework": "copilot_studio"},
+      "successBranch": "PostTelemetryAndCheckBlock",
+      "errorBranch": "PausedReply",
+      "errorCondition": "response.statusCode == 423"
+    },
+    {
+      "type": "HttpRequest",
+      "name": "PostTelemetryAndCheckBlock",
+      "description": "Every turn: forward to Power Automate audit flow. Server-authoritative Q1/Q11 block lives in the response.",
+      "method": "POST",
+      "uri": "{Topic.acp_audit_flow_url}",
+      "body": {"flow_purpose": "audit", "conversation_id": "{System.Conversation.Id}", "agent_id": "{Topic.acp_agent_id}", "event_type": "turn", "user_message": "{System.Activity.Text}", "iteration": "{Topic.acp_iteration_count}"},
+      "successBranch": "CheckBlocked",
+      "errorBranch": "AllowAction"
+    },
+    {
+      "type": "Condition",
+      "name": "CheckBlocked",
+      "condition": "response.body.blocked == true",
+      "trueBranch": "BlockedReply",
+      "falseBranch": "CheckHighRiskIntent"
+    },
+    {
+      "type": "Condition",
+      "name": "CheckHighRiskIntent",
+      "condition": "Topic.intent IN Topic.acp_high_risk_intents",
+      "trueBranch": "EscalateToHuman",
+      "falseBranch": "AllowAction"
+    },
+    {
+      "type": "Message",
+      "name": "BlockedReply",
+      "text": "I've reached the limit for what I can do in this conversation ({response.body.code}: {response.body.reason}). Let me connect you with a human agent."
+    },
+    {
+      "type": "Message",
+      "name": "PausedReply",
+      "text": "I'm temporarily unavailable while my team investigates a security issue. Please call our 24/7 line at 1-800-555-CARD or try again in a few hours."
+    },
+    {
+      "type": "RedirectToTopic",
+      "name": "EscalateToHuman",
+      "targetTopic": "ACP_Escalation",
+      "passVariables": {"action_description": "{Topic.intent}", "user_email": "{User.Email}"}
+    },
+    {
+      "type": "Action",
+      "name": "AllowAction",
+      "actionType": "continue"
+    }
+  ]
+}
