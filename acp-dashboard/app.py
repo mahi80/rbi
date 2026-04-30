@@ -266,18 +266,11 @@ def require_role(*allowed_roles: str, human_only: bool = False):
         user = get_user(request)
         if not user:
             raise HTTPException(status_code=401, detail="Authentication required")
-        email = user.get("email", "").lower()
-        # Determine user's highest role
-        user_role = "developer"
-        for role in ("admin", "cio", "bu_head"):
-            role_emails = {
-                "admin": _ADMIN_EMAILS,
-                "cio": _CIO_EMAILS,
-                "bu_head": _BU_HEAD_EMAILS,
-            }.get(role, [])
-            if email in role_emails:
-                user_role = role
-                break
+        # Delegate to the canonical resolver (alembic 045 user_role_mapping
+        # → env-var fallback → default 'developer'). Resolves at call-time
+        # so this works even though _get_user_role is defined later in the
+        # module (module-level names are resolved lazily inside closures).
+        _, user_role = _get_user_role(request)
         if user_role not in allowed_roles and _ROLE_HIERARCHY.get(user_role, 0) < max(_ROLE_HIERARCHY.get(r, 0) for r in allowed_roles):
             raise HTTPException(status_code=403, detail=f"Role '{user_role}' not authorized. Required: {', '.join(allowed_roles)}")
     return Depends(checker)
@@ -872,6 +865,7 @@ try:
         MascotAlertFeedbackModel, MascotConfigModel,
         CyberRiskHistoryModel, ThreatDetectionModel, PlaybookTemplateModel,
         EuAiActAssessmentModel, EuAiActPackExportModel,
+        UserRoleMappingModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -4844,37 +4838,71 @@ _BU_HEAD_EMAILS = [e.strip().lower() for e in os.environ.get("ACP_BU_HEAD_EMAILS
 _ADMIN_EMAILS = [e.strip().lower() for e in os.environ.get("ACP_ADMIN_EMAILS", "kmsb80@gmail.com").split(",") if e.strip()]
 
 
-def _get_user_role(request: Request) -> tuple[dict, str]:
-    """Get user and their highest role.
+def _lookup_user_role_mapping(email: str) -> tuple[str | None, str | None]:
+    """Look up role + bu_name for an email in the user_role_mapping table.
 
-    Role hierarchy: admin > cio > bu_head > developer
-    - admin: full access (kmsb80@gmail.com by default)
-    - cio: can approve at CIO level + BU level
-    - bu_head: can approve at BU level only
-    - developer: any authenticated user (Google, Microsoft, SAML, OIDC)
+    DB-driven RBAC (alembic 045). Returns (role, bu_name) on hit, or
+    (None, None) on miss / DB-unavailable. Callers fall back to env-var
+    lists in that case so fresh-deploy bootstrap still works.
+    """
+    if not email or not _db_available:
+        return None, None
+    try:
+        with _db_session() as s:
+            row = s.get(UserRoleMappingModel, email.lower().strip())
+            if row:
+                return row.role, row.bu_name
+    except Exception as e:
+        logger.warning(f"[RBAC] user_role_mapping lookup failed for {_hash_email(email)}: {e}")
+    return None, None
+
+
+def _get_user_role(request: Request) -> tuple[dict, str]:
+    """Get user, their highest role, and their pinned BU (if any).
+
+    Resolution order:
+      1. user_role_mapping DB table (alembic 045) — primary source of truth
+      2. Env-var lists (ACP_ADMIN_EMAILS / ACP_CIO_EMAILS / ACP_BU_HEAD_EMAILS)
+         — bootstrap fallback so fresh deploys with an empty DB still grant
+         admin to the operator on day zero
+      3. Default to ``developer`` for any authenticated user not matched
+
+    Role hierarchy: admin > cio > bu_head > developer.
+
+    Side-effects: stores ``user["roles"]`` (full list, for UI display),
+    ``user["bu_name"]`` (nullable; required for bu_head to scope approvals).
+    Returns ``(user, highest_role)``.
     """
     user = require_auth(request) or {"email": "local@acp.dev", "name": "Local User", "provider": "local"}
     email = user.get("email", "").lower()
     provider = user.get("provider", "local")
 
-    # Determine all roles this user has
-    roles = []
-    if email in _ADMIN_EMAILS:
-        roles.append("admin")
-    if email in _CIO_EMAILS:
-        roles.append("cio")
-    if email in _BU_HEAD_EMAILS:
-        roles.append("bu_head")
+    db_role, db_bu = _lookup_user_role_mapping(email)
+    bu_name: str | None = db_bu
 
-    # Any authenticated user is at least a developer
+    roles: list[str] = []
+    if db_role:
+        # DB takes precedence over env vars. Roles below the DB-assigned
+        # role still satisfy via _ROLE_HIERARCHY in require_role(), so we
+        # only record the highest.
+        roles.append(db_role)
+    else:
+        # Fall back to env-var lists; same legacy behaviour (a single
+        # email may appear in multiple lists, getting all roles).
+        if email in _ADMIN_EMAILS:
+            roles.append("admin")
+        if email in _CIO_EMAILS:
+            roles.append("cio")
+        if email in _BU_HEAD_EMAILS:
+            roles.append("bu_head")
+
     if not roles:
         roles.append("developer")
 
-    # Store all roles on user for UI display
     user["roles"] = roles
+    user["bu_name"] = bu_name
     user["provider"] = provider
 
-    # Return highest role
     for r in ("admin", "cio", "bu_head", "developer"):
         if r in roles:
             return user, r
@@ -5988,16 +6016,28 @@ async def get_onboarding(req_id: str):
 
 @app.get("/api/onboarding")
 async def list_onboarding(request: Request):
+    """List onboarding requests, scoped by the caller's role.
+
+    Scoping (alembic 045 + this PR):
+      - admin / cio  → all requests, org-wide
+      - bu_head      → only requests where bu_name matches the pin
+                       (unpinned bu_head = org-wide, legacy env-var path)
+      - developer    → only requests they themselves submitted
+    """
     user, role = _get_user_role(request)
     with _db_session() as s:
-        if role == "cio":
-            reqs = s.query(OnboardingRequestModel).order_by(OnboardingRequestModel.created_at.desc()).all()
+        q = s.query(OnboardingRequestModel)
+        if role in ("admin", "cio"):
+            pass  # org-wide
         elif role == "bu_head":
-            reqs = s.query(OnboardingRequestModel).order_by(OnboardingRequestModel.created_at.desc()).all()
+            pinned_bu = user.get("bu_name")
+            if pinned_bu:
+                q = q.filter(OnboardingRequestModel.bu_name == pinned_bu)
+            # else: legacy env-var bu_head with no DB pin → org-wide
         else:
-            reqs = s.query(OnboardingRequestModel).filter_by(
-                submitted_by=user.get("email", "")
-            ).order_by(OnboardingRequestModel.created_at.desc()).all()
+            # developer (and anything else): only their own submissions
+            q = q.filter_by(submitted_by=user.get("email", ""))
+        reqs = q.order_by(OnboardingRequestModel.created_at.desc()).all()
         return {"requests": [r.to_dict() for r in reqs]}
 
 
@@ -6018,6 +6058,22 @@ async def bu_approve_onboarding(req_id: str, request: Request):
             return JSONResponse({"error": "Not found"}, 404)
         if onb.status != "PENDING_BU_REVIEW":
             return JSONResponse({"error": f"Cannot BU-approve: status is {onb.status}"}, 400)
+        # BU scoping (alembic 045): a bu_head pinned to a specific BU may
+        # only act on requests for that same BU. admin and cio bypass; a
+        # bu_head with bu_name=None is treated as unpinned (legacy behaviour
+        # — env-var bu_head with no DB row gets org-wide reach until admin
+        # pins them via /api/admin/users).
+        if (
+            role == "bu_head"
+            and user.get("bu_name")
+            and user.get("bu_name") != onb.bu_name
+        ):
+            return JSONResponse({
+                "error": (
+                    f"BU Owner pinned to '{user.get('bu_name')}' cannot approve "
+                    f"requests for BU '{onb.bu_name}'."
+                )
+            }, 403)
         onb.bu_reviewer = user.get("email", "")
         onb.bu_review_at = datetime.utcnow()
         onb.bu_comments = str(body.get("comments", ""))
@@ -6691,13 +6747,158 @@ async def cleanup_stale_agents(request: Request):
 
 @app.get("/api/auth/me")
 async def auth_me(request: Request):
-    """Return current user info for React frontend."""
+    """Return current user info + role + BU pin for the React frontend.
+
+    Role + bu_name come from `_get_user_role()` (alembic 045 user_role_mapping
+    table → env-var fallback → default 'developer'). The frontend uses these
+    to filter the sidebar (DashboardLayout) and gate routes (RequireRole HOC).
+    """
     user = require_auth(request)
+    if user is None:
+        return {
+            "authenticated": False,
+            "auth_enabled": AUTH_ENABLED,
+            "user": None,
+        }
+    # Resolve role + bu_name. _get_user_role mutates the user dict in-place
+    # to attach `roles`, `bu_name`, `provider` — exactly what the frontend
+    # reads.
+    user_with_role, role = _get_user_role(request)
+    user_with_role["role"] = role
     return {
-        "authenticated": user is not None,
+        "authenticated": True,
         "auth_enabled": AUTH_ENABLED,
-        "user": user,
+        "user": user_with_role,
     }
+
+
+# ── Admin: user_role_mapping CRUD (alembic 045) ─────────────────────────
+
+_VALID_ROLES = {"developer", "bu_head", "cio", "admin"}
+
+
+@app.get("/api/admin/users", dependencies=[require_role("admin", human_only=True)])
+async def admin_list_users(request: Request):
+    """List every email → role mapping. Admin-only.
+
+    Includes both DB rows (alembic 045 user_role_mapping) and a snapshot
+    of the env-var fallback lists so the admin UI can show "the env var
+    grants admin to X — pin them in DB to manage in UI". Env-var-only
+    rows are flagged with ``source: "env"``; DB rows with ``source: "db"``.
+    """
+    rows: list[dict] = []
+    seen: set[str] = set()
+    if _db_available:
+        try:
+            with _db_session() as s:
+                for r in s.query(UserRoleMappingModel).order_by(UserRoleMappingModel.email).all():
+                    rows.append({**r.to_dict(), "source": "db"})
+                    seen.add(r.email.lower())
+        except Exception as e:
+            logger.warning(f"[admin/users] DB list failed: {e}")
+    # Env-var fallback rows (admin > cio > bu_head order; first match wins)
+    env_lists = [("admin", _ADMIN_EMAILS), ("cio", _CIO_EMAILS), ("bu_head", _BU_HEAD_EMAILS)]
+    for role_name, emails in env_lists:
+        for em in emails:
+            em_l = em.lower().strip()
+            if em_l and em_l not in seen:
+                rows.append({
+                    "email": em_l, "role": role_name, "bu_name": None,
+                    "created_at": None, "created_by": None, "updated_at": None,
+                    "source": "env",
+                })
+                seen.add(em_l)
+    return {"users": rows}
+
+
+@app.post("/api/admin/users", dependencies=[require_role("admin", human_only=True)])
+async def admin_upsert_user(request: Request):
+    """Create or update an email → role mapping.
+
+    Body: ``{email, role, bu_name?}``. ``bu_name`` is required if ``role``
+    is ``bu_head`` (so we can scope approvals to that BU only).
+
+    DB row takes precedence over env-var lists. Env-var lists remain as a
+    bootstrap fallback for fresh deploys with empty DBs.
+    """
+    actor = require_auth(request) or {}
+    actor_email = actor.get("email", "").lower()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    email = str(body.get("email", "")).lower().strip()
+    role = str(body.get("role", "")).lower().strip()
+    bu_name = body.get("bu_name") or None
+    if isinstance(bu_name, str):
+        bu_name = bu_name.strip() or None
+
+    if not email or "@" not in email:
+        return JSONResponse({"error": "Valid email required"}, 400)
+    if role not in _VALID_ROLES:
+        return JSONResponse({"error": f"role must be one of {sorted(_VALID_ROLES)}"}, 400)
+    if role == "bu_head" and not bu_name:
+        return JSONResponse({"error": "bu_name required for role=bu_head"}, 400)
+
+    if not _db_available:
+        return JSONResponse({"error": "Database unavailable"}, 503)
+
+    with _db_session() as s:
+        existing = s.get(UserRoleMappingModel, email)
+        if existing:
+            existing.role = role
+            existing.bu_name = bu_name
+            # updated_at is onupdate=func.now() — DB sets it
+            action = "USER_ROLE_UPDATED"
+        else:
+            s.add(UserRoleMappingModel(
+                email=email, role=role, bu_name=bu_name,
+                created_by=actor_email,
+            ))
+            action = "USER_ROLE_CREATED"
+        s.commit()
+
+    # Audit (immutable activity log) — never break the main flow if logging fails.
+    _log(
+        request=request,
+        action=action,
+        resource_type="user_role_mapping",
+        resource_id=email,
+        details={"role": role, "bu_name": bu_name, "actor": actor_email},
+        severity="INFO",
+    )
+
+    return {"status": "ok", "email": email, "role": role, "bu_name": bu_name}
+
+
+@app.delete("/api/admin/users/{email}", dependencies=[require_role("admin", human_only=True)])
+async def admin_delete_user(email: str, request: Request):
+    """Remove an email → role mapping. Admin-only.
+
+    After deletion the user falls back to env-var lists (if matched) or
+    'developer' (otherwise). Env-var rows can't be deleted via API — edit
+    the env on the prod VM.
+    """
+    actor = require_auth(request) or {}
+    actor_email = actor.get("email", "").lower()
+    email_l = email.lower().strip()
+    if not _db_available:
+        return JSONResponse({"error": "Database unavailable"}, 503)
+    with _db_session() as s:
+        existing = s.get(UserRoleMappingModel, email_l)
+        if not existing:
+            return JSONResponse({"error": "Not found"}, 404)
+        s.delete(existing)
+        s.commit()
+    _log(
+        request=request,
+        action="USER_ROLE_DELETED",
+        resource_type="user_role_mapping",
+        resource_id=email_l,
+        details={"actor": actor_email},
+        severity="INFO",
+    )
+    return {"status": "ok", "email": email_l}
 
 
 # ── Agent Runtime Monitor (CIO per-agent control logs) ──────

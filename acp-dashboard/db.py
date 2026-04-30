@@ -1892,6 +1892,48 @@ class EuAiActPackExportModel(Base):
         }
 
 
+class UserRoleMappingModel(Base):
+    """DB-driven RBAC for the dashboard (alembic 045).
+
+    Source of truth for "what role does email X have, and which BU are they
+    pinned to". `_get_user_role()` checks this table first, then falls back
+    to env-var lists (ACP_ADMIN_EMAILS / ACP_CIO_EMAILS / ACP_BU_HEAD_EMAILS)
+    so a fresh deploy with an empty DB still grants admin to the operator
+    via env vars on day zero.
+
+    Columns:
+        email      — primary key, lower-cased on write
+        role       — one of: developer | bu_head | cio | admin
+        bu_name    — required for bu_head (so we can scope approvals to
+                     that BU only); nullable otherwise
+        created_at / updated_at — audit
+        created_by — email of the admin who created the mapping (audit)
+    """
+    __tablename__ = "user_role_mapping"
+
+    email = Column(String(255), primary_key=True)
+    role = Column(String(32), nullable=False, index=True)
+    bu_name = Column(String(128), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+    created_by = Column(String(255), nullable=True)
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "email": self.email,
+            "role": self.role,
+            "bu_name": self.bu_name,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "created_by": self.created_by,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
 def _loads(raw: str | None) -> dict | list:
     """Defensive json.loads for Text columns holding JSON — used by v46 models."""
     if not raw:
