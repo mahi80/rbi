@@ -216,6 +216,34 @@ export default function DashboardLayout() {
   // back to 'developer' (least-privilege) if /api/auth/me hasn't returned
   // a role yet — better to under-show than over-show.
   const visibleMenuItems = filterMenuByRole(menuItems, auth?.user?.role || 'developer');
+
+  // v60.16 — resizable sidebar. Default 240px, clamp 180-400, persisted to
+  // localStorage. Collapsed mode (64px) overrides this; expanding restores
+  // the user's last-set width.
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('aegis_sidebar_width'));
+    return saved >= 180 && saved <= 400 ? saved : 240;
+  });
+  const [resizing, setResizing] = useState(false);
+
+  const onResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (collapsed) return; // collapsed sidebar is fixed at 64px
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    setResizing(true);
+  };
+  const onResizePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!resizing) return;
+    const next = Math.max(180, Math.min(400, e.clientX));
+    setSidebarWidth(next);
+  };
+  const onResizePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!resizing) return;
+    setResizing(false);
+    (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+    try { localStorage.setItem('aegis_sidebar_width', String(sidebarWidth)); } catch { /* noop */ }
+  };
+
   const wsUrl = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`;
 
   useEffect(() => {
@@ -242,13 +270,13 @@ export default function DashboardLayout() {
 
   return (
     <Layout style={{ height: '100vh', overflow: 'hidden' }}>
-      {/* ── Sidebar: fixed height, independent scroll ── */}
+      {/* ── Sidebar: fixed height, independent scroll, resizable (v60.16) ── */}
       <Sider
         collapsible
         collapsed={collapsed}
         onCollapse={setCollapsed}
         trigger={null}
-        width={240}
+        width={sidebarWidth}
         collapsedWidth={64}
         style={{
           background: '#fff',
@@ -261,8 +289,44 @@ export default function DashboardLayout() {
           zIndex: 10,
           display: 'flex',
           flexDirection: 'column',
+          transition: resizing ? 'none' : undefined,
         }}
       >
+        {/* Resize handle — 4px wide, sits on the Sider's right edge. Hidden
+            when collapsed. The transparent grab zone is 8px wide for easier
+            mouse targeting; the visible bar is 1px and tints indigo on
+            hover/drag. */}
+        {!collapsed && (
+          <div
+            onPointerDown={onResizePointerDown}
+            onPointerMove={onResizePointerMove}
+            onPointerUp={onResizePointerUp}
+            onPointerCancel={onResizePointerUp}
+            title="Drag to resize sidebar"
+            style={{
+              position: 'absolute',
+              top: 0,
+              right: -4,
+              width: 8,
+              height: '100%',
+              cursor: 'col-resize',
+              touchAction: 'none',
+              zIndex: 11,
+            }}
+          >
+            <div
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 4,
+                width: resizing ? 3 : 1,
+                height: '100%',
+                background: resizing ? '#6366f1' : 'transparent',
+                transition: 'background 0.15s, width 0.15s',
+              }}
+            />
+          </div>
+        )}
         {/* Brand header + collapse toggle — fixed at top */}
         <div style={{
           padding: collapsed ? '12px 8px' : '14px 20px',
@@ -344,7 +408,10 @@ export default function DashboardLayout() {
       </Sider>
 
       {/* ── Main content area ── */}
-      <Layout style={{ marginLeft: collapsed ? 64 : 240, transition: 'margin-left 0.2s' }}>
+      <Layout style={{
+        marginLeft: collapsed ? 64 : sidebarWidth,
+        transition: resizing ? 'none' : 'margin-left 0.2s',
+      }}>
         {/* Top bar — user info + logout */}
         <div style={{
           padding: '0 24px',

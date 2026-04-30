@@ -11,8 +11,8 @@
  */
 import { useEffect, useState } from 'react';
 import {
-  Button, Form, Input, Modal, Select, Space, Table, Tag, Typography,
-  Popconfirm, message,
+  Button, Form, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip,
+  Typography, Popconfirm, message,
 } from 'antd';
 import {
   EditOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined,
@@ -26,6 +26,8 @@ interface UserRow {
   email: string;
   role: UserRole;
   bu_name: string | null;
+  /** alembic 046 — non-destructive disable. Env-var rows synthesize true. */
+  enabled: boolean;
   created_at: string | null;
   created_by: string | null;
   updated_at: string | null;
@@ -99,6 +101,26 @@ export default function AdminUsers() {
     }
   };
 
+  /** Flip the enabled flag on a DB row. Env-var rows can't be toggled. */
+  const onToggle = async (row: UserRow) => {
+    if (row.source === 'env') {
+      message.warning('Env-var rows are always active. Edit env on prod VM to remove.');
+      return;
+    }
+    try {
+      const r = await api.post(`/api/admin/users/${encodeURIComponent(row.email)}/toggle`);
+      const newVal = r.data?.enabled;
+      message.success(newVal ? `Enabled ${row.email}` : `Disabled ${row.email}`);
+      load();
+    } catch (e: unknown) {
+      // Self-disable guard returns 403 with a friendly message — surface it.
+      const msg =
+        (e as { response?: { data?: { error?: string } } })?.response?.data?.error
+        || (e instanceof Error ? e.message : 'toggle failed');
+      message.error(msg);
+    }
+  };
+
   const startEdit = (row: UserRow) => {
     if (row.source === 'env') {
       message.warning(
@@ -128,14 +150,20 @@ export default function AdminUsers() {
       title: 'Email',
       dataIndex: 'email',
       key: 'email',
-      render: (em: string) => <Text code>{em}</Text>,
+      render: (em: string, row: UserRow) => (
+        <Text code style={{ opacity: row.enabled ? 1 : 0.55 }}>{em}</Text>
+      ),
       sorter: (a: UserRow, b: UserRow) => a.email.localeCompare(b.email),
     },
     {
       title: 'Role',
       dataIndex: 'role',
       key: 'role',
-      render: (r: UserRole) => <Tag color={ROLE_COLORS[r] || 'default'}>{r}</Tag>,
+      render: (r: UserRole, row: UserRow) => (
+        <Tag color={row.enabled ? (ROLE_COLORS[r] || 'default') : 'default'}>
+          {r}
+        </Tag>
+      ),
       filters: ROLE_OPTIONS.map(o => ({ text: o.value, value: o.value })),
       onFilter: (v: unknown, row: UserRow) => row.role === v,
     },
@@ -146,12 +174,48 @@ export default function AdminUsers() {
       render: (b: string | null) => b ? <Tag>{b}</Tag> : <Text type="secondary">—</Text>,
     },
     {
+      title: 'Active',
+      dataIndex: 'enabled',
+      key: 'enabled',
+      width: 90,
+      render: (en: boolean, row: UserRow) => {
+        const sw = (
+          <Switch
+            checked={en}
+            disabled={row.source === 'env'}
+            onChange={() => onToggle(row)}
+            size="small"
+          />
+        );
+        if (row.source === 'env') {
+          return (
+            <Tooltip title="Env-var rows are always active. Edit env on prod VM to remove.">
+              {sw}
+            </Tooltip>
+          );
+        }
+        return (
+          <Tooltip title={en ? 'Disable this role grant (non-destructive)' : 'Re-enable this role grant'}>
+            {sw}
+          </Tooltip>
+        );
+      },
+      filters: [
+        { text: 'Active', value: true },
+        { text: 'Disabled', value: false },
+      ],
+      onFilter: (v: unknown, row: UserRow) => row.enabled === v,
+    },
+    {
       title: 'Source',
       dataIndex: 'source',
       key: 'source',
-      render: (s: 'db' | 'env') => (
-        <Tag color={s === 'db' ? 'green' : 'orange'}>{s}</Tag>
-      ),
+      render: (s: 'db' | 'env', row: UserRow) => {
+        if (s === 'db' && !row.enabled) {
+          return <Tag color="red">disabled</Tag>;
+        }
+        return <Tag color={s === 'db' ? 'green' : 'orange'}>{s}</Tag>;
+      },
     },
     {
       title: 'Updated',
