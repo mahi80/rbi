@@ -205,11 +205,16 @@ function OrbitingSections({
 
   useFrame(({ clock }) => {
     if (!groupRef.current) return;
-    const speed = selectedId ? 0.04 : 0.08;
+    // Half the previous rotation speed — gives the user time to read codes
+    // and click without the ring sliding under their cursor.
+    const speed = selectedId ? 0.02 : 0.04;
     groupRef.current.rotation.y = clock.getElapsedTime() * speed;
   });
 
-  const radius = 4.6;
+  // Bigger radius + wavy Y per chapter index gives every sphere clear
+  // breathing room. With 12 chapters at radius 7, neighbours sit ~3.6 units
+  // apart on the ring — easy to distinguish even at the camera angle.
+  const radius = 7;
   const tilt = -0.18;
 
   return (
@@ -218,18 +223,22 @@ function OrbitingSections({
         const angle = (i / sections.length) * Math.PI * 2;
         const x = Math.cos(angle) * radius;
         const z = Math.sin(angle) * radius;
+        // Wavy ring — alternating spheres sit higher / lower so they don't
+        // overlap visually when camera flattens the scene. Two full waves
+        // around the ring means every other chapter is at +/- 0.8y.
+        const y = Math.sin(angle * 2) * 0.8;
         const isSelected = selectedId === section.id;
         const isDimmed = !!selectedId && !isSelected;
         return (
           <Float
             key={section.id}
-            speed={1.2}
-            rotationIntensity={0.2}
-            floatIntensity={0.4}
+            speed={0.8}
+            rotationIntensity={0.15}
+            floatIntensity={0.25}
           >
             <SectionNode
               section={section}
-              position={[x, 0, z]}
+              position={[x, y, z]}
               onSelect={onSelect}
               selected={isSelected}
               dimmed={isDimmed}
@@ -256,7 +265,9 @@ export default function GuideOrbScene({
 }: GuideOrbSceneProps) {
   return (
     <Canvas
-      camera={{ position: [0, 4, 11], fov: 55 }}
+      // Camera pulled further back + slightly higher to fit the bigger
+      // radius-7 ring with the wavy Y stagger comfortably in frame.
+      camera={{ position: [0, 5, 16], fov: 55 }}
       style={{ background: '#0a0b10' }}
       gl={{ antialias: true, alpha: false }}
     >
@@ -280,10 +291,10 @@ export default function GuideOrbScene({
 
       <OrbitControls
         enablePan={false}
-        minDistance={7}
-        maxDistance={18}
+        minDistance={10}
+        maxDistance={24}
         autoRotate
-        autoRotateSpeed={selectedId ? 0.08 : 0.18}
+        autoRotateSpeed={selectedId ? 0.04 : 0.09}
         target={[0, 0, 0]}
       />
     </Canvas>
