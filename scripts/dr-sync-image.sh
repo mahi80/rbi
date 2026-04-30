@@ -33,6 +33,29 @@ STABLE_BLOB="acp-monolith-prod-stable.tar.gz"
 
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
+# ── 0. Skip cleanly when DR is intentionally torn down ─────────────────
+#
+# DR was decommissioned 2026-04-29 (acpdrbackups31845 storage account
+# deleted with the rest of the DR stack). Without these guards the
+# script fires on every prod swap and pollutes the deploy log with
+# az-CLI errors. The guards exit 0 so acp-deploy.sh treats the step as
+# a successful no-op rather than a failed sync. Re-enable by recreating
+# the storage account via `cd deploy/dr && terraform apply`.
+if [[ "$DR_STORAGE" == REPLACE_WITH_* ]] || [[ -z "$DR_STORAGE" ]]; then
+  log "DR_STORAGE not configured (placeholder or empty). Skipping DR image sync."
+  log "  Set DR_STORAGE=<storage-account> in your env once DR is re-provisioned."
+  exit 0
+fi
+
+# Probe the storage account. `az storage account show` returns 0 only
+# when the account exists in the current subscription/tenant.
+if ! az storage account show --name "$DR_STORAGE" --query name -o tsv >/dev/null 2>&1; then
+  log "DR storage account '$DR_STORAGE' not found in current subscription."
+  log "  DR is currently torn down — skipping image sync (no-op)."
+  log "  Re-provision via 'cd deploy/dr && terraform apply' + push image to fresh ACR."
+  exit 0
+fi
+
 # ── 1. Resolve the image tag currently backing acp-google ────────────
 if ! sudo -n docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
   log "FATAL: container '${CONTAINER_NAME}' is not running; nothing to sync"
