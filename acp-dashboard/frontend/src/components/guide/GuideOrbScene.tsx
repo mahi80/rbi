@@ -9,10 +9,12 @@
  * are replaced with section nodes representing the guide chapters. Reuses
  * react-three-fiber + drei (already installed for /simulation).
  */
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
-import { Billboard, Float, OrbitControls, Sphere, Stars, Text } from '@react-three/drei';
+import { Billboard, Float, Html, OrbitControls, Sphere, Stars, Text } from '@react-three/drei';
 import * as THREE from 'three';
+import { useNavigate } from 'react-router-dom';
+import { useGuideStore } from '../../store/useGuideStore';
 
 export interface GuideSection {
   num: number;
@@ -20,6 +22,16 @@ export interface GuideSection {
   id: string;     // anchor id in the page
   title: string;
   color: string;
+  /** "What's this used for" — single line shown in the sphere popup. */
+  purpose: string;
+  /** Q-control IDs this chapter governs. */
+  controls: string[];
+  /** Regulatory clauses this chapter satisfies. */
+  regulations: string[];
+  /** Destination route used by the popup's "Open" button. */
+  href: string;
+  /** Button text for the popup CTA. */
+  cta: string;
 }
 
 interface SectionNodeProps {
@@ -39,11 +51,29 @@ function SectionNode({
 }: SectionNodeProps) {
   const meshRef = useRef<THREE.Mesh>(null!);
   const matRef = useRef<THREE.MeshStandardMaterial>(null!);
+  // Independent spin: each sphere has its own group that rotates around Y
+  // at its own pace. The Billboard text sits OUTSIDE this group so the
+  // chapter code+number never rotates with the sphere — they stay
+  // camera-facing and readable.
+  const spinRef = useRef<THREE.Group>(null!);
   const [hovered, setHovered] = useState(false);
+  // Popup card visibility — shows when the sphere is selected, can be
+  // dismissed with ✕. Re-selecting the sphere brings it back.
+  const [popupDismissed, setPopupDismissed] = useState(false);
+  useEffect(() => {
+    if (selected) setPopupDismissed(false);
+  }, [selected]);
+  const showPopup = selected && !popupDismissed;
 
-  useFrame(({ clock }) => {
-    if (!meshRef.current || !matRef.current) return;
-    const t = clock.getElapsedTime();
+  // Per-sphere spin speed — varied per chapter so the 12 don't all rotate
+  // in lockstep. Range ~0.18..0.55 rad/s. Even chapters spin one way, odd
+  // chapters spin the other for visual variety.
+  const spinSpeed =
+    (section.num % 2 === 0 ? 1 : -1) * (0.18 + (section.num % 5) * 0.07);
+
+  useFrame((_state, delta) => {
+    if (!meshRef.current || !matRef.current || !spinRef.current) return;
+    const t = _state.clock.getElapsedTime();
     const baseScale = selected ? 1.3 : hovered ? 1.25 : dimmed ? 0.78 : 1.0;
     const pulse = selected ? 1 + Math.sin(t * 3) * 0.06 : 1;
     const targetScale = baseScale * pulse;
@@ -65,43 +95,75 @@ function SectionNode({
       0.12,
     );
     matRef.current.transparent = dimmed;
+    // Independent spin — runs even when dimmed so the user sees motion
+    // continuously across the whole scene.
+    spinRef.current.rotation.y += delta * spinSpeed;
   });
 
   return (
     <group position={position}>
-      <mesh
-        ref={meshRef}
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          setHovered(true);
-          document.body.style.cursor = 'pointer';
-        }}
-        onPointerOut={() => {
-          setHovered(false);
-          document.body.style.cursor = '';
-        }}
-        onClick={(e) => {
-          e.stopPropagation();
-          onSelect(section.id);
-        }}
-      >
-        <sphereGeometry args={[0.7, 32, 32]} />
-        <meshStandardMaterial
-          ref={matRef}
-          color="#ffffff"
-          emissive={section.color}
-          emissiveIntensity={0.85}
-          roughness={0.3}
-          metalness={0.4}
-          transparent={false}
-          opacity={1}
-        />
-      </mesh>
-      {/* Chapter code (2 letters) drawn on a Billboard so it always faces
-          the camera, even as the orbit ring rotates. */}
-      <Billboard follow position={[0, 0, 0.75]}>
+      {/* spinRef wraps the sphere + a small "satellite" marker dot. Rotating
+          this group makes the dot orbit the sphere visibly, so the user sees
+          each sphere spinning at its own rate (the sphere itself is uniform
+          white emissive — the satellite is what makes the spin readable). */}
+      <group ref={spinRef}>
+        <mesh
+          ref={meshRef}
+          onPointerOver={(e) => {
+            e.stopPropagation();
+            setHovered(true);
+            document.body.style.cursor = 'pointer';
+          }}
+          onPointerOut={() => {
+            setHovered(false);
+            document.body.style.cursor = '';
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelect(section.id);
+          }}
+        >
+          <sphereGeometry args={[0.7, 32, 32]} />
+          <meshStandardMaterial
+            ref={matRef}
+            color="#ffffff"
+            emissive={section.color}
+            emissiveIntensity={0.85}
+            roughness={0.3}
+            metalness={0.4}
+            transparent={false}
+            opacity={1}
+          />
+        </mesh>
+        {/* Satellite marker — orbits the sphere as it spins. Small bright
+            dot in the chapter color so it's visually distinct from the
+            sphere's emissive halo. */}
+        <mesh position={[0.95, 0.15, 0]}>
+          <sphereGeometry args={[0.08, 12, 12]} />
+          <meshStandardMaterial
+            color="#ffffff"
+            emissive={section.color}
+            emissiveIntensity={1.6}
+            roughness={0.2}
+            metalness={0.6}
+          />
+        </mesh>
+      </group>
+      {/* Chapter code (big) + number (small) on a camera-facing Billboard.
+          Sits OUTSIDE spinRef so the labels never rotate with the sphere. */}
+      <Billboard follow position={[0, 0, 0.85]}>
         <Text
-          fontSize={0.4}
+          fontSize={0.18}
+          position={[0, 0.32, 0]}
+          color={dimmed ? '#5a5d6d' : '#0a0b10'}
+          anchorX="center"
+          anchorY="middle"
+        >
+          {section.num}
+        </Text>
+        <Text
+          fontSize={0.42}
+          position={[0, -0.04, 0]}
           color={dimmed ? '#3a3d4d' : '#0a0b10'}
           anchorX="center"
           anchorY="middle"
@@ -111,7 +173,7 @@ function SectionNode({
           {section.code}
         </Text>
       </Billboard>
-      {(hovered || selected) && (
+      {(hovered || selected) && !showPopup && (
         <Text
           position={[0, 1.2, 0]}
           fontSize={selected ? 0.36 : 0.32}
@@ -126,7 +188,209 @@ function SectionNode({
           {section.title}
         </Text>
       )}
+      {showPopup && (
+        <Html
+          position={[0, 1.6, 0]}
+          center
+          distanceFactor={9}
+          zIndexRange={[100, 0]}
+          style={{ pointerEvents: 'auto', userSelect: 'none' }}
+        >
+          <SpherePopup
+            section={section}
+            onClose={() => setPopupDismissed(true)}
+          />
+        </Html>
+      )}
     </group>
+  );
+}
+
+interface SpherePopupProps {
+  section: GuideSection;
+  onClose: () => void;
+}
+
+function SpherePopup({ section, onClose }: SpherePopupProps) {
+  const navigate = useNavigate();
+  const goToPage = () => {
+    useGuideStore.getState().setActiveTab('guide');
+    navigate(`${section.href}?q=help&tab=guide&from=${section.id}`);
+  };
+  return (
+    <div
+      style={{
+        width: 300,
+        background: 'linear-gradient(180deg, rgba(20, 22, 32, 0.97) 0%, rgba(14, 15, 22, 0.97) 100%)',
+        border: `1px solid ${section.color}55`,
+        borderTop: `3px solid ${section.color}`,
+        borderRadius: 14,
+        boxShadow: '0 16px 48px rgba(0, 0, 0, 0.55)',
+        backdropFilter: 'blur(12px)',
+        WebkitBackdropFilter: 'blur(12px)',
+        padding: '14px 16px 16px',
+        color: '#e2e5ed',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {/* Header: code badge + title + close */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+        <div
+          style={{
+            background: section.color,
+            color: '#0a0b10',
+            fontWeight: 700,
+            fontSize: 11,
+            letterSpacing: 0.5,
+            padding: '3px 8px',
+            borderRadius: 6,
+            flexShrink: 0,
+          }}
+        >
+          {section.code} · {section.num}
+        </div>
+        <div style={{ fontSize: 13, fontWeight: 600, color: '#ffffff', flex: 1, minWidth: 0 }}>
+          {section.title}
+        </div>
+        <button
+          onClick={onClose}
+          aria-label="Close"
+          style={{
+            background: 'transparent',
+            border: 'none',
+            color: '#9096ab',
+            cursor: 'pointer',
+            fontSize: 16,
+            lineHeight: 1,
+            padding: 0,
+            width: 18,
+            height: 18,
+          }}
+        >
+          ×
+        </button>
+      </div>
+
+      {/* Purpose */}
+      <div
+        style={{
+          fontSize: 12,
+          lineHeight: 1.55,
+          color: '#c7cad6',
+          marginBottom: 12,
+        }}
+      >
+        {section.purpose}
+      </div>
+
+      {/* Controls */}
+      <PopupSection label="Controls" color={section.color}>
+        {section.controls.map((c) => (
+          <PopupChip key={c} color={section.color}>
+            {c}
+          </PopupChip>
+        ))}
+      </PopupSection>
+
+      {/* Regulations */}
+      <PopupSection label="Required by" color={section.color}>
+        {section.regulations.map((r) => (
+          <div
+            key={r}
+            style={{
+              fontSize: 11,
+              color: '#9096ab',
+              marginTop: 3,
+              paddingLeft: 10,
+              position: 'relative',
+            }}
+          >
+            <span
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: 6,
+                width: 4,
+                height: 4,
+                borderRadius: '50%',
+                background: section.color,
+                opacity: 0.7,
+              }}
+            />
+            {r}
+          </div>
+        ))}
+      </PopupSection>
+
+      {/* CTA */}
+      <button
+        onClick={goToPage}
+        style={{
+          marginTop: 14,
+          width: '100%',
+          background: section.color,
+          color: '#0a0b10',
+          border: 'none',
+          padding: '8px 12px',
+          borderRadius: 8,
+          fontWeight: 600,
+          fontSize: 12,
+          cursor: 'pointer',
+          letterSpacing: 0.2,
+        }}
+      >
+        {section.cta} →
+      </button>
+    </div>
+  );
+}
+
+function PopupSection({
+  label,
+  color,
+  children,
+}: {
+  label: string;
+  color: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div
+        style={{
+          fontSize: 9,
+          fontWeight: 700,
+          letterSpacing: 1.2,
+          textTransform: 'uppercase',
+          color,
+          marginBottom: 4,
+          opacity: 0.85,
+        }}
+      >
+        {label}
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>{children}</div>
+    </div>
+  );
+}
+
+function PopupChip({ color, children }: { color: string; children: React.ReactNode }) {
+  return (
+    <span
+      style={{
+        background: `${color}22`,
+        color: '#ffffff',
+        border: `1px solid ${color}55`,
+        padding: '2px 8px',
+        borderRadius: 999,
+        fontSize: 10,
+        fontWeight: 500,
+        letterSpacing: 0.2,
+      }}
+    >
+      {children}
+    </span>
   );
 }
 
@@ -203,12 +467,13 @@ function OrbitingSections({
 }: OrbitingSectionsProps) {
   const groupRef = useRef<THREE.Group>(null!);
 
-  useFrame(({ clock }) => {
+  // Group rotation is intentionally OFF — each sphere spins independently
+  // via its own spinRef inside SectionNode. Killing the ring rotation means
+  // chapter spheres stay in fixed positions, easier to click and read.
+  // Camera autoRotate (below) provides ambient parallax motion.
+  useFrame(() => {
     if (!groupRef.current) return;
-    // Half the previous rotation speed — gives the user time to read codes
-    // and click without the ring sliding under their cursor.
-    const speed = selectedId ? 0.02 : 0.04;
-    groupRef.current.rotation.y = clock.getElapsedTime() * speed;
+    // intentionally no-op — see comment above.
   });
 
   // Bigger radius + wavy Y per chapter index gives every sphere clear

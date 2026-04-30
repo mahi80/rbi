@@ -33,7 +33,7 @@
  * on the destination page auto-opens with a page-aware Q opener.
  */
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { Spin, Tag } from 'antd';
+import { Spin } from 'antd';
 // 3D scene is lazy-split out so the page shell + chapter panel paint
 // instantly. Three.js + drei (~500 KB gzipped) downloads in parallel and
 // streams in once ready. The placeholder below the import shows a static
@@ -185,11 +185,14 @@ export default function Guide3D() {
         style={{
           flexShrink: 0,
           display: 'flex',
-          gap: 20,
+          alignItems: 'center',
+          gap: 24,
           padding: '12px 28px 14px',
           color: '#e2e5ed',
           borderTop: '1px solid rgba(99, 102, 241, 0.15)',
           background: 'rgba(10, 11, 16, 0.6)',
+          flexWrap: 'nowrap',
+          overflow: 'hidden',
         }}
       >
         <FooterStat label="Production agents" value={stats.data?.agents} loading={stats.isLoading} />
@@ -211,9 +214,21 @@ export default function Guide3D() {
         />
         <FooterStat label="Pending approvals" value={stats.data?.pendingApprovals} loading={stats.isLoading} />
         <div style={{ flex: 1 }} />
-        <div style={{ fontSize: 11, color: '#9096ab', alignSelf: 'center' }}>
-          Try Q chat: <Tag color="purple">"compliance pack for the loan agent"</Tag>
-          <Tag color="purple">"what does article 14 require"</Tag>
+        <div
+          style={{
+            fontSize: 11,
+            color: '#9096ab',
+            whiteSpace: 'nowrap',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 14,
+          }}
+        >
+          <span>← / → cycle</span>
+          <span style={{ opacity: 0.4 }}>·</span>
+          <span>Click a sphere to open it</span>
+          <span style={{ opacity: 0.4 }}>·</span>
+          <span>Q lives in the bottom-right mascot</span>
         </div>
       </div>
     </div>
