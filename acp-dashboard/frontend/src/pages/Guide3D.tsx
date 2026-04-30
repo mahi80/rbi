@@ -8,29 +8,28 @@
  *   ├────────────────────────────┬─────────────────┤
  *   │                            │                 │
  *   │  3D STAGE                  │  CHAPTER PANEL  │
- *   │  (12 nodes orbit a         │  (selected      │
- *   │   central agent orb)       │   chapter +     │
- *   │                            │   live tile +   │
- *   │   click → updates panel    │   mini preview  │
- *   │                            │   + Q card +    │
- *   │                            │   Open-full CTA)│
+ *   │  (12 spheres in a wavy     │  (selected      │
+ *   │   ring around the orb;     │   chapter +     │
+ *   │   each spins independently │   live tile +   │
+ *   │   with a satellite marker; │   mini preview  │
+ *   │   click → opens popup +    │   + Q card +    │
+ *   │   updates this panel)      │   "Go to" CTA)  │
  *   │                            │                 │
  *   ├────────────────────────────┴─────────────────┤
  *   │ STATS STRIP (5 live numbers, always visible) │
  *   └──────────────────────────────────────────────┘
  *
- * Clicking a chapter node updates the right panel only — the canvas keeps
- * spinning, the orb keeps glowing. ← / → cycles chapters; Esc deselects.
- * Auto-tour toggle (top-right of canvas) cycles every 8s for demos.
+ * Clicking a sphere opens a popup card above it (purpose + controls +
+ * regulations) AND updates the right panel. ← / → keys cycle chapters
+ * via useGuideStore. Auto-tour toggle (top-right of canvas) cycles
+ * every 8s for demos.
  *
- * The chapter selection + pin state lives in useGuideStore so the floating
- * GuideCompanion (mounted at app shell level) stays in sync with this page.
- * When the companion is pinned, the inline panel hides and a docked-out
- * placeholder takes its place — the user can see the floating window over
- * any other page in the app.
- *
- * "Open full page →" appends ?q=help&from=<chapterId> so the FloatingMascot
- * on the destination page auto-opens with a page-aware Q opener.
+ * Chapter selection + active-tab live in useGuideStore (zustand,
+ * persisted to localStorage). The mascot panel's Guide tab reads the
+ * same store so the inline panel here, the 3D scene, and the mascot's
+ * Guide tab never disagree. The "Go to {cta}" button on each chapter
+ * appends `?q=help&tab=guide&from=<id>` so FloatingMascot on the
+ * destination page auto-opens on the Guide tab.
  */
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Spin } from 'antd';
