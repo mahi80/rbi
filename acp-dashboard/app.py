@@ -11512,19 +11512,37 @@ async def get_attack_surface(agent_id: str):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
-# ── Static Guide Page (auth required) ───────────────────
+# ── Guide page ───────────────────────────────────────────────
+# /guide is now a React route (Guide3D component) — interactive 3D hero
+# + 12 chapter cards with live data. Auth gate enforced; if unauth'd,
+# redirect to login. The previous static HTML stays at /guide.html for
+# backwards compatibility (deep-links from older docs / Q chat).
 
-@app.get("/guide")
-async def guide_page(request: Request):
-    """Serve the interactive ACP guide. Requires login."""
+@app.get("/guide.html")
+async def guide_page_legacy(request: Request):
+    """Legacy static HTML guide — kept for deep-link compatibility.
+    Prefer /guide (the React 3D version)."""
     user = require_auth(request)
     if not user:
         from fastapi.responses import RedirectResponse
-        return RedirectResponse(url="/login?next=/guide", status_code=307)
+        return RedirectResponse(url="/login?next=/guide.html", status_code=307)
     guide_path = os.path.join(os.path.dirname(__file__), "static", "guide.html")
     if os.path.isfile(guide_path):
         from fastapi.responses import HTMLResponse
         return HTMLResponse(content=open(guide_path, encoding="utf-8").read())
+    return _serve_spa()
+
+
+@app.get("/guide")
+async def guide_page(request: Request):
+    """Serve the interactive 3D guide React page. Requires login.
+
+    Falls through to the SPA catch-all so React Router renders Guide3D.
+    """
+    user = require_auth(request)
+    if not user:
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(url="/login?next=/guide", status_code=307)
     return _serve_spa()
 
 
