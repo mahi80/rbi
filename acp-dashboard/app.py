@@ -130,6 +130,40 @@ OAUTH_REDIRECT_BASE = os.environ.get("OAUTH_REDIRECT_BASE", "http://localhost:30
 ALLOWED_EMAILS = [e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", "").split(",") if e.strip()]
 AUTH_ENABLED = bool(GOOGLE_CLIENT_ID or MICROSOFT_CLIENT_ID)
 
+
+def _email_allowed(email: str) -> bool:
+    """Check whether an email may complete OAuth login.
+
+    ``ALLOWED_EMAILS`` env var is a comma-separated allowlist whose
+    entries may be either:
+
+      * Exact email — ``alice@bank.com`` matches that address only.
+      * Domain suffix — ``@bank.com`` (entry starts with ``@``)
+        matches any email ending with that suffix.
+
+    Mixing both is fine. An empty allowlist (``ALLOWED_EMAILS`` unset
+    or empty string) means **open SSO** — any Google / Microsoft
+    account that completes OAuth gets a session. They still default
+    to the ``developer`` role until an admin pins them in
+    ``/admin/users``.
+
+    The match is case-insensitive on both sides; we lower() at parse
+    time and lower() the candidate email here.
+    """
+    if not ALLOWED_EMAILS:
+        return True  # open SSO — no allowlist configured
+    em = (email or "").lower().strip()
+    if not em:
+        return False
+    for entry in ALLOWED_EMAILS:
+        if entry.startswith("@"):
+            # domain-suffix entry — match the entire suffix
+            if em.endswith(entry):
+                return True
+        elif em == entry:
+            return True
+    return False
+
 oauth = None
 if AUTH_ENABLED:
     try:
@@ -643,7 +677,7 @@ async def google_callback(request: Request):
     token = await oauth.google.authorize_access_token(request)
     userinfo = token.get("userinfo", {})
     email = userinfo.get("email", "").lower()
-    if ALLOWED_EMAILS and email not in ALLOWED_EMAILS:
+    if not _email_allowed(email):
         return RedirectResponse("/login?error=unauthorized")
     request.session["user"] = {
         "name": userinfo.get("name", ""),
@@ -669,7 +703,7 @@ async def microsoft_callback(request: Request):
     token = await oauth.microsoft.authorize_access_token(request)
     userinfo = token.get("userinfo", {})
     email = userinfo.get("email", userinfo.get("preferred_username", "")).lower()
-    if ALLOWED_EMAILS and email not in ALLOWED_EMAILS:
+    if not _email_allowed(email):
         return RedirectResponse("/login?error=unauthorized")
     request.session["user"] = {
         "name": userinfo.get("name", userinfo.get("preferred_username", "")),

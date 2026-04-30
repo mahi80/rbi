@@ -68,6 +68,8 @@ Resolution order (file `_get_user_role()` in `app.py`):
 
 **To answer "why can't I see X"**: it's a role gate. Ask Q "what role am I?" → Q reads it from `/api/auth/me`. If you should have a higher role, ask the admin to upsert your mapping at `/admin/users`.
 
+**Login allowlist (`ALLOWED_EMAILS` env var)** — separate from role assignment. Controls *who can log in at all*. Comma-separated; entries may be either an exact email (`alice@bank.com`) or a domain suffix starting with `@` (`@bank.com` matches everyone with that suffix). Empty = open SSO (any Google/Microsoft account can sign in and lands as `developer`). Edit `/root/acp-google.env` on the prod VM to change. Adding to `/admin/users` ≠ allowing login — these are orthogonal gates.
+
 ## ACPSwarm — fleet of 200+ agents under one budget
 
 `ACPSwarm` (`acp-sdk/acp/controls/swarm.py`) wraps N `ACPGuard` instances and adds global controls per-agent guards can't enforce: shared cost budget, cross-agent loop detection (A→B→C→A cycles), concurrency cap, rate limit, global iteration cap.
