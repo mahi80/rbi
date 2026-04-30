@@ -20,6 +20,7 @@ import { useWebSocketStore } from '../store/useWebSocket';
 import { useAiMonitor } from '../api/hooks/useAiMonitor';
 import MascotSpeechBubble from './MascotSpeechBubble';
 import MascotChatPanel from './MascotChatPanel';
+import { useQPageOpener } from '../hooks/useQPageOpener';
 import type { AiQuickAction } from '../api/types';
 
 // User-provided static avatar asset. Lives at public/mascot/aegis.png,
@@ -167,6 +168,17 @@ export default function FloatingMascot() {
   const connected = useWebSocketStore(s => s.connected);
   const [hovered, setHovered] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+
+  // Watch for ?q=help on the URL — fired when the user clicks "Open full
+  // page" inside the Guide3D ChapterPanel. The hook dispatches a
+  // q:auto-open event after a short delay; the listener below opens the
+  // chat panel so Q is already there when the page finishes loading.
+  useQPageOpener();
+  useEffect(() => {
+    const onAutoOpen = () => setChatOpen(true);
+    window.addEventListener('q:auto-open', onAutoOpen);
+    return () => window.removeEventListener('q:auto-open', onAutoOpen);
+  }, []);
 
   // Draggable position (persists across reloads via localStorage)
   const [position, setPosition] = useState<{ x: number; y: number }>(() => loadPosition());
