@@ -44,6 +44,74 @@ Source of truth: `acp-sdk/acp/controls/_meta.py` `CONTROL_REGISTRY`.
 | Q35 | Data Flow | Compliance | Cross-BU / cross-border data flow tracking. |
 | Q36 | MCP Server Trust | Security | MCP server TOFU pinning + manifest-drift detection. |
 
+## ACPSwarm — fleet of 200+ agents under one budget
+
+`ACPSwarm` (`acp-sdk/acp/controls/swarm.py`) wraps N `ACPGuard` instances and adds global controls per-agent guards can't enforce: shared cost budget, cross-agent loop detection (A→B→C→A cycles), concurrency cap, rate limit, global iteration cap.
+
+**5 modes:** `PARALLEL` (independent), `PIPELINE` (A→B→C), `FAN_OUT` (A→[B,C,D]), `FAN_IN` ([B,C,D]→E), `MESH` (any-to-any).
+
+**Pre-call check** runs 5 gates before every tool call and raises one of:
+- `SwarmBudgetExceeded` — global $ budget hit
+- `SwarmRateLimited` — concurrency or rate cap hit
+- `CrossAgentLoop` — circular dep in the agent call graph
+- `ACPViolation("SWARM_LOOP")` — global iteration cap hit
+
+**Cascade ops** (operator hits these from dashboard Governance Map):
+- `swarm.pause_all(reason)` / `resume_all()`
+- `swarm.stop_all(reason)` (graceful) / `kill_all(reason)` (immediate)
+- Per-agent: `pause_agent(id)` / `resume_agent(id)` / `kill_agent(id)`
+
+Metrics endpoint: `swarm.get_swarm_metrics()` returns total/running/completed/failed counts, global cost vs budget, iteration count, per-agent breakdown. Surfaced on the Governance Map (chapter GM, #5).
+
+## Orchestrator–Planner–Worker (Q24 expanded)
+
+Canonical 3-tier multi-agent pattern in `acp-sdk/acp/controls/orchestrator_planner.py`:
+
+- **Planner** — TIER_3 autonomous; decomposes task into sub-tasks (max 10, Q1 loop guard); validates plan against schema (Q9); allocates per-sub-task budget (Q11); logs plan reasoning (Q15).
+- **Orchestrator** — TIER_2 supervised; routes sub-tasks to workers; saga pattern (Q5) compensates on failure; routes write tasks only to TIER_2+ (Q6); per-worker circuit breaker (Q16); tenant isolation on routing (Q18); dependency-aware scheduling (Q24); swarm-level limits enforced.
+- **Workers** — TIER_1 (read) and TIER_2 (write) doing the actual work.
+
+Failure escalates to a human via Q5 + Q27 incident escalation.
+
+## acp-iac — scaffold deployments per framework
+
+Sub-package `acp-sdk/acp/iac/` generates per-framework Infrastructure-as-Code so operators don't hand-write deployment templates. Each generator emits both a deploy template and an admin-API CLI that registers the agent with ACP at apply-time.
+
+| Framework | Generators |
+|---|---|
+| Bedrock AgentCore | CloudFormation + CDK + Terraform + admin-API CLI |
+| Databricks Mosaic | Asset Bundles + Terraform + admin-API CLI |
+| Copilot Studio | ARM/Bicep + Terraform + admin-API CLI |
+
+The generated CLI uses `pprint.pformat` (not `json.dumps`) for embedded Python literals — JSON-keyword embedding bug locked by `test_iac_copilot.py::test_generated_cli_does_not_embed_json_keywords`.
+
+## Evolution & active_genome (acp-evolve)
+
+Genetic algorithm tunes detector thresholds (hallucination, drift, fairness) against operator feedback. Endpoints:
+- `GET /api/ai/mascot/genome` — current active genome
+- `GET /api/ai/mascot/genome/history` — past genomes
+- `GET /ai/mascot/learning-summary` — feedback rollup (powers the 🧬 badge in the mascot header)
+
+Promotion writes a new `active_genome` row; mascot header surfaces "🧬 evolved Nh ago". Lives in `acp-evolve/` (on `feat/evolution-ui`, not in main).
+
+## Framework adapters (11 runtimes)
+
+Each adapter (`acp-sdk/acp/adapters/<name>.py`) wraps a specific agent runtime so `ACPGuard` runs around its native events: **LangGraph, CrewAI, MCP, A2A, Azure Agent, Bedrock AgentCore, Databricks Mosaic, Copilot Studio, OpenAI Agents, MS Agent Framework**, plus a generic fallback. Auto-detect ordering matters: 4 frameworks share `ChatAgent`/`Agent` class names (MSAF, Databricks, CrewAI, OpenAI Agents) — module path is the disambiguator.
+
+## License tiers — PRO Embedded → Enterprise
+
+- **PRO Embedded** (default): 50 agents, 36 controls. License key bundled with the dashboard.
+- **Enterprise**: up to 10,000 agents, RSA-4096 signed key from `license.acpgovernance.com` (AWS EC2 34.233.166.175). Paste on `/license` to upgrade.
+- **Capacity gate**: registering an agent that exceeds the tier limit returns `423 Locked`. Operator must upgrade or release a slot.
+
+## policy_llm — plain English → runtime regex
+
+`acp-sdk/acp/controls/policy_llm.py` compiles operator policies like `"no PII to public APIs"` into a runtime regex + intent matcher at onboarding time. Q2 PolicyEngine then enforces the compiled rule on every tool call without re-querying an LLM.
+
+## relax_engine — sacred-set-guarded relaxation
+
+After 30 days of zero firings on a non-sacred Q-control, the engine offers operator-approved relaxation: `advisory_mode`, `autonomy_tier_downgrade`, or `cost_budget_halve`. **Sacred set** is NEVER offered for relaxation: PII (Q25), Injection (Q29), Hallucination (Q28), Compliance (Q13), Fairness on financial BUs (Q14). Approval modal in mascot Watch tab; 7-day cooldown after each application.
+
 ## Changing a control at runtime — YES
 
 Every Q-control can be toggled on/off per agent without a redeploy.

@@ -57,8 +57,8 @@ export const CHAPTER_Q_PROMPTS: Record<string, ChapterQPrompts> = {
       "Want to see what Pause / Override / Kill actually do? I can explain the difference + show the audit-trail row each one writes.",
     prompts: [
       'When should I pause vs kill an agent?',
+      'How does swarm cascade-pause differ from per-agent pause?',
       'Show me the heartbeat status flow',
-      'How do I change an agent tier?',
     ],
     pageOpener:
       "You're looking at the agent list. Click any row to see live traces, then I can narrate which controls fired and why.",
@@ -67,8 +67,8 @@ export const CHAPTER_Q_PROMPTS: Record<string, ChapterQPrompts> = {
     opener:
       "The map shows every agent + sub-agent + tool call. Want me to highlight the nodes Q is currently watching?",
     prompts: [
-      'Which sub-agents are running right now?',
-      'How does the topology view help with audits?',
+      "What's the difference between PARALLEL and FAN_OUT swarm modes?",
+      'How does the Orchestrator-Planner-Worker pattern work?',
       'Can I pause from the graph directly?',
     ],
     pageOpener:
@@ -123,8 +123,8 @@ export const CHAPTER_Q_PROMPTS: Record<string, ChapterQPrompts> = {
       "License-key state, agent-seat utilization, and the global policy editor — I'll explain any field if you click on it.",
     prompts: [
       'How many seats am I using?',
-      'When does my license expire?',
-      'What are global policies?',
+      'How do I upgrade from PRO Embedded to Enterprise?',
+      'What happens when I hit the capacity gate?',
     ],
     pageOpener:
       "License + global policies. Anything you set here cascades to every agent unless that agent overrides it explicitly.",
@@ -145,7 +145,7 @@ export const CHAPTER_Q_PROMPTS: Record<string, ChapterQPrompts> = {
       "All 36 Q-controls + their config knobs + impact examples. Ask me about any one (Q1, Q14, Q29...) and I'll explain.",
     prompts: [
       'How do I disable Q14 for one agent?',
-      'What does Q29 Injection Firewall actually block?',
+      'How do I scaffold a Bedrock deployment with acp-iac?',
       'Which controls are sacred (non-disable-able)?',
     ],
     pageOpener:
