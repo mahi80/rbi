@@ -19,6 +19,7 @@ import { useAuth } from '../api/hooks/useAuth';
 import { useQuery } from '@tanstack/react-query';
 import api from '../api/client';
 import FloatingMascot from '../components/FloatingMascot';
+import GuideCompanion from '../components/guide/GuideCompanion';
 
 const { Sider, Content } = Layout;
 const { Text } = Typography;
@@ -352,6 +353,11 @@ export default function DashboardLayout() {
 
       {/* Floating mascot — reacts to WebSocket events, navigates on click */}
       <FloatingMascot />
+
+      {/* Floating guide companion — renders only when useGuideStore.pinned;
+          survives route changes so the user can read about a chapter while
+          exploring its destination page. */}
+      <GuideCompanion />
     </Layout>
   );
 }

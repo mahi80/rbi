@@ -11,11 +11,12 @@
  */
 import { useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
-import { Float, OrbitControls, Sphere, Stars, Text } from '@react-three/drei';
+import { Billboard, Float, OrbitControls, Sphere, Stars, Text } from '@react-three/drei';
 import * as THREE from 'three';
 
 export interface GuideSection {
   num: number;
+  code: string;   // 2-letter chapter abbreviation (GS, OS, ON…) drawn on the sphere
   id: string;     // anchor id in the page
   title: string;
   color: string;
@@ -84,7 +85,7 @@ function SectionNode({
           onSelect(section.id);
         }}
       >
-        <sphereGeometry args={[0.65, 32, 32]} />
+        <sphereGeometry args={[0.7, 32, 32]} />
         <meshStandardMaterial
           ref={matRef}
           color="#ffffff"
@@ -96,16 +97,20 @@ function SectionNode({
           opacity={1}
         />
       </mesh>
-      <Text
-        position={[0, 0, 0.7]}
-        fontSize={0.55}
-        color="#0a0b10"
-        anchorX="center"
-        anchorY="middle"
-        font={undefined}
-      >
-        {section.num}
-      </Text>
+      {/* Chapter code (2 letters) drawn on a Billboard so it always faces
+          the camera, even as the orbit ring rotates. */}
+      <Billboard follow position={[0, 0, 0.75]}>
+        <Text
+          fontSize={0.4}
+          color={dimmed ? '#3a3d4d' : '#0a0b10'}
+          anchorX="center"
+          anchorY="middle"
+          outlineWidth={0.015}
+          outlineColor="rgba(255,255,255,0.1)"
+        >
+          {section.code}
+        </Text>
+      </Billboard>
       {(hovered || selected) && (
         <Text
           position={[0, 1.2, 0]}
