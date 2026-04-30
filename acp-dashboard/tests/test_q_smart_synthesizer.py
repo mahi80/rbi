@@ -250,10 +250,19 @@ def test_interview_progresses_through_questions():
     assert step["done"] is False
     assert step["question"]["id"] == "action_class"
 
-    # After action_class → public/internal
+    # After action_class → is_swarm (Phase 2)
     step = qsi.next_step([
         {"question_id": "one_liner", "answer": "Customer chatbot"},
         {"question_id": "action_class", "answer": "inform"},
+    ])
+    assert step["done"] is False
+    assert step["question"]["id"] == "is_swarm"
+
+    # After is_swarm=False → public/internal (skip subagent_count)
+    step = qsi.next_step([
+        {"question_id": "one_liner", "answer": "Customer chatbot"},
+        {"question_id": "action_class", "answer": "inform"},
+        {"question_id": "is_swarm", "answer": False},
     ])
     assert step["done"] is False
     assert step["question"]["id"] == "is_public_facing"
@@ -262,17 +271,30 @@ def test_interview_progresses_through_questions():
     step = qsi.next_step([
         {"question_id": "one_liner", "answer": "Customer chatbot"},
         {"question_id": "action_class", "answer": "inform"},
+        {"question_id": "is_swarm", "answer": False},
         {"question_id": "is_public_facing", "answer": True},
     ])
     assert step["done"] is False
     assert step["question"]["id"] == "volume"
 
 
+def test_interview_swarm_path_asks_subagent_count():
+    """When the user picks swarm, the next question is subagent_count."""
+    step = qsi.next_step([
+        {"question_id": "one_liner", "answer": "Loan disbursement workflow"},
+        {"question_id": "action_class", "answer": "money"},
+        {"question_id": "is_swarm", "answer": True},
+    ])
+    assert step["done"] is False
+    assert step["question"]["id"] == "subagent_count"
+
+
 def test_interview_skips_volume_for_money_flows():
-    # Money flows lock strict profile after 3 questions — skip volume
+    # Money flows lock strict profile — skip volume question
     step = qsi.next_step([
         {"question_id": "one_liner", "answer": "Process loan disbursements"},
         {"question_id": "action_class", "answer": "money"},
+        {"question_id": "is_swarm", "answer": False},
         {"question_id": "is_public_facing", "answer": False},
     ])
     assert step["done"] is True
@@ -283,6 +305,7 @@ def test_interview_returns_final_synthesis():
     step = qsi.next_step([
         {"question_id": "one_liner", "answer": "Customer chatbot"},
         {"question_id": "action_class", "answer": "inform"},
+        {"question_id": "is_swarm", "answer": False},
         {"question_id": "is_public_facing", "answer": True},
         {"question_id": "volume", "answer": "medium"},
     ])
@@ -299,8 +322,81 @@ def test_interview_blocked_path_short_circuits():
     step = qsi.next_step([
         {"question_id": "one_liner", "answer": "Predictive policing on individuals"},
         {"question_id": "action_class", "answer": "inform"},
+        {"question_id": "is_swarm", "answer": False},
         {"question_id": "is_public_facing", "answer": False},
         {"question_id": "volume", "answer": "low"},
     ])
     assert step["done"] is True
     assert step["result"]["blocked"] is True
+
+
+# ── Swarm scenarios (Phase 2) ──────────────────────────────────────────
+
+
+def test_swarm_money_flow_sets_workflow_budget():
+    out = syn.synthesize({
+        "one_liner": "Loan disbursement workflow with 4 sub-agents (KYC, fraud, eligibility, disbursal)",
+        "action_class": "money",
+        "is_public_facing": False,
+        "is_swarm": True,
+        "subagent_count": 5,
+    })
+    assert out["blocked"] is False
+    assert out["profile"] == "strict"
+    cfg = out["proposed_config"]
+    # Workflow budget present and proportional to N
+    assert cfg.get("workflow_budget") is not None
+    assert cfg["workflow_budget"] > 0
+    # max_iterations bumped for swarm coordination
+    assert cfg["max_iterations"] >= 50
+    # Budget extension allowance set
+    assert cfg.get("budget_extension") is not None
+    # Hard guardrails still in place (TIER_2, financial sacred set)
+    assert cfg["autonomy_tier"] == "TIER_2"
+    assert "Q14" in cfg["enabled_controls"]
+
+
+def test_swarm_workflow_budget_scales_with_subagent_count():
+    small = syn.synthesize({
+        "one_liner": "Lead capture workflow",
+        "action_class": "write",
+        "is_public_facing": False,
+        "is_swarm": True,
+        "subagent_count": 3,
+    })
+    large = syn.synthesize({
+        "one_liner": "Lead capture workflow",
+        "action_class": "write",
+        "is_public_facing": False,
+        "is_swarm": True,
+        "subagent_count": 9,
+    })
+    assert large["proposed_config"]["workflow_budget"] > \
+        small["proposed_config"]["workflow_budget"]
+
+
+def test_single_agent_does_not_set_workflow_budget():
+    """Single-agent recommendations skip the swarm math entirely."""
+    out = syn.synthesize({
+        "one_liner": "Simple customer chatbot",
+        "action_class": "inform",
+        "is_public_facing": True,
+        "is_swarm": False,
+        "volume": "medium",
+    })
+    cfg = out["proposed_config"]
+    # workflow_budget only set when is_swarm=True
+    assert "workflow_budget" not in cfg or cfg.get("workflow_budget") in (None, 0)
+
+
+def test_swarm_workflow_budget_capped_at_500():
+    """A pathological swarm config shouldn't propose a $5000/run budget."""
+    out = syn.synthesize({
+        "one_liner": "Massive financial swarm",
+        "action_class": "money",
+        "is_public_facing": False,
+        "is_swarm": True,
+        "subagent_count": 9,
+        "volume": "high",
+    })
+    assert out["proposed_config"]["workflow_budget"] <= 500.0

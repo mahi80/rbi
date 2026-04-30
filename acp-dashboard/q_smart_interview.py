@@ -1,4 +1,4 @@
-"""Q smart-interview state machine — Phase 1.
+"""Q smart-interview state machine — Phase 1+2.
 
 Drives a 3-5 question conversation between Q and the operator. The
 frontend renders one question at a time as a chat bubble + quick-reply
@@ -10,16 +10,19 @@ Stateless on the server (the frontend is the source of truth for the
 ``turns`` list); we just decide what to ask next based on what's been
 answered so far.
 
-Phase 1 question tree (4 questions, branching keeps it short):
+Question tree:
 
   Q1  one_liner            free text
   Q2  action_class         pills: inform / write / money
-  Q3  is_public_facing     pills: public / internal
-  Q4  volume               pills: low / medium / high
+  Q3  is_swarm             pills: single / swarm           (Phase 2)
+  Q4  subagent_count       pills: 2-3 / 4-7 / 8+           (Phase 2)
+       (skipped if Q3 = single)
+  Q5  is_public_facing     pills: public / internal
+  Q6  volume               pills: low / medium / high
        (skipped if money — strict profile already locked, volume only
         affects cost headroom)
 
-After Q4 (or Q3 for money flows), we synthesize and return done=True.
+After the final required question we synthesize and return done=True.
 """
 from __future__ import annotations
 
@@ -61,6 +64,37 @@ _QUESTIONS: dict[str, dict[str, Any]] = {
             {"value": "money",
              "label": "Move money",
              "hint": "Disbursements, transfers, payments, settlements. Strict profile."},
+        ],
+        "kind": "pill",
+    },
+    "is_swarm": {
+        "id": "is_swarm",
+        "prompt": "Single agent, or a swarm of sub-agents?",
+        "placeholder": None,
+        "options": [
+            {"value": False,
+             "label": "Single agent",
+             "hint": "One process makes all the decisions and tool calls."},
+            {"value": True,
+             "label": "Swarm of sub-agents",
+             "hint": "Multiple specialised agents (e.g. one for KYC, one for risk, one for disbursal). Bigger budget needed."},
+        ],
+        "kind": "pill",
+    },
+    "subagent_count": {
+        "id": "subagent_count",
+        "prompt": "Roughly how many sub-agents in the swarm?",
+        "placeholder": None,
+        "options": [
+            {"value": 3,
+             "label": "2-3 sub-agents",
+             "hint": "Small swarm — workflow budget ~3-4× single-agent cost."},
+            {"value": 5,
+             "label": "4-7 sub-agents",
+             "hint": "Medium swarm — workflow budget ~6-8× single-agent cost."},
+            {"value": 9,
+             "label": "8+ sub-agents",
+             "hint": "Large swarm — workflow budget ~10×+ and budget-extension permitted."},
         ],
         "kind": "pill",
     },
@@ -130,11 +164,20 @@ def next_step(turns: list[dict[str, Any]]) -> dict[str, Any]:
     if "action_class" not in answers:
         return {"done": False, "question": _QUESTIONS["action_class"]}
 
-    # Q3 — public/internal
+    # Q3 — single/swarm. Asked unconditionally so the synthesizer always
+    # has a definitive answer (never has to guess).
+    if "is_swarm" not in answers:
+        return {"done": False, "question": _QUESTIONS["is_swarm"]}
+
+    # Q4 — subagent count, only if swarm
+    if answers.get("is_swarm") and "subagent_count" not in answers:
+        return {"done": False, "question": _QUESTIONS["subagent_count"]}
+
+    # Q5 — public/internal
     if "is_public_facing" not in answers:
         return {"done": False, "question": _QUESTIONS["is_public_facing"]}
 
-    # Q4 — volume (skipped on money flows; strict profile is already locked
+    # Q6 — volume (skipped on money flows; strict profile is already locked
     # and volume only marginally tunes cost headroom)
     if answers.get("action_class") != "money" and "volume" not in answers:
         return {"done": False, "question": _QUESTIONS["volume"]}
@@ -148,4 +191,5 @@ def list_questions() -> list[dict[str, Any]]:
     """Return the question bank as an ordered list — useful for tests
     and for the frontend to know the total count for a progress bar."""
     return [_QUESTIONS[k] for k in ("one_liner", "action_class",
+                                    "is_swarm", "subagent_count",
                                     "is_public_facing", "volume")]

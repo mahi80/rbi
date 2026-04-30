@@ -258,6 +258,14 @@ def synthesize(answers: dict[str, Any]) -> dict[str, Any]:
     is_public = bool(answers.get("is_public_facing"))
     volume = answers.get("volume")
     bu_hint = answers.get("bu_hint")
+    is_swarm = bool(answers.get("is_swarm"))
+    subagent_count_raw = answers.get("subagent_count")
+    try:
+        subagent_count = int(subagent_count_raw) if subagent_count_raw is not None else 1
+    except (TypeError, ValueError):
+        subagent_count = 1
+    if not is_swarm:
+        subagent_count = 1
 
     # ── Step 1: hard refuse on Article 5 prohibited match ──
     prohibited_match = _qoa._PROHIBITED_PROCESS_PATTERN.search(one_liner)
@@ -409,6 +417,37 @@ def synthesize(answers: dict[str, Any]) -> dict[str, Any]:
         ))
     elif volume == "low":
         config["cost_budget"] = max(0.10, config["cost_budget"] / 2)
+
+    # ── Swarm math (Phase 2) ──
+    # Workflow budget = max_iter × cost × N × 1.3 buffer. Sub-agent count
+    # also raises max_iterations (more steps to coordinate) and unlocks
+    # a budget-extension allowance the BU manager can grant without full
+    # re-approval.
+    if is_swarm and subagent_count > 1:
+        config["max_iterations"] = max(int(config["max_iterations"]), 50)
+        per_agent_cost = float(config["cost_budget"])
+        workflow_budget = round(
+            config["max_iterations"] * per_agent_cost * subagent_count * 1.3,
+            2,
+        )
+        # Cap at $500 to avoid pathological numbers — operator can lift on form.
+        config["workflow_budget"] = min(workflow_budget, 500.0)
+        # Allow a 50% extension that BU manager can grant without re-approval.
+        config["budget_extension"] = round(per_agent_cost * 0.5, 2)
+        reasoning.append(_reason(
+            "workflow_budget",
+            f"Swarm of ~{subagent_count} sub-agents → workflow_budget "
+            f"${config['workflow_budget']} = max_iter ({config['max_iterations']}) "
+            f"× cost/iter (${per_agent_cost}) × N ({subagent_count}) × 1.3 "
+            f"buffer. budget_extension = ${config['budget_extension']} "
+            f"(BU manager can grant without full re-approval).",
+        ))
+        reasoning.append(_reason(
+            "max_iterations",
+            f"Swarm coordination needs more steps than single-agent — "
+            f"raised max_iterations to {config['max_iterations']} so the "
+            f"orchestrator (Q24) doesn't deadlock on legitimate work.",
+        ))
 
     # ── Step 6: compliance frameworks ──
     frameworks: list[str] = []
