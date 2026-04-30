@@ -149,13 +149,21 @@ function SectionNode({
           />
         </mesh>
       </group>
-      {/* Chapter code (big) + number (small) on a camera-facing Billboard.
-          Sits OUTSIDE spinRef so the labels never rotate with the sphere. */}
+      {/* Chapter number + code on a camera-facing Billboard. Sits OUTSIDE
+          spinRef so the labels never rotate with the sphere. The number sits
+          in a colored chip above the code so it reads from any camera
+          distance — previously fontSize 0.18 was too small to spot. */}
       <Billboard follow position={[0, 0, 0.85]}>
+        {/* Filled chip behind the number — chapter color so it pops against
+            the white sphere even when dimmed. */}
+        <mesh position={[0, 0.4, -0.01]}>
+          <circleGeometry args={[0.16, 24]} />
+          <meshBasicMaterial color={dimmed ? '#3a3d4d' : section.color} />
+        </mesh>
         <Text
-          fontSize={0.18}
-          position={[0, 0.32, 0]}
-          color={dimmed ? '#5a5d6d' : '#0a0b10'}
+          fontSize={0.22}
+          position={[0, 0.4, 0]}
+          color={dimmed ? '#1a1d2e' : '#0a0b10'}
           anchorX="center"
           anchorY="middle"
         >
@@ -163,7 +171,7 @@ function SectionNode({
         </Text>
         <Text
           fontSize={0.42}
-          position={[0, -0.04, 0]}
+          position={[0, -0.05, 0]}
           color={dimmed ? '#3a3d4d' : '#0a0b10'}
           anchorX="center"
           anchorY="middle"
