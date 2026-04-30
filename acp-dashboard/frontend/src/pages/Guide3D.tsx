@@ -23,235 +23,48 @@
  * spinning, the orb keeps glowing. ← / → cycles chapters; Esc deselects.
  * Auto-tour toggle (top-right of canvas) cycles every 8s for demos.
  *
+ * The chapter selection + pin state lives in useGuideStore so the floating
+ * GuideCompanion (mounted at app shell level) stays in sync with this page.
+ * When the companion is pinned, the inline panel hides and a docked-out
+ * placeholder takes its place — the user can see the floating window over
+ * any other page in the app.
+ *
  * "Open full page →" appends ?q=help&from=<chapterId> so the FloatingMascot
  * on the destination page auto-opens with a page-aware Q opener.
  */
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Spin, Tag } from 'antd';
-import {
-  RocketOutlined,
-  TeamOutlined,
-  RobotOutlined,
-  ApartmentOutlined,
-  ExperimentOutlined,
-  CheckCircleOutlined,
-  EyeOutlined,
-  SafetyCertificateOutlined,
-  KeyOutlined,
-  RadarChartOutlined,
-  BookOutlined,
-  BankOutlined,
-} from '@ant-design/icons';
+import { PushpinFilled } from '@ant-design/icons';
 // 3D scene is lazy-split out so the page shell + chapter panel paint
 // instantly. Three.js + drei (~500 KB gzipped) downloads in parallel and
 // streams in once ready. The placeholder below the import shows a static
 // gradient while the canvas loads.
 const GuideOrbScene = lazy(() => import('../components/guide/GuideOrbScene'));
-import type { GuideSection } from '../components/guide/GuideOrbScene';
-import ChapterPanel, {
-  type ChapterCard,
-} from '../components/guide/ChapterPanel';
+import ChapterPanel from '../components/guide/ChapterPanel';
 import AutoTourToggle from '../components/guide/AutoTourToggle';
 import { useGuideStats } from '../api/hooks/useGuideStats';
-
-const CHAPTERS: ChapterCard[] = [
-  {
-    num: 1,
-    id: 'getting-started',
-    title: 'Getting Started',
-    color: '#6366f1',
-    icon: <RocketOutlined />,
-    blurb:
-      'First login + license activation. SSO via Google or Microsoft. Activate the embedded PRO license for 50 agents and 36 controls.',
-    cta: 'Activate license',
-    href: '/license',
-    stat: (s) => ({
-      label: 'Controls available',
-      value: s?.controls ?? '—',
-      color: '#22c55e',
-    }),
-  },
-  {
-    num: 2,
-    id: 'organization-setup',
-    title: 'Organization Setup',
-    color: '#8b5cf6',
-    icon: <BankOutlined />,
-    blurb:
-      'Register your organization. Configure SSO domains, jurisdictions (EU + India + US for multi-region), and the regulatory frameworks you need to satisfy.',
-    cta: 'Set up org',
-    href: '/organization',
-  },
-  {
-    num: 3,
-    id: 'onboard',
-    title: 'Onboard an Agent',
-    color: '#ec4899',
-    icon: <RobotOutlined />,
-    blurb:
-      '4-step wizard. Q advises in real time on tier / risk-class / control coverage as you fill the form. EU AI Act classification fires E001-E006 rules inline.',
-    cta: 'Onboard now',
-    href: '/onboard',
-    stat: (s) => ({
-      label: 'Production agents',
-      value: s?.agents ?? '—',
-      color: '#22c55e',
-    }),
-  },
-  {
-    num: 4,
-    id: 'agent-mgmt',
-    title: 'Agent Management',
-    color: '#f97316',
-    icon: <TeamOutlined />,
-    blurb:
-      'List + detail + actions: pause, override, kill, re-run, change tier. Per-agent monitor shows traces, controls firing, cost burn, heartbeat status.',
-    cta: 'Open agents',
-    href: '/agents',
-  },
-  {
-    num: 5,
-    id: 'governance-map',
-    title: 'Governance Map',
-    color: '#facc15',
-    icon: <ApartmentOutlined />,
-    blurb:
-      'Topology view of every agent + sub-agent + tool call. Live pause/stop/kill from the graph. Q overlays alerts on the nodes that matter.',
-    cta: 'Open map',
-    href: '/governance-map',
-  },
-  {
-    num: 6,
-    id: 'simulation',
-    title: 'Simulation',
-    color: '#22c55e',
-    icon: <ExperimentOutlined />,
-    blurb:
-      '3D pipeline visualizer. Pick an agent + a scenario (Approved / Data blocked / Risk blocked / Compliance hold) and watch the controls fire in sequence.',
-    cta: 'Open simulation',
-    href: '/simulation',
-  },
-  {
-    num: 7,
-    id: 'approvals',
-    title: 'Approvals & Review Queue',
-    color: '#10b981',
-    icon: <CheckCircleOutlined />,
-    blurb:
-      'TIER_2 actions queue here for human-in-the-loop approval (Q5). Review with full context: trace, controls fired, recommendation, audit trail.',
-    cta: 'Review queue',
-    href: '/approvals',
-    stat: (s) => ({
-      label: 'Pending approvals',
-      value: s?.pendingApprovals ?? '—',
-      color: '#f97316',
-    }),
-  },
-  {
-    num: 8,
-    id: 'monitoring',
-    title: 'Monitoring',
-    color: '#06b6d4',
-    icon: <EyeOutlined />,
-    blurb:
-      'Controls dashboard, audit log, traces, cost center. Per-call replay. Drift detection with retraining triggers (Q10). Prometheus /metrics for Grafana.',
-    cta: 'Open controls',
-    href: '/controls',
-  },
-  {
-    num: 9,
-    id: 'compliance',
-    title: 'Compliance & Security',
-    color: '#3b82f6',
-    icon: <SafetyCertificateOutlined />,
-    blurb:
-      'EU AI Act conformity pack (Article 43). RBI FREE-AI mappings. DLP/PII scanner. Q14 fairness. Q23 RedTeam. Q29 InjectionFirewall. One-click pack export.',
-    cta: 'EU AI Act page',
-    href: '/eu-ai-act',
-    stat: (s) => ({
-      label: 'High-risk agents',
-      value: s?.euAiActHighRisk ?? '—',
-      color: '#fa541c',
-    }),
-  },
-  {
-    num: 10,
-    id: 'license',
-    title: 'License & Global Policies',
-    color: '#a855f7',
-    icon: <KeyOutlined />,
-    blurb:
-      'License-key activation, agent-seat utilization, policy generation (Q2). Global policies cascade to every agent unless overridden at agent level.',
-    cta: 'Open license',
-    href: '/license',
-  },
-  {
-    num: 11,
-    id: 'cyber-risk',
-    title: 'Cyber Risk',
-    color: '#ef4444',
-    icon: <RadarChartOutlined />,
-    blurb:
-      'Score, attack surface, threat detections, IR playbooks, AI threat intel feed, ₹ quantification. Hourly scan + Q-correlated alerts via mascot.',
-    cta: 'Cyber Risk',
-    href: '/cyber-risk',
-    stat: (s) => ({
-      label: 'Avg cyber risk score',
-      value:
-        s?.cyberRiskAvg == null ? '—' : `${s.cyberRiskAvg}/100`,
-      color: '#ef4444',
-    }),
-  },
-  {
-    num: 12,
-    id: 'control-reference',
-    title: 'Control Reference',
-    color: '#14b8a6',
-    icon: <BookOutlined />,
-    blurb:
-      'All 36 Q-controls with config knobs + impact examples. Toggle a control on the fly via REST. Ask Q "how do I disable Q14 for one agent?" — it tells you.',
-    cta: 'Open registry',
-    href: '/ai-registry',
-  },
-];
-
-const SECTIONS: GuideSection[] = CHAPTERS.map((c) => ({
-  num: c.num,
-  id: c.id,
-  title: c.title,
-  color: c.color,
-}));
+import { CHAPTERS, SECTIONS } from '../data/guide_chapters';
+import { useGuideStore } from '../store/useGuideStore';
 
 export default function Guide3D() {
   const stats = useGuideStats();
   const liveAgentCount = stats.data?.agents ?? 0;
 
-  // Default to chapter 1 selected so the right panel always has content.
-  const [selectedId, setSelectedId] = useState<string>('getting-started');
+  // Chapter selection + pin state live in the cross-route store. The 3D scene
+  // and the floating companion both read/write here, so they stay in sync.
+  const currentChapterId = useGuideStore((s) => s.currentChapterId);
+  const setCurrentChapter = useGuideStore((s) => s.setCurrentChapter);
+  const advance = useGuideStore((s) => s.advance);
+  const retreat = useGuideStore((s) => s.retreat);
+  const pinned = useGuideStore((s) => s.pinned);
+  const togglePin = useGuideStore((s) => s.togglePin);
+
   const [autoTour, setAutoTour] = useState(false);
 
-  const selectedChapter = useMemo<ChapterCard>(
-    () =>
-      CHAPTERS.find((c) => c.id === selectedId) ?? CHAPTERS[0],
-    [selectedId],
+  const selectedChapter = useMemo(
+    () => CHAPTERS.find((c) => c.id === currentChapterId) ?? CHAPTERS[0],
+    [currentChapterId],
   );
-
-  // Cycle to the next chapter — used by Auto-tour and the right-arrow key.
-  const advance = useCallback(() => {
-    setSelectedId((prev) => {
-      const idx = CHAPTERS.findIndex((c) => c.id === prev);
-      const next = (idx + 1) % CHAPTERS.length;
-      return CHAPTERS[next].id;
-    });
-  }, []);
-
-  const retreat = useCallback(() => {
-    setSelectedId((prev) => {
-      const idx = CHAPTERS.findIndex((c) => c.id === prev);
-      const next = (idx - 1 + CHAPTERS.length) % CHAPTERS.length;
-      return CHAPTERS[next].id;
-    });
-  }, []);
 
   // Keyboard shortcuts — scoped to this page.
   useEffect(() => {
@@ -342,9 +155,9 @@ export default function Guide3D() {
           <Suspense fallback={<GuideScenePlaceholder />}>
             <GuideOrbScene
               sections={SECTIONS}
-              selectedId={selectedId}
+              selectedId={currentChapterId}
               liveAgentCount={liveAgentCount}
-              onSelect={setSelectedId}
+              onSelect={setCurrentChapter}
             />
           </Suspense>
           <AutoTourToggle
@@ -354,7 +167,8 @@ export default function Guide3D() {
           />
         </div>
 
-        {/* Chapter panel — right zone */}
+        {/* Chapter panel — right zone. Hides when the floating companion is
+            pinned; a placeholder explains where it went. */}
         <div
           style={{
             flex: '0 0 420px',
@@ -364,7 +178,11 @@ export default function Guide3D() {
             flexDirection: 'column',
           }}
         >
-          <ChapterPanel chapter={selectedChapter} stats={stats.data} />
+          {pinned ? (
+            <DockedOutPlaceholder onDock={() => togglePin(false)} />
+          ) : (
+            <ChapterPanel chapter={selectedChapter} stats={stats.data} />
+          )}
         </div>
       </div>
 
@@ -404,6 +222,50 @@ export default function Guide3D() {
           <Tag color="purple">"what does article 14 require"</Tag>
         </div>
       </div>
+    </div>
+  );
+}
+
+function DockedOutPlaceholder({ onDock }: { onDock: () => void }) {
+  return (
+    <div
+      style={{
+        background: 'rgba(14, 15, 22, 0.6)',
+        border: '1px dashed rgba(99, 102, 241, 0.35)',
+        borderRadius: 12,
+        padding: 24,
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        textAlign: 'center',
+        color: '#9096ab',
+      }}
+    >
+      <PushpinFilled style={{ fontSize: 32, color: '#6366f1', marginBottom: 16 }} />
+      <div style={{ fontSize: 14, fontWeight: 600, color: '#e2e5ed', marginBottom: 8 }}>
+        Companion is floating
+      </div>
+      <div style={{ fontSize: 12, lineHeight: 1.6, maxWidth: 280, marginBottom: 16 }}>
+        The chapter panel is now a draggable window that follows you across
+        every page. Use Prev / Next inside it to advance through chapters.
+      </div>
+      <button
+        onClick={onDock}
+        style={{
+          background: 'transparent',
+          border: '1px solid #6366f1',
+          color: '#6366f1',
+          padding: '6px 14px',
+          borderRadius: 6,
+          fontSize: 12,
+          fontWeight: 600,
+          cursor: 'pointer',
+        }}
+      >
+        Dock it back here
+      </button>
     </div>
   );
 }
