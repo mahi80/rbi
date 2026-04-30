@@ -17,12 +17,15 @@ import {
   message,
   Empty,
   Progress,
+  Drawer,
 } from 'antd';
 import {
   SafetyCertificateOutlined,
   AuditOutlined,
   WarningOutlined,
   ExperimentOutlined,
+  DownloadOutlined,
+  HistoryOutlined,
 } from '@ant-design/icons';
 import {
   useEuAiActArticles,
@@ -30,8 +33,11 @@ import {
   useEuAiActAgents,
   useClassifyAgent,
   useAssessAgent,
+  downloadCompliancePack,
+  usePackHistory,
   type EuAiActAgentRow,
   type ClassifyAnswers,
+  type EuAiActPackExport,
 } from '../api/hooks/useEuAiAct';
 
 const TIER_COLOR: Record<string, string> = {
@@ -55,8 +61,12 @@ export default function EuAiAct() {
   const assess = useAssessAgent();
 
   const [classifyOpen, setClassifyOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [packDownloading, setPackDownloading] = useState<string | null>(null);
   const [activeAgent, setActiveAgent] = useState<EuAiActAgentRow | null>(null);
+  const [historyAgent, setHistoryAgent] = useState<EuAiActAgentRow | null>(null);
   const [form] = Form.useForm<ClassifyAnswers>();
+  const history = usePackHistory(historyAgent?.agent_id);
 
   const openClassify = (agent: EuAiActAgentRow) => {
     setActiveAgent(agent);
@@ -94,6 +104,26 @@ export default function EuAiAct() {
     } catch {
       message.error('Assessment failed');
     }
+  };
+
+  const onDownloadPack = async (agent: EuAiActAgentRow) => {
+    setPackDownloading(agent.agent_id);
+    try {
+      const r = await downloadCompliancePack(agent.agent_id);
+      message.success(
+        `Pack downloaded — ${r.filename} (${(r.size / 1024).toFixed(1)} KB)`,
+      );
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Pack generation failed';
+      message.error(msg);
+    } finally {
+      setPackDownloading(null);
+    }
+  };
+
+  const openHistory = (agent: EuAiActAgentRow) => {
+    setHistoryAgent(agent);
+    setHistoryOpen(true);
   };
 
   const totalAgents = summary.data?.total_agents ?? 0;
@@ -169,18 +199,42 @@ export default function EuAiAct() {
       title: 'Actions',
       key: 'actions',
       render: (_: unknown, row: EuAiActAgentRow) => (
-        <Space>
+        <Space wrap>
           <Button size="small" onClick={() => openClassify(row)}>
             {row.tier ? 'Re-classify' : 'Classify'}
           </Button>
           <Button
             size="small"
-            type="primary"
             disabled={!row.tier}
             onClick={() => onAssess(row)}
           >
             Assess
           </Button>
+          <Tooltip
+            title={
+              !row.tier
+                ? 'Classify the agent before generating a pack'
+                : 'Generate the EU AI Act compliance zip — articles map, evidence, audit log CSV'
+            }
+          >
+            <Button
+              size="small"
+              type="primary"
+              icon={<DownloadOutlined />}
+              disabled={!row.tier}
+              loading={packDownloading === row.agent_id}
+              onClick={() => onDownloadPack(row)}
+            >
+              Pack
+            </Button>
+          </Tooltip>
+          <Tooltip title="Show pack export history (Article 12 audit trail)">
+            <Button
+              size="small"
+              icon={<HistoryOutlined />}
+              onClick={() => openHistory(row)}
+            />
+          </Tooltip>
         </Space>
       ),
     },
@@ -339,6 +393,71 @@ export default function EuAiAct() {
           </Form.Item>
         </Form>
       </Modal>
+
+      <Drawer
+        title={
+          historyAgent
+            ? `Pack export history — ${historyAgent.agent_code}`
+            : 'Pack export history'
+        }
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        width={680}
+      >
+        <p style={{ color: '#666', marginTop: 0 }}>
+          Every generation of the EU AI Act compliance pack is logged here for
+          Article 12 record-keeping. Auditors expect this trail to exist
+          alongside the packs themselves.
+        </p>
+        <Table<EuAiActPackExport>
+          rowKey="id"
+          dataSource={history.data?.exports ?? []}
+          loading={history.isLoading}
+          pagination={{ pageSize: 10 }}
+          columns={[
+            {
+              title: 'Generated at',
+              dataIndex: 'exported_at',
+              key: 'exported_at',
+              render: (ts: string | null) =>
+                ts ? new Date(ts).toLocaleString() : '—',
+            },
+            {
+              title: 'By',
+              dataIndex: 'exported_by',
+              key: 'exported_by',
+            },
+            {
+              title: 'Tier',
+              dataIndex: 'tier',
+              key: 'tier',
+              render: (t: string | null) =>
+                t ? <Tag color={tierColor(t)}>{t}</Tag> : '—',
+            },
+            {
+              title: 'Score',
+              dataIndex: 'scorecard_overall',
+              key: 'scorecard_overall',
+              render: (s: number | null) =>
+                s == null ? '—' : `${Math.round(s * 100)}%`,
+            },
+            {
+              title: 'Size',
+              dataIndex: 'file_size_bytes',
+              key: 'file_size_bytes',
+              render: (b: number | null) =>
+                b == null ? '—' : `${(b / 1024).toFixed(1)} KB`,
+            },
+            {
+              title: 'Articles',
+              dataIndex: 'articles_included',
+              key: 'articles_included',
+              render: (a: string[] | undefined) =>
+                a && a.length ? `${a.length}` : '—',
+            },
+          ]}
+        />
+      </Drawer>
     </div>
   );
 }

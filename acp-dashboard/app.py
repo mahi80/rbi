@@ -871,7 +871,7 @@ try:
         AIPolicyModel, BCPDrillModel, GrievanceModel, MascotAlertModel,
         MascotAlertFeedbackModel, MascotConfigModel,
         CyberRiskHistoryModel, ThreatDetectionModel, PlaybookTemplateModel,
-        EuAiActAssessmentModel,
+        EuAiActAssessmentModel, EuAiActPackExportModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -2748,6 +2748,94 @@ async def eu_ai_act_list_agents():
                     "applicable_count": latest.applicable_count if latest else None,
                 })
             return {"agents": rows, "total": len(rows)}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── EU AI Act Compliance Pack — Sprint 2 (zip generation) ────
+#
+# POST /api/eu-ai-act/agent/{id}/pack         — generate + stream zip
+# GET  /api/eu-ai-act/agent/{id}/pack/history — list past exports for audit trail
+
+import eu_ai_act_pack as _eu_pack
+
+
+@app.post("/api/eu-ai-act/agent/{agent_id}/pack")
+async def eu_ai_act_pack_generate(agent_id: str, request: Request):
+    """Generate the EU AI Act compliance pack zip for an agent.
+
+    Records a row in ``eu_ai_act_pack_exports`` for audit-trail purposes
+    (Article 12 itself requires us to log this), then streams the zip back
+    with a Content-Disposition header so the browser triggers a download.
+
+    Optional body::
+
+        {"exported_by": "operator@example.com"}
+    """
+    try:
+        body: dict = {}
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        exported_by = str(body.get("exported_by") or "system")
+
+        with _db_session() as s:
+            # generate_pack does the agent_not_found check itself
+            try:
+                bundle, filename, metadata = _eu_pack.generate_pack(
+                    s, agent_id, exported_by=exported_by,
+                )
+            except ValueError as ve:
+                return JSONResponse({"error": str(ve)}, status_code=404)
+
+            export_row = EuAiActPackExportModel(
+                agent_id=agent_id,
+                filename=metadata["filename"],
+                file_size_bytes=metadata["file_size_bytes"],
+                tier=metadata.get("tier"),
+                articles_included_json=json.dumps(metadata.get("articles_included") or []),
+                scorecard_overall=metadata.get("scorecard_overall"),
+                audit_rows_included=metadata.get("audit_rows_included"),
+                trace_rows_included=metadata.get("trace_rows_included"),
+                incident_rows_included=metadata.get("incident_rows_included"),
+                exported_by=exported_by,
+            )
+            s.add(export_row)
+            s.commit()
+
+        return Response(
+            content=bundle,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-EU-AI-Act-Pack-Tier": metadata.get("tier") or "",
+                "X-EU-AI-Act-Pack-Articles": ",".join(metadata.get("articles_included") or []),
+            },
+        )
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/eu-ai-act/agent/{agent_id}/pack/history")
+async def eu_ai_act_pack_history(agent_id: str):
+    """Return the full export history for an agent — audit trail required by
+    Article 12. Each row records when a pack was generated, by whom, and what
+    it contained."""
+    try:
+        with _db_session() as s:
+            rows = (
+                s.query(EuAiActPackExportModel)
+                .filter(EuAiActPackExportModel.agent_id == agent_id)
+                .order_by(EuAiActPackExportModel.exported_at.desc())
+                .limit(200)
+                .all()
+            )
+            return {
+                "agent_id": agent_id,
+                "exports": [r.to_dict() for r in rows],
+                "total": len(rows),
+            }
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 

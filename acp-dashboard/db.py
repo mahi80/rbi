@@ -1845,6 +1845,53 @@ class EuAiActAssessmentModel(Base):
         }
 
 
+class EuAiActPackExportModel(Base):
+    """EU AI Act Compliance Pack — export audit trail (Sprint 2).
+
+    One row per generated pack zip. Required by Article 12 record-keeping —
+    an auditor asks "show me every conformity pack you exported for this
+    agent" and we answer with row evidence (timestamp, who, file size, what
+    articles were included, the scorecard overall at that moment).
+    """
+
+    __tablename__ = "eu_ai_act_pack_exports"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"EUAP-{uuid.uuid4().hex[:8]}")
+    agent_id = Column(String(128), nullable=False, index=True)
+    filename = Column(String(256), nullable=False)
+    file_size_bytes = Column(Integer, nullable=True)
+    tier = Column(String(32), nullable=True)
+    articles_included_json = Column(Text, nullable=True)
+    scorecard_overall = Column(Float, nullable=True)
+    audit_rows_included = Column(Integer, nullable=True)
+    trace_rows_included = Column(Integer, nullable=True)
+    incident_rows_included = Column(Integer, nullable=True)
+    exported_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    exported_by = Column(String(128), nullable=True)
+
+    def to_dict(self) -> dict:
+        articles: list = []
+        try:
+            if self.articles_included_json:
+                articles = json.loads(self.articles_included_json)
+        except Exception:
+            articles = []
+        return {
+            "id": self.id,
+            "agent_id": self.agent_id,
+            "filename": self.filename,
+            "file_size_bytes": self.file_size_bytes,
+            "tier": self.tier,
+            "articles_included": articles,
+            "scorecard_overall": self.scorecard_overall,
+            "audit_rows_included": self.audit_rows_included,
+            "trace_rows_included": self.trace_rows_included,
+            "incident_rows_included": self.incident_rows_included,
+            "exported_at": self.exported_at.isoformat() if self.exported_at else None,
+            "exported_by": self.exported_by,
+        }
+
+
 def _loads(raw: str | None) -> dict | list:
     """Defensive json.loads for Text columns holding JSON — used by v46 models."""
     if not raw:

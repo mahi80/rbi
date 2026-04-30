@@ -164,3 +164,67 @@ export function useAssessAgent() {
     },
   });
 }
+
+// ── Sprint 2: Pack download + history ──────────────────────────────────
+
+export interface EuAiActPackExport {
+  id: string;
+  agent_id: string;
+  filename: string;
+  file_size_bytes: number | null;
+  tier: string | null;
+  articles_included: string[];
+  scorecard_overall: number | null;
+  audit_rows_included: number | null;
+  trace_rows_included: number | null;
+  incident_rows_included: number | null;
+  exported_at: string | null;
+  exported_by: string | null;
+}
+
+/**
+ * Generate + download the EU AI Act compliance pack for an agent.
+ *
+ * Mirrors the `downloadPatchBundle` flow from useOnboarding.ts:
+ * `responseType: 'blob'` → `URL.createObjectURL` → `<a download>`.
+ * The backend records an export row before responding, so the audit trail
+ * is created server-side regardless of whether the browser actually saves
+ * the file.
+ */
+export function downloadCompliancePack(agentId: string, by?: string) {
+  return api.post(`/api/eu-ai-act/agent/${agentId}/pack`,
+      { exported_by: by || 'dashboard-user' },
+      { responseType: 'blob' },
+    ).then((r) => {
+      const blob = new Blob([r.data], { type: 'application/zip' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const disposition =
+        (r.headers['content-disposition'] ||
+          r.headers['Content-Disposition'] ||
+          '') as string;
+      const m = /filename="?([^"]+)"?/.exec(disposition);
+      link.setAttribute(
+        'download',
+        m?.[1] || `acp-eu-ai-act-pack-${agentId}.zip`,
+      );
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      return {
+        filename: m?.[1] || `acp-eu-ai-act-pack-${agentId}.zip`,
+        size: blob.size,
+      };
+    });
+}
+
+export function usePackHistory(agentId: string | undefined) {
+  return useQuery<{ exports: EuAiActPackExport[]; total: number }>({
+    queryKey: ['eu-ai-act', 'pack-history', agentId],
+    queryFn: () => api.get(`/api/eu-ai-act/agent/${agentId}/pack/history`).then((r) => r.data),
+    enabled: !!agentId,
+    refetchInterval: 30000,
+  });
+}
