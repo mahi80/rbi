@@ -125,6 +125,7 @@ const menuItems = [
     { key: '/ai-policy', icon: <FileProtectOutlined />, label: 'AI Policy (Board)' },
     { key: '/grievances', icon: <MessageOutlined />, label: 'Grievances' },
     { key: '/bcp-drills', icon: <ThunderboltOutlined />, label: 'BCP Drills' },
+    { key: '/eu-ai-act', icon: <SafetyCertificateOutlined />, label: 'EU AI Act' },
   ]},
   { key: 'grp-analytics', icon: <HistoryOutlined />, label: 'ANALYTICS', children: [
     { key: '/sessions', icon: <HistoryOutlined />, label: 'Sessions' },
@@ -160,7 +161,7 @@ const GROUP_BY_PATH: Record<string, string> = {
   '/cyber-risk/quantification': 'grp-cyber-risk',
   '/reports': 'grp-regulatory', '/dpia': 'grp-regulatory',
   '/ai-policy': 'grp-regulatory', '/grievances': 'grp-regulatory',
-  '/bcp-drills': 'grp-regulatory',
+  '/bcp-drills': 'grp-regulatory', '/eu-ai-act': 'grp-regulatory',
   '/sessions': 'grp-analytics', '/evaluations': 'grp-analytics',
   '/memory': 'grp-analytics',
 };
