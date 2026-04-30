@@ -49,6 +49,14 @@ const Grievances = lazy(() => import('./pages/Grievances'));
 const BCPDrills = lazy(() => import('./pages/BCPDrills'));
 const EuAiAct = lazy(() => import('./pages/EuAiAct'));
 const Guide3D = lazy(() => import('./pages/Guide3D'));
+// Role-scoped onboarding views (PR B v60.15) — each is a thin wrapper
+// around OnboardingApprovals with a pre-locked filter so the right role
+// lands on a single-purpose page.
+const MySubmissions = lazy(() => import('./pages/MySubmissions'));
+const BUQueue = lazy(() => import('./pages/BUQueue'));
+const CIOQueue = lazy(() => import('./pages/CIOQueue'));
+const AdminUsers = lazy(() => import('./pages/AdminUsers'));
+import RequireRole from './components/RequireRole';
 
 // Phase 1 of the Cyber Risk dashboard section. The other five tabs
 // (AttackSurface / ThreatDetections / IRPlaybooks / AIThreatIntel /
@@ -152,6 +160,28 @@ export default function App() {
               <Route path="cyber-risk/playbooks" element={<Suspense fallback={<Loading />}><IRPlaybooks /></Suspense>} />
               <Route path="cyber-risk/threat-intel" element={<Suspense fallback={<Loading />}><AIThreatIntel /></Suspense>} />
               <Route path="cyber-risk/quantification" element={<Suspense fallback={<Loading />}><RiskQuantification /></Suspense>} />
+
+              {/* Role-scoped onboarding views (PR B v60.15) */}
+              <Route path="my-submissions" element={
+                <Suspense fallback={<Loading />}>
+                  <RequireRole role="developer"><MySubmissions /></RequireRole>
+                </Suspense>
+              } />
+              <Route path="onboarding/bu-queue" element={
+                <Suspense fallback={<Loading />}>
+                  <RequireRole role="bu_head"><BUQueue /></RequireRole>
+                </Suspense>
+              } />
+              <Route path="onboarding/cio-queue" element={
+                <Suspense fallback={<Loading />}>
+                  <RequireRole role="cio"><CIOQueue /></RequireRole>
+                </Suspense>
+              } />
+              <Route path="admin/users" element={
+                <Suspense fallback={<Loading />}>
+                  <RequireRole role="admin"><AdminUsers /></RequireRole>
+                </Suspense>
+              } />
             </Route>
           </Routes>
         </BrowserRouter>

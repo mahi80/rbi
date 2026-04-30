@@ -44,6 +44,30 @@ Source of truth: `acp-sdk/acp/controls/_meta.py` `CONTROL_REGISTRY`.
 | Q35 | Data Flow | Compliance | Cross-BU / cross-border data flow tracking. |
 | Q36 | MCP Server Trust | Security | MCP server TOFU pinning + manifest-drift detection. |
 
+## Role model — Developer / BU Owner / CIO / Admin (alembic 045)
+
+The dashboard ships four roles in a hierarchy: **admin > cio > bu_head > developer**. A higher role satisfies any lower role.
+
+| Role | Sees in sidebar | Can do |
+|---|---|---|
+| **developer** | Overview, Help/Guide, Onboard Agent, **My submissions**, All Agents, Simulation, Governance Map, Controls, Drift, Traces, AI Registry | Submit onboarding requests; see only their own submissions; agent-mgmt actions on their own agents |
+| **bu_head** | Above + **BU Approval Queue**, Approvals, Review Queue, Cost Center, Incidents, Grievances | Above + approve/reject onboarding requests for **their pinned BU only**; approve TIER_2 runtime actions in their BU |
+| **cio** | Above + **CIO Approval Queue**, All Onboarding (legacy), Cyber Risk, Compliance, Audit Log, Activity Log, Reports, EU AI Act, DPIA, AI Policy, BCP Drills, MCP Trust, VulnOps, DLP, Sessions, Evaluations, Memory | Above + final-approve any onboarding (org-wide); read every audit log + report; manage global policies |
+| **admin** | Everything above + **User Roles** | Above + assign/revoke roles via /admin/users + change global config |
+
+Resolution order (file `_get_user_role()` in `app.py`):
+1. `user_role_mapping` table (alembic 045) — primary source of truth
+2. Env-var fallback (`ACP_ADMIN_EMAILS` / `ACP_CIO_EMAILS` / `ACP_BU_HEAD_EMAILS`) — bootstrap for fresh deploys with empty DBs
+3. Default to `developer` for any other authenticated user
+
+**BU scoping**: a `bu_head` can be pinned to a specific BU (`bu_name` column). Backend enforces the pin in two places:
+- `POST /api/onboarding/{id}/bu-approve` — refuses cross-BU approvals (admin/cio bypass)
+- `GET /api/onboarding` — scopes the list by `bu_name` for pinned bu_head
+
+**To assign a role**: admin opens `/admin/users` → Add user → email + role + (BU pin if bu_head). DB row takes precedence over env-vars. To remove DB row → user falls back to env-var match or 'developer'.
+
+**To answer "why can't I see X"**: it's a role gate. Ask Q "what role am I?" → Q reads it from `/api/auth/me`. If you should have a higher role, ask the admin to upsert your mapping at `/admin/users`.
+
 ## ACPSwarm — fleet of 200+ agents under one budget
 
 `ACPSwarm` (`acp-sdk/acp/controls/swarm.py`) wraps N `ACPGuard` instances and adds global controls per-agent guards can't enforce: shared cost budget, cross-agent loop detection (A→B→C→A cycles), concurrency cap, rate limit, global iteration cap.
