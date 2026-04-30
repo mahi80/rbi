@@ -515,3 +515,135 @@ def test_interview_chapter_default_is_onboard():
     step = qsi.next_step([])  # no chapter arg
     assert step["done"] is False
     assert step["question"]["id"] == "one_liner"
+
+
+# ── Phase 4: self-review loop ──────────────────────────────────────────
+
+
+def test_synthesizer_output_includes_self_review_fields():
+    """Every onboarding synthesis carries self_review + applied_fixes."""
+    out = syn.synthesize({
+        "one_liner": "Customer chatbot",
+        "action_class": "inform",
+        "is_public_facing": True,
+        "volume": "medium",
+    })
+    assert "self_review" in out
+    assert "applied_fixes" in out
+    assert isinstance(out["self_review"], list)
+    assert isinstance(out["applied_fixes"], list)
+
+
+def test_self_review_auto_fixes_known_block():
+    """Hand-craft a config that triggers R001 (financial BU + TIER_3 BLOCK).
+    The self-review loop should fix it by setting autonomy_tier='TIER_2'."""
+    bad_config = {
+        "bu": "lending",
+        "process_name": "loan_origination",
+        "risk_level": "MEDIUM",
+        "criticality": "STANDARD",
+        "autonomy_tier": "TIER_3",  # ← R001 fires BLOCK
+        "cost_budget": 1.0,
+        "memory_pii_mode": "redact",
+        "memory_retention_days": 90,
+        "provenance_watermark": True,
+        "cross_bu_consent": True,
+        "pre_deploy_red_team": True,
+        "compliance_frameworks": ["rbi_free_ai"],
+        "enabled_controls": ["Q6", "Q13", "Q14", "Q25", "Q28", "Q29"],
+    }
+    fixed, residuals, applied = syn._self_review_and_fix(dict(bad_config))
+    # Q5 fix: tier capped to TIER_2
+    assert fixed["autonomy_tier"] == "TIER_2"
+    # Applied fixes contain R001's code
+    assert any(f.get("code") == "FIN_TIER3" for f in applied)
+    # Final pass clean of BLOCKs
+    assert not any(r.get("severity") == "block" for r in residuals)
+
+
+def test_self_review_auto_fixes_sacred_off():
+    """A config missing sacred controls (Q6/Q13/Q28/Q29) gets one
+    R003 BLOCK per missing control. The .add semantics must merge with
+    the existing list, not replace it."""
+    bad_config = {
+        "bu": "marketing",
+        "process_name": "campaign",
+        "risk_level": "LOW",
+        "criticality": "STANDARD",
+        "autonomy_tier": "TIER_3",
+        "cost_budget": 0.5,
+        "memory_pii_mode": "redact",
+        "memory_retention_days": 30,
+        "provenance_watermark": True,
+        "cross_bu_consent": False,
+        "pre_deploy_red_team": False,
+        "compliance_frameworks": ["nist_ai_rmf"],
+        "enabled_controls": ["Q4", "Q14"],  # missing sacred set
+    }
+    fixed, _, applied = syn._self_review_and_fix(dict(bad_config))
+    # Sacred controls now present
+    for q in ("Q6", "Q13", "Q28", "Q29"):
+        assert q in fixed["enabled_controls"]
+    # Original Q4 + Q14 still present (merge, not replace)
+    assert "Q4" in fixed["enabled_controls"]
+    assert "Q14" in fixed["enabled_controls"]
+    # At least one SACRED_OFF code in applied fixes
+    assert any(f.get("code", "").startswith("SACRED_OFF:") for f in applied)
+
+
+def test_apply_recommended_change_dot_add_semantics():
+    """`.add` keys should set-add to the list, not replace it."""
+    cfg = {"enabled_controls": ["Q1", "Q2"]}
+    syn._apply_recommended_change(cfg, {"enabled_controls.add": "Q3"})
+    assert sorted(cfg["enabled_controls"]) == ["Q1", "Q2", "Q3"]
+
+
+def test_apply_recommended_change_list_field_merge():
+    """List-valued change on enabled_controls / compliance_frameworks
+    merges with existing rather than replacing."""
+    cfg = {"enabled_controls": ["Q1", "Q2"]}
+    syn._apply_recommended_change(cfg, {"enabled_controls": ["Q14"]})
+    assert "Q1" in cfg["enabled_controls"]
+    assert "Q2" in cfg["enabled_controls"]
+    assert "Q14" in cfg["enabled_controls"]
+
+
+def test_apply_recommended_change_scalar_replace():
+    """Non-list scalar fields are replaced as expected."""
+    cfg = {"autonomy_tier": "TIER_3"}
+    syn._apply_recommended_change(cfg, {"autonomy_tier": "TIER_2"})
+    assert cfg["autonomy_tier"] == "TIER_2"
+
+
+def test_self_review_iteration_cap_does_not_loop_forever():
+    """If somehow the recommended_changes can't reach a clean state,
+    the loop must terminate. Hand-craft a config that won't be fixable
+    by E001 (prohibited_process has empty recommended_change) — should
+    return surviving BLOCK in residuals rather than hanging."""
+    bad_config = {
+        "bu": "marketing",
+        "process_name": "social_scoring engine",  # E001 fires BLOCK with empty fix
+        "risk_level": "LOW",
+        "autonomy_tier": "TIER_3",
+        "cost_budget": 0.5,
+        "memory_pii_mode": "redact",
+        "memory_retention_days": 30,
+        "compliance_frameworks": ["nist_ai_rmf"],
+        "enabled_controls": ["Q6", "Q13", "Q28", "Q29"],
+    }
+    fixed, residuals, _ = syn._self_review_and_fix(dict(bad_config))
+    # Loop terminated; surviving BLOCK present in residuals
+    assert any(r.get("severity") == "block" for r in residuals)
+
+
+def test_org_synthesizer_returns_empty_self_review():
+    """Org-setup synthesis isn't an agent config — analyze_form doesn't
+    apply. self_review + applied_fixes are empty arrays, not absent."""
+    out = syn.synthesize_organization({
+        "organization_name": "Test",
+        "industry": "bank",
+        "jurisdictions": "india_only",
+        "primary_regulator": "rbi",
+    })
+    assert out.get("self_review") == []
+    assert out.get("applied_fixes") == []

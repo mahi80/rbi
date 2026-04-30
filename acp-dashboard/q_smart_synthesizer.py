@@ -484,6 +484,22 @@ def synthesize(answers: dict[str, Any]) -> dict[str, Any]:
             f"pack (Articles 9–15, 17, 43, 72, 73).",
         ))
 
+    # ── Step 8: Phase 4 — Q reviews its own recommendation. ──
+    # Run the proposed config back through the deterministic advisor.
+    # Auto-apply recommended_change for any BLOCK cards that fire (the
+    # synthesizer is wrong if its own output triggers a BLOCK). Surface
+    # residual WARN/INFO cards as self_review notes for the UI.
+    config, self_review, applied_fixes = _self_review_and_fix(config)
+    if applied_fixes:
+        reasoning.append(_reason(
+            "_self_review",
+            f"Q double-checked the draft and auto-corrected "
+            f"{len(applied_fixes)} issue(s) before showing you the "
+            f"recommendation: "
+            + "; ".join(f.get("code", "?") for f in applied_fixes)
+            + ".",
+        ))
+
     return {
         "blocked": False,
         "block_reason": None,
@@ -492,6 +508,12 @@ def synthesize(answers: dict[str, Any]) -> dict[str, Any]:
         "reasoning": reasoning,
         "annex_iii_match": annex_iii_match.group(0) if annex_iii_match else None,
         "needs_eu_wizard": needs_eu_wizard,
+        "self_review": self_review,
+        "applied_fixes": [
+            {"code": f.get("code"), "field": f.get("field"),
+             "message": f.get("message"), "severity": f.get("severity")}
+            for f in applied_fixes
+        ],
     }
 
 
@@ -502,6 +524,99 @@ def _slugify(text: str, max_len: int = 60) -> str:
     s = text.lower().strip()
     s = _re.sub(r"[^a-z0-9]+", "_", s).strip("_")
     return s[:max_len] or "new_agent"
+
+
+# ── Phase 4: self-review loop ───────────────────────────────────────────
+
+
+# Fields where a list-valued recommended_change should be merged with the
+# existing list (set-union) rather than replacing it. Keeps Q from
+# clobbering the synthesizer's pre-populated control set when an advisor
+# rule says "and also add Q14".
+_MERGE_LIST_FIELDS: frozenset[str] = frozenset({
+    "enabled_controls",
+    "compliance_frameworks",
+})
+
+# Cap on auto-fix iterations. The advisor is deterministic — if 3 passes
+# can't reach zero BLOCKs, something's structurally wrong with the
+# recommended_changes and we should surface it rather than loop.
+_MAX_REVIEW_ITERATIONS = 3
+
+
+def _apply_recommended_change(config: dict[str, Any], change: dict[str, Any]) -> None:
+    """Apply a single ``recommended_change`` dict to ``config`` in place.
+
+    Handles three shapes the advisor uses:
+      * "<field>.add": value          → set-add on a list field
+      * "<list-field>": [v1, v2]      → merge with existing if list-typed
+      * "<field>": value              → direct assignment
+      * "_action": "..."              → meta hint for the UI, no-op here
+    """
+    for key, value in change.items():
+        if key == "_action":
+            continue  # navigation hints aren't actionable here
+        if key.endswith(".add"):
+            base_key = key[:-4]
+            existing = set(config.get(base_key, []) or [])
+            if isinstance(value, (list, tuple, set)):
+                existing.update(value)
+            else:
+                existing.add(value)
+            config[base_key] = sorted(existing)
+        elif key in _MERGE_LIST_FIELDS and isinstance(value, list):
+            existing = set(config.get(key, []) or [])
+            existing.update(value)
+            config[key] = sorted(existing)
+        else:
+            config[key] = value
+
+
+def _self_review_and_fix(
+    config: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run analyze_form on the proposed config, auto-fix BLOCKs by
+    applying their recommended_change, and return (fixed_config,
+    self_review_notes, applied_fixes).
+
+    self_review_notes are the residual WARN/INFO cards from the final
+    pass — Q's "I checked and here's what I noticed" surface in the UI.
+
+    applied_fixes is the list of advice cards Q auto-corrected. Empty
+    when the synthesizer's first pass was already clean (the common
+    case in the test invariant).
+    """
+    applied_fixes: list[dict[str, Any]] = []
+
+    for _ in range(_MAX_REVIEW_ITERATIONS):
+        advice = _qoa.analyze_form(config)
+        blocks = [a for a in advice if a.get("severity") == _qoa.SEVERITY_BLOCK]
+        if not blocks:
+            break
+        for b in blocks:
+            change = b.get("recommended_change") or {}
+            if not change:
+                # Some BLOCKs (E001 prohibited) carry no auto-fix —
+                # fall through; outer loop will surface them as residuals.
+                continue
+            _apply_recommended_change(config, change)
+            applied_fixes.append(b)
+
+    # Final pass for residual WARN/INFO cards
+    final_advice = _qoa.analyze_form(config)
+    residuals = [
+        a for a in final_advice
+        if a.get("severity") in (_qoa.SEVERITY_WARN, _qoa.SEVERITY_INFO)
+    ]
+    # Strip out any unfixable BLOCKs that survived (would only happen for
+    # truly unauto-fixable ones like E001 prohibited — but the prohibited
+    # path is checked at the top of synthesize, so this should be empty
+    # by construction).
+    surviving_blocks = [
+        a for a in final_advice
+        if a.get("severity") == _qoa.SEVERITY_BLOCK
+    ]
+    return config, residuals + surviving_blocks, applied_fixes
 
 
 # ── Phase 3: Organization Setup synthesizer ─────────────────────────────
@@ -732,4 +847,9 @@ def synthesize_organization(answers: dict[str, Any]) -> dict[str, Any]:
         "reasoning": reasoning,
         "annex_iii_match": None,
         "needs_eu_wizard": False,
+        # Org-setup config isn't an agent config — analyze_form() doesn't
+        # apply. Empty arrays keep the response shape symmetric for the
+        # frontend.
+        "self_review": [],
+        "applied_fixes": [],
     }

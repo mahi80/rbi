@@ -48,7 +48,17 @@ interface InterviewTurn {
 
 /** Phase 3: result shape is union — onboarding fields OR org-setup fields,
  *  depending on chapter. The component renders a chapter-specific
- *  ResultCard so the right fields show up. */
+ *  ResultCard so the right fields show up.
+ *  Phase 4: self_review (residual WARN/INFO from Q's double-check) and
+ *  applied_fixes (BLOCKs Q auto-corrected before showing the
+ *  recommendation) flow through. */
+interface SelfReviewCard {
+  severity: 'block' | 'warn' | 'info';
+  code: string;
+  field: string;
+  message: string;
+}
+
 interface SynthesizerResult {
   blocked: boolean;
   block_reason: string | null;
@@ -57,6 +67,8 @@ interface SynthesizerResult {
   reasoning: DraftReason[];
   annex_iii_match: string | null;
   needs_eu_wizard: boolean;
+  self_review?: SelfReviewCard[];
+  applied_fixes?: SelfReviewCard[];
   error?: string;
 }
 
@@ -497,6 +509,57 @@ function ResultCard({
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {/* Phase 4: Q's self-review badge + collapsible notes. Only renders
+          when there's something to show — silent on the green path. */}
+      {((result.applied_fixes && result.applied_fixes.length > 0) ||
+        (result.self_review && result.self_review.length > 0)) && (
+        <div
+          style={{
+            background: 'rgba(34, 197, 94, 0.06)',
+            border: '1px solid rgba(34, 197, 94, 0.3)',
+            borderRadius: 6,
+            padding: 8,
+            marginBottom: 10,
+            fontSize: 11,
+            color: '#0f172a',
+          }}
+        >
+          <div style={{ fontWeight: 700, marginBottom: 4, color: '#15803d' }}>
+            ✓ Q double-checked this draft
+          </div>
+          {result.applied_fixes && result.applied_fixes.length > 0 && (
+            <div style={{ marginBottom: 4 }}>
+              Auto-corrected{' '}
+              <strong>{result.applied_fixes.length}</strong>{' '}
+              issue(s) before showing the recommendation:{' '}
+              <span style={{ color: '#475569' }}>
+                {result.applied_fixes.map((f) => f.code).join(', ')}
+              </span>
+            </div>
+          )}
+          {result.self_review && result.self_review.length > 0 && (
+            <details style={{ marginTop: 4 }}>
+              <summary style={{ cursor: 'pointer', color: '#15803d' }}>
+                {result.self_review.length} note(s) Q wants you to know
+              </summary>
+              <ul style={{ margin: '6px 0 0 0', paddingLeft: 18, fontSize: 11, lineHeight: 1.5 }}>
+                {result.self_review.map((r, i) => (
+                  <li key={i} style={{ marginBottom: 3, color: '#475569' }}>
+                    <Tag
+                      color={r.severity === 'warn' ? 'orange' : 'blue'}
+                      style={{ margin: 0, marginRight: 4, fontSize: 9 }}
+                    >
+                      {r.severity}
+                    </Tag>
+                    {r.message}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
       )}
 
