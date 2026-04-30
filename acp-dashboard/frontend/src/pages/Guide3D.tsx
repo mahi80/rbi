@@ -1,17 +1,33 @@
 /**
- * Guide3D — interactive 3D operator guide.
+ * Guide3D — single-window interactive operator guide.
  *
- * Replaces the static /guide HTML page with a React route that opens with a
- * 3D scene (orbiting section nodes around a glowing agent orb), then below
- * the canvas renders 12 chapter cards with live data tiles + deep-links to
- * the actual dashboard pages.
+ * Two-zone, no-scroll stage:
  *
- * Visual language matches /simulation: dark background, indigo brand glow,
- * star field, OrbitControls with auto-rotate. Built on @react-three/fiber +
- * @react-three/drei (already shipping with /simulation, no new deps).
+ *   ┌──────────────────────────────────────────────┐
+ *   │ HERO: title + tagline                        │
+ *   ├────────────────────────────┬─────────────────┤
+ *   │                            │                 │
+ *   │  3D STAGE                  │  CHAPTER PANEL  │
+ *   │  (12 nodes orbit a         │  (selected      │
+ *   │   central agent orb)       │   chapter +     │
+ *   │                            │   live tile +   │
+ *   │   click → updates panel    │   mini preview  │
+ *   │                            │   + Q card +    │
+ *   │                            │   Open-full CTA)│
+ *   │                            │                 │
+ *   ├────────────────────────────┴─────────────────┤
+ *   │ STATS STRIP (5 live numbers, always visible) │
+ *   └──────────────────────────────────────────────┘
+ *
+ * Clicking a chapter node updates the right panel only — the canvas keeps
+ * spinning, the orb keeps glowing. ← / → cycles chapters; Esc deselects.
+ * Auto-tour toggle (top-right of canvas) cycles every 8s for demos.
+ *
+ * "Open full page →" appends ?q=help&from=<chapterId> so the FloatingMascot
+ * on the destination page auto-opens with a page-aware Q opener.
  */
-import { useNavigate } from 'react-router-dom';
-import { Card, Row, Col, Statistic, Tag, Button, Space, Tooltip, Spin } from 'antd';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Spin, Tag } from 'antd';
 import {
   RocketOutlined,
   TeamOutlined,
@@ -24,30 +40,16 @@ import {
   KeyOutlined,
   RadarChartOutlined,
   BookOutlined,
-  ArrowRightOutlined,
   BankOutlined,
-  ThunderboltOutlined,
 } from '@ant-design/icons';
 import GuideOrbScene, {
   type GuideSection,
 } from '../components/guide/GuideOrbScene';
+import ChapterPanel, {
+  type ChapterCard,
+} from '../components/guide/ChapterPanel';
+import AutoTourToggle from '../components/guide/AutoTourToggle';
 import { useGuideStats } from '../api/hooks/useGuideStats';
-
-interface ChapterCard {
-  num: number;
-  id: string;
-  title: string;
-  color: string;
-  icon: React.ReactNode;
-  blurb: string;
-  cta: string;
-  href: string;
-  stat?: (s: ReturnType<typeof useGuideStats>['data']) => {
-    label: string;
-    value: string | number;
-    color?: string;
-  };
-}
 
 const CHAPTERS: ChapterCard[] = [
   {
@@ -218,233 +220,190 @@ const SECTIONS: GuideSection[] = CHAPTERS.map((c) => ({
 }));
 
 export default function Guide3D() {
-  const navigate = useNavigate();
   const stats = useGuideStats();
   const liveAgentCount = stats.data?.agents ?? 0;
 
-  const scrollToSection = (id: string) => {
-    const el = document.getElementById(id);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
+  // Default to chapter 1 selected so the right panel always has content.
+  const [selectedId, setSelectedId] = useState<string>('getting-started');
+  const [autoTour, setAutoTour] = useState(false);
+
+  const selectedChapter = useMemo<ChapterCard>(
+    () =>
+      CHAPTERS.find((c) => c.id === selectedId) ?? CHAPTERS[0],
+    [selectedId],
+  );
+
+  // Cycle to the next chapter — used by Auto-tour and the right-arrow key.
+  const advance = useCallback(() => {
+    setSelectedId((prev) => {
+      const idx = CHAPTERS.findIndex((c) => c.id === prev);
+      const next = (idx + 1) % CHAPTERS.length;
+      return CHAPTERS[next].id;
+    });
+  }, []);
+
+  const retreat = useCallback(() => {
+    setSelectedId((prev) => {
+      const idx = CHAPTERS.findIndex((c) => c.id === prev);
+      const next = (idx - 1 + CHAPTERS.length) % CHAPTERS.length;
+      return CHAPTERS[next].id;
+    });
+  }, []);
+
+  // Keyboard shortcuts — scoped to this page.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // Don't capture keys when the user is typing in the Q card input.
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        advance();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        retreat();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [advance, retreat]);
 
   return (
     <div
       style={{
         background:
           'linear-gradient(180deg, #0a0b10 0%, #14151c 80%, #1a1d2e 100%)',
-        minHeight: 'calc(100vh - 64px)',
+        height: 'calc(100vh - 64px)',
         margin: '-24px',
-        padding: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
       }}
     >
-      {/* ── 3D Hero ───────────────────────────────────────── */}
+      {/* ── HERO HEAD ───────────────────────────────────────── */}
       <div
         style={{
-          height: '70vh',
-          minHeight: 480,
-          position: 'relative',
-          borderBottom: '1px solid rgba(99, 102, 241, 0.25)',
+          padding: '14px 28px 8px',
+          color: '#e2e5ed',
+          flexShrink: 0,
         }}
       >
-        <GuideOrbScene
-          sections={SECTIONS}
-          liveAgentCount={liveAgentCount}
-          onSelect={scrollToSection}
-        />
-        {/* Hero overlay text */}
-        <div
-          style={{
-            position: 'absolute',
-            top: 24,
-            left: 32,
-            color: '#e2e5ed',
-            zIndex: 10,
-            pointerEvents: 'none',
-          }}
-        >
-          <div style={{ fontSize: 12, color: '#9096ab', letterSpacing: 1.5 }}>
-            AEGIS · ACP GOVERNANCE PLATFORM
-          </div>
-          <div
-            style={{
-              fontSize: 32,
-              fontWeight: 700,
-              color: '#ffffff',
-              marginTop: 4,
-              lineHeight: 1.15,
-            }}
-          >
-            The interactive operator guide
-          </div>
-          <div style={{ fontSize: 14, color: '#9096ab', maxWidth: 640, marginTop: 8 }}>
-            Click any orbiting node to jump to that chapter. Drag the canvas to
-            rotate. Each chapter pulls live numbers from your platform — the
-            counts you see are not screenshots.
-          </div>
+        <div style={{ fontSize: 11, color: '#9096ab', letterSpacing: 1.5 }}>
+          AEGIS · ACP GOVERNANCE PLATFORM
         </div>
-        {/* Hero stats strip */}
         <div
           style={{
-            position: 'absolute',
-            bottom: 24,
-            left: 32,
-            right: 32,
-            display: 'flex',
-            gap: 24,
-            color: '#e2e5ed',
-            zIndex: 10,
-            pointerEvents: 'none',
+            fontSize: 22,
+            fontWeight: 700,
+            color: '#ffffff',
+            marginTop: 2,
+            lineHeight: 1.2,
           }}
         >
-          <HeroStat label="Production agents" value={stats.data?.agents} loading={stats.isLoading} />
-          <HeroStat label="Controls" value={stats.data?.controls} loading={stats.isLoading} />
-          <HeroStat
-            label="EU AI Act high-risk"
-            value={stats.data?.euAiActHighRisk}
-            loading={stats.isLoading}
-            highlight
-          />
-          <HeroStat
-            label="Audit-ready (≥85%)"
-            value={
-              stats.data
-                ? `${stats.data.euAiActAuditReady}/${stats.data.euAiActHighRisk || 0}`
-                : undefined
-            }
-            loading={stats.isLoading}
-          />
-          <HeroStat label="Pending approvals" value={stats.data?.pendingApprovals} loading={stats.isLoading} />
+          The interactive operator guide
+        </div>
+        <div style={{ fontSize: 12, color: '#9096ab', marginTop: 2 }}>
+          Click any orbiting node — the panel updates without leaving the
+          guide. ← / → to cycle. Q tags along when you click "Open full page".
         </div>
       </div>
 
-      {/* ── Chapter cards ─────────────────────────────────── */}
-      <div style={{ padding: '32px 40px 80px', color: '#e2e5ed' }}>
-        <Row gutter={[20, 20]}>
-          {CHAPTERS.map((c) => {
-            const stat = c.stat ? c.stat(stats.data) : undefined;
-            return (
-              <Col key={c.id} xs={24} md={12} xxl={8} id={c.id}>
-                <Card
-                  hoverable
-                  style={{
-                    background: 'rgba(20, 21, 28, 0.85)',
-                    border: `1px solid ${c.color}33`,
-                    color: '#e2e5ed',
-                  }}
-                  styles={{
-                    body: { color: '#e2e5ed' },
-                  }}
-                >
-                  <Space align="start" style={{ width: '100%' }}>
-                    <div
-                      style={{
-                        width: 48,
-                        height: 48,
-                        borderRadius: 24,
-                        background: c.color,
-                        color: '#0a0b10',
-                        fontSize: 20,
-                        fontWeight: 700,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {c.num}
-                    </div>
-                    <div style={{ flex: 1 }}>
-                      <Space size={8}>
-                        <span
-                          style={{
-                            color: c.color,
-                            fontSize: 18,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                          }}
-                        >
-                          {c.icon}
-                        </span>
-                        <span style={{ color: '#ffffff', fontSize: 17, fontWeight: 600 }}>
-                          {c.title}
-                        </span>
-                      </Space>
-                      <p
-                        style={{
-                          margin: '8px 0 12px',
-                          color: '#9096ab',
-                          fontSize: 13,
-                          lineHeight: 1.55,
-                        }}
-                      >
-                        {c.blurb}
-                      </p>
-                      {stat && (
-                        <div
-                          style={{
-                            background: 'rgba(99, 102, 241, 0.08)',
-                            padding: '10px 14px',
-                            borderRadius: 6,
-                            marginBottom: 12,
-                            border: '1px solid rgba(99, 102, 241, 0.2)',
-                          }}
-                        >
-                          <Statistic
-                            title={
-                              <span style={{ color: '#9096ab', fontSize: 11 }}>
-                                {stat.label}
-                              </span>
-                            }
-                            value={stat.value}
-                            valueStyle={{
-                              color: stat.color || '#e2e5ed',
-                              fontSize: 22,
-                              fontWeight: 600,
-                            }}
-                          />
-                        </div>
-                      )}
-                      <Tooltip title={`Navigate to ${c.href}`}>
-                        <Button
-                          type="primary"
-                          ghost
-                          icon={<ArrowRightOutlined />}
-                          onClick={() => navigate(c.href)}
-                          style={{ borderColor: c.color, color: c.color }}
-                        >
-                          {c.cta}
-                        </Button>
-                      </Tooltip>
-                    </div>
-                  </Space>
-                </Card>
-              </Col>
-            );
-          })}
-        </Row>
-
-        {/* Footer hint */}
+      {/* ── TWO-ZONE STAGE ──────────────────────────────────── */}
+      <div
+        style={{
+          flex: 1,
+          display: 'flex',
+          minHeight: 0,
+          padding: '0 16px',
+          gap: 14,
+        }}
+      >
+        {/* 3D canvas — left zone */}
         <div
           style={{
-            marginTop: 48,
-            textAlign: 'center',
-            color: '#9096ab',
-            fontSize: 12,
+            flex: '1 1 60%',
+            minWidth: 0,
+            position: 'relative',
+            border: '1px solid rgba(99, 102, 241, 0.25)',
+            borderRadius: 12,
+            overflow: 'hidden',
           }}
         >
-          Need to ask in plain English? Click the floating mascot bottom-right
-          and try: <Tag color="purple">"compliance pack for the loan agent"</Tag>{' '}
-          <Tag color="purple">"what does article 14 require"</Tag>{' '}
-          <Tag color="purple">"how many TIER_2 agents are running?"</Tag>
+          <GuideOrbScene
+            sections={SECTIONS}
+            selectedId={selectedId}
+            liveAgentCount={liveAgentCount}
+            onSelect={setSelectedId}
+          />
+          <AutoTourToggle
+            enabled={autoTour}
+            onToggle={setAutoTour}
+            onTick={advance}
+          />
+        </div>
+
+        {/* Chapter panel — right zone */}
+        <div
+          style={{
+            flex: '0 0 420px',
+            minWidth: 360,
+            maxWidth: 480,
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
+          <ChapterPanel chapter={selectedChapter} stats={stats.data} />
+        </div>
+      </div>
+
+      {/* ── STATS STRIP (always visible) ───────────────────── */}
+      <div
+        style={{
+          flexShrink: 0,
+          display: 'flex',
+          gap: 20,
+          padding: '12px 28px 14px',
+          color: '#e2e5ed',
+          borderTop: '1px solid rgba(99, 102, 241, 0.15)',
+          background: 'rgba(10, 11, 16, 0.6)',
+        }}
+      >
+        <FooterStat label="Production agents" value={stats.data?.agents} loading={stats.isLoading} />
+        <FooterStat label="Controls" value={stats.data?.controls} loading={stats.isLoading} />
+        <FooterStat
+          label="EU AI Act high-risk"
+          value={stats.data?.euAiActHighRisk}
+          loading={stats.isLoading}
+          highlight
+        />
+        <FooterStat
+          label="Audit-ready (≥85%)"
+          value={
+            stats.data
+              ? `${stats.data.euAiActAuditReady}/${stats.data.euAiActHighRisk || 0}`
+              : undefined
+          }
+          loading={stats.isLoading}
+        />
+        <FooterStat label="Pending approvals" value={stats.data?.pendingApprovals} loading={stats.isLoading} />
+        <div style={{ flex: 1 }} />
+        <div style={{ fontSize: 11, color: '#9096ab', alignSelf: 'center' }}>
+          Try Q chat: <Tag color="purple">"compliance pack for the loan agent"</Tag>
+          <Tag color="purple">"what does article 14 require"</Tag>
         </div>
       </div>
     </div>
   );
 }
 
-function HeroStat({
+function FooterStat({
   label,
   value,
   loading,
@@ -456,10 +415,10 @@ function HeroStat({
   highlight?: boolean;
 }) {
   return (
-    <div style={{ minWidth: 110 }}>
+    <div style={{ minWidth: 100 }}>
       <div
         style={{
-          fontSize: 11,
+          fontSize: 10,
           color: '#9096ab',
           letterSpacing: 0.6,
           textTransform: 'uppercase',
@@ -469,10 +428,10 @@ function HeroStat({
       </div>
       <div
         style={{
-          fontSize: 24,
+          fontSize: 18,
           fontWeight: 700,
           color: highlight ? '#fa541c' : '#ffffff',
-          marginTop: 2,
+          marginTop: 1,
         }}
       >
         {loading ? <Spin size="small" /> : (value ?? '—')}

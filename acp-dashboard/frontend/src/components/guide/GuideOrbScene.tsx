@@ -25,22 +25,45 @@ interface SectionNodeProps {
   section: GuideSection;
   position: [number, number, number];
   onSelect: (id: string) => void;
+  selected: boolean;
+  dimmed: boolean;
 }
 
-function SectionNode({ section, position, onSelect }: SectionNodeProps) {
+function SectionNode({
+  section,
+  position,
+  onSelect,
+  selected,
+  dimmed,
+}: SectionNodeProps) {
   const meshRef = useRef<THREE.Mesh>(null!);
+  const matRef = useRef<THREE.MeshStandardMaterial>(null!);
   const [hovered, setHovered] = useState(false);
 
   useFrame(({ clock }) => {
-    if (!meshRef.current) return;
+    if (!meshRef.current || !matRef.current) return;
     const t = clock.getElapsedTime();
-    // Subtle bob + scale on hover
-    const targetScale = hovered ? 1.35 : 1.0;
-    meshRef.current.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), 0.12);
+    const baseScale = selected ? 1.3 : hovered ? 1.25 : dimmed ? 0.78 : 1.0;
+    const pulse = selected ? 1 + Math.sin(t * 3) * 0.06 : 1;
+    const targetScale = baseScale * pulse;
+    meshRef.current.scale.lerp(
+      new THREE.Vector3(targetScale, targetScale, targetScale),
+      0.14,
+    );
     meshRef.current.position.y =
       position[1] + Math.sin(t * 1.2 + section.num) * 0.18;
-    const mat = meshRef.current.material as THREE.MeshStandardMaterial;
-    mat.emissiveIntensity = hovered ? 1.4 : 0.85;
+    const targetEmissive = selected ? 1.6 : hovered ? 1.4 : dimmed ? 0.25 : 0.85;
+    matRef.current.emissiveIntensity = THREE.MathUtils.lerp(
+      matRef.current.emissiveIntensity,
+      targetEmissive,
+      0.12,
+    );
+    matRef.current.opacity = THREE.MathUtils.lerp(
+      matRef.current.opacity,
+      dimmed ? 0.45 : 1.0,
+      0.12,
+    );
+    matRef.current.transparent = dimmed;
   });
 
   return (
@@ -63,11 +86,14 @@ function SectionNode({ section, position, onSelect }: SectionNodeProps) {
       >
         <sphereGeometry args={[0.65, 32, 32]} />
         <meshStandardMaterial
+          ref={matRef}
           color="#ffffff"
           emissive={section.color}
           emissiveIntensity={0.85}
           roughness={0.3}
           metalness={0.4}
+          transparent={false}
+          opacity={1}
         />
       </mesh>
       <Text
@@ -80,11 +106,11 @@ function SectionNode({ section, position, onSelect }: SectionNodeProps) {
       >
         {section.num}
       </Text>
-      {hovered && (
+      {(hovered || selected) && (
         <Text
           position={[0, 1.2, 0]}
-          fontSize={0.32}
-          color="#e2e5ed"
+          fontSize={selected ? 0.36 : 0.32}
+          color={selected ? '#ffffff' : '#e2e5ed'}
           anchorX="center"
           anchorY="middle"
           outlineWidth={0.02}
@@ -161,21 +187,25 @@ function CenterAgentOrb({ liveAgentCount }: CenterAgentOrbProps) {
 
 interface OrbitingSectionsProps {
   sections: GuideSection[];
+  selectedId: string | null;
   onSelect: (id: string) => void;
 }
 
-function OrbitingSections({ sections, onSelect }: OrbitingSectionsProps) {
+function OrbitingSections({
+  sections,
+  selectedId,
+  onSelect,
+}: OrbitingSectionsProps) {
   const groupRef = useRef<THREE.Group>(null!);
 
   useFrame(({ clock }) => {
     if (!groupRef.current) return;
-    // Slow orbital rotation
-    groupRef.current.rotation.y = clock.getElapsedTime() * 0.08;
+    const speed = selectedId ? 0.04 : 0.08;
+    groupRef.current.rotation.y = clock.getElapsedTime() * speed;
   });
 
-  // Place 12 sections on a tilted ring
   const radius = 4.6;
-  const tilt = -0.18; // radians
+  const tilt = -0.18;
 
   return (
     <group ref={groupRef} rotation={[tilt, 0, 0]}>
@@ -183,6 +213,8 @@ function OrbitingSections({ sections, onSelect }: OrbitingSectionsProps) {
         const angle = (i / sections.length) * Math.PI * 2;
         const x = Math.cos(angle) * radius;
         const z = Math.sin(angle) * radius;
+        const isSelected = selectedId === section.id;
+        const isDimmed = !!selectedId && !isSelected;
         return (
           <Float
             key={section.id}
@@ -194,6 +226,8 @@ function OrbitingSections({ sections, onSelect }: OrbitingSectionsProps) {
               section={section}
               position={[x, 0, z]}
               onSelect={onSelect}
+              selected={isSelected}
+              dimmed={isDimmed}
             />
           </Float>
         );
@@ -204,12 +238,14 @@ function OrbitingSections({ sections, onSelect }: OrbitingSectionsProps) {
 
 interface GuideOrbSceneProps {
   sections: GuideSection[];
+  selectedId: string | null;
   liveAgentCount: number;
   onSelect: (id: string) => void;
 }
 
 export default function GuideOrbScene({
   sections,
+  selectedId,
   liveAgentCount,
   onSelect,
 }: GuideOrbSceneProps) {
@@ -226,9 +262,12 @@ export default function GuideOrbScene({
       <Stars radius={50} depth={40} count={1200} factor={3} fade speed={0.5} />
 
       <CenterAgentOrb liveAgentCount={liveAgentCount} />
-      <OrbitingSections sections={sections} onSelect={onSelect} />
+      <OrbitingSections
+        sections={sections}
+        selectedId={selectedId}
+        onSelect={onSelect}
+      />
 
-      {/* Ground hint */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -3.2, 0]}>
         <planeGeometry args={[40, 40]} />
         <meshStandardMaterial color="#0a0b10" transparent opacity={0.3} />
@@ -239,7 +278,7 @@ export default function GuideOrbScene({
         minDistance={7}
         maxDistance={18}
         autoRotate
-        autoRotateSpeed={0.18}
+        autoRotateSpeed={selectedId ? 0.08 : 0.18}
         target={[0, 0, 0]}
       />
     </Canvas>
