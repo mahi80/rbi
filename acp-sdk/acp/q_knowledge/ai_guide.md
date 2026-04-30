@@ -62,6 +62,8 @@ Resolution order:
 
 **BU scoping**: `bu_head` is pinned to a `bu_name`. `POST /api/onboarding/{id}/bu-approve` refuses cross-BU approvals; `GET /api/onboarding` scopes the list by `bu_name`. admin/cio bypass.
 
+**Login allowlist** (`ALLOWED_EMAILS` env var, separate from role assignment): comma-separated; entries may be exact emails (`alice@bank.com`) or domain suffixes (`@bank.com`). Empty = open SSO. Adding to `/admin/users` ≠ allowing login — orthogonal gates.
+
 ## ACPSwarm — fleet of 200+ agents under one budget
 
 `ACPSwarm` (`acp/controls/swarm.py`) wraps N `ACPGuard` instances and adds global controls per-agent guards can't enforce: shared cost budget, cross-agent loop detection (A→B→C→A cycles), concurrency cap, rate limit, global iteration cap.
