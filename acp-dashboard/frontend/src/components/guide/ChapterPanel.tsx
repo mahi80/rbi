@@ -39,10 +39,13 @@ import { CHAPTER_Q_PROMPTS } from '../../data/chapter_q_prompts';
 import { CHAPTERS, type ChapterCard } from '../../data/guide_chapters';
 import { useGuideStore } from '../../store/useGuideStore';
 
-// Chapter IDs where Q's smart-interview configurator is available.
-// Phase 1 = Onboarding only. Phase 3 will extend to Org Setup, License,
-// Compliance.
-const SMART_INTERVIEW_CHAPTERS = new Set(['onboard']);
+// Chapter IDs where Q's smart-interview configurator is available, mapped
+// to the backend chapter key for the question tree.
+// Phase 1 added 'onboard'. Phase 3 added 'organization-setup'.
+const SMART_INTERVIEW_CHAPTERS: Record<string, 'onboard' | 'organization-setup'> = {
+  'onboard': 'onboard',
+  'organization-setup': 'organization-setup',
+};
 
 // Re-export ChapterCard for any legacy importers.
 export type { ChapterCard };
@@ -99,7 +102,8 @@ export default function ChapterPanel({
   // Smart-interview mode — when active, replaces the chapter content with
   // Q's conversational configurator. Reset whenever the chapter changes.
   const [showInterview, setShowInterview] = useState(false);
-  const smartInterviewAvailable = SMART_INTERVIEW_CHAPTERS.has(chapter.id);
+  const interviewChapterKey = SMART_INTERVIEW_CHAPTERS[chapter.id];
+  const smartInterviewAvailable = !!interviewChapterKey;
 
   // Are we already on this chapter's destination? If so, show "Done →
   // Next chapter" instead of "Go to {cta}". The next-chapter pointer
@@ -130,7 +134,7 @@ export default function ChapterPanel({
   // Smart-interview takes over the panel content when active. Same outer
   // chrome (so Prev/Next chapter ribbon stays visible) but the body is
   // QSmartInterview's chat bubbles instead of the chapter detail.
-  if (showInterview && floating) {
+  if (showInterview && floating && interviewChapterKey) {
     return (
       <div
         key={`${chapter.id}-interview`}
@@ -142,7 +146,10 @@ export default function ChapterPanel({
           color: '#0f172a',
         }}
       >
-        <QSmartInterview onExit={() => setShowInterview(false)} />
+        <QSmartInterview
+          chapter={interviewChapterKey}
+          onExit={() => setShowInterview(false)}
+        />
       </div>
     );
   }

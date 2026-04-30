@@ -502,3 +502,234 @@ def _slugify(text: str, max_len: int = 60) -> str:
     s = text.lower().strip()
     s = _re.sub(r"[^a-z0-9]+", "_", s).strip("_")
     return s[:max_len] or "new_agent"
+
+
+# ── Phase 3: Organization Setup synthesizer ─────────────────────────────
+
+
+# Industry → starter BU/process suggestions. The operator can edit/extend
+# on the /organization page; this just gives them a non-empty starting
+# point so they're not staring at an empty list. Each BU has 1-3 starter
+# processes that are typical for that industry.
+_INDUSTRY_STARTER_BUS: dict[str, list[dict[str, Any]]] = {
+    "bank": [
+        {"name": "Lending", "code": "LEN", "region": "IN",
+         "processes": [
+             {"name": "loan_origination", "risk_default": "MEDIUM"},
+             {"name": "credit_underwriting", "risk_default": "HIGH"},
+             {"name": "loan_disbursement", "risk_default": "HIGH"},
+         ]},
+        {"name": "Treasury", "code": "TRE", "region": "IN",
+         "processes": [
+             {"name": "liquidity_management", "risk_default": "MEDIUM"},
+         ]},
+        {"name": "Customer Support", "code": "CS", "region": "IN",
+         "processes": [
+             {"name": "customer_query_resolution", "risk_default": "LOW"},
+         ]},
+    ],
+    "nbfc": [
+        {"name": "Lending", "code": "LEN", "region": "IN",
+         "processes": [
+             {"name": "loan_origination", "risk_default": "MEDIUM"},
+             {"name": "credit_scoring", "risk_default": "HIGH"},
+             {"name": "collections", "risk_default": "MEDIUM"},
+         ]},
+    ],
+    "insurance": [
+        {"name": "Underwriting", "code": "UW", "region": "IN",
+         "processes": [
+             {"name": "policy_underwriting", "risk_default": "HIGH"},
+             {"name": "fraud_detection", "risk_default": "MEDIUM"},
+         ]},
+        {"name": "Claims", "code": "CLM", "region": "IN",
+         "processes": [
+             {"name": "claims_processing", "risk_default": "MEDIUM"},
+         ]},
+    ],
+    "fintech": [
+        {"name": "Wealth", "code": "WEA", "region": "IN",
+         "processes": [
+             {"name": "portfolio_advice", "risk_default": "MEDIUM"},
+         ]},
+        {"name": "Lending", "code": "LEN", "region": "IN",
+         "processes": [
+             {"name": "credit_scoring", "risk_default": "HIGH"},
+         ]},
+    ],
+    "healthcare": [
+        {"name": "Clinical", "code": "CLN", "region": "IN",
+         "processes": [
+             {"name": "diagnostic_assist", "risk_default": "HIGH"},
+         ]},
+        {"name": "Operations", "code": "OPS", "region": "IN",
+         "processes": [
+             {"name": "scheduling", "risk_default": "LOW"},
+         ]},
+    ],
+    "manufacturing": [
+        {"name": "Operations", "code": "OPS", "region": "IN",
+         "processes": [
+             {"name": "predictive_maintenance", "risk_default": "MEDIUM"},
+             {"name": "quality_inspection", "risk_default": "MEDIUM"},
+         ]},
+        {"name": "Supply Chain", "code": "SC", "region": "IN",
+         "processes": [
+             {"name": "demand_forecasting", "risk_default": "LOW"},
+         ]},
+    ],
+    "tech": [
+        {"name": "Engineering", "code": "ENG", "region": "IN",
+         "processes": [
+             {"name": "code_review_assist", "risk_default": "LOW"},
+         ]},
+        {"name": "Customer Success", "code": "CS", "region": "IN",
+         "processes": [
+             {"name": "customer_chat", "risk_default": "LOW"},
+         ]},
+    ],
+    "govt": [
+        {"name": "Citizen Services", "code": "CIT", "region": "IN",
+         "processes": [
+             {"name": "service_request_handling", "risk_default": "MEDIUM"},
+         ]},
+    ],
+    "other": [
+        {"name": "Operations", "code": "OPS", "region": "IN",
+         "processes": [
+             {"name": "general_workflow", "risk_default": "MEDIUM"},
+         ]},
+    ],
+}
+
+
+# Jurisdiction-bundle key → (frameworks list, regions list)
+_JURISDICTION_FRAMEWORKS: dict[str, tuple[list[str], list[str]]] = {
+    "india_only": (["rbi_free_ai", "dpdpa"], ["IN"]),
+    "eu_only":    (["eu_ai_act", "gdpr"], ["EU"]),
+    "us_only":    (["nist_ai_rmf"], ["US"]),
+    "uk_only":    (["uk_ai_framework", "uk_gdpr"], ["UK"]),
+    "india_eu":   (["rbi_free_ai", "dpdpa", "eu_ai_act", "gdpr"], ["IN", "EU"]),
+    "multi":      (["rbi_free_ai", "dpdpa", "eu_ai_act", "gdpr",
+                    "nist_ai_rmf", "uk_ai_framework", "owasp_llm"],
+                   ["IN", "EU", "US", "UK"]),
+}
+
+
+def synthesize_organization(answers: dict[str, Any]) -> dict[str, Any]:
+    """Turn organization-setup interview answers into a draft org config.
+
+    Expected ``answers`` shape::
+
+        {
+            "organization_name": str,
+            "industry": "bank" | "nbfc" | "insurance" | "fintech" |
+                        "healthcare" | "manufacturing" | "tech" | "govt" |
+                        "other",
+            "jurisdictions": "india_only" | "eu_only" | "us_only" | "uk_only" |
+                             "india_eu" | "multi",
+            "primary_regulator": "rbi" | "sebi" | "irdai" | "ec_ai_office" |
+                                 "ico" | "ftc" | "other",
+        }
+
+    Returns::
+
+        {
+            "blocked": False,
+            "profile": "<industry>",
+            "proposed_config": {
+                "organization_name": str,
+                "industry": str,
+                "primary_regulator": str,
+                "regions": list[str],
+                "compliance_frameworks": list[str],
+                "starter_business_units": list[BU],
+            },
+            "reasoning": list[{field, why}],
+        }
+    """
+    org_name = str(answers.get("organization_name") or "").strip()
+    industry = str(answers.get("industry") or "other").strip().lower()
+    jurisdictions_key = str(answers.get("jurisdictions") or "india_only")
+    primary_regulator = str(answers.get("primary_regulator") or "other")
+
+    # Frameworks + regions from jurisdictions
+    frameworks, regions = _JURISDICTION_FRAMEWORKS.get(
+        jurisdictions_key, _JURISDICTION_FRAMEWORKS["india_only"])
+    frameworks = list(frameworks)  # mutable copy
+
+    # Apply starter BUs for the industry, default region = first jurisdiction
+    starter_bus_template = _INDUSTRY_STARTER_BUS.get(
+        industry, _INDUSTRY_STARTER_BUS["other"])
+    primary_region = regions[0] if regions else "IN"
+    starter_bus = []
+    for bu in starter_bus_template:
+        starter_bus.append({
+            "name": bu["name"],
+            "code": bu["code"],
+            "region": primary_region,
+            "active": True,
+            "annual_budget": 0,
+            "currency": "INR" if primary_region == "IN" else "USD",
+            "cost_center": "",
+            "processes": [
+                {
+                    "name": p["name"],
+                    "code": p["name"][:8].upper().replace("_", ""),
+                    "risk_default": p.get("risk_default", "MEDIUM"),
+                    "owner_email": "",
+                    "budget_per_agent": 5.0,
+                    "active": True,
+                    "sub_processes": [],
+                }
+                for p in bu.get("processes", [])
+            ],
+        })
+
+    # Reasoning
+    reasoning: list[dict[str, str]] = []
+    reasoning.append(_reason(
+        "compliance_frameworks",
+        f"Frameworks {', '.join(frameworks)} — derived from your "
+        f"jurisdictions ({jurisdictions_key.replace('_', ' + ')}). "
+        f"You can drop or add on the form.",
+    ))
+    reasoning.append(_reason(
+        "starter_business_units",
+        f"Drafted {len(starter_bus)} starter BU(s) typical for "
+        f"a **{industry}** organisation. Each has 1-3 starter processes "
+        f"so the Onboard chapter has something to point at when you "
+        f"register your first agent.",
+    ))
+    if industry in ("bank", "nbfc") and "rbi_free_ai" in frameworks:
+        reasoning.append(_reason(
+            "primary_regulator",
+            f"Primary regulator '{primary_regulator}' + RBI FREE-AI in "
+            f"the framework set — Q's onboarding advisor will hard-block "
+            f"any TIER_3 (autonomous) agents on Lending / Treasury BUs "
+            f"per RBI Rec 18.",
+        ))
+    if jurisdictions_key in ("eu_only", "india_eu", "multi"):
+        reasoning.append(_reason(
+            "_eu_ai_act_note",
+            "EU AI Act applies — when you onboard agents in regulated "
+            "use cases (Annex III), the classification wizard at "
+            "/eu-ai-act becomes mandatory before going live in the EU.",
+        ))
+
+    return {
+        "blocked": False,
+        "block_reason": None,
+        "profile": industry,
+        "proposed_config": {
+            "organization_name": org_name,
+            "industry": industry,
+            "primary_regulator": primary_regulator,
+            "regions": regions,
+            "compliance_frameworks": frameworks,
+            "starter_business_units": starter_bus,
+        },
+        "reasoning": reasoning,
+        "annex_iii_match": None,
+        "needs_eu_wizard": False,
+    }

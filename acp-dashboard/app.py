@@ -5442,6 +5442,7 @@ async def q_smart_interview(request: Request):
     except Exception:
         body = {}
     turns = body.get("turns") or []
+    chapter = str(body.get("chapter") or "onboard")
     if not isinstance(turns, list):
         return JSONResponse(status_code=400, content={
             "error": "turns must be a list of {question_id, answer} objects",
@@ -5456,7 +5457,7 @@ async def q_smart_interview(request: Request):
         pass
     try:
         import q_smart_interview as _qsi
-        step = _qsi.next_step(turns)
+        step = _qsi.next_step(turns, chapter=chapter)
     except Exception as exc:
         logger.warning(f"[Q-interview] state-machine crashed: {exc}")
         return JSONResponse(status_code=500, content={

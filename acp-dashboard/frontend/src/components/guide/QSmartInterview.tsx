@@ -25,6 +25,7 @@ import {
 } from '@ant-design/icons';
 import api from '../../api/client';
 import { useOnboardingDraft, type OnboardingDraft, type DraftReason } from '../../store/useOnboardingDraft';
+import { useOrgDraft, type OrgDraft } from '../../store/useOrgDraft';
 
 interface QuestionOption {
   value: string | boolean;
@@ -45,14 +46,18 @@ interface InterviewTurn {
   answer: string | boolean;
 }
 
+/** Phase 3: result shape is union — onboarding fields OR org-setup fields,
+ *  depending on chapter. The component renders a chapter-specific
+ *  ResultCard so the right fields show up. */
 interface SynthesizerResult {
   blocked: boolean;
   block_reason: string | null;
   profile: string | null;
-  proposed_config: OnboardingDraft;
+  proposed_config: OnboardingDraft & OrgDraft;
   reasoning: DraftReason[];
   annex_iii_match: string | null;
   needs_eu_wizard: boolean;
+  error?: string;
 }
 
 interface InterviewStep {
@@ -65,6 +70,10 @@ interface Props {
   /** Called when the user wants to bail out of the interview and go back
    *  to the chapter view (or close the panel). */
   onExit: () => void;
+  /** Which chapter the interview drives. Selects the question tree on
+   *  the backend and the destination + draft store on Apply. Default
+   *  is "onboard" for backward compat. */
+  chapter?: 'onboard' | 'organization-setup';
 }
 
 const PROFILE_COLOR: Record<string, string> = {
@@ -79,9 +88,10 @@ const PROFILE_LABEL: Record<string, string> = {
   strict: 'Strict',
 };
 
-export default function QSmartInterview({ onExit }: Props) {
+export default function QSmartInterview({ onExit, chapter = 'onboard' }: Props) {
   const navigate = useNavigate();
-  const setDraft = useOnboardingDraft((s) => s.setDraft);
+  const setOnboardDraft = useOnboardingDraft((s) => s.setDraft);
+  const setOrgDraft = useOrgDraft((s) => s.setDraft);
   const [turns, setTurns] = useState<InterviewTurn[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<InterviewQuestion | null>(null);
   const [result, setResult] = useState<SynthesizerResult | null>(null);
@@ -93,7 +103,7 @@ export default function QSmartInterview({ onExit }: Props) {
   useEffect(() => {
     void postNext([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [chapter]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
@@ -102,7 +112,10 @@ export default function QSmartInterview({ onExit }: Props) {
   async function postNext(currentTurns: InterviewTurn[]) {
     setLoading(true);
     try {
-      const r = await api.post<InterviewStep>('/api/ai/q/smart-interview', { turns: currentTurns });
+      const r = await api.post<InterviewStep>('/api/ai/q/smart-interview', {
+        turns: currentTurns,
+        chapter,
+      });
       const step = r.data;
       if (step.done && step.result) {
         setResult(step.result);
@@ -127,12 +140,18 @@ export default function QSmartInterview({ onExit }: Props) {
 
   function applyDraftAndNavigate() {
     if (!result || result.blocked || !result.profile) return;
-    setDraft(result.proposed_config, result.reasoning, result.profile, {
-      needsEuWizard: result.needs_eu_wizard,
-      annexIiiMatch: result.annex_iii_match,
-    });
-    message.success('Q drafted your config. Review and submit.');
-    navigate('/onboard?from=q-interview');
+    if (chapter === 'organization-setup') {
+      setOrgDraft(result.proposed_config as OrgDraft, result.reasoning, result.profile);
+      message.success('Q drafted your organisation config. Review and save.');
+      navigate('/organization?from=q-interview');
+    } else {
+      setOnboardDraft(result.proposed_config as OnboardingDraft, result.reasoning, result.profile, {
+        needsEuWizard: result.needs_eu_wizard,
+        annexIiiMatch: result.annex_iii_match,
+      });
+      message.success('Q drafted your config. Review and submit.');
+      navigate('/onboard?from=q-interview');
+    }
   }
 
   return (
@@ -246,7 +265,13 @@ export default function QSmartInterview({ onExit }: Props) {
       )}
 
       {/* Final synthesis */}
-      {result && <ResultCard result={result} onApply={applyDraftAndNavigate} />}
+      {result && (
+        <ResultCard
+          result={result}
+          chapter={chapter}
+          onApply={applyDraftAndNavigate}
+        />
+      )}
 
       {/* Always-visible escape hatch */}
       <div style={{ marginTop: 'auto', paddingTop: 12 }}>
@@ -326,9 +351,11 @@ function TurnBubble({ turn }: { turn: InterviewTurn }) {
 
 function ResultCard({
   result,
+  chapter,
   onApply,
 }: {
   result: SynthesizerResult;
+  chapter: 'onboard' | 'organization-setup';
   onApply: () => void;
 }) {
   if (result.blocked) {
@@ -354,8 +381,12 @@ function ResultCard({
   if (!result.profile) return null;
 
   const cfg = result.proposed_config;
-  const profileColor = PROFILE_COLOR[result.profile] || '#6366f1';
-  const profileLabel = PROFILE_LABEL[result.profile] || result.profile;
+  const profileColor = chapter === 'organization-setup'
+    ? '#6366f1'
+    : (PROFILE_COLOR[result.profile] || '#6366f1');
+  const profileLabel = chapter === 'organization-setup'
+    ? `${result.profile} org`
+    : (PROFILE_LABEL[result.profile] || result.profile);
   const controlsCount = cfg.enabled_controls?.length ?? 0;
 
   return (
@@ -369,30 +400,59 @@ function ResultCard({
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
         <Tag color={profileColor} style={{ fontWeight: 700, margin: 0 }}>
-          {profileLabel} profile
+          {profileLabel}{chapter === 'onboard' ? ' profile' : ''}
         </Tag>
         <span style={{ fontSize: 11, color: '#64748b' }}>
           Q's recommendation
         </span>
       </div>
 
-      {/* Headline numbers */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: '1fr 1fr',
-          gap: 6,
-          marginBottom: 10,
-          fontSize: 12,
-        }}
-      >
-        <KV label="Tier" value={cfg.autonomy_tier} />
-        <KV label="Criticality" value={cfg.criticality} />
-        <KV label="Cost / iter" value={cfg.cost_budget != null ? `$${cfg.cost_budget}` : '—'} />
-        <KV label="Max iter" value={cfg.max_iterations} />
-        <KV label="PII mode" value={cfg.memory_pii_mode} />
-        <KV label="Controls" value={`${controlsCount} active`} />
-      </div>
+      {/* Headline numbers — chapter-specific. */}
+      {chapter === 'onboard' && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: 6,
+            marginBottom: 10,
+            fontSize: 12,
+          }}
+        >
+          <KV label="Tier" value={cfg.autonomy_tier} />
+          <KV label="Criticality" value={cfg.criticality} />
+          <KV label="Cost / iter" value={cfg.cost_budget != null ? `$${cfg.cost_budget}` : '—'} />
+          <KV label="Max iter" value={cfg.max_iterations} />
+          <KV label="PII mode" value={cfg.memory_pii_mode} />
+          <KV label="Controls" value={`${controlsCount} active`} />
+        </div>
+      )}
+
+      {chapter === 'organization-setup' && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: 6,
+            marginBottom: 10,
+            fontSize: 12,
+          }}
+        >
+          <KV label="Org" value={cfg.organization_name} />
+          <KV label="Industry" value={cfg.industry} />
+          <KV label="Regulator" value={cfg.primary_regulator} />
+          <KV label="Regions" value={(cfg.regions || []).join(', ') || '—'} />
+          <KV label="BUs" value={`${cfg.starter_business_units?.length ?? 0} starter`} />
+          <KV
+            label="Processes"
+            value={
+              `${(cfg.starter_business_units || []).reduce(
+                (n, b) => n + (b.processes?.length || 0),
+                0,
+              )} starter`
+            }
+          />
+        </div>
+      )}
 
       {/* Frameworks */}
       {cfg.compliance_frameworks && cfg.compliance_frameworks.length > 0 && (
@@ -402,6 +462,22 @@ function ResultCard({
             {cfg.compliance_frameworks.map((f) => (
               <Tag key={f} color="blue" style={{ margin: 0, fontSize: 10 }}>
                 {f}
+              </Tag>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Starter BU list — org-setup only */}
+      {chapter === 'organization-setup' && cfg.starter_business_units && (
+        <div style={{ marginBottom: 10 }}>
+          <div style={{ fontSize: 11, color: '#64748b', marginBottom: 4 }}>
+            Starter business units
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {cfg.starter_business_units.map((bu) => (
+              <Tag key={bu.code} color="purple" style={{ margin: 0, fontSize: 10 }}>
+                {bu.name} ({bu.processes?.length || 0})
               </Tag>
             ))}
           </div>

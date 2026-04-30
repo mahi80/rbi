@@ -1,4 +1,4 @@
-"""Q smart-interview state machine — Phase 1+2.
+"""Q smart-interview state machine — Phases 1-3.
 
 Drives a 3-5 question conversation between Q and the operator. The
 frontend renders one question at a time as a chat bubble + quick-reply
@@ -7,10 +7,16 @@ turns to ``/api/ai/q/smart-interview`` and we either return the next
 question or the synthesized config.
 
 Stateless on the server (the frontend is the source of truth for the
-``turns`` list); we just decide what to ask next based on what's been
-answered so far.
+``turns`` list + the chapter context); we just decide what to ask next
+based on what's been answered so far.
 
-Question tree:
+Phase 3 makes the state machine chapter-aware. Each chapter has its own
+question tree + synthesizer:
+
+  chapter="onboard"             — onboarding wizard pre-fill (Phase 1+2)
+  chapter="organization-setup"  — org config + BU starter set (Phase 3)
+
+Onboarding question tree:
 
   Q1  one_liner            free text
   Q2  action_class         pills: inform / write / money
@@ -21,6 +27,14 @@ Question tree:
   Q6  volume               pills: low / medium / high
        (skipped if money — strict profile already locked, volume only
         affects cost headroom)
+
+Organization-setup question tree:
+
+  Q1  organization_name    free text
+  Q2  industry             pills: bank / insurance / fintech / healthcare /
+                                   manufacturing / tech / govt / other
+  Q3  jurisdictions        pills: EU / India / US / UK / Multi-region
+  Q4  primary_regulator    pills: RBI / SEC / FCA / ECB / FFIEC / Other
 
 After the final required question we synthesize and return done=True.
 """
@@ -129,6 +143,105 @@ _QUESTIONS: dict[str, dict[str, Any]] = {
         ],
         "kind": "pill",
     },
+
+    # ── Organization Setup question bank (Phase 3) ──
+    "organization_name": {
+        "id": "organization_name",
+        "prompt": "What's your organisation called?",
+        "placeholder": "e.g. ITC Limited; Acme Bank; Globex Insurance",
+        "options": None,
+        "kind": "text",
+    },
+    "industry": {
+        "id": "industry",
+        "prompt": "What industry are you in?",
+        "placeholder": None,
+        "options": [
+            {"value": "bank",
+             "label": "Banking",
+             "hint": "Commercial bank, SFB, payments bank — RBI FREE-AI primary."},
+            {"value": "nbfc",
+             "label": "NBFC / lending",
+             "hint": "Non-bank lender — RBI Master Direction on Digital Lending."},
+            {"value": "insurance",
+             "label": "Insurance",
+             "hint": "Life / general / health insurance — IRDAI."},
+            {"value": "fintech",
+             "label": "Fintech",
+             "hint": "Payments, wealth, lending tech — usually multi-regulator."},
+            {"value": "healthcare",
+             "label": "Healthcare",
+             "hint": "Hospital / lab / pharma / health-tech — HIPAA + ABDM."},
+            {"value": "manufacturing",
+             "label": "Manufacturing",
+             "hint": "Industrial / supply-chain — generally lighter regulation."},
+            {"value": "tech",
+             "label": "Tech / SaaS",
+             "hint": "Software, AI, internet — privacy regs are the main pressure."},
+            {"value": "govt",
+             "label": "Government / public sector",
+             "hint": "Central / state / PSU — sector-specific rules."},
+            {"value": "other",
+             "label": "Other",
+             "hint": "Pick the closest match; you can refine BUs later."},
+        ],
+        "kind": "pill",
+    },
+    "jurisdictions": {
+        "id": "jurisdictions",
+        "prompt": "Where do your customers / operations live?",
+        "placeholder": None,
+        "options": [
+            {"value": "india_only",
+             "label": "India only",
+             "hint": "DPDPA + RBI/SEBI/IRDAI rules. No EU AI Act exposure."},
+            {"value": "eu_only",
+             "label": "EU / EEA only",
+             "hint": "GDPR + EU AI Act. Strictest privacy regime."},
+            {"value": "us_only",
+             "label": "US only",
+             "hint": "Sector-specific (HIPAA, GLBA, FCRA). NIST AI RMF voluntary."},
+            {"value": "uk_only",
+             "label": "UK only",
+             "hint": "UK GDPR + sectoral. EU AI Act doesn't bind, but watch."},
+            {"value": "india_eu",
+             "label": "India + EU",
+             "hint": "Common combo — RBI + DPDPA + GDPR + EU AI Act."},
+            {"value": "multi",
+             "label": "Multi-region (3+)",
+             "hint": "All major frameworks — pick stricter floor on each control."},
+        ],
+        "kind": "pill",
+    },
+    "primary_regulator": {
+        "id": "primary_regulator",
+        "prompt": "Which regulator is most likely to audit you first?",
+        "placeholder": None,
+        "options": [
+            {"value": "rbi",
+             "label": "RBI",
+             "hint": "Reserve Bank of India — banks, NBFCs, payments."},
+            {"value": "sebi",
+             "label": "SEBI",
+             "hint": "Securities and Exchange Board — brokers, AMCs, exchanges."},
+            {"value": "irdai",
+             "label": "IRDAI",
+             "hint": "Insurance Regulatory and Development Authority."},
+            {"value": "ec_ai_office",
+             "label": "EU AI Office",
+             "hint": "EU AI Act enforcement (Art 64–69)."},
+            {"value": "ico",
+             "label": "ICO (UK)",
+             "hint": "UK data-protection regulator."},
+            {"value": "ftc",
+             "label": "FTC (US)",
+             "hint": "US Federal Trade Commission — algorithmic-fairness focus."},
+            {"value": "other",
+             "label": "Other / multiple",
+             "hint": "We'll add all the frameworks that fit your jurisdictions."},
+        ],
+        "kind": "pill",
+    },
 }
 
 
@@ -146,50 +259,87 @@ def _turns_to_answers(turns: list[dict[str, Any]]) -> dict[str, Any]:
     return answers
 
 
-def next_step(turns: list[dict[str, Any]]) -> dict[str, Any]:
+def _next_step_onboard(answers: dict[str, Any]) -> dict[str, Any]:
+    """Onboarding chapter question tree (Phase 1+2)."""
+    if not answers.get("one_liner"):
+        return {"done": False, "question": _QUESTIONS["one_liner"]}
+    if "action_class" not in answers:
+        return {"done": False, "question": _QUESTIONS["action_class"]}
+    if "is_swarm" not in answers:
+        return {"done": False, "question": _QUESTIONS["is_swarm"]}
+    if answers.get("is_swarm") and "subagent_count" not in answers:
+        return {"done": False, "question": _QUESTIONS["subagent_count"]}
+    if "is_public_facing" not in answers:
+        return {"done": False, "question": _QUESTIONS["is_public_facing"]}
+    if answers.get("action_class") != "money" and "volume" not in answers:
+        return {"done": False, "question": _QUESTIONS["volume"]}
+    result = _syn.synthesize(answers)
+    return {"done": True, "result": result, "answers": answers}
+
+
+def _next_step_org_setup(answers: dict[str, Any]) -> dict[str, Any]:
+    """Organization Setup chapter question tree (Phase 3)."""
+    if not answers.get("organization_name"):
+        return {"done": False, "question": _QUESTIONS["organization_name"]}
+    if "industry" not in answers:
+        return {"done": False, "question": _QUESTIONS["industry"]}
+    if "jurisdictions" not in answers:
+        return {"done": False, "question": _QUESTIONS["jurisdictions"]}
+    if "primary_regulator" not in answers:
+        return {"done": False, "question": _QUESTIONS["primary_regulator"]}
+    result = _syn.synthesize_organization(answers)
+    return {"done": True, "result": result, "answers": answers}
+
+
+_CHAPTER_HANDLERS = {
+    "onboard": _next_step_onboard,
+    "organization-setup": _next_step_org_setup,
+}
+
+
+def next_step(
+    turns: list[dict[str, Any]],
+    chapter: str = "onboard",
+) -> dict[str, Any]:
     """Return either the next question to ask, or the synthesized config.
+
+    ``chapter`` selects which question tree + synthesizer to drive. Defaults
+    to "onboard" for backward compat with Phase 1+2 callers.
 
     Response shape:
         {"done": False, "question": {...}}   # ask this next
         {"done": True,  "result":   {...}}   # synthesizer output
         {"done": True,  "result":   {"blocked": True, ...}}   # hard refuse
     """
+    handler = _CHAPTER_HANDLERS.get(chapter)
+    if handler is None:
+        # Unknown chapter — return done with an empty result rather than
+        # raising. The frontend handles this by falling back to the
+        # standard chapter view.
+        return {
+            "done": True,
+            "result": {
+                "blocked": False,
+                "profile": None,
+                "proposed_config": {},
+                "reasoning": [],
+                "error": f"Smart interview not available for chapter '{chapter}'",
+            },
+        }
     answers = _turns_to_answers(turns)
-
-    # Q1 — one-liner is the gate. Until we have it, nothing else matters.
-    if not answers.get("one_liner"):
-        return {"done": False, "question": _QUESTIONS["one_liner"]}
-
-    # Q2 — action class
-    if "action_class" not in answers:
-        return {"done": False, "question": _QUESTIONS["action_class"]}
-
-    # Q3 — single/swarm. Asked unconditionally so the synthesizer always
-    # has a definitive answer (never has to guess).
-    if "is_swarm" not in answers:
-        return {"done": False, "question": _QUESTIONS["is_swarm"]}
-
-    # Q4 — subagent count, only if swarm
-    if answers.get("is_swarm") and "subagent_count" not in answers:
-        return {"done": False, "question": _QUESTIONS["subagent_count"]}
-
-    # Q5 — public/internal
-    if "is_public_facing" not in answers:
-        return {"done": False, "question": _QUESTIONS["is_public_facing"]}
-
-    # Q6 — volume (skipped on money flows; strict profile is already locked
-    # and volume only marginally tunes cost headroom)
-    if answers.get("action_class") != "money" and "volume" not in answers:
-        return {"done": False, "question": _QUESTIONS["volume"]}
-
-    # All info we need — synthesize.
-    result = _syn.synthesize(answers)
-    return {"done": True, "result": result, "answers": answers}
+    return handler(answers)
 
 
-def list_questions() -> list[dict[str, Any]]:
-    """Return the question bank as an ordered list — useful for tests
-    and for the frontend to know the total count for a progress bar."""
-    return [_QUESTIONS[k] for k in ("one_liner", "action_class",
-                                    "is_swarm", "subagent_count",
-                                    "is_public_facing", "volume")]
+def list_questions(chapter: str = "onboard") -> list[dict[str, Any]]:
+    """Return the question bank as an ordered list for a chapter — useful
+    for tests and for the frontend to know the total count for a
+    progress bar."""
+    if chapter == "onboard":
+        keys = ("one_liner", "action_class", "is_swarm", "subagent_count",
+                "is_public_facing", "volume")
+    elif chapter == "organization-setup":
+        keys = ("organization_name", "industry", "jurisdictions",
+                "primary_regulator")
+    else:
+        keys = ()
+    return [_QUESTIONS[k] for k in keys if k in _QUESTIONS]

@@ -400,3 +400,118 @@ def test_swarm_workflow_budget_capped_at_500():
         "volume": "high",
     })
     assert out["proposed_config"]["workflow_budget"] <= 500.0
+
+
+# ── Phase 3: Organization Setup synthesizer ────────────────────────────
+
+
+def test_org_setup_indian_bank_picks_rbi_frameworks():
+    out = syn.synthesize_organization({
+        "organization_name": "Acme Bank Ltd",
+        "industry": "bank",
+        "jurisdictions": "india_only",
+        "primary_regulator": "rbi",
+    })
+    assert out["blocked"] is False
+    cfg = out["proposed_config"]
+    assert "rbi_free_ai" in cfg["compliance_frameworks"]
+    assert "dpdpa" in cfg["compliance_frameworks"]
+    assert "eu_ai_act" not in cfg["compliance_frameworks"]
+    assert "IN" in cfg["regions"]
+    # Bank starter BUs include Lending
+    bu_names = [b["name"] for b in cfg["starter_business_units"]]
+    assert "Lending" in bu_names
+
+
+def test_org_setup_indian_eu_includes_both_frameworks():
+    out = syn.synthesize_organization({
+        "organization_name": "Globex Ltd",
+        "industry": "fintech",
+        "jurisdictions": "india_eu",
+        "primary_regulator": "rbi",
+    })
+    fw = out["proposed_config"]["compliance_frameworks"]
+    assert "rbi_free_ai" in fw
+    assert "eu_ai_act" in fw
+    assert "gdpr" in fw
+
+
+def test_org_setup_starter_bus_have_processes():
+    """Every starter BU should ship with at least one process so the
+    Onboard chapter has something to point at."""
+    out = syn.synthesize_organization({
+        "organization_name": "Test",
+        "industry": "insurance",
+        "jurisdictions": "india_only",
+        "primary_regulator": "irdai",
+    })
+    for bu in out["proposed_config"]["starter_business_units"]:
+        assert len(bu["processes"]) >= 1
+        for p in bu["processes"]:
+            assert "name" in p
+            assert "risk_default" in p
+
+
+def test_org_setup_eu_only_has_no_indian_frameworks():
+    out = syn.synthesize_organization({
+        "organization_name": "Berlin SaaS GmbH",
+        "industry": "tech",
+        "jurisdictions": "eu_only",
+        "primary_regulator": "ec_ai_office",
+    })
+    fw = out["proposed_config"]["compliance_frameworks"]
+    assert "eu_ai_act" in fw
+    assert "gdpr" in fw
+    assert "rbi_free_ai" not in fw
+    assert "dpdpa" not in fw
+
+
+def test_org_setup_unknown_industry_falls_back_to_other():
+    out = syn.synthesize_organization({
+        "organization_name": "Weird Co",
+        "industry": "spaceflight",  # not in the starter dict
+        "jurisdictions": "india_only",
+        "primary_regulator": "other",
+    })
+    # Should not crash; returns at least the default 'other' BUs
+    assert len(out["proposed_config"]["starter_business_units"]) >= 1
+
+
+# ── Phase 3: Chapter dispatcher ────────────────────────────────────────
+
+
+def test_interview_chapter_dispatch_org_setup():
+    """next_step(chapter='organization-setup') asks org questions, not
+    the onboarding tree."""
+    step = qsi.next_step([], chapter="organization-setup")
+    assert step["done"] is False
+    assert step["question"]["id"] == "organization_name"
+
+
+def test_interview_org_setup_completes():
+    step = qsi.next_step(
+        [
+            {"question_id": "organization_name", "answer": "Acme"},
+            {"question_id": "industry", "answer": "bank"},
+            {"question_id": "jurisdictions", "answer": "india_only"},
+            {"question_id": "primary_regulator", "answer": "rbi"},
+        ],
+        chapter="organization-setup",
+    )
+    assert step["done"] is True
+    assert step["result"]["proposed_config"]["organization_name"] == "Acme"
+    assert step["result"]["proposed_config"]["industry"] == "bank"
+
+
+def test_interview_unknown_chapter_returns_done_with_error():
+    step = qsi.next_step([], chapter="never-heard-of-it")
+    assert step["done"] is True
+    assert "error" in step["result"]
+
+
+def test_interview_chapter_default_is_onboard():
+    """next_step() without chapter arg defaults to onboarding for
+    backward compat."""
+    step = qsi.next_step([])  # no chapter arg
+    assert step["done"] is False
+    assert step["question"]["id"] == "one_liner"
