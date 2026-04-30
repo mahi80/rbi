@@ -47,7 +47,7 @@ def test_table_name():
 def test_columns_present():
     cols = {c.name for c in UserRoleMappingModel.__table__.columns}
     assert cols == {
-        "email", "role", "bu_name",
+        "email", "role", "bu_name", "enabled",
         "created_at", "created_by", "updated_at",
     }
 
@@ -161,3 +161,60 @@ def test_valid_roles_signature():
     for r in valid:
         m = UserRoleMappingModel(email=f"{r}@x.com", role=r)
         assert m.role == r
+
+
+# ── alembic 046 — enabled flag ────────────────────────────────────────────
+
+def test_enabled_column_present_and_indexed():
+    """Schema check for the alembic 046 column."""
+    cols = {c.name for c in UserRoleMappingModel.__table__.columns}
+    assert "enabled" in cols
+    enabled_col = UserRoleMappingModel.__table__.c.enabled
+    assert enabled_col.nullable is False
+    assert enabled_col.index is True
+
+
+def test_enabled_defaults_to_true_on_insert(session):
+    """Rows inserted without an explicit enabled flag default to True."""
+    row = UserRoleMappingModel(email="default@bank.com", role="cio")
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    assert row.enabled is True
+
+
+def test_disabled_row_round_trip_and_to_dict(session):
+    """Operator can disable a row without losing it; to_dict surfaces flag."""
+    row = UserRoleMappingModel(
+        email="disabled@bank.com", role="bu_head", bu_name="treasury",
+        enabled=False,
+    )
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+
+    assert row.enabled is False
+    assert row.role == "bu_head"  # role preserved — non-destructive disable
+    assert row.bu_name == "treasury"
+
+    d = row.to_dict()
+    assert d["enabled"] is False
+    assert d["role"] == "bu_head"
+    # Re-enable and verify round-trip
+    row.enabled = True
+    session.commit()
+    session.refresh(row)
+    assert row.enabled is True
+
+
+def test_explicit_enabled_kw_persists(session):
+    """Inserting with enabled=True explicitly is identical to the default —
+    confirms the kwarg path used by POST /api/admin/users works."""
+    row = UserRoleMappingModel(email="explicit@bank.com", role="cio", enabled=True)
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    assert row.enabled is True
+    # The behaviour-level test for "disabled row is ignored by the lookup
+    # helper" lives in the post-deploy smoke chain — importing app needs
+    # PostgreSQL (see top-of-file comment).

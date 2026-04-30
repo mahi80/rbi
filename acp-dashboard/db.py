@@ -1914,6 +1914,12 @@ class UserRoleMappingModel(Base):
     email = Column(String(255), primary_key=True)
     role = Column(String(32), nullable=False, index=True)
     bu_name = Column(String(128), nullable=True, index=True)
+    # alembic 046 — non-destructive disable. When False the role lookup
+    # treats the row as absent (falls through to env-var → 'developer').
+    enabled = Column(
+        Boolean, nullable=False, default=True,
+        server_default=text("true"), index=True,
+    )
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
     created_by = Column(String(255), nullable=True)
     updated_at = Column(
@@ -1928,6 +1934,7 @@ class UserRoleMappingModel(Base):
             "email": self.email,
             "role": self.role,
             "bu_name": self.bu_name,
+            "enabled": bool(self.enabled),
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "created_by": self.created_by,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,

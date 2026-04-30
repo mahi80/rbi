@@ -4842,15 +4842,19 @@ def _lookup_user_role_mapping(email: str) -> tuple[str | None, str | None]:
     """Look up role + bu_name for an email in the user_role_mapping table.
 
     DB-driven RBAC (alembic 045). Returns (role, bu_name) on hit, or
-    (None, None) on miss / DB-unavailable. Callers fall back to env-var
-    lists in that case so fresh-deploy bootstrap still works.
+    (None, None) on miss / DB-unavailable / disabled-row. Callers fall
+    back to env-var lists in that case so fresh-deploy bootstrap still
+    works AND so a disabled user demotes to env-var grant or 'developer'.
+
+    alembic 046 added the ``enabled`` column — a disabled row is treated
+    as absent here (non-destructive disable preserves the audit trail).
     """
     if not email or not _db_available:
         return None, None
     try:
         with _db_session() as s:
             row = s.get(UserRoleMappingModel, email.lower().strip())
-            if row:
+            if row and getattr(row, "enabled", True):
                 return row.role, row.bu_name
     except Exception as e:
         logger.warning(f"[RBAC] user_role_mapping lookup failed for {_hash_email(email)}: {e}")
@@ -6850,7 +6854,9 @@ async def admin_list_users(request: Request):
                     seen.add(r.email.lower())
         except Exception as e:
             logger.warning(f"[admin/users] DB list failed: {e}")
-    # Env-var fallback rows (admin > cio > bu_head order; first match wins)
+    # Env-var fallback rows (admin > cio > bu_head order; first match wins).
+    # Synthesize ``enabled: true`` — env rows are always active by definition;
+    # to disable one, edit the env on the prod VM and restart.
     env_lists = [("admin", _ADMIN_EMAILS), ("cio", _CIO_EMAILS), ("bu_head", _BU_HEAD_EMAILS)]
     for role_name, emails in env_lists:
         for em in emails:
@@ -6858,6 +6864,7 @@ async def admin_list_users(request: Request):
             if em_l and em_l not in seen:
                 rows.append({
                     "email": em_l, "role": role_name, "bu_name": None,
+                    "enabled": True,
                     "created_at": None, "created_by": None, "updated_at": None,
                     "source": "env",
                 })
@@ -6869,8 +6876,10 @@ async def admin_list_users(request: Request):
 async def admin_upsert_user(request: Request):
     """Create or update an email → role mapping.
 
-    Body: ``{email, role, bu_name?}``. ``bu_name`` is required if ``role``
-    is ``bu_head`` (so we can scope approvals to that BU only).
+    Body: ``{email, role, bu_name?, enabled?}``. ``bu_name`` is required
+    if ``role`` is ``bu_head`` (so we can scope approvals to that BU only).
+    ``enabled`` defaults to True on create; on update preserves the existing
+    flag unless explicitly passed (alembic 046 added this).
 
     DB row takes precedence over env-var lists. Env-var lists remain as a
     bootstrap fallback for fresh deploys with empty DBs.
@@ -6886,6 +6895,7 @@ async def admin_upsert_user(request: Request):
     bu_name = body.get("bu_name") or None
     if isinstance(bu_name, str):
         bu_name = bu_name.strip() or None
+    enabled_in = body.get("enabled")  # None means "preserve existing"
 
     if not email or "@" not in email:
         return JSONResponse({"error": "Valid email required"}, 400)
@@ -6902,11 +6912,14 @@ async def admin_upsert_user(request: Request):
         if existing:
             existing.role = role
             existing.bu_name = bu_name
+            if enabled_in is not None:
+                existing.enabled = bool(enabled_in)
             # updated_at is onupdate=func.now() — DB sets it
             action = "USER_ROLE_UPDATED"
         else:
             s.add(UserRoleMappingModel(
                 email=email, role=role, bu_name=bu_name,
+                enabled=True if enabled_in is None else bool(enabled_in),
                 created_by=actor_email,
             ))
             action = "USER_ROLE_CREATED"
@@ -6918,11 +6931,55 @@ async def admin_upsert_user(request: Request):
         action=action,
         resource_type="user_role_mapping",
         resource_id=email,
-        details={"role": role, "bu_name": bu_name, "actor": actor_email},
+        details={
+            "role": role, "bu_name": bu_name, "actor": actor_email,
+            "enabled": True if enabled_in is None else bool(enabled_in),
+        },
         severity="INFO",
     )
 
     return {"status": "ok", "email": email, "role": role, "bu_name": bu_name}
+
+
+@app.post("/api/admin/users/{email}/toggle", dependencies=[require_role("admin", human_only=True)])
+async def admin_toggle_user(email: str, request: Request):
+    """Flip the ``enabled`` flag on a DB role mapping (alembic 046).
+
+    Non-destructive disable — the row stays so an admin can re-enable
+    with one click. Disabled rows fall through ``_lookup_user_role_mapping``
+    (callers then hit env-var fallback or default to 'developer').
+
+    Refuses:
+      - 404 if no DB row (env-var-only entries can't be toggled here;
+        edit on the prod VM)
+      - 403 if the actor is trying to disable themselves
+    """
+    actor = require_auth(request) or {}
+    actor_email = actor.get("email", "").lower()
+    email_l = email.lower().strip()
+    if not _db_available:
+        return JSONResponse({"error": "Database unavailable"}, 503)
+    if email_l == actor_email:
+        return JSONResponse(
+            {"error": "Cannot disable your own role mapping (admin self-lockout guard)"},
+            403,
+        )
+    with _db_session() as s:
+        existing = s.get(UserRoleMappingModel, email_l)
+        if not existing:
+            return JSONResponse({"error": "Not found"}, 404)
+        new_value = not bool(getattr(existing, "enabled", True))
+        existing.enabled = new_value
+        s.commit()
+    _log(
+        request=request,
+        action="USER_ROLE_TOGGLED",
+        resource_type="user_role_mapping",
+        resource_id=email_l,
+        details={"actor": actor_email, "enabled": new_value},
+        severity="INFO",
+    )
+    return {"status": "ok", "email": email_l, "enabled": new_value}
 
 
 @app.delete("/api/admin/users/{email}", dependencies=[require_role("admin", human_only=True)])
