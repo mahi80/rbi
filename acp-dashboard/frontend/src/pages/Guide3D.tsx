@@ -26,7 +26,7 @@
  * "Open full page →" appends ?q=help&from=<chapterId> so the FloatingMascot
  * on the destination page auto-opens with a page-aware Q opener.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Spin, Tag } from 'antd';
 import {
   RocketOutlined,
@@ -42,9 +42,12 @@ import {
   BookOutlined,
   BankOutlined,
 } from '@ant-design/icons';
-import GuideOrbScene, {
-  type GuideSection,
-} from '../components/guide/GuideOrbScene';
+// 3D scene is lazy-split out so the page shell + chapter panel paint
+// instantly. Three.js + drei (~500 KB gzipped) downloads in parallel and
+// streams in once ready. The placeholder below the import shows a static
+// gradient while the canvas loads.
+const GuideOrbScene = lazy(() => import('../components/guide/GuideOrbScene'));
+import type { GuideSection } from '../components/guide/GuideOrbScene';
 import ChapterPanel, {
   type ChapterCard,
 } from '../components/guide/ChapterPanel';
@@ -336,12 +339,14 @@ export default function Guide3D() {
             overflow: 'hidden',
           }}
         >
-          <GuideOrbScene
-            sections={SECTIONS}
-            selectedId={selectedId}
-            liveAgentCount={liveAgentCount}
-            onSelect={setSelectedId}
-          />
+          <Suspense fallback={<GuideScenePlaceholder />}>
+            <GuideOrbScene
+              sections={SECTIONS}
+              selectedId={selectedId}
+              liveAgentCount={liveAgentCount}
+              onSelect={setSelectedId}
+            />
+          </Suspense>
           <AutoTourToggle
             enabled={autoTour}
             onToggle={setAutoTour}
@@ -399,6 +404,48 @@ export default function Guide3D() {
           <Tag color="purple">"what does article 14 require"</Tag>
         </div>
       </div>
+    </div>
+  );
+}
+
+function GuideScenePlaceholder() {
+  // Static placeholder shown while the 3D bundle (three.js + drei,
+  // ~500 KB gzipped) is still streaming in. Mirrors the canvas's dark
+  // background so the page doesn't flash white. Disappears the moment
+  // GuideOrbScene resolves — usually <1s on a warm cache.
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        background:
+          'radial-gradient(circle at 50% 50%, #1a1d2e 0%, #0a0b10 70%)',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        color: '#9096ab',
+        fontSize: 12,
+        gap: 16,
+      }}
+    >
+      <div
+        style={{
+          width: 80,
+          height: 80,
+          borderRadius: 40,
+          background: 'radial-gradient(circle, #6366f1 0%, transparent 70%)',
+          opacity: 0.6,
+          animation: 'guideOrbPulse 2s ease-in-out infinite',
+        }}
+      />
+      <div>Loading 3D scene…</div>
+      <style>
+        {`@keyframes guideOrbPulse {
+          0%, 100% { transform: scale(1); opacity: 0.5; }
+          50% { transform: scale(1.15); opacity: 0.85; }
+        }`}
+      </style>
     </div>
   );
 }
