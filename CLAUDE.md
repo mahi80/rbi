@@ -14,7 +14,7 @@
 - `.github/workflows/acp-verifier.yml` — CI gate (pytest + 8-framework matrix)
 
 ## Live Deployments (current as of April 16, 2026)
-- **ACP Dashboard**: `https://dashboard.acpgovernance.com` (vm-mirofish, 20.219.134.205, **Standard_B4ms** [4 vCPU / 16 GB], image `acpgovernance/acp:v59.5.3-monolith` since 2026-04-26 23:52 UTC). VM size verified live via `az vm show` 2026-04-26 18:30 UTC; earlier "B2s downgrade" notes were stale.
+- **ACP Dashboard**: `https://dashboard.acpgovernance.com` (vm-mirofish, 20.219.134.205, **Standard_B4ms** [4 vCPU / 16 GB], image `acpgovernance/acp:v60.2-monolith` since 2026-04-30 02:40 UTC — EU AI Act Compliance Pack track went live: classification wizard at `/eu-ai-act`, scorecard, zip pack generator (12 PDFs + audit CSV + traces CSV), `eu_ai_act_compliance_drop` mascot detector running every 30s in `scan_all()`, Q natural-language pack intent at `/ai/ask` ("compliance pack for X"), 8 new `/api/eu-ai-act/*` endpoints. alembic head now `044`; previous deploy was `v59.5.3-monolith` 2026-04-26).
 - **Monitoring**: `https://monitor.acpgovernance.com` (acp-monitoring, 168.62.160.14, B2s — Grafana + Langfuse + Prometheus)
 - **License Server**: `https://license.acpgovernance.com` (AWS EC2, 34.233.166.175)
 - **Database**: `acp-postgres` container on vm-mirofish (Postgres 16-alpine; cutover from Azure Managed Flexible Server completed 2026-04-26 16:18 UTC). Azure Managed PG `acp-postgres-db` retained 24–48 h as rollback safety net, then **DELETED 2026-04-29** (3 days post-cutover, zero issues).
