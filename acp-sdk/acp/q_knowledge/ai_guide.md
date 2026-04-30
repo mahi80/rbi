@@ -44,6 +44,24 @@ Source of truth: `acp-sdk/acp/controls/_meta.py` `CONTROL_REGISTRY`.
 | Q35 | Data Flow | Compliance | Cross-BU / cross-border data flow tracking. |
 | Q36 | MCP Server Trust | Security | MCP server TOFU pinning + manifest-drift detection. |
 
+## Role model — Developer / BU Owner / CIO / Admin (alembic 045)
+
+The dashboard ships four roles in a hierarchy: **admin > cio > bu_head > developer**. A higher role satisfies any lower role.
+
+| Role | What they do |
+|---|---|
+| **developer** | Submit onboarding requests; see only their own submissions; agent-mgmt actions on their own agents |
+| **bu_head** | Approve/reject onboarding for **their pinned BU only**; approve TIER_2 runtime actions in their BU |
+| **cio** | Final-approve any onboarding (org-wide); read every audit log + report; manage global policies |
+| **admin** | Assign/revoke roles via /admin/users + change global config |
+
+Resolution order:
+1. `user_role_mapping` table (alembic 045) — primary
+2. Env-var fallback (`ACP_ADMIN_EMAILS` / `ACP_CIO_EMAILS` / `ACP_BU_HEAD_EMAILS`) — bootstrap
+3. Default `developer` for any other authenticated user
+
+**BU scoping**: `bu_head` is pinned to a `bu_name`. `POST /api/onboarding/{id}/bu-approve` refuses cross-BU approvals; `GET /api/onboarding` scopes the list by `bu_name`. admin/cio bypass.
+
 ## ACPSwarm — fleet of 200+ agents under one budget
 
 `ACPSwarm` (`acp/controls/swarm.py`) wraps N `ACPGuard` instances and adds global controls per-agent guards can't enforce: shared cost budget, cross-agent loop detection (A→B→C→A cycles), concurrency cap, rate limit, global iteration cap.

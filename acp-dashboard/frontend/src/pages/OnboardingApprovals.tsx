@@ -15,7 +15,7 @@ import {
   useAuditTrail, downloadVulnPdf, usePipelineStatus, useRetryPR,
   useMarkApplied, downloadPatchBundle,
 } from '../api/hooks/useOnboarding';
-import { useAuth } from '../api/hooks/useAuth';
+import { useAuth, roleSatisfies } from '../api/hooks/useAuth';
 import { StatusBadge, RiskBadge } from '../components/StatusBadge';
 import { ALL_Q_SLOTS, CONTROL_COUNTS, type ControlRef } from '../constants/controls';
 import type { OnboardingRequest, OnboardingAuditEntry } from '../api/types';
@@ -288,12 +288,29 @@ function PipelineStatusCard({
   );
 }
 
-export default function OnboardingApprovals() {
+interface Props {
+  /** Pre-select a filter tab; used by role-specific wrappers
+   *  (BUQueue, CIOQueue, MySubmissions). Defaults to 'pending_bu'. */
+  defaultFilter?: 'pending_bu' | 'pending_cio' | 'approved' | 'pipeline_failed' | 'rejected' | 'my-submissions';
+  /** Hide the filter-tabs row (lock the page to the default filter).
+   *  Used by role-specific wrappers so each landing page is single-purpose. */
+  hideTabs?: boolean;
+  /** Override the page heading; defaults to "Onboarding Approvals". */
+  title?: string;
+}
+
+export default function OnboardingApprovals({
+  defaultFilter = 'pending_bu',
+  hideTabs = false,
+  title,
+}: Props = {}) {
   // v34: default to 'pending_bu'. "All" was removed because no single role
   // holds both BU Head AND CIO approval rights — a BU Head sees Pending BU
   // items, a CIO sees Pending CIO items. Mixing them on one tab blurred
   // the separation-of-duties boundary.
-  const [filter, setFilter] = useState<string>('pending_bu');
+  // PR B (v60.15): role-specific wrappers may pre-select a filter and lock
+  // the tabs row, so each role lands on a single-purpose page.
+  const [filter, setFilter] = useState<string>(defaultFilter);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [rejectComment, setRejectComment] = useState('');
   const [pdfLoading, setPdfLoading] = useState(false);
@@ -311,7 +328,11 @@ export default function OnboardingApprovals() {
   const [bundleDownloadPending, setBundleDownloadPending] = useState(false);
 
   const userEmail = auth?.user?.email || '';
-  const isAdmin = userEmail === 'kmsb80@gmail.com';
+  // PR B (v60.15): replaced the legacy hardcoded 'kmsb80@gmail.com' check
+  // with a role-driven gate. cio + admin can approve anything; bu_head
+  // can approve only their pinned BU's items (backend enforces too — see
+  // /api/onboarding/{id}/bu-approve).
+  const isAdmin = roleSatisfies(auth?.user?.role, 'cio');
 
   const filtered = (Array.isArray(requests) ? requests : []).filter(r => {
     if (filter === 'pending_bu') return r.status === 'VULN_SCANNED' || r.status === 'SCANNED' || r.status === 'PENDING_BU_REVIEW';
@@ -320,6 +341,7 @@ export default function OnboardingApprovals() {
       || r.status === 'SANDBOX_VERIFYING' || r.status === 'PR_OPEN' || r.status === 'PATCH_READY' || r.status === 'AWAITING_SETUP';
     if (filter === 'pipeline_failed') return r.status === 'SANDBOX_FAILED' || r.status === 'PR_CREATE_FAILED' || r.status === 'APPLY_FAILED';
     if (filter === 'rejected') return r.status === 'REJECTED';
+    if (filter === 'my-submissions') return userEmail && r.submitted_by === userEmail;
     return false;
   });
 
@@ -812,22 +834,25 @@ compiled = govern(compiled, name="${detail.agent_name}",
     <>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center',
                     justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
-        <Title level={3} style={{ margin: 0 }}>Onboarding Approvals</Title>
+        <Title level={3} style={{ margin: 0 }}>{title || 'Onboarding Approvals'}</Title>
 
         <Space size={8}>
-          <Text type="secondary" style={{ fontSize: 13 }}>Filter:</Text>
-          <Select
-            value={filter}
-            onChange={v => setFilter(v)}
-            style={{ minWidth: 200 }}
-            options={[
-              { value: 'pending_bu', label: 'Pending BU Approval' },
-              { value: 'pending_cio', label: 'Pending CIO Approval' },
-              { value: 'approved', label: 'Approved / Verifying / PR Open' },
-              { value: 'pipeline_failed', label: 'Pipeline Failed' },
-              { value: 'rejected', label: 'Rejected' },
-            ]}
-          />
+          {!hideTabs && <Text type="secondary" style={{ fontSize: 13 }}>Filter:</Text>}
+          {!hideTabs && (
+            <Select
+              value={filter}
+              onChange={v => setFilter(v)}
+              style={{ minWidth: 200 }}
+              options={[
+                { value: 'pending_bu', label: 'Pending BU Approval' },
+                { value: 'pending_cio', label: 'Pending CIO Approval' },
+                { value: 'approved', label: 'Approved / Verifying / PR Open' },
+                { value: 'pipeline_failed', label: 'Pipeline Failed' },
+                { value: 'rejected', label: 'Rejected' },
+                { value: 'my-submissions', label: 'My submissions' },
+              ]}
+            />
+          )}
           <Tag color="default" style={{ fontSize: 11 }}>
             {filtered.length} {filtered.length === 1 ? 'request' : 'requests'}
           </Tag>

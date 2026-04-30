@@ -46,7 +46,7 @@ export const CHAPTER_Q_PROMPTS: Record<string, ChapterQPrompts> = {
       "I watch this form as you fill it. Pick a BU and a process name — I'll surface the EU AI Act risk-tier rule and any Q-control gaps before you submit.",
     prompts: [
       'Walk me through the 4-step wizard',
-      'When does Q14 Fairness become mandatory?',
+      'Why does my submission stop at PENDING_BU_REVIEW?',
       'What triggers a TIER_3 block?',
     ],
     pageOpener:
@@ -67,9 +67,9 @@ export const CHAPTER_Q_PROMPTS: Record<string, ChapterQPrompts> = {
     opener:
       "The map shows every agent + sub-agent + tool call. Want me to highlight the nodes Q is currently watching?",
     prompts: [
+      "Show only my BU's agents",
       "What's the difference between PARALLEL and FAN_OUT swarm modes?",
       'How does the Orchestrator-Planner-Worker pattern work?',
-      'Can I pause from the graph directly?',
     ],
     pageOpener:
       "Governance Map's open. Hover a node to see its controls; right-click for the inline pause/stop/kill menu.",
