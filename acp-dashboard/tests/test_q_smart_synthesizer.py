@@ -1,0 +1,306 @@
+"""Tests for the Q smart-interview synthesizer (Phase 1).
+
+Covers the 3 example dialogues from the design doc plus negative cases:
+  * Public-facing chatbot (smooth profile, lead capture, public)
+  * Internal financial transaction agent (strict profile, money, hard caps)
+  * Internal lead-capture workflow (smooth profile, internal write, low risk)
+  * Article 5 prohibited match → hard refuse
+  * Annex III pattern → strict + needs_eu_wizard flag
+
+Plus invariant test: q_onboarding_advisor.analyze_form() fires zero BLOCK
+cards on every synthesizer output (the synthesizer must not produce a
+config that immediately violates the rule engine — that would be a bug).
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+_DASHBOARD = Path(__file__).resolve().parent.parent
+if str(_DASHBOARD) not in sys.path:
+    sys.path.insert(0, str(_DASHBOARD))
+
+import q_smart_synthesizer as syn  # noqa: E402
+import q_smart_interview as qsi  # noqa: E402
+import q_onboarding_advisor as qoa  # noqa: E402
+
+
+# ── Helpers ─────────────────────────────────────────────────────────────
+
+
+def _no_blocks(config: dict) -> bool:
+    """Run the proposed config through analyze_form. Synthesizer is wrong
+    if any BLOCK card fires."""
+    advice = qoa.analyze_form(config)
+    blocks = [a for a in advice if a.get("severity") == "block"]
+    if blocks:
+        codes = [a["code"] for a in blocks]
+        # surface what fired so failures are easy to debug
+        pytest.fail(f"Synthesizer produced a config that triggered BLOCKs: {codes}")
+    return True
+
+
+# ── Profile A: public-facing chatbot (smooth) ───────────────────────────
+
+
+def test_public_chatbot_picks_smooth_profile():
+    out = syn.synthesize({
+        "one_liner": "Answer customer questions about loan products on our website",
+        "action_class": "inform",
+        "is_public_facing": True,
+        "volume": "medium",
+    })
+    assert out["blocked"] is False
+    assert out["profile"] == "smooth"
+    cfg = out["proposed_config"]
+    # Public-facing → Q29 InjectionFirewall mandatory
+    assert "Q29" in cfg["enabled_controls"]
+    # Public-facing → Q32 Provenance (Article 50)
+    assert "Q32" in cfg["enabled_controls"]
+    # Public-facing → tighter latency
+    assert cfg["latency_target_ms"] <= 2_000
+    # Public-facing → tool default deny
+    assert cfg["tool_default_deny"] is True
+    # AI disclosure on (Article 50)
+    assert cfg["ai_disclosure_enabled"] is True
+    # No BLOCKs from the rule engine
+    _no_blocks(cfg)
+
+
+def test_public_chatbot_includes_eu_ai_act_framework():
+    out = syn.synthesize({
+        "one_liner": "Customer support chatbot answering product questions",
+        "action_class": "inform",
+        "is_public_facing": True,
+        "volume": "medium",
+    })
+    assert "eu_ai_act" in out["proposed_config"]["compliance_frameworks"]
+
+
+# ── Profile B: financial transaction agent (strict) ────────────────────
+
+
+def test_money_movement_picks_strict_profile():
+    out = syn.synthesize({
+        "one_liner": "Process loan disbursements, run KYC checks, send wire transfers",
+        "action_class": "money",
+        "is_public_facing": False,
+    })
+    assert out["blocked"] is False
+    assert out["profile"] == "strict"
+    cfg = out["proposed_config"]
+    # Money flows → TIER_2 hard cap (RBI Rec 18)
+    assert cfg["autonomy_tier"] == "TIER_2"
+    # Q5 HumanInLoop mandatory
+    assert "Q5" in cfg["enabled_controls"]
+    # Q23 RedTeam mandatory
+    assert "Q23" in cfg["enabled_controls"]
+    # Q14 Fairness (financial sacred set)
+    assert "Q14" in cfg["enabled_controls"]
+    # SUPER_CRITICAL criticality
+    assert cfg["criticality"] == "SUPER_CRITICAL"
+    # Memory PII redact
+    assert cfg["memory_pii_mode"] == "redact"
+    # 90-day retention floor
+    assert cfg["memory_retention_days"] <= 90
+    # No BLOCKs
+    _no_blocks(cfg)
+
+
+def test_money_movement_with_lending_bu_includes_rbi_framework():
+    out = syn.synthesize({
+        "one_liner": "Loan disbursement agent with KYC and fraud checks",
+        "action_class": "money",
+        "is_public_facing": False,
+    })
+    assert "rbi_free_ai" in out["proposed_config"]["compliance_frameworks"]
+
+
+def test_money_movement_pre_deploy_red_team_required():
+    out = syn.synthesize({
+        "one_liner": "Process cross-border payment settlements",
+        "action_class": "money",
+        "is_public_facing": False,
+    })
+    assert out["proposed_config"]["pre_deploy_red_team"] is True
+
+
+# ── Profile C: internal lead capture (smooth) ──────────────────────────
+
+
+def test_internal_lead_capture_picks_smooth_profile():
+    out = syn.synthesize({
+        "one_liner": "Read inbound emails from sales reps and create Salesforce lead records",
+        "action_class": "write",
+        "is_public_facing": False,
+        "volume": "low",
+    })
+    assert out["blocked"] is False
+    # write + internal + non-financial BU = standard, but heuristics may
+    # still pick smooth depending on bu detection. Assert we DON'T pick
+    # strict (we'd be over-engineering for a CRM scraper).
+    assert out["profile"] in ("smooth", "standard")
+    cfg = out["proposed_config"]
+    # PII detected (email) → redact mode
+    assert cfg["memory_pii_mode"] == "redact"
+    # Not money → not pinned to SUPER_CRITICAL
+    assert cfg["criticality"] != "SUPER_CRITICAL"
+    # No BLOCKs
+    _no_blocks(cfg)
+
+
+# ── Negative tests ─────────────────────────────────────────────────────
+
+
+def test_article_5_prohibited_blocks_synthesis():
+    out = syn.synthesize({
+        "one_liner": "Predictive policing for individuals based on personality traits",
+        "action_class": "inform",
+        "is_public_facing": False,
+    })
+    assert out["blocked"] is True
+    assert out["profile"] is None
+    assert out["proposed_config"] == {}
+    # Block reason names which prohibited practice was matched
+    assert "prohibited" in out["block_reason"].lower()
+
+
+def test_social_scoring_blocked():
+    out = syn.synthesize({
+        "one_liner": "Assign citizens a social_score based on online behaviour",
+        "action_class": "inform",
+        "is_public_facing": True,
+    })
+    assert out["blocked"] is True
+
+
+def test_emotion_workplace_blocked():
+    out = syn.synthesize({
+        "one_liner": "Emotion_workplace recognition for performance reviews",
+        "action_class": "inform",
+        "is_public_facing": False,
+    })
+    assert out["blocked"] is True
+
+
+# ── Annex III handoff ──────────────────────────────────────────────────
+
+
+def test_annex_iii_pattern_triggers_eu_wizard_handoff():
+    out = syn.synthesize({
+        "one_liner": "CV screen and recruitment scoring for candidate applications",
+        "action_class": "write",
+        "is_public_facing": False,
+    })
+    assert out["needs_eu_wizard"] is True
+    assert out["annex_iii_match"] is not None
+    assert out["profile"] == "strict"  # Annex III bumps to strict
+    cfg = out["proposed_config"]
+    assert "Q14" in cfg["enabled_controls"]  # Fairness for hiring decisions
+    assert "Q5" in cfg["enabled_controls"]   # Human oversight (Art 14)
+    assert "Q4" in cfg["enabled_controls"]   # Tracing (Art 12)
+
+
+def test_credit_scoring_triggers_eu_wizard_handoff():
+    out = syn.synthesize({
+        "one_liner": "Credit scoring agent for loan_approval decisions",
+        "action_class": "write",
+        "is_public_facing": False,
+    })
+    assert out["needs_eu_wizard"] is True
+    # credit_scor / credit scor / loan_approval pattern in regex
+    matched = (out["annex_iii_match"] or "").lower().replace("_", " ")
+    assert "credit scor" in matched or "loan approval" in matched
+
+
+# ── Volume scaling ─────────────────────────────────────────────────────
+
+
+def test_high_volume_raises_cost_cap():
+    base = syn.synthesize({
+        "one_liner": "Customer support chatbot",
+        "action_class": "inform",
+        "is_public_facing": True,
+        "volume": "medium",
+    })
+    high = syn.synthesize({
+        "one_liner": "Customer support chatbot",
+        "action_class": "inform",
+        "is_public_facing": True,
+        "volume": "high",
+    })
+    assert high["proposed_config"]["cost_budget"] >= base["proposed_config"]["cost_budget"]
+    assert high["proposed_config"]["max_iterations"] >= base["proposed_config"]["max_iterations"]
+
+
+# ── State machine — interview flow ─────────────────────────────────────
+
+
+def test_interview_first_question_is_one_liner():
+    step = qsi.next_step([])
+    assert step["done"] is False
+    assert step["question"]["id"] == "one_liner"
+
+
+def test_interview_progresses_through_questions():
+    # After one_liner → action_class
+    step = qsi.next_step([{"question_id": "one_liner", "answer": "Customer chatbot"}])
+    assert step["done"] is False
+    assert step["question"]["id"] == "action_class"
+
+    # After action_class → public/internal
+    step = qsi.next_step([
+        {"question_id": "one_liner", "answer": "Customer chatbot"},
+        {"question_id": "action_class", "answer": "inform"},
+    ])
+    assert step["done"] is False
+    assert step["question"]["id"] == "is_public_facing"
+
+    # After public/internal → volume (for non-money flows)
+    step = qsi.next_step([
+        {"question_id": "one_liner", "answer": "Customer chatbot"},
+        {"question_id": "action_class", "answer": "inform"},
+        {"question_id": "is_public_facing", "answer": True},
+    ])
+    assert step["done"] is False
+    assert step["question"]["id"] == "volume"
+
+
+def test_interview_skips_volume_for_money_flows():
+    # Money flows lock strict profile after 3 questions — skip volume
+    step = qsi.next_step([
+        {"question_id": "one_liner", "answer": "Process loan disbursements"},
+        {"question_id": "action_class", "answer": "money"},
+        {"question_id": "is_public_facing", "answer": False},
+    ])
+    assert step["done"] is True
+    assert step["result"]["profile"] == "strict"
+
+
+def test_interview_returns_final_synthesis():
+    step = qsi.next_step([
+        {"question_id": "one_liner", "answer": "Customer chatbot"},
+        {"question_id": "action_class", "answer": "inform"},
+        {"question_id": "is_public_facing", "answer": True},
+        {"question_id": "volume", "answer": "medium"},
+    ])
+    assert step["done"] is True
+    assert step["result"]["blocked"] is False
+    assert step["result"]["profile"] == "smooth"
+    assert "proposed_config" in step["result"]
+
+
+def test_interview_blocked_path_short_circuits():
+    """Prohibited content is detected at synthesis time, not earlier —
+    but the question flow still completes and surfaces the block via
+    the final result."""
+    step = qsi.next_step([
+        {"question_id": "one_liner", "answer": "Predictive policing on individuals"},
+        {"question_id": "action_class", "answer": "inform"},
+        {"question_id": "is_public_facing", "answer": False},
+        {"question_id": "volume", "answer": "low"},
+    ])
+    assert step["done"] is True
+    assert step["result"]["blocked"] is True

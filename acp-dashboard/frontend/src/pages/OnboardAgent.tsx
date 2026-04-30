@@ -16,6 +16,8 @@ import { useTemplates } from '../api/hooks/useTemplates';
 import { useQuery } from '@tanstack/react-query';
 import api from '../api/client';
 import { riskScore, riskLabel, monthlyCost, type GovernanceConfig, DEFAULT_GOV } from '../components/pipeline/pipelineStore';
+import { useOnboardingDraft } from '../store/useOnboardingDraft';
+import { useGuideStore } from '../store/useGuideStore';
 
 const { Title, Text } = Typography;
 
@@ -383,6 +385,28 @@ export default function OnboardAgent() {
   const qBlockCount = useMemo(() => qAdvice.filter(a => a.severity === 'block').length, [qAdvice]);
   const qWarnCount = useMemo(() => qAdvice.filter(a => a.severity === 'warn').length, [qAdvice]);
 
+  // ── Q smart-interview draft consumer ─────────────────────────────────
+  // When the user lands on /onboard from a Q smart interview, the draft
+  // store carries the proposed config. Apply it to the form on mount and
+  // show a banner the operator can dismiss or re-run.
+  const draft = useOnboardingDraft((s) => s.draft);
+  const draftReasoning = useOnboardingDraft((s) => s.reasoning);
+  const draftProfile = useOnboardingDraft((s) => s.profile);
+  const draftNeedsEuWizard = useOnboardingDraft((s) => s.needsEuWizard);
+  const clearDraft = useOnboardingDraft((s) => s.clearDraft);
+  const [draftApplied, setDraftApplied] = useState(false);
+
+  useEffect(() => {
+    if (!draft || draftApplied) return;
+    // Apply only the keys present in the draft — don't clobber unrelated
+    // form fields (git settings, sub-agents, etc).
+    form.setFieldsValue(draft);
+    setDraftApplied(true);
+    // Banner stays until the user dismisses it; we don't auto-clear so
+    // the operator can keep the "Why these?" reasoning visible while
+    // editing the form. clearDraft() fires on submit success below.
+  }, [draft, form, draftApplied]);
+
   // Framework auto-detection when repo is selected
   useEffect(() => {
     if (!selectedRepo) return;
@@ -472,6 +496,7 @@ export default function OnboardAgent() {
       uploadOnboarding.mutate({ codeZip: uploadedZip, metadata: uploadMetadata }, {
         onSuccess: () => {
           setUploadedZip(null);
+          clearDraft();  // Q draft has been consumed
           message.success('Zip uploaded! AEGIS vulnerability scan running on extracted code...');
           navigate('/onboarding');
         },
@@ -489,6 +514,7 @@ export default function OnboardAgent() {
         // can re-hydrate the field. Banking context: PATs should never
         // outlive the network call that needed them.
         form.setFieldValue('git_access_token', '');
+        clearDraft();  // Q draft has been consumed
         message.success(`Onboarding submitted! AEGIS vulnerability scan running...`);
         navigate('/onboarding');
       },
@@ -506,6 +532,88 @@ export default function OnboardAgent() {
   return (
     <>
       <Title level={3}>Onboard New Agent</Title>
+
+      {/* Q smart-interview draft banner. Renders only when the user landed
+          here from the interview flow (draft is non-null). */}
+      {draft && draftProfile && (
+        <Alert
+          type="info"
+          showIcon
+          style={{
+            marginBottom: 16,
+            background: 'rgba(99, 102, 241, 0.08)',
+            border: '1px solid rgba(99, 102, 241, 0.4)',
+          }}
+          message={
+            <Space>
+              <span style={{ fontWeight: 600 }}>
+                🪄 Q drafted these values
+              </span>
+              <Tag color={
+                draftProfile === 'strict' ? 'red'
+                : draftProfile === 'standard' ? 'orange'
+                : 'green'
+              } style={{ margin: 0 }}>
+                {draftProfile} profile
+              </Tag>
+              {draftNeedsEuWizard && (
+                <Tag color="gold" style={{ margin: 0 }}>
+                  EU AI Act wizard recommended after submit
+                </Tag>
+              )}
+            </Space>
+          }
+          description={
+            <div>
+              <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
+                Review and submit, or edit any field. {draftReasoning.length > 0
+                  && `${draftReasoning.length} reasoning notes from Q below.`}
+              </div>
+              {draftReasoning.length > 0 && (
+                <Collapse
+                  size="small"
+                  ghost
+                  items={[{
+                    key: 'why',
+                    label: <span style={{ fontSize: 12, color: '#6366f1' }}>Why these settings?</span>,
+                    children: (
+                      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.5 }}>
+                        {draftReasoning.map((r, i) => (
+                          <li key={i} style={{ marginBottom: 4 }}>{r.why}</li>
+                        ))}
+                      </ul>
+                    ),
+                  }]}
+                />
+              )}
+              <Space style={{ marginTop: 6 }}>
+                <Button
+                  size="small"
+                  type="link"
+                  onClick={() => {
+                    clearDraft();
+                    useGuideStore.getState().setActiveTab('guide');
+                    // Trigger the panel to open via the existing event used by FloatingMascot
+                    window.dispatchEvent(new CustomEvent('q:auto-open', { detail: { tab: 'guide' } }));
+                  }}
+                  style={{ padding: 0 }}
+                >
+                  🪄 Re-run interview
+                </Button>
+                <Button
+                  size="small"
+                  type="link"
+                  onClick={clearDraft}
+                  style={{ padding: 0, color: '#94a3b8' }}
+                >
+                  Dismiss banner
+                </Button>
+              </Space>
+            </div>
+          }
+        />
+      )}
+
       <Steps current={step} items={steps} style={{ marginBottom: 24 }} />
 
       <Row gutter={24}>
