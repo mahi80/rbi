@@ -259,7 +259,7 @@ export default function GuideOrbScene({
       <pointLight position={[10, 10, 10]} intensity={1.2} color="#ffffff" />
       <pointLight position={[-10, -5, -10]} intensity={0.7} color="#6366f1" />
 
-      <Stars radius={50} depth={40} count={1200} factor={3} fade speed={0.5} />
+      <Stars radius={50} depth={40} count={500} factor={3} fade speed={0.5} />
 
       <CenterAgentOrb liveAgentCount={liveAgentCount} />
       <OrbitingSections
