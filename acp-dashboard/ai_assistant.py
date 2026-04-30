@@ -197,7 +197,7 @@ _CLASSIFIER_SYSTEM = """You classify a user message about an AI governance dashb
 Output STRICT JSON only, no prose, no code fences:
 {
   "intent": "report_request" | "sql_question" | "operator_question" | "general_chat",
-  "report_type": "rbi_quarterly" | "eu_ai_act" | "gdpr" | "owasp_llm_top_10" | "nist_ai_rmf" | "uk_ai" | "vuln" | "dpia" | "bcp" | "audit" | null,
+  "report_type": "rbi_quarterly" | "eu_ai_act" | "eu_ai_act_pack" | "gdpr" | "owasp_llm_top_10" | "nist_ai_rmf" | "uk_ai" | "vuln" | "dpia" | "bcp" | "audit" | null,
   "bu": "<business unit or null>",
   "agent_id": "<agent identifier from the message — can be a code like NAV-01 or a display name; null if none>",
   "onboarding_id": "<numeric id or null>",
@@ -211,6 +211,8 @@ Notes:
 - Do NOT guess "dpia" from the word "audit"
 - For "vuln report for agent XYZ" → report_type = "vuln", agent_id = "XYZ"
 - If the user names an agent without an onboarding number, still extract the agent name into agent_id
+- "eu ai act pack", "compliance pack", "conformity pack", "article 43", "notified body" → report_type = "eu_ai_act_pack" (the per-agent zip — Sprints 1-3)
+- "eu ai act report", "eu ai act compliance map" without an agent → report_type = "eu_ai_act" (the org-wide compliance map)
 
 report_request    = user asks to generate/download/show a specific report
 sql_question      = user asks a factual question answerable from data
@@ -354,6 +356,87 @@ def _recent_vuln_reports(limit: int = 5) -> list[tuple[str, str]]:
             return [(str(r[0]), str(r[1])) for r in rows]
     except Exception as e:  # noqa: BLE001
         logger.warning("_recent_vuln_reports failed: %s", e)
+        return []
+
+
+def _resolve_eu_ai_act_agent(identifier: str) -> tuple[str, str, str, str | None] | None:
+    """Resolve an agent reference for the EU AI Act pack intent.
+
+    Returns ``(agent_id, agent_code, agent_name, tier)`` for the most recent
+    matching agent — exact agent_code / id, then case-insensitive name LIKE.
+    Returns ``None`` if no match or on DB error.
+
+    Used by ``_dispatch_report`` when the user says e.g. "generate the EU AI Act
+    pack for lending-agent". The tier is reported back so the answer can hint
+    that a non-high-risk agent has a lite pack vs a full one.
+    """
+    ident = (identifier or "").strip()
+    if not ident:
+        return None
+    engine = _get_reader_engine()
+    if engine is None:
+        return None
+    try:
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT id, agent_code, name, eu_ai_act_risk_tier
+                    FROM agents
+                    WHERE LOWER(id) = LOWER(:ident)
+                       OR LOWER(agent_code) = LOWER(:ident)
+                       OR LOWER(name) = LOWER(:ident)
+                       OR LOWER(agent_code) LIKE LOWER(:like)
+                       OR LOWER(name) LIKE LOWER(:like)
+                    ORDER BY
+                      CASE
+                        WHEN LOWER(id) = LOWER(:ident) THEN 0
+                        WHEN LOWER(agent_code) = LOWER(:ident) THEN 1
+                        WHEN LOWER(name) = LOWER(:ident) THEN 2
+                        ELSE 3
+                      END,
+                      created_at DESC NULLS LAST
+                    LIMIT 1
+                    """
+                ),
+                {"ident": ident, "like": f"%{ident}%"},
+            ).fetchone()
+            if not row:
+                return None
+            return (str(row[0]), str(row[1] or ""), str(row[2] or ""),
+                    str(row[3]) if row[3] else None)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_resolve_eu_ai_act_agent failed: %s", e)
+        return None
+
+
+def _recent_eu_ai_act_high_risk_agents(limit: int = 5) -> list[tuple[str, str, str]]:
+    """Return up to ``limit`` non-test agents classified as high_risk under
+    the EU AI Act, most-recent-first. Used when the user asks Q to generate
+    a pack but doesn't specify which agent."""
+    engine = _get_reader_engine()
+    if engine is None:
+        return []
+    try:
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    """
+                    SELECT id, COALESCE(agent_code, id) AS code, COALESCE(name, agent_code, id) AS display
+                    FROM agents
+                    WHERE eu_ai_act_risk_tier = 'high_risk'
+                      AND COALESCE(is_test_agent, false) = false
+                    ORDER BY created_at DESC NULLS LAST
+                    LIMIT :lim
+                    """
+                ),
+                {"lim": limit},
+            ).fetchall()
+            return [(str(r[0]), str(r[1]), str(r[2])) for r in rows]
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_recent_eu_ai_act_high_risk_agents failed: %s", e)
         return []
 
 
@@ -517,6 +600,74 @@ def _dispatch_report(entities: dict) -> dict:
                 "label": "Download audit CSV",
                 "href": "/api/activity-log/export?format=csv",
             }],
+        }
+
+    if rt == "eu_ai_act_pack":
+        # The Sprints 1-3 conformity zip (per-agent). Different from the
+        # org-wide eu_ai_act compliance map below — that one summarises
+        # framework coverage; this one is the notified-body artifact for
+        # ONE agent.
+        if agent_id:
+            resolved = _resolve_eu_ai_act_agent(agent_id)
+            if resolved:
+                pk, code, name, tier = resolved
+                tier_hint = (f" (tier: {tier})" if tier else
+                             " (not yet classified — wizard will run on /eu-ai-act first)")
+                if tier == "high_risk":
+                    answer = (f"Generating the EU AI Act conformity pack for "
+                              f"{name or code}{tier_hint}. Pack contains 12 PDFs + "
+                              f"audit log CSV + Q4 traces — sized for a notified body.")
+                else:
+                    answer = (f"{name or code}{tier_hint}. The full conformity "
+                              f"pack only applies to high-risk agents — classify on "
+                              f"/eu-ai-act first if this should be high-risk, then "
+                              f"click Pack.")
+                return {
+                    "answer": answer,
+                    "artifacts": [
+                        {"label": f"Open EU AI Act page (row pre-selected: {code or pk})",
+                         "href": f"/eu-ai-act?agent={code or pk}"},
+                        {"label": f"Generate pack — {code or name or pk}",
+                         "action": "post_pack",
+                         "endpoint": f"/api/eu-ai-act/agent/{pk}/pack",
+                         "body": {"exported_by": "q-chat"}},
+                        {"label": f"View export history for {code or name or pk}",
+                         "href": f"/api/eu-ai-act/agent/{pk}/pack/history"},
+                    ],
+                }
+            # Agent name didn't resolve — fall through to listing
+            high_risk = _recent_eu_ai_act_high_risk_agents(limit=5)
+            if high_risk:
+                return {
+                    "answer": (f"I couldn't find an agent matching '{agent_id}'. "
+                               f"Here are the high-risk agents I do have:"),
+                    "artifacts": [
+                        {"label": f"Pack for {name} ({code})",
+                         "action": "post_pack",
+                         "endpoint": f"/api/eu-ai-act/agent/{pk}/pack",
+                         "body": {"exported_by": "q-chat"}}
+                        for pk, code, name in high_risk
+                    ] + [{"label": "Open EU AI Act page", "href": "/eu-ai-act"}],
+                }
+
+        # No agent specified — list high-risk agents
+        high_risk = _recent_eu_ai_act_high_risk_agents(limit=5)
+        if high_risk:
+            return {
+                "answer": ("Which high-risk agent? Pick one and I'll prep the pack:"),
+                "artifacts": [
+                    {"label": f"Pack for {name} ({code})",
+                     "action": "post_pack",
+                     "endpoint": f"/api/eu-ai-act/agent/{pk}/pack",
+                     "body": {"exported_by": "q-chat"}}
+                    for pk, code, name in high_risk
+                ] + [{"label": "Open EU AI Act page", "href": "/eu-ai-act"}],
+            }
+        return {
+            "answer": ("No agents are classified as EU AI Act high-risk yet. "
+                       "Open /eu-ai-act and run the wizard on the agent first — "
+                       "the pack only applies to high-risk (Annex III) agents."),
+            "artifacts": [{"label": "Open EU AI Act page", "href": "/eu-ai-act"}],
         }
 
     if rt in ("eu_ai_act", "gdpr", "owasp_llm_top_10", "nist_ai_rmf", "uk_ai"):
@@ -840,9 +991,19 @@ def _heuristic_intent(text: str) -> dict:
         "report_type": None, "bu": None, "agent_id": None,
         "onboarding_id": None, "dpia_id": None, "timeframe_days": None,
     }
-    if "report" in low or "generate" in low or "export" in low or ".pdf" in low or "activity log" in low or "audit log" in low or "audit trail" in low:
+    # EU AI Act pack keywords — Sprints 1-3 notified-body conformity zip.
+    # Distinct from the org-wide "eu ai act compliance map" report:
+    # "eu ai act pack" / "compliance pack" / "conformity pack" / "article 43"
+    # / "notified body" → eu_ai_act_pack (per-agent zip)
+    # "eu ai act report" / "eu ai compliance" → eu_ai_act (org-wide map)
+    _PACK_KEYWORDS = ("eu ai act pack", "compliance pack", "conformity pack",
+                      "article 43", "notified body", "ai act pack")
+    pack_hit = any(kw in low for kw in _PACK_KEYWORDS)
+    if pack_hit or "report" in low or "generate" in low or "export" in low or ".pdf" in low or "activity log" in low or "audit log" in low or "audit trail" in low:
         out["intent"] = "report_request"
-        if "rbi" in low:
+        if pack_hit:
+            out["report_type"] = "eu_ai_act_pack"
+        elif "rbi" in low:
             out["report_type"] = "rbi_quarterly"
         elif "eu ai" in low or "eu_ai" in low:
             out["report_type"] = "eu_ai_act"
@@ -872,9 +1033,13 @@ def _heuristic_intent(text: str) -> dict:
             r"agent\s+code\s+([A-Za-z][\w\-]{1,80})",
             r"agent\s+named\s+([A-Za-z][\w\-]{1,80})",
             r"vuln(?:erability)?\s+report\s+for\s+([A-Za-z][\w\-]{1,80})",
+            # "for the lending agent" / "for the loan agent" — X-then-agent
+            r"for\s+(?:the\s+)?([A-Za-z][\w\-]{1,80})\s+agent\b",
+            # "(pack|conformity|report) for credit-bot" / "for NAV-001"
+            r"(?:pack|conformity|notified[\s\-]?body|article\s*43|report)\s+for\s+(?:the\s+)?(?!agent\b)([A-Za-z][\w\-]{1,80})",
         ):
             mm = re.search(pat, text, re.IGNORECASE)
-            if mm and mm.group(1).lower() not in ("onboarding",):
+            if mm and mm.group(1).lower() not in ("onboarding", "the", "a", "an", "agent"):
                 out["agent_id"] = mm.group(1)
                 break
         return out
