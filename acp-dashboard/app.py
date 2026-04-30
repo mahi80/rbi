@@ -871,6 +871,7 @@ try:
         AIPolicyModel, BCPDrillModel, GrievanceModel, MascotAlertModel,
         MascotAlertFeedbackModel, MascotConfigModel,
         CyberRiskHistoryModel, ThreatDetectionModel, PlaybookTemplateModel,
+        EuAiActAssessmentModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -2489,6 +2490,264 @@ async def list_complaints():
                 RBIComplianceItemModel.recommendation == "18.2"
             ).order_by(RBIComplianceItemModel.updated_at.desc()).all()
             return {"complaints": [i.to_dict() for i in items], "total": len(items)}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── EU AI Act Compliance Pack — Sprint 1 ─────────────────────
+#
+# Surfaces:
+#   GET  /api/eu-ai-act/articles         — articles + Annex III + prohibited refs
+#   POST /api/eu-ai-act/agent/{id}/classify — run wizard, persist tier + rationale
+#   GET  /api/eu-ai-act/agent/{id}       — current tier + last assessment
+#   POST /api/eu-ai-act/agent/{id}/assess — re-run scorecard, write history row
+#   GET  /api/eu-ai-act/summary          — org-level rollup (tier counts + scores)
+#
+# Sprint 2 will add /api/eu-ai-act/agent/{id}/pack to generate the zip.
+# Source of truth for articles + classification logic: acp-dashboard/eu_ai_act.py
+
+import eu_ai_act as _eu_ai_act
+
+
+def _agent_enabled_controls(agent: "AgentModel") -> set[str]:
+    """Extract enabled Q-control codes from an AgentModel's governance_config."""
+    try:
+        cfg = agent.governance_config or {}
+    except Exception:
+        cfg = {}
+    raw = cfg.get("enabled_controls") or cfg.get("controls") or []
+    if not isinstance(raw, (list, tuple, set)):
+        return set()
+    return {str(c) for c in raw}
+
+
+@app.get("/api/eu-ai-act/articles")
+async def eu_ai_act_articles():
+    """Return the full articles map + Annex III + prohibited use cases.
+
+    Frontend uses this to render the wizard form and the legend on the
+    scorecard page. No DB access — pure data from eu_ai_act.py.
+    """
+    return {
+        "articles": _eu_ai_act.EU_AI_ACT_ARTICLES,
+        "annex_iii_categories": _eu_ai_act.ANNEX_III_CATEGORIES,
+        "annex_iii_exemptions": _eu_ai_act.ANNEX_III_EXEMPTIONS,
+        "prohibited_use_cases": _eu_ai_act.PROHIBITED_USE_CASES,
+        "risk_tiers": _eu_ai_act.RISK_TIERS,
+        "risk_tier_labels": _eu_ai_act.RISK_TIER_LABELS,
+    }
+
+
+@app.post("/api/eu-ai-act/agent/{agent_id}/classify")
+async def eu_ai_act_classify(agent_id: str, request: Request):
+    """Run the risk-classification wizard and persist the result on the agent.
+
+    Body shape (see eu_ai_act.classify_from_answers for full schema)::
+
+        {
+            "prohibited_uses": ["social_scoring", ...],
+            "annex_iii_categories": ["employment", ...],
+            "claims_exemption": false,
+            "exemption_rationale": "",
+            "is_chatbot_or_generative": false,
+            "is_gpai_provider": false
+        }
+    """
+    try:
+        answers = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+
+    classification = _eu_ai_act.classify_from_answers(answers)
+    classification["assessed_at"] = datetime.utcnow().isoformat()
+
+    try:
+        with _db_session() as s:
+            agent = s.query(AgentModel).filter_by(id=agent_id).first()
+            if not agent:
+                return JSONResponse({"error": "agent_not_found"}, status_code=404)
+            agent.eu_ai_act_risk_tier = classification["tier"]
+            agent.eu_ai_act_classification_json = json.dumps(classification)
+            s.commit()
+            agent_code = agent.agent_code
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+    return {
+        "agent_id": agent_id,
+        "agent_code": agent_code,
+        "classification": classification,
+    }
+
+
+@app.get("/api/eu-ai-act/agent/{agent_id}")
+async def eu_ai_act_get_agent(agent_id: str):
+    """Return the current tier + classification rationale + latest scorecard."""
+    try:
+        with _db_session() as s:
+            agent = s.query(AgentModel).filter_by(id=agent_id).first()
+            if not agent:
+                return JSONResponse({"error": "agent_not_found"}, status_code=404)
+
+            tier = agent.eu_ai_act_risk_tier
+            classification: dict = {}
+            if agent.eu_ai_act_classification_json:
+                try:
+                    classification = json.loads(agent.eu_ai_act_classification_json)
+                except Exception:
+                    classification = {}
+
+            latest = (
+                s.query(EuAiActAssessmentModel)
+                .filter_by(agent_id=agent_id)
+                .order_by(EuAiActAssessmentModel.assessed_at.desc())
+                .first()
+            )
+            return {
+                "agent_id": agent_id,
+                "agent_code": agent.agent_code,
+                "tier": tier,
+                "tier_label": _eu_ai_act.RISK_TIER_LABELS.get(tier or "", "Unclassified"),
+                "classification": classification,
+                "latest_assessment": latest.to_dict() if latest else None,
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.post("/api/eu-ai-act/agent/{agent_id}/assess")
+async def eu_ai_act_assess(agent_id: str, request: Request):
+    """Compute the scorecard against current enabled-controls and persist it.
+
+    Optional body::
+
+        {"assessed_by": "operator@example.com"}
+
+    If the agent has no risk tier yet, falls back to high-risk for the
+    purpose of scoring (so the operator sees what they'd need to add).
+    """
+    try:
+        body: dict = {}
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+
+        with _db_session() as s:
+            agent = s.query(AgentModel).filter_by(id=agent_id).first()
+            if not agent:
+                return JSONResponse({"error": "agent_not_found"}, status_code=404)
+
+            tier = agent.eu_ai_act_risk_tier or _eu_ai_act.RISK_TIER_HIGH
+            enabled = _agent_enabled_controls(agent)
+            scorecard = _eu_ai_act.compute_scorecard(tier, enabled_controls=enabled)
+            gaps = [
+                {"article": r["article"], "title": r["title"],
+                 "missing": r["controls_missing"]}
+                for r in scorecard["articles"] if r["controls_missing"]
+            ]
+
+            row = EuAiActAssessmentModel(
+                agent_id=agent_id,
+                tier=tier,
+                overall_score=scorecard["overall_score"],
+                fully_satisfied_count=scorecard["fully_satisfied_count"],
+                applicable_count=scorecard["applicable_count"],
+                articles_json=json.dumps(scorecard["articles"]),
+                gaps_json=json.dumps(gaps),
+                assessed_by=str(body.get("assessed_by") or "system"),
+            )
+            s.add(row)
+            s.commit()
+            assessment_id = row.id
+
+        return {
+            "agent_id": agent_id,
+            "assessment_id": assessment_id,
+            "scorecard": scorecard,
+            "gaps": gaps,
+        }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/eu-ai-act/summary")
+async def eu_ai_act_summary():
+    """Org-level rollup — counts by tier + average score for each tier.
+
+    Powers the top-of-page Statistic cards on /eu-ai-act.
+    """
+    try:
+        with _db_session() as s:
+            agents = s.query(AgentModel).all()
+            tier_counts: dict[str, int] = {t: 0 for t in _eu_ai_act.RISK_TIERS}
+            tier_counts["unclassified"] = 0
+            for a in agents:
+                t = a.eu_ai_act_risk_tier or "unclassified"
+                tier_counts[t] = tier_counts.get(t, 0) + 1
+
+            # Latest assessment per agent (small table, OK to scan)
+            latest_by_agent: dict[str, EuAiActAssessmentModel] = {}
+            for row in (s.query(EuAiActAssessmentModel)
+                        .order_by(EuAiActAssessmentModel.assessed_at.desc())
+                        .all()):
+                latest_by_agent.setdefault(row.agent_id, row)
+
+            scored = [r for r in latest_by_agent.values() if r.overall_score is not None]
+            avg_score = (
+                round(sum(r.overall_score for r in scored) / len(scored), 2)
+                if scored else None
+            )
+            audit_ready = sum(
+                1 for r in scored
+                if r.tier == _eu_ai_act.RISK_TIER_HIGH
+                and r.overall_score is not None and r.overall_score >= 0.85
+            )
+
+        return {
+            "total_agents": len(agents),
+            "tier_counts": tier_counts,
+            "average_score": avg_score,
+            "high_risk_audit_ready": audit_ready,
+            "high_risk_total": tier_counts.get(_eu_ai_act.RISK_TIER_HIGH, 0),
+            "assessments_total": sum(1 for _ in latest_by_agent),
+        }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/eu-ai-act/agents")
+async def eu_ai_act_list_agents():
+    """List every agent + tier + last score. Powers the table on /eu-ai-act."""
+    try:
+        with _db_session() as s:
+            agents = s.query(AgentModel).all()
+            latest_by_agent: dict[str, EuAiActAssessmentModel] = {}
+            for row in (s.query(EuAiActAssessmentModel)
+                        .order_by(EuAiActAssessmentModel.assessed_at.desc())
+                        .all()):
+                latest_by_agent.setdefault(row.agent_id, row)
+
+            rows = []
+            for a in agents:
+                latest = latest_by_agent.get(a.id)
+                rows.append({
+                    "agent_id": a.id,
+                    "agent_code": a.agent_code,
+                    "name": a.name,
+                    "bu": a.bu,
+                    "tier": a.eu_ai_act_risk_tier,
+                    "tier_label": _eu_ai_act.RISK_TIER_LABELS.get(
+                        a.eu_ai_act_risk_tier or "", "Unclassified"),
+                    "overall_score": latest.overall_score if latest else None,
+                    "last_assessed_at": (
+                        latest.assessed_at.isoformat()
+                        if latest and latest.assessed_at else None
+                    ),
+                    "fully_satisfied_count": latest.fully_satisfied_count if latest else None,
+                    "applicable_count": latest.applicable_count if latest else None,
+                })
+            return {"agents": rows, "total": len(rows)}
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 
