@@ -338,6 +338,221 @@ def r010_long_retention_pii(snapshot: dict[str, Any]) -> list[Advice]:
     )]
 
 
+# ── EU AI Act onboarding rules (Sprint 1 of the EU AI Act Compliance Pack) ──
+# These look at the agent's BU + process name + EU AI Act classification (if
+# the wizard has been run) and surface obligations the operator can address
+# at onboarding time. Source of truth for the controls↔articles map:
+# acp-dashboard/eu_ai_act.py.
+
+# Process-name keywords that suggest Annex III high-risk use cases.
+# No trailing \b — Python's \b doesn't fire between word chars (including
+# underscores), so "hiring_screen_v2" wouldn't match \b at end of "hiring".
+# Patterns are prefix-style anchored only at the leading boundary.
+_ANNEX_III_PROCESS_PATTERN = re.compile(
+    r"\b(hiring|recruit|recruitment|cv[_ ]screen|resume[_ ]screen|"
+    r"performance[_ ]review|promotion[_ ]decision|"
+    r"credit[_ ]scor|loan[_ ]approval|underwriting|insurance[_ ]risk|"
+    r"emergency[_ ]dispatch|"
+    r"law[_ ]enforce|recidivism|migration[_ ]risk|asylum[_ ]assess|"
+    r"biometric[_ ]id|face[_ ]recognition|"
+    r"educ(?:ation)?[_ ]grade|exam[_ ]proctor)",
+    re.IGNORECASE,
+)
+
+# Process-name keywords that match Article 5 prohibited practices.
+_PROHIBITED_PROCESS_PATTERN = re.compile(
+    r"\b(social[_ ]scor|emotion[_ ]workplace|emotion[_ ]education|"
+    r"predictive[_ ]polic|facial[_ ]scrap|"
+    r"realtime[_ ]biometric[_ ]public)",
+    re.IGNORECASE,
+)
+
+# Process-name keywords for Article 50 transparency (limited risk).
+_GENERATIVE_PROCESS_PATTERN = re.compile(
+    r"\b(chatbot|chat[_ ]assistant|virtual[_ ]assistant|"
+    r"content[_ ]generation|copy[_ ]generation|image[_ ]generation|"
+    r"text[_ ]generation)",
+    re.IGNORECASE,
+)
+
+
+def _eu_classification_tier(snapshot: dict[str, Any]) -> str | None:
+    """Return the persisted EU AI Act tier on the snapshot, if any.
+
+    The frontend wizard writes ``snapshot["eu_ai_act_classification"] =
+    {"tier": "...", ...}``. If the wizard hasn't been run, returns None
+    (the rules below fall back to bu/process_name heuristics).
+    """
+    raw = snapshot.get("eu_ai_act_classification")
+    if isinstance(raw, dict):
+        tier = raw.get("tier")
+        return str(tier) if tier else None
+    return None
+
+
+def e001_prohibited_process(snapshot: dict[str, Any]) -> list[Advice]:
+    """Process name matches Article 5 prohibited practices → BLOCK.
+
+    Hard gate at onboarding: operator must rephrase or abandon. Cannot be
+    placed on the EU market.
+    """
+    process_name = str(snapshot.get("process_name") or "")
+    if not _PROHIBITED_PROCESS_PATTERN.search(process_name):
+        # Also block if classification wizard returned prohibited
+        if _eu_classification_tier(snapshot) != "prohibited":
+            return []
+    return [Advice(
+        severity=SEVERITY_BLOCK,
+        field="process_name",
+        code="EU_AI_ACT_PROHIBITED",
+        message=(
+            f"Process '{process_name}' matches an EU AI Act Article 5 prohibited "
+            f"practice. AI systems performing social scoring, emotion recognition "
+            f"in workplace/education, untargeted facial scraping, or real-time "
+            f"public biometric ID cannot be placed on the EU market. If this "
+            f"agent isn't actually doing one of those things, rename the process "
+            f"so the audit trail isn't ambiguous."
+        ),
+        recommended_change={},
+        evidence={
+            "process_name": process_name,
+            "tier": _eu_classification_tier(snapshot),
+        },
+    )]
+
+
+def e002_annex_iii_unclassified(snapshot: dict[str, Any]) -> list[Advice]:
+    """BU/process suggests Annex III high-risk but no wizard run yet → WARN.
+
+    The wizard is the only way to formally classify. Without it, audit-trail
+    integrity drops — auditor will ask "why did you decide this isn't high-risk?"
+    """
+    if _eu_classification_tier(snapshot) is not None:
+        return []  # already classified
+    process_name = str(snapshot.get("process_name") or "")
+    bu = str(snapshot.get("bu") or "")
+    haystack = f"{bu} {process_name}"
+    if not _ANNEX_III_PROCESS_PATTERN.search(haystack):
+        return []
+    return [Advice(
+        severity=SEVERITY_WARN,
+        field="eu_ai_act_classification",
+        code="EU_AI_ACT_UNCLASSIFIED_ANNEX_III",
+        message=(
+            f"This agent looks like an Annex III high-risk use case (BU='{bu}', "
+            f"process='{process_name}'). Run the EU AI Act wizard at "
+            f"/eu-ai-act/{{agent_id}}/classify to formally classify and unlock "
+            f"the conformity-assessment pack. If you serve EU customers, "
+            f"unclassified high-risk agents are an audit liability."
+        ),
+        recommended_change={},
+        evidence={"bu": bu, "process_name": process_name},
+    )]
+
+
+def e003_high_risk_no_fairness(snapshot: dict[str, Any]) -> list[Advice]:
+    """High-risk EU AI Act tier + Q14 Fairness disabled → WARN (Article 10/15)."""
+    tier = _eu_classification_tier(snapshot)
+    if tier != "high_risk":
+        return []
+    if "Q14" in _enabled_controls(snapshot):
+        return []
+    return [Advice(
+        severity=SEVERITY_WARN,
+        field="enabled_controls",
+        code="EU_AI_ACT_NO_Q14_FAIRNESS",
+        message=(
+            f"High-risk agent without {human_label('Q14')}. EU AI Act Articles 10 "
+            f"(data governance) and 15 (accuracy + non-discrimination) require "
+            f"bias examination across protected groups. Q14 Fairness is the "
+            f"runtime control that produces that evidence. Recommended ON."
+        ),
+        recommended_change={"enabled_controls": ["Q14"]},
+        evidence={"tier": tier, "q14_enabled": False},
+    )]
+
+
+def e004_high_risk_no_human_oversight(snapshot: dict[str, Any]) -> list[Advice]:
+    """High-risk EU AI Act tier + Q5 HumanInLoop disabled → WARN (Article 14)."""
+    tier = _eu_classification_tier(snapshot)
+    if tier != "high_risk":
+        return []
+    if "Q5" in _enabled_controls(snapshot):
+        return []
+    return [Advice(
+        severity=SEVERITY_WARN,
+        field="enabled_controls",
+        code="EU_AI_ACT_NO_Q5_HUMAN_OVERSIGHT",
+        message=(
+            f"High-risk agent without {human_label('Q5')}. EU AI Act Article 14 "
+            f"requires natural persons to be able to override or reverse outputs "
+            f"during use. Q5 HumanInLoop is the approval-gate control that "
+            f"satisfies this. Recommended ON."
+        ),
+        recommended_change={"enabled_controls": ["Q5"]},
+        evidence={"tier": tier, "q5_enabled": False},
+    )]
+
+
+def e005_high_risk_no_tracing(snapshot: dict[str, Any]) -> list[Advice]:
+    """High-risk EU AI Act tier + Q4 Tracing disabled → WARN (Article 12)."""
+    tier = _eu_classification_tier(snapshot)
+    if tier != "high_risk":
+        return []
+    if "Q4" in _enabled_controls(snapshot):
+        return []
+    return [Advice(
+        severity=SEVERITY_WARN,
+        field="enabled_controls",
+        code="EU_AI_ACT_NO_Q4_TRACING",
+        message=(
+            f"High-risk agent without {human_label('Q4')}. EU AI Act Article 12 "
+            f"requires automatic logging of events over the system's lifetime "
+            f"with deterministic traceability. Q4 Tracing is the per-call audit "
+            f"backbone — without it the Article 12 export in the conformity pack "
+            f"is empty. Recommended ON."
+        ),
+        recommended_change={"enabled_controls": ["Q4"]},
+        evidence={"tier": tier, "q4_enabled": False},
+    )]
+
+
+def e006_generative_no_transparency(snapshot: dict[str, Any]) -> list[Advice]:
+    """Generative/chatbot process without transparency disclosure → INFO (Article 50).
+
+    Limited-risk obligation — the operator must inform users they're talking
+    to AI. Tagged INFO (not WARN) because runtime cost is low and the
+    obligation can be met by a one-line system prompt.
+    """
+    process_name = str(snapshot.get("process_name") or "")
+    if not _GENERATIVE_PROCESS_PATTERN.search(process_name):
+        # Also fire if classification wizard returned limited_risk
+        if _eu_classification_tier(snapshot) != "limited_risk":
+            return []
+    transparency = snapshot.get("ai_disclosure_enabled", False)
+    if _truthy(transparency):
+        return []
+    return [Advice(
+        severity=SEVERITY_INFO,
+        field="ai_disclosure_enabled",
+        code="EU_AI_ACT_NO_ART50_DISCLOSURE",
+        message=(
+            f"Generative or chatbot agent ('{process_name}') without explicit "
+            f"AI-disclosure flag. EU AI Act Article 50 requires users be "
+            f"informed they are interacting with an AI system, and synthetic "
+            f"content must be machine-readable as such. Set "
+            f"ai_disclosure_enabled=true and add a disclosure line to the "
+            f"system prompt."
+        ),
+        recommended_change={"ai_disclosure_enabled": True},
+        evidence={
+            "process_name": process_name,
+            "tier": _eu_classification_tier(snapshot),
+            "ai_disclosure_enabled": transparency,
+        },
+    )]
+
+
 # Ordered registry. Tests assert this is the canonical list.
 RULES: list[Callable[[dict[str, Any]], list[Advice]]] = [
     r001_financial_tier3,
@@ -350,6 +565,12 @@ RULES: list[Callable[[dict[str, Any]], list[Advice]]] = [
     r008_no_crossbu_consent,
     r009_critical_no_redteam,
     r010_long_retention_pii,
+    e001_prohibited_process,
+    e002_annex_iii_unclassified,
+    e003_high_risk_no_fairness,
+    e004_high_risk_no_human_oversight,
+    e005_high_risk_no_tracing,
+    e006_generative_no_transparency,
 ]
 
 

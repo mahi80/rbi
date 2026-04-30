@@ -122,6 +122,13 @@ class AgentModel(Base):
     cyber_risk_score_updated_at = Column(DateTime, nullable=True)
     cyber_risk_components_json = Column(Text, nullable=True)
 
+    # EU AI Act classification (Sprint 1 of the EU AI Act Compliance Pack).
+    # Tier set by the onboarding wizard (or retroactively classified). NULL =
+    # not yet classified — we only enforce the obligations for non-null tiers.
+    # See acp-dashboard/eu_ai_act.py for the tier vocabulary + wizard logic.
+    eu_ai_act_risk_tier = Column(String(32), nullable=True, index=True)
+    eu_ai_act_classification_json = Column(Text, nullable=True)
+
     @property
     def policies(self) -> list:
         try:
@@ -1783,6 +1790,58 @@ class ThreatIntelFetchedModel(Base):
             "data": self.data,
             "fetched_at": self.fetched_at.isoformat() if self.fetched_at else None,
             "expires_at": self.expires_at.isoformat() if self.expires_at else None,
+        }
+
+
+class EuAiActAssessmentModel(Base):
+    """EU AI Act Compliance Pack — per-agent assessment snapshot.
+
+    Each row records one run of ``compute_scorecard()`` for a given agent.
+    Useful as a historical trail (auditor: "show me how compliance evolved")
+    and as the input data for the eventual pack PDF generation in Sprint 2.
+
+    Sprint 1 writes a row whenever the wizard runs or whenever the operator
+    explicitly clicks Re-assess on the dashboard. Sprint 3 will add a
+    nightly scheduler that re-assesses every classified agent.
+    """
+
+    __tablename__ = "eu_ai_act_assessments"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"EUAA-{uuid.uuid4().hex[:8]}")
+    agent_id = Column(String(128), nullable=False, index=True)
+    tier = Column(String(32), nullable=False, index=True)
+    overall_score = Column(Float, nullable=True)
+    fully_satisfied_count = Column(Integer, nullable=True)
+    applicable_count = Column(Integer, nullable=True)
+    articles_json = Column(Text, nullable=True)  # full per-article scorecard
+    gaps_json = Column(Text, nullable=True)  # missing controls per article
+    assessed_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    assessed_by = Column(String(128), nullable=True)  # who triggered (operator email or "system")
+
+    def to_dict(self) -> dict:
+        articles = []
+        gaps = []
+        try:
+            if self.articles_json:
+                articles = json.loads(self.articles_json)
+        except Exception:
+            articles = []
+        try:
+            if self.gaps_json:
+                gaps = json.loads(self.gaps_json)
+        except Exception:
+            gaps = []
+        return {
+            "id": self.id,
+            "agent_id": self.agent_id,
+            "tier": self.tier,
+            "overall_score": self.overall_score,
+            "fully_satisfied_count": self.fully_satisfied_count,
+            "applicable_count": self.applicable_count,
+            "articles": articles,
+            "gaps": gaps,
+            "assessed_at": self.assessed_at.isoformat() if self.assessed_at else None,
+            "assessed_by": self.assessed_by,
         }
 
 

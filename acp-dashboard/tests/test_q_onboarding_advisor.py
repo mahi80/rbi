@@ -372,13 +372,20 @@ def test_has_blocking_advice_helper():
 
 
 def test_rules_registry_matches_module_functions():
-    """RULES list must contain exactly the r001-r010 callables in order."""
+    """RULES list must contain exactly the r001-r010 + e001-e006 callables in order.
+
+    e001-e006 are the EU AI Act Compliance Pack onboarding rules (Sprint 1).
+    Tests for those rules live in test_eu_ai_act.py.
+    """
     expected = [
         qoa.r001_financial_tier3, qoa.r002_transaction_low_risk,
         qoa.r003_sacred_unchecked, qoa.r004_no_compliance_framework,
         qoa.r005_low_budget_financial, qoa.r006_pii_allow_financial,
         qoa.r007_eu_no_watermark, qoa.r008_no_crossbu_consent,
         qoa.r009_critical_no_redteam, qoa.r010_long_retention_pii,
+        qoa.e001_prohibited_process, qoa.e002_annex_iii_unclassified,
+        qoa.e003_high_risk_no_fairness, qoa.e004_high_risk_no_human_oversight,
+        qoa.e005_high_risk_no_tracing, qoa.e006_generative_no_transparency,
     ]
     assert qoa.RULES == expected
 

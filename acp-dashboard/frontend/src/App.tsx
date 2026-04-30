@@ -47,6 +47,7 @@ const MCPTrust = lazy(() => import('./pages/MCPTrust'));
 const AIPolicy = lazy(() => import('./pages/AIPolicy'));
 const Grievances = lazy(() => import('./pages/Grievances'));
 const BCPDrills = lazy(() => import('./pages/BCPDrills'));
+const EuAiAct = lazy(() => import('./pages/EuAiAct'));
 
 // Phase 1 of the Cyber Risk dashboard section. The other five tabs
 // (AttackSurface / ThreatDetections / IRPlaybooks / AIThreatIntel /
@@ -142,6 +143,7 @@ export default function App() {
               <Route path="ai-policy" element={<Suspense fallback={<Loading />}><AIPolicy /></Suspense>} />
               <Route path="grievances" element={<Suspense fallback={<Loading />}><Grievances /></Suspense>} />
               <Route path="bcp-drills" element={<Suspense fallback={<Loading />}><BCPDrills /></Suspense>} />
+              <Route path="eu-ai-act" element={<Suspense fallback={<Loading />}><EuAiAct /></Suspense>} />
               <Route path="cyber-risk" element={<Suspense fallback={<Loading />}><RiskDashboard /></Suspense>} />
               <Route path="cyber-risk/attack-surface" element={<Suspense fallback={<Loading />}><AttackSurface /></Suspense>} />
               <Route path="cyber-risk/threat-detections" element={<Suspense fallback={<Loading />}><ThreatDetections /></Suspense>} />
