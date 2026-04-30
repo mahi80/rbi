@@ -1,43 +1,39 @@
 /**
- * Zustand store for the floating GuideCompanion.
+ * Zustand store for cross-route guide state. The Guide tab in the mascot
+ * panel and the inline panel on /guide both read/write here so they stay
+ * in sync — and so navigating away from /guide doesn't drop the chapter
+ * the user was reading.
  *
- * The companion lives at app shell level (mounted in DashboardLayout) so it
- * survives route changes. State is shared with Guide3D via this store so the
- * inline chapter panel and the floating companion stay in sync.
- *
- *   pinned   — when true, the companion is rendered as a draggable floating
- *              window over the current page; survives route navigations.
  *   currentChapterId — which of the 12 chapters is selected.
+ *   activeTab        — which tab the mascot panel should show on next open.
+ *                      'guide' means "the user wants to read a chapter";
+ *                      the "Open full page" CTA on /guide sets this and
+ *                      navigates so the panel auto-opens on the right tab.
  *
- * The Guide3D page also writes to this store, so navigating away from /guide
- * with the companion pinned keeps showing the chapter the user was on.
+ * Both fields are persisted to localStorage under `aegis_guide_store` so
+ * the user's last context survives a page reload.
  */
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { CHAPTERS } from '../data/guide_chapters';
 
+export type GuidePanelTab = 'chat' | 'watch' | 'guide';
+
 interface GuideStore {
   currentChapterId: string;
-  pinned: boolean;
-  /** Position of the floating companion. Persisted across reloads. */
-  position: { x: number; y: number };
+  activeTab: GuidePanelTab;
 
   setCurrentChapter: (id: string) => void;
   advance: () => void;
   retreat: () => void;
-  togglePin: (next?: boolean) => void;
-  closeCompanion: () => void;
-  setPosition: (p: { x: number; y: number }) => void;
+  setActiveTab: (tab: GuidePanelTab) => void;
 }
-
-const DEFAULT_POSITION = { x: 24, y: 80 };
 
 export const useGuideStore = create<GuideStore>()(
   persist(
     (set, get) => ({
       currentChapterId: CHAPTERS[0].id,
-      pinned: false,
-      position: DEFAULT_POSITION,
+      activeTab: 'chat',
 
       setCurrentChapter: (id) => set({ currentChapterId: id }),
 
@@ -55,21 +51,13 @@ export const useGuideStore = create<GuideStore>()(
         set({ currentChapterId: CHAPTERS[next].id });
       },
 
-      togglePin: (next) =>
-        set((s) => ({ pinned: typeof next === 'boolean' ? next : !s.pinned })),
-
-      closeCompanion: () => set({ pinned: false }),
-
-      setPosition: (p) => set({ position: p }),
+      setActiveTab: (tab) => set({ activeTab: tab }),
     }),
     {
       name: 'aegis_guide_store',
-      // Only persist position + currentChapterId — pinned state defaults
-      // back to false on a fresh page load (companion auto-closes when the
-      // browser tab is reopened, less surprising).
       partialize: (s) => ({
         currentChapterId: s.currentChapterId,
-        position: s.position,
+        activeTab: s.activeTab,
       }),
     },
   ),

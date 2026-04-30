@@ -21,6 +21,9 @@ export function useQPageOpener() {
     const params = new URLSearchParams(location.search);
     if (params.get('q') !== 'help') return;
     const fromChapter = params.get('from') || '';
+    // Optional: which tab to show ('chat' | 'guide' | 'watch'). Falls back
+    // to whatever the store last persisted (default 'chat').
+    const tab = params.get('tab') || '';
     // Defer to next tick so the destination page has a chance to mount
     // its data hooks before the mascot tries to open.
     const t = setTimeout(() => {
@@ -29,6 +32,7 @@ export function useQPageOpener() {
           detail: {
             chapterId: fromChapter,
             pathname: location.pathname,
+            tab,
           },
         }),
       );
