@@ -254,6 +254,61 @@ ACP's DLP is a composite of three controls working together: Q8 Data Security (b
 | NIST AI RMF | GOVERN→Q2/Q13/Q34/Q36, MAP→Q6/Q7, MEASURE→Q4/Q10/Q14/Q22, MANAGE→Q1/Q23/Q27 |
 | UK AI | Safety/security→Q1/Q23, Transparency→Q4/Q15, Fairness→Q14/Q19/Q25, Accountability→Q13/Q27/Q34 |
 
+## EU AI Act Compliance Pack — operator guide
+
+The EU AI Act Compliance Pack is a one-click conformity bundle (zip) for every high-risk agent. The page lives at `/eu-ai-act`. Three flows:
+
+1. **Classify** — wizard captures the agent's risk tier (Article 5 prohibited / Annex III high-risk / Article 50 limited / GPAI provider / minimal). Persisted on `agents.eu_ai_act_risk_tier` with full rationale.
+2. **Assess** — computes a per-article scorecard against the 11 high-risk articles (9, 10, 11, 12, 13, 14, 15, 17, 43, 72, 73), mapping each to ACP Q-controls. History stored in `eu_ai_act_assessments`.
+3. **Pack** — generates a zip: README.html cover sheet + 12 PDFs + audit_log.csv + q4_traces.csv. Streams to browser; export logged in `eu_ai_act_pack_exports` for Article 12 audit trail.
+
+**The 5 risk tiers** — what each means + which articles apply:
+
+| Tier | Trigger | Articles applied | Pack? |
+|---|---|---|---|
+| Prohibited (Art 5) | Social scoring, emotion in workplace, real-time biometric ID in public, predictive policing alone, untargeted facial scraping | None — system can't be placed on EU market | No |
+| High-risk (Annex III) | Biometric, critical infra, education grading, employment, essential services (credit, insurance), law enforcement, migration, justice | 9, 10, 11, 12, 13, 14, 15, 17, 43, 72, 73 | **Yes — full** |
+| Limited risk (Art 50) | Generative or chatbot AI | 13 transparency notice + Article 50 disclosure | Yes — lite |
+| Minimal risk | None of the above | None — voluntary best practice | No |
+| GPAI provider (Art 53/55) | Foundation-model PROVIDER (not deployer) | Out of v1 scope | Separate pack later |
+
+**Article ↔ Q-control map** (what's auto-checked):
+
+| Article | What it requires | ACP controls satisfying |
+|---|---|---|
+| 9 — Risk management | Continuous risk identification + mitigation | Q9, Q14, Q23 |
+| 10 — Data governance | Quality criteria, bias examination | Q25, Q10, Q14 |
+| 11 — Technical doc | Annex IV documentation | (auto-generated from agent metadata) |
+| 12 — Record-keeping | Automatic logging over lifetime | Q4 + audit_log.csv export |
+| 13 — Transparency | Instructions for use to deployers | Q5 |
+| 14 — Human oversight | Override/reverse output | Q5 + paused_at workflow |
+| 15 — Accuracy/robustness/cyber | Resilient against errors + adversarial | Q1, Q10, Q23, Q29, Q36 |
+| 17 — Quality mgmt | QMS narrative | Template (provider supplies) |
+| 43 — Conformity assessment | Internal control or notified body | Auto-checked + manual attest |
+| 72 — Post-market monitoring | Ongoing performance tracking | Q10 + heartbeat + cyber-risk scan |
+| 73 — Incident reporting | Serious incidents to authorities within 15 days | IncidentModel + escalation |
+
+**6 onboarding rules (E001-E006)** — Q surfaces these during agent onboarding:
+
+- **E001 BLOCK** — process_name matches Article 5 prohibited (or wizard returned `tier=prohibited`)
+- **E002 WARN** — BU/process suggests Annex III (`hiring`, `credit_scor`, `loan_approval`, etc.) but wizard hasn't run
+- **E003 WARN** — high-risk agent without Q14 Fairness (Articles 10 + 15)
+- **E004 WARN** — high-risk agent without Q5 HumanInLoop (Article 14)
+- **E005 WARN** — high-risk agent without Q4 Tracing (Article 12)
+- **E006 INFO** — generative/chatbot without `ai_disclosure_enabled=true` (Article 50)
+
+**Mascot detector — `eu_ai_act_compliance_drop`**: fires HIGH when a high-risk agent's compliance score drops ≥ 10 percentage points between assessments OR falls below 70% absolute. Catches silent control disables before they show up in the next exported pack. Action CTAs: open EU AI Act page / Re-assess / Generate fresh pack.
+
+**Article 6(3) exemption** — narrow procedural / preparatory tasks may exempt an Annex III agent from high-risk classification. Wizard accepts an exemption claim + rationale; the rationale persists in `eu_ai_act_classification_json` for audit. The system still classifies high-risk (the exemption is a defence under audit, not an automatic downgrade) — provider's compliance team owns the call.
+
+**FAQ shortcuts**:
+- "How do I generate the EU AI Act pack?" → click `Pack` on the agent's row at `/eu-ai-act`. Zip downloads; export logged.
+- "Why is my agent classified prohibited?" → wizard answers say so, OR process_name matched a known prohibited pattern. Open the agent's onboarding form to rephrase or run the wizard again.
+- "Why does my high-risk agent score below 85%?" → click `Pack` → open `12_gap_analysis.pdf` for the exact missing controls + remediation.
+- "Where's the audit trail of pack exports?" → `GET /api/eu-ai-act/agent/{id}/pack/history` (also visible in the History drawer in the page).
+- "Does Article 17 (QMS) auto-fill?" → No — it's process documentation, not runtime. Pack ships a fillable template in `08_quality_mgmt_system.pdf`; provider's compliance team fills the highlighted fields.
+- "Does ACP submit Article 73 incidents to authorities?" → No — submission is the provider's responsibility. ACP surfaces the obligation, maintains the register, and tags `escalated_to_rbi`-style flag on the row.
+
 ## FAQ shortcuts
 
 - **How do I disable Q14 for one agent?** → `POST /api/agents/{id}/controls/Q14/toggle {"enabled": false}`
