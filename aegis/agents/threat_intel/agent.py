@@ -55,7 +55,9 @@ class ThreatIntelAgent:
 
     def refresh_from_feeds(self, *, include_mock: bool = True,
                            stix_urls: Optional[list[str]] = None,
-                           include_kev: bool = False) -> dict:
+                           include_kev: bool = False,
+                           include_misp: bool = False,
+                           misp_since: Optional[str] = None) -> dict:
         """Pull from configured feeds and merge into the store. Returns
         per-source counts plus the resulting store stats.
         """
@@ -71,6 +73,10 @@ class ThreatIntelAgent:
             iocs = feeds.pull_cisa_kev()
             n = self._store.add_many(iocs)
             results["cisa.kev"] = n
+        if include_misp:
+            iocs = feeds.pull_misp(since=misp_since)
+            n = self._store.add_many(iocs)
+            results["misp"] = n
         return {
             "added": results,
             "total_active": self._store.stats().total,

@@ -287,6 +287,135 @@ def test_causal_posterior_valid() -> tuple[bool, str]:
     return True, "192 causal posterior queries all in valid probability range"
 
 
+# ---- Property 6: IOC store dedup + merge invariants ----------------
+
+def test_ioc_store_invariants() -> tuple[bool, str]:
+    from hypothesis import given, settings, strategies as st
+
+    from aegis.agents.threat_intel.store import IOC, IOCStore
+
+    failures: list[str] = []
+
+    @given(
+        kind=st.sampled_from(["ip", "domain", "hash_md5", "cve"]),
+        value=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789.-:", min_size=4, max_size=32),
+        c1=st.floats(min_value=0.0, max_value=1.0, allow_nan=False),
+        c2=st.floats(min_value=0.0, max_value=1.0, allow_nan=False),
+    )
+    @settings(max_examples=200, deadline=None)
+    def _check(kind, value, c1, c2):
+        store = IOCStore()
+        import time as _t
+        store.add(IOC(kind=kind, value=value, confidence=c1, source="A", last_seen=_t.time()))
+        store.add(IOC(kind=kind, value=value, confidence=c2, source="B", last_seen=_t.time()))
+        active = store.all_active()
+        if len(active) != 1:
+            failures.append(f"dedup failed: kind={kind} v={value!r} -> {len(active)} entries")
+            return
+        merged = active[0]
+        if abs(merged.confidence - max(c1, c2)) > 1e-9:
+            failures.append(
+                f"merge confidence mismatch: c1={c1} c2={c2} merged={merged.confidence}"
+            )
+
+    _check()
+    if failures:
+        return False, f"{len(failures)} IOC store violation(s); first: {failures[0]}"
+    return True, "200 IOC store dedup+merge cases preserved invariants"
+
+
+# ---- Property 7: tenant isolation invariants -----------------------
+
+def test_tenant_isolation() -> tuple[bool, str]:
+    from hypothesis import given, settings, strategies as st
+
+    from aegis.agents.shared.tenant import Tenant, TenantContext, TenantedIOCStore
+    from aegis.agents.threat_intel.store import IOC
+
+    failures: list[str] = []
+
+    tenant_ids = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=2, max_size=8)
+    ioc_value = st.text(
+        alphabet="abcdefghijklmnopqrstuvwxyz0123456789.-",
+        min_size=4, max_size=20,
+    )
+
+    @given(t1=tenant_ids, t2=tenant_ids, v1=ioc_value, v2=ioc_value)
+    @settings(max_examples=100, deadline=None)
+    def _check(t1, t2, v1, v2):
+        if t1 == t2 or v1 == v2:
+            return
+        store = TenantedIOCStore()
+        with TenantContext(Tenant(id=t1, name=t1, region="ap-south-1")):
+            store.for_tenant().add(IOC(kind="ip", value=v1, confidence=0.9, source="test"))
+        with TenantContext(Tenant(id=t2, name=t2, region="ap-south-1")):
+            store.for_tenant().add(IOC(kind="ip", value=v2, confidence=0.9, source="test"))
+        with TenantContext(Tenant(id=t1, name=t1, region="ap-south-1")):
+            s1 = store.for_tenant()
+            if s1.lookup(v1, kind="ip") is None:
+                failures.append(f"tenant {t1} lost own IOC v1={v1}")
+            if s1.lookup(v2, kind="ip") is not None:
+                failures.append(f"LEAK: tenant {t1} sees tenant {t2}'s IOC v2={v2}")
+        with TenantContext(Tenant(id=t2, name=t2, region="ap-south-1")):
+            s2 = store.for_tenant()
+            if s2.lookup(v2, kind="ip") is None:
+                failures.append(f"tenant {t2} lost own IOC v2={v2}")
+            if s2.lookup(v1, kind="ip") is not None:
+                failures.append(f"LEAK: tenant {t2} sees tenant {t1}'s IOC v1={v1}")
+
+    _check()
+    if failures:
+        return False, f"{len(failures)} tenant isolation violation(s); first: {failures[0]}"
+    return True, "100 cross-tenant pairs all isolated"
+
+
+# ---- Property 8: audit chain integrity under sequential appends ----
+
+def test_audit_chain_invariants() -> tuple[bool, str]:
+    from hypothesis import given, settings, strategies as st
+    import tempfile
+    from pathlib import Path
+
+    from aegis.agents.shared.audit import AuditLog
+    from aegis.agents.shared.evidence_chain import EvidenceChain
+
+    failures: list[str] = []
+
+    @given(
+        n=st.integers(min_value=1, max_value=30),
+        verdicts=st.lists(
+            st.sampled_from(["benign", "suspicious", "malicious", "uncertain"]),
+            min_size=1, max_size=30,
+        ),
+    )
+    @settings(max_examples=50, deadline=None)
+    def _check(n, verdicts):
+        with tempfile.TemporaryDirectory() as td:
+            audit_path = Path(td) / "test.jsonl"
+            audit = AuditLog(audit_path)
+            actual_n = min(n, len(verdicts))
+            for i in range(actual_n):
+                chain = EvidenceChain(
+                    alert_id=f"prop-{i}",
+                    investigated_by="property_test",
+                    verdict=verdicts[i],
+                    confidence=0.5,
+                )
+                audit.append(chain)
+            if not audit.verify():
+                failures.append(f"integrity FAIL after {actual_n} appends")
+                return
+            with audit_path.open("r", encoding="utf-8") as f:
+                lines = sum(1 for line in f if line.strip())
+            if lines != actual_n:
+                failures.append(f"line count mismatch: expected {actual_n}, got {lines}")
+
+    _check()
+    if failures:
+        return False, f"{len(failures)} audit chain violation(s); first: {failures[0]}"
+    return True, "50 sequential-append cases all verified integrity"
+
+
 def main() -> int:
     if not _ensure_hypothesis():
         return 2
@@ -297,6 +426,9 @@ def main() -> int:
         ("Injection patterns never allowed", test_injection_no_allow),
         ("Risk-score monotonicity (CVSS+EPSS+KEV+PoC)", test_risk_score_monotone),
         ("Causal posteriors valid", test_causal_posterior_valid),
+        ("IOC store dedup + merge invariants", test_ioc_store_invariants),
+        ("Multi-tenant store isolation", test_tenant_isolation),
+        ("Audit chain integrity under appends", test_audit_chain_invariants),
     ]
     print("\n=== AEGIS property-based tests (hypothesis) ===\n")
     failed: list[str] = []

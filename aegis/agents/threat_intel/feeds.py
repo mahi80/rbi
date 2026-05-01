@@ -20,7 +20,7 @@ import re
 import time
 import urllib.error
 import urllib.request
-from typing import Iterable
+from typing import Iterable, Optional
 
 from .store import IOC
 
@@ -101,6 +101,23 @@ def pull_stix_feed(url: str, *, timeout_s: float = 30.0) -> list[IOC]:
         _log.warning("STIX pull failed for %s: %s", url, exc)
         return []
     return parse_stix_bundle(body)
+
+
+# ---- MISP bridge ---------------------------------------------------
+
+def pull_misp(*, types: Optional[list[str]] = None,
+              to_ids_only: bool = True,
+              since: Optional[str] = None,
+              max_pages: int = 1) -> list[IOC]:
+    """Pull from MISP via misp_client.get_client() (real if MISP_URL +
+    MISP_API_KEY env set, mock otherwise). Same Iterable[IOC] flow.
+    """
+    from .misp_client import get_client as _misp_client
+    client = _misp_client()
+    return list(client.fetch_attributes(
+        types=types, to_ids_only=to_ids_only,
+        since=since, max_pages=max_pages,
+    ))
 
 
 # ---- CISA KEV bridge -------------------------------------------------
