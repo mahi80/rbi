@@ -210,3 +210,185 @@ def infer_ato(observations: Mapping[str, str]) -> dict:
         "evidence_consistent": consistent,
         "observations": dict(observations),
     }
+
+
+def build_fraud_network() -> CausalGraph:
+    """Transaction-fraud causal model.
+
+    Latent root cause: 'compromise' — a credential / device / account
+    has been compromised, OR the customer is being coerced (mule / scam).
+    Latent intermediate: 'attacker_extracting' — an attacker is
+    actively trying to drain funds.
+    Observed: mule_destination, novel_high_value_rail, structuring,
+    velocity_anomaly.
+
+    Base rates: among ALERTED transactions, compromise prior is higher
+    than the population (alerts already reflect anomaly screening).
+    """
+    g = CausalGraph()
+
+    g.add(CausalNode(
+        name="compromise",
+        domain=("yes", "no"),
+        parents=(),
+        cpt={(): {"yes": 0.10, "no": 0.90}},  # 10% base among alerted txns
+    ))
+
+    g.add(CausalNode(
+        name="attacker_extracting",
+        domain=("yes", "no"),
+        parents=("compromise",),
+        cpt={
+            ("yes",): {"yes": 0.85, "no": 0.15},
+            ("no",):  {"yes": 0.005, "no": 0.995},
+        },
+    ))
+
+    # Mule destination — strong signal; legit customers very rarely send to mules
+    g.add(CausalNode(
+        name="mule_destination",
+        domain=("yes", "no"),
+        parents=("attacker_extracting",),
+        cpt={
+            ("yes",): {"yes": 0.65, "no": 0.35},
+            ("no",):  {"yes": 0.005, "no": 0.995},
+        },
+    ))
+
+    # Novel high-value rail switch — evasion signal
+    g.add(CausalNode(
+        name="novel_high_value_rail",
+        domain=("yes", "no"),
+        parents=("attacker_extracting",),
+        cpt={
+            ("yes",): {"yes": 0.55, "no": 0.45},
+            ("no",):  {"yes": 0.03, "no": 0.97},      # legit users do switch sometimes
+        },
+    ))
+
+    # Structuring pattern (just-under-CTR) — strong AML signal
+    g.add(CausalNode(
+        name="structuring",
+        domain=("yes", "no"),
+        parents=("attacker_extracting",),
+        cpt={
+            ("yes",): {"yes": 0.40, "no": 0.60},
+            ("no",):  {"yes": 0.002, "no": 0.998},
+        },
+    ))
+
+    # Velocity anomaly (count or amount p99x)
+    g.add(CausalNode(
+        name="velocity_anomaly",
+        domain=("yes", "no"),
+        parents=("attacker_extracting",),
+        cpt={
+            ("yes",): {"yes": 0.70, "no": 0.30},
+            ("no",):  {"yes": 0.05, "no": 0.95},
+        },
+    ))
+
+    return g
+
+
+def infer_fraud(observations: Mapping[str, str]) -> dict:
+    g = build_fraud_network()
+    p_compromise = g.posterior(observations, "compromise")
+    p_attacker = g.posterior(observations, "attacker_extracting")
+    most_likely = g.most_likely(observations, "compromise")
+    return {
+        "p_compromise": round(p_compromise["yes"], 3),
+        "p_attacker_extracting": round(p_attacker["yes"], 3),
+        "most_likely_root_cause": most_likely,
+        "evidence_consistent": bool(observations),
+        "observations": dict(observations),
+    }
+
+
+def build_lateral_movement_network() -> CausalGraph:
+    """EDR / lateral-movement causal model.
+
+    Latent root cause: 'initial_access' — attacker has gained a foothold
+    on at least one host (phishing / exploit / supply-chain).
+    Latent intermediate: 'pivoting' — actively moving across hosts.
+    Observed: suspicious_process_tree, cross_zone_admin, ioc_match,
+    file_integrity_drift.
+    """
+    g = CausalGraph()
+
+    g.add(CausalNode(
+        name="initial_access",
+        domain=("yes", "no"),
+        parents=(),
+        cpt={(): {"yes": 0.08, "no": 0.92}},  # 8% base among EDR-alerted hosts
+    ))
+
+    g.add(CausalNode(
+        name="pivoting",
+        domain=("yes", "no"),
+        parents=("initial_access",),
+        cpt={
+            ("yes",): {"yes": 0.70, "no": 0.30},   # not always — some attackers stay quiet
+            ("no",):  {"yes": 0.001, "no": 0.999},
+        },
+    ))
+
+    # Suspicious parent->child process (winword spawning powershell, etc.)
+    g.add(CausalNode(
+        name="suspicious_process_tree",
+        domain=("yes", "no"),
+        parents=("pivoting",),
+        cpt={
+            ("yes",): {"yes": 0.80, "no": 0.20},
+            ("no",):  {"yes": 0.02, "no": 0.98},   # rare admin actions can mimic
+        },
+    ))
+
+    # Cross-zone admin protocol use (SMB/WinRM/RDP across security zones)
+    g.add(CausalNode(
+        name="cross_zone_admin",
+        domain=("yes", "no"),
+        parents=("pivoting",),
+        cpt={
+            ("yes",): {"yes": 0.60, "no": 0.40},
+            ("no",):  {"yes": 0.01, "no": 0.99},   # legitimate admins rarely cross zones
+        },
+    ))
+
+    # IOC match (hash / domain / IP from threat-intel)
+    g.add(CausalNode(
+        name="ioc_match",
+        domain=("yes", "no"),
+        parents=("pivoting",),
+        cpt={
+            ("yes",): {"yes": 0.45, "no": 0.55},   # not all attackers reuse known IOCs
+            ("no",):  {"yes": 0.001, "no": 0.999},  # legit traffic almost never matches
+        },
+    ))
+
+    # File integrity drift (e.g., /etc/passwd modified)
+    g.add(CausalNode(
+        name="file_integrity_drift",
+        domain=("yes", "no"),
+        parents=("pivoting",),
+        cpt={
+            ("yes",): {"yes": 0.35, "no": 0.65},
+            ("no",):  {"yes": 0.005, "no": 0.995},
+        },
+    ))
+
+    return g
+
+
+def infer_lateral_movement(observations: Mapping[str, str]) -> dict:
+    g = build_lateral_movement_network()
+    p_initial = g.posterior(observations, "initial_access")
+    p_pivot = g.posterior(observations, "pivoting")
+    most_likely = g.most_likely(observations, "initial_access")
+    return {
+        "p_initial_access": round(p_initial["yes"], 3),
+        "p_pivoting": round(p_pivot["yes"], 3),
+        "most_likely_root_cause": most_likely,
+        "evidence_consistent": bool(observations),
+        "observations": dict(observations),
+    }

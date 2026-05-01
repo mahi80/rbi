@@ -178,12 +178,33 @@ def run_all_tools(alert: dict) -> list[ToolResult]:
     ]
     # Behavioral biometrics — only run if telemetry is present in the alert
     if alert.get("behavioral_telemetry"):
-        bio = behavioral_baseline_diff(
-            alert.get("user_id"),
-            alert.get("behavioral_telemetry"),
+        # Production: route through BioCatch (or vendor) when configured;
+        # offline / dev: same call shape via MockBioCatchClient that
+        # internally calls behavioral_baseline_diff.
+        from .biocatch_client import get_client as _bc_client
+        client = _bc_client()
+        telemetry = dict(alert["behavioral_telemetry"])
+        # The mock needs user_id to look up the local baseline; the real
+        # client carries this through session_id mapping on its side.
+        telemetry.setdefault("user_id", alert.get("user_id"))
+        score = client.score(
+            session_id=alert.get("session_id") or alert.get("id", "?"),
+            telemetry=telemetry,
         )
-        # behavioral_baseline_diff returns its own ToolResult dataclass
-        # but with the same shape; cast to our local ToolResult so the
-        # caller doesn't care about the import boundary.
-        results.append(ToolResult(name=bio.name, data=bio.data, weight=bio.weight))
+        weight = ("high" if score.risk_score >= 0.6 else
+                  "medium" if score.risk_score >= 0.3 else "low")
+        results.append(ToolResult(
+            name="behavioral_biometrics",
+            data={
+                "vendor": client.name,
+                "session_id": score.session_id,
+                "risk_score": score.risk_score,
+                "drift_score": score.risk_score,    # alias for legacy auth-agent summary
+                "drift_severe": score.risk_score >= 0.6,
+                "is_bot_likelihood": score.is_bot_likelihood,
+                "anomalies": score.behavioral_anomalies,
+                "confidence": score.confidence,
+            },
+            weight=weight,
+        ))
     return results

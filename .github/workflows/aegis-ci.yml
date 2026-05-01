@@ -47,6 +47,14 @@ jobs:
       - name: Adversarial AI red-team eval
         run: python -m aegis.eval.ai_red_team.run
 
+      - name: Hypothesis property-based tests
+        run: |
+          pip install hypothesis
+          python -m aegis.eval.property_tests
+
+      - name: Multi-region IOC sync demo
+        run: python -m aegis.agents.threat_intel.sync_demo
+
       - name: PII tokenization roundtrip
         run: python -m aegis.agents.shared.pii_demo
 

@@ -65,6 +65,48 @@ class TransactionAgent:
             observation=f"{len(results)} tool results",
         ))
 
+        # Causal-inference layer: posterior over compromise / extraction
+        from ..shared.causal import infer_fraud
+        causal_obs: dict[str, str] = {}
+        for r in results:
+            if r.name == "mule_pattern" and "is_mule_shape" in r.data:
+                causal_obs["mule_destination"] = "yes" if r.data["is_mule_shape"] else "no"
+            elif r.name == "payment_rail" and "novel_rail" in r.data and "high_value" in r.data:
+                causal_obs["novel_high_value_rail"] = (
+                    "yes" if (r.data["novel_rail"] and r.data["high_value"]) else "no"
+                )
+            elif r.name == "aml_structuring" and "structuring_pattern" in r.data:
+                causal_obs["structuring"] = "yes" if r.data["structuring_pattern"] else "no"
+            elif r.name == "velocity" and "over_p99" in r.data:
+                causal_obs["velocity_anomaly"] = "yes" if r.data["over_p99"] else "no"
+        if causal_obs:
+            causal = infer_fraud(causal_obs)
+            chain.evidence.append(EvidenceItem(
+                source="causal_inference",
+                signal=(
+                    f"P(compromise)={causal['p_compromise']:.2f}; "
+                    f"most_likely_root_cause={causal['most_likely_root_cause'][0]} "
+                    f"(P={causal['most_likely_root_cause'][1]:.2f})"
+                ),
+                weight=("high" if causal["p_compromise"] >= 0.6 else
+                        "medium" if causal["p_compromise"] >= 0.3 else "low"),
+                raw_data=causal,
+            ))
+            chain.reasoning.append(ReasoningStep(
+                step=len(chain.reasoning) + 1,
+                action="Causal-inference posterior over fraud root cause",
+                observation=(
+                    f"Bayesian inference on fraud causal network: "
+                    f"P(compromise|observations)={causal['p_compromise']:.2f}, "
+                    f"P(attacker_extracting)={causal['p_attacker_extracting']:.2f}"
+                ),
+                conclusion=(
+                    "Causal signal supports compromise/extraction hypothesis"
+                    if causal['p_compromise'] >= 0.6 else
+                    "Causal signal weakly supports / refutes; review with caution"
+                ),
+            ))
+
         wrapped_alert = wrap_untrusted("txn_alert", json.dumps(alert))
         wrapped_tools = wrap_untrusted(
             "tool_output",

@@ -64,6 +64,52 @@ class EDRAgent:
             )
         )
 
+        # Causal-inference layer: posterior over initial-access + pivoting
+        from ..shared.causal import infer_lateral_movement
+        causal_obs: dict[str, str] = {}
+        for r in results:
+            if r.name == "parent_process_tree":
+                susp = r.data.get("suspicious_pair") or r.data.get("cmdline_indicators")
+                causal_obs["suspicious_process_tree"] = "yes" if susp else "no"
+            elif r.name == "lateral_movement" and "cross_zone_admin" in r.data:
+                causal_obs["cross_zone_admin"] = (
+                    "yes" if r.data["cross_zone_admin"] else "no"
+                )
+            elif r.name == "ioc_match":
+                causal_obs["ioc_match"] = "yes" if (r.data.get("n", 0) > 0) else "no"
+            elif r.name == "file_integrity" and "drifted" in r.data:
+                causal_obs["file_integrity_drift"] = (
+                    "yes" if r.data["drifted"] else "no"
+                )
+        if causal_obs:
+            causal = infer_lateral_movement(causal_obs)
+            chain.evidence.append(EvidenceItem(
+                source="causal_inference",
+                signal=(
+                    f"P(initial_access)={causal['p_initial_access']:.2f}; "
+                    f"P(pivoting)={causal['p_pivoting']:.2f}"
+                ),
+                weight=("high" if causal["p_initial_access"] >= 0.6 else
+                        "medium" if causal["p_initial_access"] >= 0.3 else "low"),
+                raw_data=causal,
+            ))
+            chain.reasoning.append(
+                ReasoningStep(
+                    step=len(chain.reasoning) + 1,
+                    action="Causal-inference posterior over lateral-movement root cause",
+                    observation=(
+                        f"Bayesian inference: P(initial_access|observations)="
+                        f"{causal['p_initial_access']:.2f}, "
+                        f"P(pivoting)={causal['p_pivoting']:.2f}"
+                    ),
+                    conclusion=(
+                        "Causal signal supports initial-access + pivot hypothesis"
+                        if causal['p_initial_access'] >= 0.6 else
+                        "Causal signal weakly supports / refutes; review carefully"
+                    ),
+                )
+            )
+
         wrapped_alert = wrap_untrusted("edr_alert", json.dumps(alert))
         wrapped_tools = wrap_untrusted(
             "tool_output",
