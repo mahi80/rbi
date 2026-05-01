@@ -55,15 +55,26 @@ def _set_org_done(s):
     s.commit()
 
 
-def _set_user_roles_done(s):
-    from db import UserRoleMappingModel
+def _set_access_done(s):
+    """Phase 5b: access setup requires BOTH user_role_mapping AND
+    login_allowlist to have at least one enabled row each."""
+    from db import UserRoleMappingModel, LoginAllowlistModel
     s.add(UserRoleMappingModel(
         email="admin@example.com",
         role="admin",
         bu_name=None,
         enabled=True,
     ))
+    s.add(LoginAllowlistModel(
+        entry="admin@example.com",
+        description="Single-admin",
+        enabled=True,
+    ))
     s.commit()
+
+
+# Backward-compat alias: tests written for Phase 5a use the old name.
+_set_user_roles_done = _set_access_done
 
 
 def _set_ai_policy_done(s):
@@ -128,7 +139,19 @@ def test_first_agent_live_is_registered():
     j = qj.JOURNEYS["first-agent-live"]
     assert len(j["steps"]) == 5
     step_ids = [s["id"] for s in j["steps"]]
-    assert step_ids == ["org-setup", "user-roles", "ai-policy", "onboard", "approvals"]
+    # Phase 5b renamed step 2 from "user-roles" to "access-setup"
+    # (combined with login allowlist).
+    assert step_ids == ["org-setup", "access-setup", "ai-policy", "onboard", "approvals"]
+
+
+def test_access_setup_step_is_guided_with_interview():
+    """Phase 5b: step 2 is now GUIDED (Q opens the access-setup smart
+    interview) and points at /admin/users."""
+    j = qj.JOURNEYS["first-agent-live"]
+    step = next(s for s in j["steps"] if s["id"] == "access-setup")
+    assert step["type"] == qj.STEP_GUIDED
+    assert step["interview_chapter"] == "access-setup"
+    assert step["href"] == "/admin/users"
 
 
 def test_journey_step_types_are_valid():
@@ -267,9 +290,13 @@ def test_org_check_handles_corrupt_json(session):
 
 def test_disabled_user_role_does_not_count_as_done(session):
     """alembic 046 disable: a row with enabled=False shouldn't satisfy
-    the user-roles check."""
-    from db import UserRoleMappingModel
+    the access-setup check."""
+    from db import UserRoleMappingModel, LoginAllowlistModel
     _set_org_done(session)
+    # Allowlist has 1 enabled entry but role is disabled — step still not done
+    session.add(LoginAllowlistModel(
+        entry="admin@example.com", enabled=True,
+    ))
     session.add(UserRoleMappingModel(
         email="ex-employee@example.com",
         role="developer",
@@ -279,6 +306,52 @@ def test_disabled_user_role_does_not_count_as_done(session):
     state = qj.compute_journey_state(session, "first-agent-live")
     assert state["completed_count"] == 1  # only org-setup
     assert state["steps"][1]["status"] == "in_progress"
+
+
+def test_disabled_login_allowlist_does_not_count_as_done(session):
+    """Phase 5b: alembic 047 disable on login_allowlist — a disabled
+    row shouldn't satisfy the access-setup check, even with an enabled
+    role mapping present."""
+    from db import LoginAllowlistModel, UserRoleMappingModel
+    _set_org_done(session)
+    session.add(LoginAllowlistModel(
+        entry="leftover@example.com",
+        enabled=False,
+    ))
+    session.add(UserRoleMappingModel(
+        email="admin@example.com",
+        role="admin",
+        enabled=True,
+    ))
+    session.commit()
+    state = qj.compute_journey_state(session, "first-agent-live")
+    assert state["completed_count"] == 1  # only org-setup
+    assert state["steps"][1]["status"] == "in_progress"
+
+
+def test_access_setup_done_only_when_both_layers_present(session):
+    """Phase 5b: step 2 done only when BOTH user_role_mapping and
+    login_allowlist have at least one enabled row each."""
+    from db import UserRoleMappingModel, LoginAllowlistModel
+    _set_org_done(session)
+
+    # Just role, no allowlist → not done
+    session.add(UserRoleMappingModel(
+        email="admin@example.com", role="admin", enabled=True,
+    ))
+    session.commit()
+    state = qj.compute_journey_state(session, "first-agent-live")
+    assert state["completed_count"] == 1
+    assert state["steps"][1]["status"] == "in_progress"
+
+    # Add allowlist → now done
+    session.add(LoginAllowlistModel(
+        entry="admin@example.com", enabled=True,
+    ))
+    session.commit()
+    state = qj.compute_journey_state(session, "first-agent-live")
+    assert state["completed_count"] == 2  # org + access
+    assert state["steps"][1]["status"] == "done"
 
 
 def test_draft_policy_does_not_count_as_done(session):

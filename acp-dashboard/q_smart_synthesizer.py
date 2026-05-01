@@ -853,3 +853,243 @@ def synthesize_organization(answers: dict[str, Any]) -> dict[str, Any]:
         "self_review": [],
         "applied_fixes": [],
     }
+
+
+# ── Phase 5b: Access Setup synthesizer ──────────────────────────────────
+
+
+_VALID_ROLES = ("developer", "bu_head", "cio", "admin")
+
+
+def _normalize_email(raw: str) -> str | None:
+    """Lowercase + trim. Returns None for things that don't look like
+    a valid email — the synthesizer silently drops malformed entries
+    so a stray comma or whitespace doesn't break the apply step."""
+    s = (raw or "").strip().lower()
+    if "@" not in s or len(s) < 5 or s.startswith("@"):
+        return None
+    if " " in s:
+        return None
+    return s
+
+
+def _normalize_domain(raw: str) -> str:
+    """Accept 'yourcompany.com' or '@yourcompany.com'; emit '@yourcompany.com'.
+    The login_allowlist column stores domain entries with the leading @."""
+    s = (raw or "").strip().lower().lstrip("@")
+    if not s or "." not in s:
+        return ""
+    return f"@{s}"
+
+
+def synthesize_access_setup(answers: dict[str, Any]) -> dict[str, Any]:
+    """Turn access-setup interview answers into a draft for BOTH:
+      * login_allowlist_entries — who can sign in
+      * user_role_mappings      — what role each signed-in user has
+
+    Expected ``answers`` shape::
+
+        {
+            "self_email": str,                      # implicit, from auth
+            "organization_email_domain": str,       # "yourcompany.com"
+            "access_model": "just_me" | "team" | "domain" | "open",
+            "team_emails": str,                     # only when access_model=team
+            "role_mode": "solo" | "centralised" | "bu_split",
+        }
+
+    Returns::
+
+        {
+            "blocked": False,
+            "profile": <access_model>,
+            "proposed_config": {
+                "login_allowlist_entries": [{entry, description}],
+                "user_role_mappings":      [{email, role, bu_name?}],
+                "organization_email_domain": str,
+                "access_model": str,
+                "role_mode": str,
+            },
+            "reasoning": list[{field, why}],
+        }
+    """
+    self_email = _normalize_email(str(answers.get("self_email", "") or ""))
+    domain_input = str(answers.get("organization_email_domain", "") or "")
+    domain = _normalize_domain(domain_input)
+    access_model = str(answers.get("access_model") or "just_me")
+    role_mode = str(answers.get("role_mode") or "solo")
+    team_emails_raw = str(answers.get("team_emails", "") or "")
+
+    # Always start with the operator's own email as admin — the user
+    # who's running the interview is signed in, so they're the natural
+    # initial admin. If self_email is missing, emit a placeholder the
+    # frontend can swap in when applying.
+    if self_email:
+        seed_admin = self_email
+    elif domain:
+        seed_admin = f"YOU@{domain.lstrip('@')}"
+    else:
+        seed_admin = "YOU@example.com"
+
+    login_entries: list[dict[str, Any]] = []
+    role_mappings: list[dict[str, Any]] = [
+        {"email": seed_admin, "role": "admin", "bu_name": None},
+    ]
+    reasoning: list[dict[str, str]] = []
+
+    # ── Build login_allowlist + role mappings per access_model ──
+
+    if access_model == "just_me":
+        if self_email:
+            login_entries.append({
+                "entry": self_email,
+                "description": "Single-user mode (only you).",
+            })
+        reasoning.append(_reason(
+            "access_model",
+            "Single-user mode: just your account is on the allowlist, "
+            "and you're the sole admin. Add more users later from "
+            "/admin/users when you onboard a teammate.",
+        ))
+    elif access_model == "team":
+        # Parse comma- or whitespace-separated emails
+        candidates = [
+            _normalize_email(e)
+            for piece in team_emails_raw.replace("\n", ",").split(",")
+            for e in piece.split()
+        ]
+        team = [e for e in candidates if e]
+        # Always include self
+        if self_email and self_email not in team:
+            team.insert(0, self_email)
+        # Dedup, preserve order
+        seen: set[str] = set()
+        team = [e for e in team if not (e in seen or seen.add(e))]
+
+        for e in team:
+            login_entries.append({
+                "entry": e,
+                "description": "Team member (Q draft).",
+            })
+
+        # Role assignments per role_mode
+        if role_mode == "solo":
+            # First (self) = admin; everyone else = developer
+            for e in team:
+                if e == seed_admin:
+                    continue
+                role_mappings.append({
+                    "email": e, "role": "developer", "bu_name": None,
+                })
+        elif role_mode == "centralised":
+            # First = admin (you); second = cio; rest = developer
+            others = [e for e in team if e != seed_admin]
+            if others:
+                role_mappings.append({
+                    "email": others[0], "role": "cio", "bu_name": None,
+                })
+                for e in others[1:]:
+                    role_mappings.append({
+                        "email": e, "role": "developer", "bu_name": None,
+                    })
+        elif role_mode == "bu_split":
+            # First = admin; rest become bu_head with placeholder bu_name
+            # (operator picks the actual BU on /admin/users).
+            others = [e for e in team if e != seed_admin]
+            for e in others:
+                role_mappings.append({
+                    "email": e,
+                    "role": "bu_head",
+                    "bu_name": "PICK_BU",  # operator must set on the form
+                })
+
+        reasoning.append(_reason(
+            "access_model",
+            f"Listed {len(team)} email(s) for the allowlist. Tightest control — "
+            f"only people you've named can sign in.",
+        ))
+    elif access_model == "domain":
+        if not domain:
+            reasoning.append(_reason(
+                "organization_email_domain",
+                "Domain wasn't valid (need something like 'yourcompany.com'). "
+                "Falling back to single-user mode for the allowlist; you can "
+                "add the domain entry manually on /admin/users.",
+            ))
+            if self_email:
+                login_entries.append({
+                    "entry": self_email,
+                    "description": "Single-user fallback (domain invalid).",
+                })
+        else:
+            login_entries.append({
+                "entry": domain,
+                "description": f"Anyone with {domain} can sign in.",
+            })
+            reasoning.append(_reason(
+                "access_model",
+                f"Domain-allow: anyone with an {domain} email can sign in. "
+                f"Default role for new sign-ins is 'developer' (submit only). "
+                f"Promote individuals to admin/cio/bu_head from /admin/users "
+                f"as they need it.",
+            ))
+    elif access_model == "open":
+        # Empty allowlist → fallback to env-var or open SSO. Frontend
+        # banner should warn the operator that this is dev/demo only.
+        reasoning.append(_reason(
+            "access_model",
+            "Open SSO: no allowlist entries created. Anyone with a valid "
+            "Google/Microsoft sign-in can access ACP. **NEVER recommended "
+            "for production** — anyone in the world can submit agents.",
+        ))
+
+    # ── Role-mode reasoning (not duplicated for team flow above) ──
+    if access_model != "team":
+        if role_mode == "solo":
+            reasoning.append(_reason(
+                "role_mode",
+                "Solo mode: you're the only admin. New sign-ins land as "
+                "'developer' (can submit, can't approve).",
+            ))
+        elif role_mode == "centralised":
+            reasoning.append(_reason(
+                "role_mode",
+                "Centralised mode: you're admin (platform), CIO is org-wide "
+                "final approver. Pick a CIO email on /admin/users.",
+            ))
+        elif role_mode == "bu_split":
+            reasoning.append(_reason(
+                "role_mode",
+                "BU-split mode: each BU has a head who reviews their own BU's "
+                "onboarding requests. Assign bu_head emails on /admin/users — "
+                "Q drafted placeholders with bu_name='PICK_BU' for you to fill.",
+            ))
+
+    # Audit-style note about what the user must do post-apply
+    placeholder_count = sum(
+        1 for r in role_mappings if r.get("bu_name") == "PICK_BU"
+    )
+    if placeholder_count > 0:
+        reasoning.append(_reason(
+            "_post_apply_note",
+            f"{placeholder_count} bu_head row(s) carry bu_name='PICK_BU' — "
+            f"edit each on /admin/users to point at the right BU before they "
+            f"approve any onboarding requests.",
+        ))
+
+    return {
+        "blocked": False,
+        "block_reason": None,
+        "profile": access_model,
+        "proposed_config": {
+            "login_allowlist_entries": login_entries,
+            "user_role_mappings": role_mappings,
+            "organization_email_domain": domain,
+            "access_model": access_model,
+            "role_mode": role_mode,
+        },
+        "reasoning": reasoning,
+        "annex_iii_match": None,
+        "needs_eu_wizard": False,
+        "self_review": [],
+        "applied_fixes": [],
+    }

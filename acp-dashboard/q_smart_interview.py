@@ -213,6 +213,67 @@ _QUESTIONS: dict[str, dict[str, Any]] = {
         ],
         "kind": "pill",
     },
+    # ── Access Setup question bank (Phase 5b) ──
+    "self_email": {
+        # Hidden — frontend pre-fills with the signed-in user's email.
+        # Never displayed in the UI; here for completeness only.
+        "id": "self_email",
+        "prompt": "(internal) What's your email?",
+        "placeholder": None,
+        "options": None,
+        "kind": "text",
+    },
+    "organization_email_domain": {
+        "id": "organization_email_domain",
+        "prompt": "What's your company's primary email domain?",
+        "placeholder": "e.g. yourcompany.com (no @ prefix needed)",
+        "options": None,
+        "kind": "text",
+    },
+    "access_model": {
+        "id": "access_model",
+        "prompt": "Who needs to be able to sign in to ACP?",
+        "placeholder": None,
+        "options": [
+            {"value": "just_me",
+             "label": "Just me — single-user mode",
+             "hint": "Only your own account. Simplest setup."},
+            {"value": "team",
+             "label": "My team — list specific emails",
+             "hint": "Curated list of 2-20 colleagues. Tightest control."},
+            {"value": "domain",
+             "label": "Whole company — anyone with @<our-domain>",
+             "hint": "Domain-wide allow. Best for medium-large orgs already on Google Workspace / Microsoft 365."},
+            {"value": "open",
+             "label": "Open SSO — anyone with Google/MS sign-in",
+             "hint": "No allowlist. Demo/dev only — never recommended for prod."},
+        ],
+        "kind": "pill",
+    },
+    "team_emails": {
+        "id": "team_emails",
+        "prompt": "Paste your team's emails — comma-separated.",
+        "placeholder": "alice@yourcompany.com, bob@yourcompany.com, …",
+        "options": None,
+        "kind": "text",
+    },
+    "role_mode": {
+        "id": "role_mode",
+        "prompt": "How do you want to split admin / approval / submit duties?",
+        "placeholder": None,
+        "options": [
+            {"value": "solo",
+             "label": "I handle everything (one admin)",
+             "hint": "You're admin; everyone else is a developer (can submit but not approve)."},
+            {"value": "centralised",
+             "label": "One admin + a CIO + everyone else submits",
+             "hint": "Two-tier: admin handles platform, CIO does final policy approval."},
+            {"value": "bu_split",
+             "label": "Split by BU (each BU has a head)",
+             "hint": "Lending head approves Lending agents only, etc. Best for multi-BU orgs."},
+        ],
+        "kind": "pill",
+    },
     "primary_regulator": {
         "id": "primary_regulator",
         "prompt": "Which regulator is most likely to audit you first?",
@@ -291,9 +352,36 @@ def _next_step_org_setup(answers: dict[str, Any]) -> dict[str, Any]:
     return {"done": True, "result": result, "answers": answers}
 
 
+def _next_step_access_setup(answers: dict[str, Any]) -> dict[str, Any]:
+    """Access Setup chapter question tree (Phase 5b).
+
+    Produces drafts for BOTH ``login_allowlist`` (alembic 047 — who can
+    sign in) and ``user_role_mapping`` (alembic 045 — what role they
+    have once in). The frontend bulk-applies both via the existing
+    /api/admin/login-allowlist + /api/admin/users endpoints.
+
+    self_email is provided implicitly by the frontend (from the auth
+    context); we accept whatever the user is — admin / cio / bu_head /
+    developer — since by definition they've already signed in. If the
+    front-end forgets to set it, we fall back to a placeholder that
+    the operator must edit on the form.
+    """
+    if not answers.get("organization_email_domain"):
+        return {"done": False, "question": _QUESTIONS["organization_email_domain"]}
+    if "access_model" not in answers:
+        return {"done": False, "question": _QUESTIONS["access_model"]}
+    if answers.get("access_model") == "team" and not answers.get("team_emails"):
+        return {"done": False, "question": _QUESTIONS["team_emails"]}
+    if "role_mode" not in answers:
+        return {"done": False, "question": _QUESTIONS["role_mode"]}
+    result = _syn.synthesize_access_setup(answers)
+    return {"done": True, "result": result, "answers": answers}
+
+
 _CHAPTER_HANDLERS = {
     "onboard": _next_step_onboard,
     "organization-setup": _next_step_org_setup,
+    "access-setup": _next_step_access_setup,
 }
 
 
@@ -340,6 +428,9 @@ def list_questions(chapter: str = "onboard") -> list[dict[str, Any]]:
     elif chapter == "organization-setup":
         keys = ("organization_name", "industry", "jurisdictions",
                 "primary_regulator")
+    elif chapter == "access-setup":
+        keys = ("organization_email_domain", "access_model",
+                "team_emails", "role_mode")
     else:
         keys = ()
     return [_QUESTIONS[k] for k in keys if k in _QUESTIONS]

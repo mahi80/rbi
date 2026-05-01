@@ -76,6 +76,35 @@ def _user_roles_done(session: Session) -> bool:
     )
 
 
+def _access_setup_done(session: Session) -> bool:
+    """Phase 5b: Access setup is the union of two layers.
+
+    Done when BOTH:
+      * at least one enabled login_allowlist row exists (or env-var
+        fallback is in use — captured at deploy time, not measurable
+        here so we treat empty DB as "not done" to nudge the user
+        through the interview), AND
+      * at least one enabled user_role_mapping row exists.
+
+    Mirrors the two-tabs UI on /admin/users — both gates must be set
+    for the operator to actually onboard agents.
+    """
+    from db import LoginAllowlistModel, UserRoleMappingModel
+    allowlist_count = (
+        session.query(LoginAllowlistModel)
+        .filter(LoginAllowlistModel.enabled.is_(True))
+        .count()
+    )
+    if allowlist_count < 1:
+        return False
+    roles_count = (
+        session.query(UserRoleMappingModel)
+        .filter(UserRoleMappingModel.enabled.is_(True))
+        .count()
+    )
+    return roles_count >= 1
+
+
 def _ai_policy_done(session: Session) -> bool:
     """True when at least one board-approved AI policy is on file.
 
@@ -162,18 +191,21 @@ JOURNEYS: dict[str, dict[str, Any]] = {
                 "check": _org_setup_done,
             },
             {
-                "id": "user-roles",
-                "title": "User Roles",
-                # Phase 5b will flip this to GUIDED + add interview_chapter.
-                "type": STEP_DIRECTED,
-                "chapter_id": "organization-setup",
-                "href": "/administration/user-roles",
-                "interview_chapter": None,
+                # Phase 5b: was "User Roles" / DIRECTED — now combined
+                # with login allowlist into a single GUIDED Access Setup
+                # step that produces drafts for both layers in one
+                # interview (matches the two-tab UI on /admin/users).
+                "id": "access-setup",
+                "title": "Access Setup",
+                "type": STEP_GUIDED,
+                "chapter_id": None,  # not a 12-chapter card; lives in Admin
+                "href": "/admin/users",
+                "interview_chapter": "access-setup",
                 "summary": (
-                    "Tell ACP who can onboard, approve, and pause agents. "
-                    "Skip-able for single-admin orgs."
+                    "Set who can sign in (login allowlist) and what role "
+                    "they have once in (user roles). Q drafts both."
                 ),
-                "check": _user_roles_done,
+                "check": _access_setup_done,
             },
             {
                 "id": "ai-policy",

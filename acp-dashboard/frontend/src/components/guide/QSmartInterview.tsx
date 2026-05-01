@@ -26,6 +26,8 @@ import {
 import api from '../../api/client';
 import { useOnboardingDraft, type OnboardingDraft, type DraftReason } from '../../store/useOnboardingDraft';
 import { useOrgDraft, type OrgDraft } from '../../store/useOrgDraft';
+import { useAccessDraft, type AccessDraft } from '../../store/useAccessDraft';
+import { useAuth } from '../../api/hooks/useAuth';
 
 interface QuestionOption {
   value: string | boolean;
@@ -63,7 +65,7 @@ interface SynthesizerResult {
   blocked: boolean;
   block_reason: string | null;
   profile: string | null;
-  proposed_config: OnboardingDraft & OrgDraft;
+  proposed_config: OnboardingDraft & OrgDraft & AccessDraft;
   reasoning: DraftReason[];
   annex_iii_match: string | null;
   needs_eu_wizard: boolean;
@@ -85,7 +87,7 @@ interface Props {
   /** Which chapter the interview drives. Selects the question tree on
    *  the backend and the destination + draft store on Apply. Default
    *  is "onboard" for backward compat. */
-  chapter?: 'onboard' | 'organization-setup';
+  chapter?: 'onboard' | 'organization-setup' | 'access-setup';
 }
 
 const PROFILE_COLOR: Record<string, string> = {
@@ -104,6 +106,13 @@ export default function QSmartInterview({ onExit, chapter = 'onboard' }: Props) 
   const navigate = useNavigate();
   const setOnboardDraft = useOnboardingDraft((s) => s.setDraft);
   const setOrgDraft = useOrgDraft((s) => s.setDraft);
+  const setAccessDraft = useAccessDraft((s) => s.setDraft);
+  // Phase 5b: pull self_email from auth so the synthesizer can seed
+  // the operator as initial admin without asking. useAuth wraps a
+  // tanstack query — drill into data.user.email; quietly degrades
+  // to empty string if auth context isn't available yet.
+  const auth = useAuth();
+  const selfEmail = auth?.data?.user?.email || '';
   const [turns, setTurns] = useState<InterviewTurn[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<InterviewQuestion | null>(null);
   const [result, setResult] = useState<SynthesizerResult | null>(null);
@@ -112,8 +121,15 @@ export default function QSmartInterview({ onExit, chapter = 'onboard' }: Props) 
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Kick off the conversation on mount — backend returns Q1.
+  // For access-setup we seed self_email as a synthetic first turn so
+  // the synthesizer can use it for the initial admin assignment.
   useEffect(() => {
-    void postNext([]);
+    const initialTurns: InterviewTurn[] =
+      chapter === 'access-setup' && selfEmail
+        ? [{ question_id: 'self_email', answer: selfEmail }]
+        : [];
+    setTurns(initialTurns);
+    void postNext(initialTurns);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chapter]);
 
@@ -155,13 +171,22 @@ export default function QSmartInterview({ onExit, chapter = 'onboard' }: Props) 
     if (chapter === 'organization-setup') {
       setOrgDraft(result.proposed_config as OrgDraft, result.reasoning, result.profile);
       message.success('Q drafted your organisation config. Review and save.');
+      // Clear interview state from store so reopening Guide tab shows
+      // the chapter view, not a stale interview result.
+      onExit();
       navigate('/organization?from=q-interview');
+    } else if (chapter === 'access-setup') {
+      setAccessDraft(result.proposed_config as AccessDraft, result.reasoning, result.profile);
+      message.success("Q drafted your access setup. Review and apply on /admin/users.");
+      onExit();
+      navigate('/admin/users?from=q-interview');
     } else {
       setOnboardDraft(result.proposed_config as OnboardingDraft, result.reasoning, result.profile, {
         needsEuWizard: result.needs_eu_wizard,
         annexIiiMatch: result.annex_iii_match,
       });
       message.success('Q drafted your config. Review and submit.');
+      onExit();
       navigate('/onboard?from=q-interview');
     }
   }
@@ -367,7 +392,7 @@ function ResultCard({
   onApply,
 }: {
   result: SynthesizerResult;
-  chapter: 'onboard' | 'organization-setup';
+  chapter: 'onboard' | 'organization-setup' | 'access-setup';
   onApply: () => void;
 }) {
   if (result.blocked) {
@@ -393,12 +418,16 @@ function ResultCard({
   if (!result.profile) return null;
 
   const cfg = result.proposed_config;
-  const profileColor = chapter === 'organization-setup'
-    ? '#6366f1'
-    : (PROFILE_COLOR[result.profile] || '#6366f1');
-  const profileLabel = chapter === 'organization-setup'
-    ? `${result.profile} org`
-    : (PROFILE_LABEL[result.profile] || result.profile);
+  const profileColor =
+    chapter === 'organization-setup' || chapter === 'access-setup'
+      ? '#6366f1'
+      : (PROFILE_COLOR[result.profile] || '#6366f1');
+  const profileLabel =
+    chapter === 'organization-setup'
+      ? `${result.profile} org`
+      : chapter === 'access-setup'
+        ? `${result.profile} access`
+        : (PROFILE_LABEL[result.profile] || result.profile);
   const controlsCount = cfg.enabled_controls?.length ?? 0;
 
   return (
@@ -463,6 +492,58 @@ function ResultCard({
               )} starter`
             }
           />
+        </div>
+      )}
+
+      {chapter === 'access-setup' && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: 6,
+            marginBottom: 10,
+            fontSize: 12,
+          }}
+        >
+          <KV label="Access model" value={cfg.access_model} />
+          <KV label="Role mode" value={cfg.role_mode} />
+          <KV
+            label="Login allowlist"
+            value={`${cfg.login_allowlist_entries?.length ?? 0} entries`}
+          />
+          <KV
+            label="User roles"
+            value={`${cfg.user_role_mappings?.length ?? 0} users`}
+          />
+        </div>
+      )}
+
+      {chapter === 'access-setup' && cfg.user_role_mappings && cfg.user_role_mappings.length > 0 && (
+        <div style={{ marginBottom: 10 }}>
+          <div style={{ fontSize: 11, color: '#64748b', marginBottom: 4 }}>
+            Drafted role assignments
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {cfg.user_role_mappings.slice(0, 8).map((r) => (
+              <Tag
+                key={r.email}
+                color={
+                  r.role === 'admin' ? 'purple'
+                  : r.role === 'cio' ? 'blue'
+                  : r.role === 'bu_head' ? 'gold'
+                  : 'default'
+                }
+                style={{ margin: 0, fontSize: 10 }}
+              >
+                {r.role}: {r.email}
+              </Tag>
+            ))}
+            {cfg.user_role_mappings.length > 8 && (
+              <Tag color="default" style={{ margin: 0, fontSize: 10 }}>
+                +{cfg.user_role_mappings.length - 8} more
+              </Tag>
+            )}
+          </div>
         </div>
       )}
 

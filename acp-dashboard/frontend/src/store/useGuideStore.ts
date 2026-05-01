@@ -19,14 +19,30 @@ import { CHAPTERS } from '../data/guide_chapters';
 
 export type GuidePanelTab = 'chat' | 'watch' | 'guide';
 
+/** Smart-interview chapter keys. Phase 5b adds 'access-setup' which has
+ *  no 12-chapter card — it's only reachable via the journey's
+ *  NextStepCard, so we lift the interview-trigger here. */
+export type InterviewChapter =
+  | 'onboard'
+  | 'organization-setup'
+  | 'access-setup'
+  | null;
+
 interface GuideStore {
   currentChapterId: string;
   activeTab: GuidePanelTab;
+  /** When non-null, the Guide tab renders QSmartInterview for this
+   *  chapter instead of the normal ChapterPanel content. Set by the
+   *  🪄 button on a chapter or by NextStepCard for GUIDED journey
+   *  steps. Null when the interview isn't active. NOT persisted —
+   *  always starts null on a fresh tab open. */
+  interviewChapter: InterviewChapter;
 
   setCurrentChapter: (id: string) => void;
   advance: () => void;
   retreat: () => void;
   setActiveTab: (tab: GuidePanelTab) => void;
+  setInterviewChapter: (chapter: InterviewChapter) => void;
 }
 
 export const useGuideStore = create<GuideStore>()(
@@ -34,6 +50,7 @@ export const useGuideStore = create<GuideStore>()(
     (set, get) => ({
       currentChapterId: CHAPTERS[0].id,
       activeTab: 'chat',
+      interviewChapter: null,
 
       setCurrentChapter: (id) => set({ currentChapterId: id }),
 
@@ -52,12 +69,16 @@ export const useGuideStore = create<GuideStore>()(
       },
 
       setActiveTab: (tab) => set({ activeTab: tab }),
+      setInterviewChapter: (chapter) => set({ interviewChapter: chapter }),
     }),
     {
       name: 'aegis_guide_store',
       partialize: (s) => ({
         currentChapterId: s.currentChapterId,
         activeTab: s.activeTab,
+        // interviewChapter intentionally NOT persisted — fresh tab opens
+        // shouldn't auto-resurrect an interview the user might have
+        // forgotten about.
       }),
     },
   ),
