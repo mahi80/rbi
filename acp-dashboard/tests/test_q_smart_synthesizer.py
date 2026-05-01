@@ -854,3 +854,184 @@ def test_interview_access_setup_completes_full_flow():
     assert step["result"]["profile"] == "domain"
     cfg = step["result"]["proposed_config"]
     assert len(cfg["login_allowlist_entries"]) >= 1
+
+
+# ── Phase 5c: AI Policy synthesizer ────────────────────────────────────
+
+
+def test_ai_policy_org_wide_default_jurisdiction():
+    out = syn.synthesize_ai_policy({
+        "policy_scope": "org_wide",
+        "tier3_appetite": "none",
+        "hitl_threshold": "all_writes",
+        "pii_default": "redact",
+    })
+    cfg = out["proposed_config"]
+    assert cfg["status"] == "draft"  # always draft until board-approved
+    assert cfg["bu"] == ""            # org_wide → empty bu
+    # Default jurisdiction when org draft hasn't passed any
+    assert cfg["jurisdictions"] == ["rbi_free_ai"]
+
+
+def test_ai_policy_jurisdictions_from_org_draft():
+    out = syn.synthesize_ai_policy({
+        "policy_scope": "org_wide",
+        "tier3_appetite": "case_by_case",
+        "hitl_threshold": "financial_only",
+        "pii_default": "redact",
+        "jurisdictions": ["eu_ai_act", "rbi_free_ai"],
+        "organization_name": "Acme Bank",
+    })
+    cfg = out["proposed_config"]
+    assert "eu_ai_act" in cfg["jurisdictions"]
+    assert "rbi_free_ai" in cfg["jurisdictions"]
+    # Title carries org name
+    assert "Acme Bank" in cfg["title"]
+
+
+def test_ai_policy_invalid_jurisdiction_filtered_out():
+    """Frontend can pass arbitrary strings; synthesizer drops anything
+    not in _ALLOWED_POLICY_JURISDICTIONS so /api/ai-policy doesn't 400."""
+    out = syn.synthesize_ai_policy({
+        "policy_scope": "org_wide",
+        "tier3_appetite": "none",
+        "hitl_threshold": "all_writes",
+        "pii_default": "redact",
+        "jurisdictions": ["rbi_free_ai", "made_up_regulator", "owasp_llm"],
+    })
+    cfg = out["proposed_config"]
+    assert "rbi_free_ai" in cfg["jurisdictions"]
+    assert "made_up_regulator" not in cfg["jurisdictions"]
+    assert "owasp_llm" not in cfg["jurisdictions"]
+
+
+def test_ai_policy_tier3_none_caps_max_autonomy_at_tier2():
+    out = syn.synthesize_ai_policy({
+        "policy_scope": "org_wide",
+        "tier3_appetite": "none",
+        "hitl_threshold": "all_writes",
+        "pii_default": "redact",
+    })
+    assert out["proposed_config"]["risk_appetite"]["max_autonomy_tier"] == "TIER_2"
+
+
+def test_ai_policy_per_bu_without_bu_name_falls_back_to_org_wide():
+    """If operator picks per_bu but doesn't supply a BU name,
+    synthesizer falls back to org_wide rather than emitting a malformed
+    payload."""
+    out = syn.synthesize_ai_policy({
+        "policy_scope": "per_bu",
+        "tier3_appetite": "case_by_case",
+        "hitl_threshold": "all_writes",
+        "pii_default": "redact",
+        # bu_name omitted
+    })
+    cfg = out["proposed_config"]
+    assert cfg["bu"] == ""  # treated as org_wide
+    assert out["profile"] == "org_wide"
+
+
+def test_ai_policy_per_bu_with_bu_name():
+    out = syn.synthesize_ai_policy({
+        "policy_scope": "per_bu",
+        "tier3_appetite": "none",
+        "hitl_threshold": "financial_only",
+        "pii_default": "block",
+        "bu_name": "Lending",
+    })
+    cfg = out["proposed_config"]
+    assert cfg["bu"] == "Lending"
+    assert "Lending" in cfg["title"]
+    assert out["profile"] == "per_bu"
+
+
+def test_ai_policy_body_md_mentions_chosen_options():
+    """The synthesized markdown should reference the operator's choices
+    by name so a reviewer can sanity-check before board approval."""
+    out = syn.synthesize_ai_policy({
+        "policy_scope": "org_wide",
+        "tier3_appetite": "read_only",
+        "hitl_threshold": "high_value",
+        "pii_default": "block",
+        "jurisdictions": ["eu_ai_act"],
+        "organization_name": "Berlin SaaS",
+    })
+    body = out["proposed_config"]["body_md"]
+    # Heading + jurisdictions
+    assert "AI Governance Policy" in body
+    assert "eu_ai_act" in body
+    # Choices reflected
+    assert "read-only" in body
+    assert "₹50,000" in body
+    assert "Block" in body or "block" in body
+    # Org name carried through
+    assert "Berlin SaaS" in body
+
+
+def test_ai_policy_eu_ai_act_jurisdiction_sets_eu_wizard_flag():
+    """When eu_ai_act is in the jurisdiction list, downstream UI should
+    nudge the user to the classification wizard for any high-risk
+    agents."""
+    out = syn.synthesize_ai_policy({
+        "policy_scope": "org_wide",
+        "tier3_appetite": "none",
+        "hitl_threshold": "all_writes",
+        "pii_default": "redact",
+        "jurisdictions": ["eu_ai_act"],
+    })
+    assert out["needs_eu_wizard"] is True
+
+
+# ── Phase 5c: Chapter dispatcher for ai-policy ─────────────────────────
+
+
+def test_interview_dispatch_ai_policy_first_question():
+    step = qsi.next_step([], chapter="ai-policy")
+    assert step["done"] is False
+    assert step["question"]["id"] == "policy_scope"
+
+
+def test_interview_ai_policy_completes_full_flow():
+    step = qsi.next_step(
+        [
+            {"question_id": "policy_scope", "answer": "org_wide"},
+            {"question_id": "tier3_appetite", "answer": "none"},
+            {"question_id": "hitl_threshold", "answer": "all_writes"},
+            {"question_id": "pii_default", "answer": "redact"},
+        ],
+        chapter="ai-policy",
+    )
+    assert step["done"] is True
+    assert step["result"]["proposed_config"]["status"] == "draft"
+    assert "body_md" in step["result"]["proposed_config"]
+
+
+def test_interview_ai_policy_advances_through_questions():
+    """Progressively confirms each question is asked in the right order."""
+    # After scope → tier3
+    step = qsi.next_step(
+        [{"question_id": "policy_scope", "answer": "org_wide"}],
+        chapter="ai-policy",
+    )
+    assert step["question"]["id"] == "tier3_appetite"
+
+    # After tier3 → hitl
+    step = qsi.next_step(
+        [
+            {"question_id": "policy_scope", "answer": "org_wide"},
+            {"question_id": "tier3_appetite", "answer": "none"},
+        ],
+        chapter="ai-policy",
+    )
+    assert step["question"]["id"] == "hitl_threshold"
+
+    # After hitl → pii
+    step = qsi.next_step(
+        [
+            {"question_id": "policy_scope", "answer": "org_wide"},
+            {"question_id": "tier3_appetite", "answer": "none"},
+            {"question_id": "hitl_threshold", "answer": "all_writes"},
+        ],
+        chapter="ai-policy",
+    )
+    assert step["question"]["id"] == "pii_default"

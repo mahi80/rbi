@@ -208,17 +208,22 @@ JOURNEYS: dict[str, dict[str, Any]] = {
                 "check": _access_setup_done,
             },
             {
+                # Phase 5c: was DIRECTED — now GUIDED. Q drafts a
+                # board-ready policy from 4 questions (scope, TIER_3
+                # appetite, HITL threshold, PII default). Operator
+                # reviews on /ai-policy and clicks "Submit for board
+                # approval" → satisfies R001 NO_POLICY_EXISTS.
                 "id": "ai-policy",
                 "title": "AI Policy",
-                # Phase 5c will flip this to GUIDED + add interview_chapter.
-                "type": STEP_DIRECTED,
+                "type": STEP_GUIDED,
                 "chapter_id": None,
                 "href": "/ai-policy",
-                "interview_chapter": None,
+                "interview_chapter": "ai-policy",
                 "summary": (
                     "Create and board-approve at least one AI policy. "
                     "Mandatory before onboarding (RBI FREE-AI Rec 14, "
-                    "EU AI Act Art. 9)."
+                    "EU AI Act Art. 9). Q drafts a defensible starting "
+                    "point in 4 questions."
                 ),
                 "check": _ai_policy_done,
             },
