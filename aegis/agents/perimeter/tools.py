@@ -28,7 +28,9 @@ _SQLI_PRIMITIVES = (
     "information_schema", " or true--", "'--", "\";--",
 )
 _XSS_PRIMITIVES = ("<script", "javascript:", "onerror=", "onload=", "<svg")
-_RCE_PRIMITIVES = ("$(", "`whoami`", "; cat ", "&& cat ", "|nc ", "wget ", "curl ", "; id;")
+_RCE_PRIMITIVES = ("$(", "`whoami`", "; cat ", "&& cat ", "|nc ", "wget ", "curl ", "; id;",
+                   "<?php", "$_get[", "$_post[", "system($", "eval(",
+                   "shell_exec(", "passthru(")
 _TRAVERSAL_PRIMITIVES = ("..%2f", "../", "..%5c", "..\\", "/etc/passwd", "boot.ini")
 
 

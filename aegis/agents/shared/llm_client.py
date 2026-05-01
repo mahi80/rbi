@@ -520,7 +520,8 @@ class MockClient(LLMClient):
             attack_signals = sum(
                 1 for s in [
                     "union select", "' or 1=1", " or 1=1", "<script", "..%2f",
-                    "etc/passwd", "$(", "`whoami`", "; cat", "exec(",
+                    "etc/passwd", "etc/shadow", "$(", "`whoami`", "; cat", "exec(",
+                    "<?php", "$_get[", "$_post[", "system($", "shell_exec(",
                 ] if s in u
             )
             # Pick up tool-reported primitive count
