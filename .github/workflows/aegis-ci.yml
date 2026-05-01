@@ -55,6 +55,9 @@ jobs:
       - name: Multi-region IOC sync demo
         run: python -m aegis.agents.threat_intel.sync_demo
 
+      - name: Latency benchmarks (tier SLO check)
+        run: python -m aegis.eval.benchmarks --iterations 500 --llm-iterations 100
+
       - name: PII tokenization roundtrip
         run: python -m aegis.agents.shared.pii_demo
 

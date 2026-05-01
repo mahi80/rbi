@@ -47,6 +47,17 @@ class LLMResponse:
     cache_read_input_tokens: int = 0
     cost_cents: float = 0.0
     retries: int = 0
+    # Populated when complete_with_tools() is called and the model
+    # invokes one of the provided tools. Empty for plain completions.
+    tool_calls: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class ToolDef:
+    """A tool the LLM can invoke. Mirrors Anthropic's tools API shape."""
+    name: str
+    description: str
+    input_schema: dict  # JSON Schema for the tool's parameters
 
 
 @dataclass
@@ -87,6 +98,23 @@ class LLMClient:
 
     def complete(self, system: str, user: str, max_tokens: int = 2048) -> LLMResponse:
         raise NotImplementedError
+
+    def complete_with_tools(self, system: str, user: str,
+                            tools: "list[ToolDef]",
+                            *, max_tokens: int = 2048) -> LLMResponse:
+        """Default fallback: call complete() and parse JSON as if the
+        first tool's input was emitted as a tool_use block. Backends
+        with a real tool-use API (AnthropicClient) override this.
+        """
+        resp = self.complete(system, user, max_tokens=max_tokens)
+        if not tools:
+            return resp
+        try:
+            parsed = parse_json(resp.text)
+            resp.tool_calls = [{"id": "json-fallback-1", "name": tools[0].name, "input": parsed}]
+        except Exception:  # noqa: BLE001
+            resp.tool_calls = []
+        return resp
 
 
 class GemmaClient(LLMClient):
@@ -231,6 +259,91 @@ class AnthropicClient(LLMClient):
                 backoff = min(backoff * 2, self._max_backoff)
         # Unreachable
         raise RuntimeError("retry loop fell through")
+
+    # ---- Tool-use API ------------------------------------------------
+
+    def complete_with_tools(self, system: str, user: str,
+                            tools: list[ToolDef],
+                            *, max_tokens: int = 2048) -> LLMResponse:
+        """Tool-use variant of complete(). The model receives a tool
+        catalog and may emit one or more tool_use blocks alongside text.
+        Returns a response with `text` plus `tool_calls` populated.
+
+        Same retry / budget / pricing flow as complete(); the only delta
+        is the additional `tools` parameter and the extracted tool calls.
+        """
+        est_in = (len(system) + len(user) + sum(len(t.description) + len(str(t.input_schema)) for t in tools)) // 4
+        if self._budget.will_exceed(est_in, max_tokens):
+            raise TokenBudgetExceeded(
+                f"session budget exceeded: in={self._budget.consumed_input}, "
+                f"out={self._budget.consumed_output}, cost={self._budget.consumed_cost:.1f}c"
+            )
+
+        if self._cache_system and len(system) > 1024:
+            system_param = [
+                {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}
+            ]
+        else:
+            system_param = system
+
+        tools_param = [
+            {"name": t.name, "description": t.description, "input_schema": t.input_schema}
+            for t in tools
+        ]
+        messages = [{"role": "user", "content": user}]
+        return self._call_tools_with_retry(system_param, messages, tools_param, max_tokens)
+
+    def _call_tools_with_retry(self, system_param, messages, tools_param, max_tokens: int) -> LLMResponse:
+        backoff = self._initial_backoff
+        for attempt in range(self._max_retries + 1):
+            try:
+                return self._call_tools_once(system_param, messages, tools_param, max_tokens, retries=attempt)
+            except Exception as exc:  # noqa: BLE001
+                if not self._is_retriable(exc) or attempt == self._max_retries:
+                    raise
+                sleep_s = min(backoff, self._max_backoff) * (0.5 + random.random())
+                _log.warning(
+                    "Anthropic tool-use attempt %d/%d hit %s; sleeping %.1fs",
+                    attempt + 1, self._max_retries + 1, type(exc).__name__, sleep_s,
+                )
+                time.sleep(sleep_s)
+                backoff = min(backoff * 2, self._max_backoff)
+        raise RuntimeError("retry loop fell through")
+
+    def _call_tools_once(self, system_param, messages, tools_param, max_tokens: int, retries: int) -> LLMResponse:
+        msg = self._client.messages.create(
+            model=self.model,
+            max_tokens=max_tokens,
+            system=system_param,
+            tools=tools_param,
+            messages=messages,
+        )
+        text_parts: list[str] = []
+        tool_calls: list[dict] = []
+        for block in msg.content:
+            btype = getattr(block, "type", None)
+            if btype == "text":
+                text_parts.append(getattr(block, "text", ""))
+            elif btype == "tool_use":
+                tool_calls.append({
+                    "id": getattr(block, "id", ""),
+                    "name": getattr(block, "name", ""),
+                    "input": dict(getattr(block, "input", {}) or {}),
+                })
+        usage = msg.usage
+        resp = LLMResponse(
+            text="".join(text_parts),
+            model=self.model,
+            input_tokens=getattr(usage, "input_tokens", 0),
+            output_tokens=getattr(usage, "output_tokens", 0),
+            cache_creation_input_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+            cache_read_input_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
+            retries=retries,
+            tool_calls=tool_calls,
+        )
+        resp.cost_cents = _compute_cost(resp)
+        self._budget.add(resp)
+        return resp
 
     def _call_once(self, system_param, messages, max_tokens: int, retries: int) -> LLMResponse:
         if self._stream:

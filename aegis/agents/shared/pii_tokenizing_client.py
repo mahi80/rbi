@@ -45,24 +45,39 @@ class TokenizingLLMClient(LLMClient):
         return getattr(self._inner, "budget", None)
 
     def complete(self, system: str, user: str, max_tokens: int = 2048) -> LLMResponse:
-        # Tokenize both sides — system prompts shouldn't carry PII,
-        # but tokenize defensively.
+        sys_t, user_t, merged = self._tokenize_pair(system, user)
+        resp = self._inner.complete(sys_t, user_t, max_tokens=max_tokens)
+        resp.text = self._tokenizer.detokenize(resp.text, merged)
+        return resp
+
+    def complete_with_tools(self, system: str, user: str, tools, *,
+                            max_tokens: int = 2048) -> LLMResponse:
+        """Tool-use path: tokenize input, detokenize output text + each
+        string-valued field in tool_call inputs.
+        """
+        sys_t, user_t, merged = self._tokenize_pair(system, user)
+        resp = self._inner.complete_with_tools(sys_t, user_t, tools, max_tokens=max_tokens)
+        resp.text = self._tokenizer.detokenize(resp.text, merged)
+        # Detokenize string values inside each tool_call's input
+        for call in resp.tool_calls:
+            inp = call.get("input") or {}
+            for k, v in list(inp.items()):
+                if isinstance(v, str):
+                    inp[k] = self._tokenizer.detokenize(v, merged)
+                elif isinstance(v, list):
+                    inp[k] = [
+                        self._tokenizer.detokenize(item, merged) if isinstance(item, str) else item
+                        for item in v
+                    ]
+        return resp
+
+    def _tokenize_pair(self, system: str, user: str):
         sys_t, sys_map = self._tokenizer.tokenize(system)
         user_t, user_map = self._tokenizer.tokenize(user)
-        # Merge maps; user-side wins on overlap (rare but possible)
         merged = TokenMap(
             by_token={**sys_map.by_token, **user_map.by_token},
             by_value={**sys_map.by_value, **user_map.by_value},
         )
-
         if self._log_kinds and merged.by_token:
-            _log.info(
-                "PII tokenized for LLM call: %s",
-                self._tokenizer.stats(merged),
-            )
-
-        resp = self._inner.complete(sys_t, user_t, max_tokens=max_tokens)
-
-        # Detokenize the LLM's output before it's parsed by the agent
-        resp.text = self._tokenizer.detokenize(resp.text, merged)
-        return resp
+            _log.info("PII tokenized for LLM call: %s", self._tokenizer.stats(merged))
+        return sys_t, user_t, merged
