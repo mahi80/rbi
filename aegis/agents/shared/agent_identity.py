@@ -57,6 +57,7 @@ class Manifest:
     agents: list[AgentEntry] = field(default_factory=list)
     high_impact_actions: list[str] = field(default_factory=list)
     audit: dict[str, Any] = field(default_factory=dict)
+    privacy: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -250,6 +251,10 @@ def build_manifest() -> Manifest:
         ),
     ]
 
+    # Detect whether PII tokenization is enabled (default ON per plan).
+    import os
+    pii_active = os.environ.get("AEGIS_PII_TOKENIZATION", "1") != "0"
+
     return Manifest(
         generated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         agents=agents,
@@ -260,6 +265,21 @@ def build_manifest() -> Manifest:
             "tamper_evident": True,
             "retention_years": 7,
             "verifier": "aegis.agents.shared.audit.AuditLog.verify",
+        },
+        privacy={
+            "pii_tokenization_enabled": pii_active,
+            "tokenizer_module": "aegis.agents.shared.pii_tokenizer",
+            "wrapper_module": "aegis.agents.shared.pii_tokenizing_client",
+            "covered_pii_kinds": [
+                "AADHAAR", "PAN_IN", "IFSC", "ACCOUNT",
+                "PAN_CC", "EMAIL", "PHONE", "SSN_US",
+            ],
+            "regulations_addressed": [
+                "DPDP Act 2023", "PCI-DSS scope reduction", "RBI Master Direction (data residency)"
+            ],
+            "production_substitutes": [
+                "Vault Transit", "Voltage SecureData", "Protegrity (HSM-backed FPE)"
+            ],
         },
     )
 

@@ -564,25 +564,39 @@ def get_client(
     TokenBudgetExceeded when the cap is hit.
     """
     pref = (prefer or os.environ.get("LLM_BACKEND", "auto")).lower()
+    inner: LLMClient
     if pref == "mock":
-        return MockClient()
-    if pref == "gemma":
+        inner = MockClient()
+    elif pref == "gemma":
         try:
-            return GemmaClient(model=model or "google/gemma-2-9b-it")
+            inner = GemmaClient(model=model or "google/gemma-2-9b-it")
         except Exception as exc:  # noqa: BLE001
             _log.warning("GemmaClient unavailable (%s) — falling back to mock", exc)
-            return MockClient()
-    if pref in ("anthropic", "auto") and os.environ.get("ANTHROPIC_API_KEY"):
+            inner = MockClient()
+    elif pref in ("anthropic", "auto") and os.environ.get("ANTHROPIC_API_KEY"):
         try:
             kwargs: dict[str, Any] = {"stream": stream}
             if budget is not None:
                 kwargs["budget"] = budget
             if model:
                 kwargs["model"] = model
-            return AnthropicClient(**kwargs)
+            inner = AnthropicClient(**kwargs)
         except Exception:
-            return MockClient()
-    return MockClient()
+            inner = MockClient()
+    else:
+        inner = MockClient()
+
+    # Wrap in PII tokenization unless explicitly disabled. Default ON
+    # because the project plan flags raw-PII-to-LLM as a compliance
+    # blocker (DPDP Act 2023 + PCI-DSS scope-out). Local dev can set
+    # AEGIS_PII_TOKENIZATION=0 to bypass for debugging.
+    if os.environ.get("AEGIS_PII_TOKENIZATION", "1") != "0":
+        try:
+            from .pii_tokenizing_client import TokenizingLLMClient
+            return TokenizingLLMClient(inner)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("PII tokenizer unavailable (%s) — using raw client", exc)
+    return inner
 
 
 def parse_json(text: str) -> dict[str, Any]:
