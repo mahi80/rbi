@@ -231,6 +231,24 @@ def build_manifest() -> Manifest:
             credentials=_DEFAULT_CRED,
         ),
         AgentEntry(
+            id="transaction",
+            module="aegis.agents.transaction.agent",
+            description=(
+                "Transaction/Fraud specialist — mule patterns, beneficiary "
+                "risk, velocity, payment-rail anomaly, AML structuring. "
+                "Indian context (UPI/NEFT/RTGS/IMPS rails, Aadhaar/IFSC "
+                "identifiers, RBI Master Direction reporting thresholds)."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/transaction",
+            model_family="claude-sonnet-4-6",
+            permissions={
+                "read":   ["core_banking.txn_stream", "account_graph", "beneficiary_risk", "rail_baselines.*"],
+                "write":  ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
             id="threat_intel",
             module="aegis.agents.threat_intel.agent",
             description=(

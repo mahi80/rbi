@@ -1,0 +1,85 @@
+name: AEGIS CI
+
+on:
+  pull_request:
+    paths:
+      - 'aegis/**'
+      - '.github/workflows/aegis-ci.yml'
+  push:
+    branches:
+      - Agentic_Endpoint_AEGIS
+    paths:
+      - 'aegis/**'
+      - '.github/workflows/aegis-ci.yml'
+
+jobs:
+  evals:
+    name: Evals + manifest verify + PII roundtrip
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-py3.14-${{ hashFiles('aegis/requirements.txt') }}
+          restore-keys: |
+            pip-${{ runner.os }}-py3.14-
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r aegis/requirements.txt
+
+      - name: Manifest verify (drift check)
+        run: python -m aegis.agents.shared.agent_identity --verify
+
+      - name: Historical + injection eval
+        run: python -m aegis.eval.run
+
+      - name: Adversarial AI red-team eval
+        run: python -m aegis.eval.ai_red_team.run
+
+      - name: PII tokenization roundtrip
+        run: python -m aegis.agents.shared.pii_demo
+
+      - name: Vuln-discovery risk-scoring demo
+        run: python -m aegis.agents.vuln_discovery.demo_scoring
+
+      - name: Threat intel refresh + lookup smoke test
+        run: |
+          python -m aegis.agents.threat_intel.main refresh
+          python -m aegis.agents.threat_intel.main lookup 198.51.100.99
+
+      - name: Meta-agent loop (no failures expected)
+        run: python -m aegis.meta_agent.main
+
+      - name: Meta-agent (seeded failure -> proposal -> validate -> queue)
+        run: python -m aegis.meta_agent.main --seed-failure
+
+      - name: RL-component generator demo (credential-stuffing scenario)
+        run: |
+          pip install scikit-learn
+          python -m aegis.meta_agent.rl_generator.main --threat credential-stuffing
+
+      - name: Full end-to-end demo
+        run: python -m aegis.main
+
+      - name: Compliance report on demo audit log
+        run: python -m aegis.compliance.report --audit aegis/_audit_log.jsonl --out-json /tmp/compliance.json --out-md /tmp/compliance.md
+
+      - name: Upload compliance report (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: compliance-report
+          path: |
+            /tmp/compliance.json
+            /tmp/compliance.md
+          retention-days: 30

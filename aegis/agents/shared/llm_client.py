@@ -378,6 +378,15 @@ class MockClient(LLMClient):
                     "next": "dispatch_api_abuse",
                     "reason": "API-abuse signals present (BOLA / schema / volumetric); route to API Abuse specialist.",
                 })
+            # Transaction/Fraud signals
+            if any(k in u for k in [
+                '"beneficiary_account"', '"amount_inr"', '"rail":',
+                '"recent_24h_count"', '"recent_amounts_inr"', '"sender_geo"',
+            ]):
+                return _json({
+                    "next": "dispatch_transaction",
+                    "reason": "Transaction signals present (mule/velocity/rail/AML); route to Transaction specialist.",
+                })
             # Read anomaly_score directly from alert JSON
             m = re.search(r'"anomaly_score":\s*([\d.]+)', u)
             anom = float(m.group(1)) if m else None
@@ -570,6 +579,51 @@ class MockClient(LLMClient):
                 "confidence": 0.85,
                 "summary": "API call within authorization boundaries; no abuse pattern.",
                 "actions": [{"type": "allow", "target": "request", "hitl": False, "confidence": 0.85}],
+            })
+
+        # Transaction/Fraud specialist verdict
+        if "transaction/fraud agent investigation" in u:
+            mule = '"is_mule_shape": true' in u
+            high_risk_geo = '"is_high_risk_geo": true' in u
+            new_beneficiary = '"is_new_beneficiary": true' in u
+            structuring = '"structuring_pattern": true' in u
+            novel_rail = '"novel_rail": true' in u
+            high_value = '"high_value": true' in u
+            sanctioned = '"sanctioned": true' in u
+            ratio_match = re.search(r'"count_ratio_p99":\s*([\d.]+)', u)
+            count_ratio = float(ratio_match.group(1)) if ratio_match else 0.0
+            amt_match = re.search(r'"amount_ratio_p99":\s*([\d.]+)', u)
+            amt_ratio = float(amt_match.group(1)) if amt_match else 0.0
+
+            severity = sum([mule, high_risk_geo, structuring, sanctioned,
+                            novel_rail and high_value,
+                            count_ratio >= 5.0 or amt_ratio >= 5.0])
+
+            if severity >= 3 or sanctioned or (mule and high_risk_geo):
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.94,
+                    "summary": "Strong fraud signature: mule + cross-border or sanctioned beneficiary or AML structuring.",
+                    "actions": [
+                        {"type": "block", "target": "transaction_id", "hitl": True, "confidence": 0.94},
+                        {"type": "escalate_to_fraud_team", "target": "user_id", "hitl": True, "confidence": 0.94},
+                    ],
+                })
+            if severity >= 1 or count_ratio >= 2.0 or amt_ratio >= 2.0:
+                return _json({
+                    "verdict": "suspicious",
+                    "confidence": 0.72,
+                    "summary": "Transaction-anomaly signal; hold pending step-up auth + fraud-ops review.",
+                    "actions": [
+                        {"type": "hold", "target": "transaction_id", "hitl": True, "confidence": 0.72},
+                        {"type": "challenge", "target": "session", "hitl": False, "confidence": 0.72},
+                    ],
+                })
+            return _json({
+                "verdict": "benign",
+                "confidence": 0.88,
+                "summary": "Transaction within customer baseline; no fraud indicators.",
+                "actions": [{"type": "allow", "target": "transaction_id", "hitl": False, "confidence": 0.88}],
             })
 
         # Vulnerability discovery summary

@@ -29,6 +29,7 @@ ActionType = Literal[
     "quarantine_file",
     "trigger_self_heal",
     "escalate_to_fraud_team",
+    "hold",
 ]
 
 

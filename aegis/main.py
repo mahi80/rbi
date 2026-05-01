@@ -34,6 +34,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from aegis.agents.api_abuse.agent import APIAbuseAgent
 from aegis.agents.auth.agent import AuthAgent
+from aegis.agents.transaction.agent import TransactionAgent
 from aegis.agents.deception.honeytoken_monitor import HoneytokenMonitor
 from aegis.agents.edr.agent import EDRAgent
 from aegis.agents.orchestrator.agent import SOCOrchestrator
@@ -179,6 +180,7 @@ def main() -> int:
     auth = AuthAgent(llm=primary)
     edr = EDRAgent(llm=primary)
     api_abuse = APIAbuseAgent(llm=primary)
+    transaction = TransactionAgent(llm=primary)
     honeytoken = HoneytokenMonitor()
     audit = AuditLog(audit_path)
     self_healing = SelfHealingPipeline()
@@ -195,6 +197,7 @@ def main() -> int:
     orch = SOCOrchestrator(
         primary_llm=primary, voter_llm=voter,
         perimeter=perimeter, auth=auth, edr=edr, api_abuse=api_abuse,
+        transaction=transaction,
         honeytoken=honeytoken, audit=audit,
     )
 

@@ -10,6 +10,7 @@ from ..auth.agent import AuthAgent
 from ..deception.honeytoken_monitor import HoneytokenMonitor
 from ..edr.agent import EDRAgent
 from ..perimeter.agent import PerimeterAgent
+from ..transaction.agent import TransactionAgent
 from ..shared.audit import AuditLog
 from ..shared.evidence_chain import (
     EvidenceChain,
@@ -42,6 +43,7 @@ class SOCOrchestrator:
         auth: Optional[AuthAgent] = None,
         edr: Optional[EDRAgent] = None,
         api_abuse: Optional[APIAbuseAgent] = None,
+        transaction: Optional[TransactionAgent] = None,
     ):
         self._primary = primary_llm
         self._voter = voter_llm
@@ -49,6 +51,7 @@ class SOCOrchestrator:
         self._auth = auth
         self._edr = edr
         self._api_abuse = api_abuse
+        self._transaction = transaction
         self._honeytoken = honeytoken
         self._audit = audit
         self._system = _build_system_prompt()
@@ -107,6 +110,8 @@ class SOCOrchestrator:
             return self._edr
         if next_step == "dispatch_api_abuse" and self._api_abuse is not None:
             return self._api_abuse
+        if next_step == "dispatch_transaction" and self._transaction is not None:
+            return self._transaction
         return None
 
     # ---- triage helpers --------------------------------------------------

@@ -22,7 +22,7 @@ from ..shared.evidence_chain import EvidenceChain, RecommendedAction
 _AUTO_SAFE_ACTIONS = {"allow", "monitor", "challenge", "throttle", "notify_user"}
 _ALWAYS_HITL_ACTIONS = {"block", "isolate", "lock_account", "revoke_sessions",
                         "trigger_self_heal", "kill_process", "quarantine_file",
-                        "escalate_to_fraud_team"}
+                        "escalate_to_fraud_team", "hold"}
 
 
 @dataclass

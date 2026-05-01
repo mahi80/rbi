@@ -96,6 +96,22 @@ _SAMPLE_ALERTS: list[dict] = [
         "payload": "GET /admin-internal-debug HTTP/1.1",
         "note": "Hit decoy endpoint",
     },
+    # Transaction/Fraud: mule-pattern beneficiary + novel rail + high-value
+    {
+        "id": "ALERT-2026-05-01-009",
+        "source": "Core Banking (txn stream)",
+        "severity": "high",
+        "anomaly_score": 0.88,
+        "user_id": "u_42891",
+        "rail": "RTGS",                       # novel for u_42891 (UPI/NEFT user)
+        "amount_inr": 950000.0,
+        "beneficiary_account": "ACC-MULE-001", # mule-shape in graph
+        "sender_geo": "IN",
+        "recent_24h_count": 4,
+        "recent_24h_total_inr": 200000.0,
+        "recent_amounts_inr": [950000.0, 950000.0, 950000.0],  # AML structuring
+        "note": "RTGS to mule-shape beneficiary, ~10L per txn structuring",
+    },
     # API abuse: BOLA — wealth advisor reading retail customer's account via /api/users/<id>
     {
         "id": "ALERT-2026-05-01-008",

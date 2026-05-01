@@ -24,6 +24,7 @@ from aegis.agents.orchestrator.agent import SOCOrchestrator
 from aegis.agents.perimeter.agent import PerimeterAgent
 from aegis.agents.shared.audit import AuditLog
 from aegis.agents.shared.llm_client import get_client
+from aegis.agents.transaction.agent import TransactionAgent
 
 
 HERE = Path(__file__).parent
@@ -36,11 +37,12 @@ def _build_orchestrator(audit_path: Path) -> SOCOrchestrator:
     auth = AuthAgent(llm=primary)
     edr = EDRAgent(llm=primary)
     api_abuse = APIAbuseAgent(llm=primary)
+    transaction = TransactionAgent(llm=primary)
     honeytoken = HoneytokenMonitor()
     audit = AuditLog(audit_path)
     return SOCOrchestrator(
         primary, voter, perimeter, honeytoken, audit,
-        auth=auth, edr=edr, api_abuse=api_abuse,
+        auth=auth, edr=edr, api_abuse=api_abuse, transaction=transaction,
     )
 
 

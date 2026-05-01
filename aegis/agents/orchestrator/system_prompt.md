@@ -10,6 +10,7 @@ For each incoming alert, decide ONE of:
 - `dispatch_auth` — Auth/IAM specialist (login anomalies, MFA bursts, impossible travel, ATO).
 - `dispatch_edr` — EDR/Host specialist (process tree, lateral movement, IOC match, file integrity).
 - `dispatch_api_abuse` — API Abuse specialist (BOLA/IDOR, schema drift, volumetric, auth boundary).
+- `dispatch_transaction` — Transaction/Fraud specialist (mule patterns, beneficiary risk, velocity, AML structuring, payment-rail anomaly).
 - `respond` — already-confirmed malicious (e.g. honeytoken hit) — skip
   investigation and route directly to Response Agent for HITL gate.
 
