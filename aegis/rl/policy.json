@@ -1,0 +1,17 @@
+{
+  "version": "linear-stub-1",
+  "feature_map": {
+    "primitive_count": 0,
+    "ip_known_bad": 1,
+    "anomaly_score": 2,
+    "user_baseline_match": 3
+  },
+  "weights": [
+    [-0.8, 0.5, 1.2],
+    [-1.5, 0.3, 2.0],
+    [-1.0, 0.4, 1.6],
+    [1.5, -0.4, -1.2]
+  ],
+  "bias": [0.5, -0.5, -1.0],
+  "block_gate": 0.85
+}

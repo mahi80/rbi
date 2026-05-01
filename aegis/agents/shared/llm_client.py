@@ -104,6 +104,24 @@ class MockClient(LLMClient):
                     "next": "dispatch_perimeter",
                     "reason": "Web-layer signature in payload; need Perimeter specialist.",
                 })
+            # Auth/IAM signals
+            if any(k in u for k in [
+                '"prev_geo"', '"curr_geo"', '"mfa_failures"', '"device_fingerprint"',
+                '"observed":', "impossible_travel", "ato attempt",
+            ]):
+                return _json({
+                    "next": "dispatch_auth",
+                    "reason": "Identity / auth signals present; route to Auth/IAM specialist.",
+                })
+            # EDR/Host signals
+            if any(k in u for k in [
+                '"parent_process"', '"child_process"', '"cmdline"', '"src_zone"',
+                '"file_hash"', '"dst_zone"', "lateral_movement", "process tree",
+            ]):
+                return _json({
+                    "next": "dispatch_edr",
+                    "reason": "Host / process signals present; route to EDR specialist.",
+                })
             # Read anomaly_score directly from alert JSON
             m = re.search(r'"anomaly_score":\s*([\d.]+)', u)
             anom = float(m.group(1)) if m else None
@@ -159,6 +177,93 @@ class MockClient(LLMClient):
                 "actions": [
                     {"type": "allow", "target": "request", "hitl": False, "confidence": 0.82},
                 ],
+            })
+
+        # Auth specialist verdict
+        if "auth/iam agent investigation" in u:
+            impossible = '"impossible": true' in u
+            burst = '"burst_pattern": true' in u
+            unknown_device = '"known": false' in u
+            deviations = u.count('"deviations": [')
+            if impossible:
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.92,
+                    "summary": "Impossible-travel detected; high-confidence ATO indicator.",
+                    "actions": [
+                        {"type": "lock_account", "target": "user_id", "hitl": True, "confidence": 0.92},
+                        {"type": "revoke_sessions", "target": "user_id", "hitl": True, "confidence": 0.92},
+                    ],
+                })
+            if burst and unknown_device:
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.88,
+                    "summary": "MFA burst pattern from unknown device; credential-stuffing or ATO.",
+                    "actions": [
+                        {"type": "lock_account", "target": "user_id", "hitl": True, "confidence": 0.88},
+                    ],
+                })
+            if burst or unknown_device:
+                return _json({
+                    "verdict": "suspicious",
+                    "confidence": 0.65,
+                    "summary": "Single auth-anomaly signal; step-up auth recommended.",
+                    "actions": [
+                        {"type": "challenge", "target": "session", "hitl": False, "confidence": 0.65},
+                        {"type": "monitor", "target": "user_id", "hitl": False, "confidence": 0.65},
+                    ],
+                })
+            return _json({
+                "verdict": "benign",
+                "confidence": 0.85,
+                "summary": "No strong auth-anomaly signals.",
+                "actions": [{"type": "allow", "target": "session", "hitl": False, "confidence": 0.85}],
+            })
+
+        # EDR specialist verdict
+        if "edr agent investigation" in u:
+            ioc_n_match = re.search(r'"n":\s*(\d+)', u)
+            ioc_n = int(ioc_n_match.group(1)) if ioc_n_match else 0
+            susp_pair = '"suspicious_pair": true' in u
+            cmdline_indicators = '"cmdline_indicators": true' in u
+            cross_zone_admin = '"cross_zone_admin": true' in u
+            file_drift = '"drifted": true' in u
+            severity = sum([ioc_n > 0, susp_pair, cmdline_indicators, cross_zone_admin, file_drift])
+            if severity >= 3 or (ioc_n > 0 and (susp_pair or cmdline_indicators)):
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.94,
+                    "summary": "Multiple corroborating host signals; intrusion confirmed.",
+                    "actions": [
+                        {"type": "isolate", "target": "host", "hitl": True, "confidence": 0.94},
+                        {"type": "trigger_self_heal", "target": "host", "hitl": True, "confidence": 0.94},
+                    ],
+                })
+            if severity >= 1:
+                return _json({
+                    "verdict": "suspicious",
+                    "confidence": 0.7,
+                    "summary": "Single host-anomaly signal; investigate further.",
+                    "actions": [
+                        {"type": "monitor", "target": "host", "hitl": False, "confidence": 0.7},
+                        {"type": "kill_process", "target": "process", "hitl": True, "confidence": 0.7},
+                    ],
+                })
+            return _json({
+                "verdict": "benign",
+                "confidence": 0.85,
+                "summary": "Host activity within baseline.",
+                "actions": [{"type": "allow", "target": "host", "hitl": False, "confidence": 0.85}],
+            })
+
+        # Vulnerability discovery summary
+        if "vulnerability discovery summary" in u:
+            crit_n = u.count('"severity": "critical"')
+            high_n = u.count('"severity": "high"')
+            return _json({
+                "summary": f"Found {crit_n} critical and {high_n} high-severity findings; prioritize CVE patches first.",
+                "findings": [],
             })
 
         # Voting agent (second model)

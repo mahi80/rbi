@@ -1,21 +1,26 @@
-"""End-to-end walking skeleton.
+"""End-to-end walking skeleton — full AEGIS architecture demo.
 
-Streams sample SIEM alerts through the SOC Orchestrator and writes
-each resulting evidence chain to a mock ServiceNow ticket + Slack line.
-Audit log is hash-chained to a JSONL file.
+Phases:
+  A. Stream sample alerts -> Orchestrator -> specialist -> Response agent
+     (HITL gates printed; auto-safe actions executed)
+  B. Vulnerability Discovery scan -> Patch pipeline
+  C. Moving Target Defense step
+  D. High-confidence chains -> CERT-In draft + FS-ISAC IOC push
+  E. Audit log integrity verify
 
 Run:
-    cd aegis
-    pip install -r requirements.txt
+    pip install -r aegis/requirements.txt
     python -m aegis.main
 
-Set ANTHROPIC_API_KEY in your environment to use the real Claude API.
-Without it, the LLM client falls back to a deterministic MockClient
-for offline demo.
+ANTHROPIC_API_KEY (optional) switches LLMClient to real Claude;
+otherwise the deterministic MockClient runs the demo offline.
+
+RL training pipeline is separate:
+    pip install -r aegis/requirements-rl.txt
+    python -m aegis.rl.train --steps 50000
 """
 from __future__ import annotations
 
-import io
 import sys
 from pathlib import Path
 
@@ -26,41 +31,151 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
+from aegis.agents.auth.agent import AuthAgent
 from aegis.agents.deception.honeytoken_monitor import HoneytokenMonitor
+from aegis.agents.edr.agent import EDRAgent
 from aegis.agents.orchestrator.agent import SOCOrchestrator
+from aegis.agents.patch.agent import PatchAgent
 from aegis.agents.perimeter.agent import PerimeterAgent
+from aegis.agents.response.agent import ResponseAgent
 from aegis.agents.shared.audit import AuditLog
 from aegis.agents.shared.llm_client import get_client
+from aegis.agents.vuln_discovery.agent import VulnDiscoveryAgent
+from aegis.healing.pipeline import SelfHealingPipeline
 from aegis.infra.servicenow_writer import write_ticket
 from aegis.infra.siem_source import iter_sample_alerts
 from aegis.infra.slack_notifier import notify
+from aegis.intel import certin, fs_isac
+from aegis.mtd.policy import Asset, MTDController
 
 
-def main() -> int:
-    audit_path = Path(__file__).parent / "_audit_log.jsonl"
+def _section(title: str) -> None:
+    print(f"\n\n{'#' * 76}\n# {title}\n{'#' * 76}")
 
-    primary = get_client()
-    voter = get_client()
-    perimeter = PerimeterAgent(llm=primary)
-    honeytoken = HoneytokenMonitor()
-    audit = AuditLog(audit_path)
-    orch = SOCOrchestrator(
-        primary_llm=primary,
-        voter_llm=voter,
-        perimeter=perimeter,
-        honeytoken=honeytoken,
-        audit=audit,
-    )
 
-    print(f"AEGIS walking skeleton — LLM backend: {primary.name} ({primary.model})\n")
-
+def _phase_alerts(orch, response):
+    _section("Phase A — alert stream through orchestrator + response")
+    chains = []
     for alert in iter_sample_alerts():
         chain = orch.handle(alert)
         write_ticket(chain)
         notify(chain)
+        summary = response.execute(chain)
+        print(
+            f"  Response: executed={len(summary.executed)}  hitl_queued={len(summary.hitl_queue)}"
+        )
+        chains.append(chain)
+    return chains
 
-    print(f"\nAudit log: {audit_path}")
-    print(f"Audit integrity: {'PASS' if audit.verify() else 'FAIL'}")
+
+def _phase_vuln_patch():
+    _section("Phase B — Vulnerability Discovery + Patch pipeline")
+    vuln = VulnDiscoveryAgent(llm=get_client())
+    patch = PatchAgent()
+    scope = {
+        "scan_id": "VULN-SCAN-DEMO",
+        "dependency_manifest": {
+            "litellm": "1.82.7",          # caught CVE
+            "openssl": "1.1.1k",          # caught CVE
+            "fastapi": "0.110.0",         # clean
+        },
+        "configs": [{
+            "service": "core-api",
+            "debug_endpoint_exposed": True,
+            "tls_min_version": "TLS1.0",
+            "iam_role_permissions": ["s3:Get*", "*:*"],
+            "iam_role_name": "core-api-role",
+        }],
+        "code_paths": [{
+            "path": "src/handlers/profile.py",
+            "snippet": "user_id = request.args.get('user_id')\nreturn db.query(User, user_id)",
+        }, {
+            "path": "src/legacy/admin.py",
+            "snippet": "api_key = \"ak_live_4F2X9Q8N\"",
+        }],
+        "supply_chain_events": [{
+            "package": "shiny-new-thing",
+            "publish_age_seconds": 240,
+            "major_version_bump": True,
+        }],
+    }
+    chain, findings = vuln.scan(scope)
+    write_ticket(chain)
+    print(f"\n  Vuln Discovery found {len(findings)} issues; running Patch pipeline...")
+    for f in findings:
+        plan = patch.run_pipeline(f, hitl_approver="soc-lead@bank")
+        print(
+            f"  PATCH {plan.finding_id}: stage={plan.stage} "
+            f"({len(plan.history)} steps)  proposal={plan.proposal[:80]}..."
+        )
+    return chain
+
+
+def _phase_mtd():
+    _section("Phase C — Moving Target Defense step")
+    mtd = MTDController()
+    mtd.register(Asset(id="api-svc-1", kind="service",
+                       current_coords={"ip": "10.1.2.30", "port": 8080}))
+    mtd.register(Asset(id="cache-svc-1", kind="service",
+                       current_coords={"ip": "10.1.2.45", "port": 6379}))
+    mtd.register(Asset(id="decoy-admin", kind="decoy",
+                       current_coords={"path": "/admin-internal-debug"}))
+    mtd.register(Asset(id="pci-billing", kind="service",
+                       current_coords={"ip": "10.9.9.10", "port": 8443},
+                       in_compliance_scope=True))   # safety: never auto-rotate
+
+    obs = {"recon_intensity": 0.7, "suspicious_alert_count_5min": 2,
+           "days_since_last_rotation": 14, "current_load_pct": 35}
+    actions = mtd.step(obs)
+    print(f"  Observation: {obs}")
+    print(f"  Approved {len(actions)} rotations:")
+    for a in actions:
+        print(f"    {a.asset_id} -> {a.new_coords}  ({a.reason})")
+    print("  Note: pci-billing rotated by SAC -> blocked by compliance-scope safety constraint.")
+
+
+def _phase_intel(chains):
+    _section("Phase D — CERT-In + FS-ISAC sharing")
+    high_conf = [c for c in chains if c.verdict == "malicious" and c.confidence >= 0.85]
+    print(f"  {len(high_conf)} high-confidence chain(s) eligible for sharing")
+    for chain in high_conf:
+        certin.submit(chain)
+    fs_isac.push(high_conf)
+
+
+def _phase_audit(audit, audit_path):
+    _section("Phase E — audit log")
+    print(f"  Path:      {audit_path}")
+    print(f"  Integrity: {'PASS' if audit.verify() else 'FAIL'}")
+
+
+def main() -> int:
+    audit_path = Path(__file__).parent / "_audit_log.jsonl"
+    if audit_path.exists():
+        audit_path.unlink()  # fresh demo
+
+    primary = get_client()
+    voter = get_client()
+    perimeter = PerimeterAgent(llm=primary)
+    auth = AuthAgent(llm=primary)
+    edr = EDRAgent(llm=primary)
+    honeytoken = HoneytokenMonitor()
+    audit = AuditLog(audit_path)
+    self_healing = SelfHealingPipeline()
+    response = ResponseAgent(self_healing=self_healing)
+    orch = SOCOrchestrator(
+        primary_llm=primary, voter_llm=voter,
+        perimeter=perimeter, auth=auth, edr=edr,
+        honeytoken=honeytoken, audit=audit,
+    )
+
+    print(f"AEGIS walking skeleton (full) — LLM backend: {primary.name} ({primary.model})")
+
+    chains = _phase_alerts(orch, response)
+    _phase_vuln_patch()
+    _phase_mtd()
+    _phase_intel(chains)
+    _phase_audit(audit, audit_path)
     return 0
 
 

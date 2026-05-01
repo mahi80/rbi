@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from ..auth.agent import AuthAgent
 from ..deception.honeytoken_monitor import HoneytokenMonitor
+from ..edr.agent import EDRAgent
 from ..perimeter.agent import PerimeterAgent
 from ..shared.audit import AuditLog
 from ..shared.evidence_chain import (
@@ -36,10 +38,14 @@ class SOCOrchestrator:
         perimeter: PerimeterAgent,
         honeytoken: HoneytokenMonitor,
         audit: AuditLog,
+        auth: Optional[AuthAgent] = None,
+        edr: Optional[EDRAgent] = None,
     ):
         self._primary = primary_llm
         self._voter = voter_llm
         self._perimeter = perimeter
+        self._auth = auth
+        self._edr = edr
         self._honeytoken = honeytoken
         self._audit = audit
         self._system = _build_system_prompt()
@@ -57,9 +63,10 @@ class SOCOrchestrator:
             chain = self._build_auto_close_chain(alert, triage)
             return self._audit.append(chain)
 
-        if triage["next"] == "dispatch_perimeter":
-            chain = self._perimeter.investigate(alert)
-            chain.specialist_invocations.append("perimeter")
+        specialist = self._select_specialist(triage["next"])
+        if specialist is not None:
+            chain = specialist.investigate(alert)
+            chain.specialist_invocations.append(specialist.name)
             # Multi-agent vote on the specialist's verdict.
             v = vote(self._voter, chain)
             chain.metadata["vote_concur"] = v.concur
@@ -84,9 +91,18 @@ class SOCOrchestrator:
             chain = self._build_direct_response_chain(alert, triage)
             return self._audit.append(chain)
 
-        # Fallback: unsupported next step (e.g. dispatch_auth in MVP).
+        # Fallback: unsupported next step (specialist not registered)
         chain = self._build_unsupported_chain(alert, triage)
         return self._audit.append(chain)
+
+    def _select_specialist(self, next_step: str):
+        if next_step == "dispatch_perimeter" and self._perimeter is not None:
+            return self._perimeter
+        if next_step == "dispatch_auth" and self._auth is not None:
+            return self._auth
+        if next_step == "dispatch_edr" and self._edr is not None:
+            return self._edr
+        return None
 
     # ---- triage helpers --------------------------------------------------
 

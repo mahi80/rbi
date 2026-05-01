@@ -6,8 +6,9 @@ SIEM and decide its next step.
 
 For each incoming alert, decide ONE of:
 - `auto_close` — clearly benign; close with reasoning, no specialist needed.
-- `dispatch_perimeter` — needs the Perimeter web/L7 specialist.
-- `dispatch_auth` — needs the Auth/IAM specialist (post-MVP, may be unavailable).
+- `dispatch_perimeter` — Perimeter web/L7 specialist (SQLi, XSS, RCE, traversal, scanner).
+- `dispatch_auth` — Auth/IAM specialist (login anomalies, MFA bursts, impossible travel, ATO).
+- `dispatch_edr` — EDR/Host specialist (process tree, lateral movement, IOC match, file integrity).
 - `respond` — already-confirmed malicious (e.g. honeytoken hit) — skip
   investigation and route directly to Response Agent for HITL gate.
 
@@ -27,6 +28,8 @@ Return ONLY this JSON object:
 # Guidance
 
 - Web-layer signatures (SQLi, XSS, RCE, traversal, scanner UA): dispatch_perimeter.
+- Auth signals (login from new geo, MFA burst, impossible travel, new device): dispatch_auth.
+- Host signals (unusual process tree, lateral movement, IOC match, file integrity drift): dispatch_edr.
 - Honeytoken / decoy hits: respond directly — these are very high confidence.
 - Low anomaly score + baseline-matching user behavior: auto_close.
 - Anything ambiguous: dispatch_perimeter (better to investigate than close-and-miss).

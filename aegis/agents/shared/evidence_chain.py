@@ -22,6 +22,13 @@ ActionType = Literal[
     "block",
     "isolate",
     "escalate",
+    "notify_user",
+    "lock_account",
+    "revoke_sessions",
+    "kill_process",
+    "quarantine_file",
+    "trigger_self_heal",
+    "escalate_to_fraud_team",
 ]
 
 

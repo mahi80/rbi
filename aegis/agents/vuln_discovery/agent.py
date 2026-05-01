@@ -1,0 +1,109 @@
+"""Vulnerability Discovery agent — Glasswing-style internal red team.
+
+Runs continuous scans on dependency manifests, configs, code paths, and
+supply-chain events. Produces VulnFinding objects to be picked up by the
+Patch agent.
+
+This walking-skeleton version is read-only / static analysis. Production
+extension would add sandboxed fuzzing, dynamic probing, and integration
+with smolagents CodeAgent for novel exploit synthesis (gated behind
+additional approvals + heavy sandbox per the project plan).
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+from ..shared.evidence_chain import (
+    EvidenceChain,
+    EvidenceItem,
+    ReasoningStep,
+    RecommendedAction,
+)
+from ..shared.injection_defense import SYSTEM_PROMPT_PREAMBLE, wrap_untrusted
+from ..shared.llm_client import LLMClient, parse_json
+from . import tools
+
+
+_SYSTEM_PROMPT_FILE = Path(__file__).parent / "system_prompt.md"
+
+
+def _build_system_prompt() -> str:
+    return SYSTEM_PROMPT_PREAMBLE + "\n\n" + _SYSTEM_PROMPT_FILE.read_text(encoding="utf-8")
+
+
+class VulnDiscoveryAgent:
+    name = "vuln_discovery"
+
+    def __init__(self, llm: LLMClient):
+        self._llm = llm
+        self._system = _build_system_prompt()
+
+    def scan(self, scope: dict) -> tuple[EvidenceChain, list[tools.Finding]]:
+        """scope = {
+            'dependency_manifest': {pkg: ver, ...},
+            'configs': [{...}, ...],
+            'code_paths': [{path, snippet, context}, ...],
+            'supply_chain_events': [{...}, ...],
+        }
+        """
+        findings: list[tools.Finding] = []
+        findings.extend(tools.dependency_scan(scope.get("dependency_manifest", {})))
+        for cfg in scope.get("configs", []):
+            findings.extend(tools.config_scan(cfg))
+        findings.extend(tools.code_scan(scope.get("code_paths", [])))
+        findings.extend(tools.supply_chain_anomaly(scope.get("supply_chain_events", [])))
+
+        chain = EvidenceChain(
+            alert_id=scope.get("scan_id", "VULN-SCAN"),
+            investigated_by=self.name,
+            verdict="suspicious" if findings else "benign",
+            confidence=max((f.confidence for f in findings), default=0.85),
+        )
+        for f in findings:
+            chain.evidence.append(
+                EvidenceItem(
+                    source=f.category,
+                    signal=f"{f.severity}: {f.evidence}",
+                    weight="high" if f.severity in ("critical", "high") else "medium" if f.severity == "medium" else "low",
+                    raw_data=asdict(f),
+                )
+            )
+        chain.reasoning.append(
+            ReasoningStep(
+                step=1,
+                action="Static scans (dependency / config / code / supply chain)",
+                observation=f"{len(findings)} findings",
+            )
+        )
+
+        # Optional LLM pass: prioritize and produce a human-readable summary.
+        if findings:
+            wrapped = wrap_untrusted(
+                "scan_results",
+                json.dumps([asdict(f) for f in findings]),
+            )
+            user_msg = (
+                "Vulnerability discovery summary.\n\n"
+                f"Findings (untrusted):\n{wrapped.wrapped}\n\n"
+                "Produce a JSON summary with prioritized findings per the schema."
+            )
+            resp = self._llm.complete(self._system, user_msg, max_tokens=1024)
+            try:
+                summary_obj = parse_json(resp.text)
+                chain.metadata["summary"] = summary_obj.get("summary", "")
+            except Exception:  # noqa: BLE001
+                chain.metadata["summary"] = "(LLM summary parse failed)"
+
+        for f in findings:
+            chain.recommended_actions.append(
+                RecommendedAction(
+                    action_type="escalate",
+                    target=f.affected_component,
+                    reasoning=f"{f.severity.upper()}: {f.recommended_remediation}",
+                    requires_hitl=True,
+                    confidence=f.confidence,
+                )
+            )
+        return chain.finalize(), findings

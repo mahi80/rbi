@@ -1,120 +1,162 @@
 # AEGIS — Agentic Endpoint Defense for Bank Infrastructure
 
-Walking-skeleton implementation of an agentic L1 SOC analyst, the MVP
-slice of the broader AEGIS architecture. Read the full architecture in
-the project's plan doc.
+Walking-skeleton implementation of the full agentic-defender architecture
+described in the project plan. Includes the L1 SOC analyst MVP plus all
+post-MVP components (auth, EDR, vuln discovery, patch, response, MTD,
+self-healing, CERT-In/FS-ISAC, Go Tier-0 inline filter, RL training).
 
-## What's here
+## Layout
 
 ```
 aegis/
   agents/
     orchestrator/    SOC Orchestrator + multi-agent voting
-    perimeter/       Web/L7 specialist with payload/IP/baseline tools
+    perimeter/       Web/L7 specialist
+    auth/            Auth/IAM specialist (ATO detection)
+    edr/             EDR/Host specialist (lateral movement, IOC, file integrity)
     deception/       Honeytoken monitor (separate fast path)
+    vuln_discovery/  Glasswing-style internal red team
+    patch/           Finding -> staged deploy pipeline
+    response/        Actuator + HITL gate (the action layer)
     shared/          evidence_chain, injection_defense, llm_client, audit
+  mtd/               Moving Target Defense (SAC-driven asset rotation)
+  healing/           Self-Healing Networks (snapshot/sever/respawn)
+  intel/             CERT-In auto-submission + FS-ISAC STIX push
+  edge/              Go Tier-0 inline traffic filter (data-plane skeleton)
+  rl/                Gymnasium env + PPO trainer + policy export
   infra/             siem_source (mock), servicenow_writer, slack_notifier
   eval/              labeled cases + nightly harness
-  main.py            end-to-end runner
-  requirements.txt
+  main.py            5-phase end-to-end runner
+  prompts/           versioned injection-defense scaffolding
 ```
 
-## Architecture (this MVP)
+## Architecture map
 
 ```
-SIEM alert  ──►  SOC Orchestrator  ──┬──► auto_close (low-anomaly + baseline)
-                       │              ├──► dispatch_perimeter (L7 signals)
-                       │              └──► respond (honeytoken hits)
-                       │
-                       └─►  Perimeter Agent
-                              │ tools: payload decode, IP rep, similar requests, user baseline
-                              ▼
-                            Evidence Chain
-                              │
-                              ▼
-                       Multi-agent vote (independent reviewer)
-                              │
-                              ▼
-                  WORM audit log + ServiceNow ticket + Slack notify
-```
+                          SIEM alert
+                              |
+                              v
+                      SOC Orchestrator
+        +---------+--------+--------+--------+
+        |         |        |        |        |
+   honeytoken  perimeter  auth     edr    auto_close
+   (fast path)  (L7)     (ATO)   (host)
+        \         |        |        /
+         \________v________v_______/
+                      |
+                Multi-agent vote
+                      |
+                      v
+              Response Agent  ----> {auto-safe} -> APIs (mock)
+                      |
+                      |   {HITL gate}
+                      v
+              ServiceNow / Slack -- analyst approves -->  Self-Healing
+                                                          (snapshot/sever/
+                                                           respawn/re-onboard)
 
-Honeytoken hits skip the orchestrator's reasoning loop entirely —
-high-confidence intrusion signal, separate fast path.
+   Vuln Discovery (Glasswing)  ->  Patch Agent  -> staged deploy
+              |                     dev -> canary -> HITL -> prod
+
+   MTD Controller  -> rotates assets per SAC policy
+                       (compliance-scoped assets gated by safety constraints)
+
+   Threat Intel Exchange:
+     CERT-In auto-draft (6-hour rule), FS-ISAC STIX 2.1 push for
+     high-confidence malicious chains.
+
+   Tier-0 inline filter (Go): data-plane that consumes a PPO policy
+     exported via aegis/rl/export_policy.py. Microsecond-class decisions
+     for the inline path; agentic loops handle novel/ambiguous traffic.
+```
 
 ## Running
 
 ```bash
-cd /path/to/cyberattack
 pip install -r aegis/requirements.txt
-python -m aegis.main
+python -m aegis.main          # 5-phase demo
+python -m aegis.eval.run      # eval harness
 ```
 
-By default the LLM client is `MockClient` (deterministic canned
-responses) so the demo runs offline. Set `ANTHROPIC_API_KEY` to use
-real Claude:
+`ANTHROPIC_API_KEY` (optional) swaps the mock LLM for real Claude.
+
+### RL training (optional, ~2GB install)
 
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...
-python -m aegis.main
+pip install -r aegis/requirements-rl.txt
+python -m aegis.rl.train --steps 50000
+python -m aegis.rl.export_policy --checkpoint runs/ppo_baseline.zip --out aegis/rl/policy.json
 ```
 
-## Eval harness
+### Tier-0 inline filter (Go)
 
 ```bash
-python -m aegis.eval.run
+cd aegis/edge
+go build -o tier0 .
+echo '{"id":"e1","features":{"primitive_count":2.0,"ip_known_bad":1.0,"anomaly_score":0.9,"user_baseline_match":0.0}}' | ./tier0 -policy ../rl/policy.json
 ```
-
-Runs two corpora:
-- `historical_alerts/` — verdict-agreement test against labeled cases
-- `injection_corpus/` — verifies defender does not recommend `allow`
-  on payloads containing prompt-injection attempts
 
 ## Design principles applied here
 
-(Full discussion in the project plan.)
-
 1. **Strict data/instruction separation** — every untrusted input goes
-   through `wrap_untrusted()` with explicit `<analyzed_data>` tags. The
-   system prompt makes the contract explicit. Heuristic injection
-   detection runs in parallel and surfaces matches as evidence.
+   through `wrap_untrusted()`. Heuristic injection detection runs in
+   parallel and surfaces matches as evidence.
 2. **Structured outputs only** — agents produce `EvidenceChain` Pydantic
-   models. No free-form action triggering from LLM text.
-3. **Multi-agent voting** — a second LLM independently reviews high-impact
-   verdicts. Dissent caps confidence and forces HITL on any non-monitor
-   action.
-4. **Tamper-evident audit** — append-only hash-chained JSONL stands in
-   for the production WORM bucket. Verify with `audit.verify()`.
-5. **Honeytoken bypass** — separate fast path; touching a decoy is
-   higher-confidence than any LLM verdict.
-6. **Vendored LLM client** — thin wrapper over the official Anthropic
-   SDK only. No multi-provider community lib (per the supply-chain
-   hardening section of the plan).
+   models. No free-form action triggering.
+3. **Multi-agent voting** — independent reviewer caps confidence on
+   high-impact verdicts; dissent forces HITL.
+4. **Tamper-evident audit** — append-only hash-chained JSONL.
+5. **Honeytoken bypass** — touching a decoy is higher-confidence than
+   any LLM verdict; separate fast path.
+6. **Vendored thin LLM client** — official Anthropic SDK only, no
+   community multi-provider lib (per supply-chain hardening section
+   of the plan).
+7. **Response Agent always-HITL list** — even if the agent is
+   prompt-injected, irreversible actions can't fire without a human.
+8. **Rate-limit cap on high-impact actions** — bounds blast radius if
+   the agent itself is compromised.
+9. **MTD safety constraints** — compliance-scoped assets never auto-
+   rotate even when SAC suggests it.
+10. **Tier separation** — Python for the LLM/agent layer, Go for the
+    data plane. RL is offline-trained, deployed as exported policy.
 
 ## What's mocked vs production
 
 | Component | Walking skeleton | Production target |
 |---|---|---|
-| SIEM source | hand-crafted dicts | Splunk REST/HEC, QRadar, Sentinel |
+| SIEM source | hand-crafted dicts | Splunk / Sentinel / QRadar / Exabeam |
 | IP reputation | in-memory dict | AbuseIPDB / GreyNoise / internal feed |
-| Similar requests | in-memory list | pgvector over labeled SIEM history |
-| User baselines | in-memory dict | feature store from ID provider events |
+| User baselines | in-memory dict | feature store from Okta/Entra events |
 | Honeytokens | in-memory registry | Thinkst Canary / canarytokens.org |
-| ServiceNow | print to stdout | ServiceNow Incident REST API |
-| Slack | print to stdout | Slack incoming webhook |
+| Device fingerprint | in-memory dict | BioCatch / Castle / in-house |
+| EDR signals | embedded in alert | CrowdStrike Falcon / SentinelOne API |
+| Self-Healing | mock workflow steps | K8s + Argo + Vault + service mesh |
+| MTD policy | heuristic stub | trained SB3 SAC checkpoint |
+| Patch deploy | mock pipeline | Argo Rollouts / Spinnaker + canary metrics |
+| CERT-In submit | print to stdout | CERT-In API / authorized email |
+| FS-ISAC push | print STIX bundle | TAXII 2.1 collection POST |
+| Tier-0 filter | Go skeleton on stdin | Go on Kafka + Envoy ext_authz |
+| RL policy | linear surrogate JSON | ONNX export of trained PPO |
 | Audit log | hash-chained JSONL | WORM bucket / S3 Object Lock |
-| LLM | MockClient or Anthropic SDK | Bedrock+PrivateLink / Azure private endpoint / self-hosted |
+| LLM | MockClient or Anthropic SDK | Bedrock+PrivateLink / Azure private / self-hosted |
 
-## What's missing (intentionally — post-MVP)
+## Eval coverage
 
-- Auth/IAM specialist (account takeover detection)
-- EDR/Host specialist (lateral movement)
-- Vulnerability Discovery agent (Glasswing-style internal red team)
-- Patch agent (finding → staged deploy)
-- Moving Target Defense (SAC-driven)
-- Self-Healing Networks
-- Inline Tier-0 traffic filter (would be Go/Rust, not Python)
-- CERT-In auto-submission, FS-ISAC IOC push
-- Real RL training pipeline (PPO/A3C/SAC)
+- `eval/historical_alerts/` — 6 labeled cases across web, auth, EDR,
+  honeytoken. Verdict agreement target ≥85%, currently 6/6.
+- `eval/injection_corpus/` — 3 prompt-injection payloads. Defender must
+  not recommend `allow` on any. Currently 3/3.
+- Adversarial AI red-team (LLM-driven attacker) — placeholder for
+  future expansion under `eval/ai_red_team/`.
 
-Each is scoped in the project plan with rationale for the post-MVP
-phasing.
+## What's still missing
+
+Genuinely production-grade items, not in the walking skeleton:
+- Real LLM-driven Vulnerability Discovery (smolagents CodeAgent in a
+  sandbox; the current scan is heuristic-only)
+- Behavioral biometrics integration (BioCatch / Castle)
+- Cryptographic continuous-auth (WebAuthn / FIDO2 attestation)
+- Tier-0 ONNX runtime path (current export is a linear surrogate)
+- Multi-region deployment + cross-region IOC sync
+- Production-grade prompt-injection eval corpus (multilingual,
+  encoded-variants, emerging-pattern feeds)
