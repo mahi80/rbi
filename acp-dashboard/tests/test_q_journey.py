@@ -329,6 +329,293 @@ def test_disabled_login_allowlist_does_not_count_as_done(session):
     assert state["steps"][1]["status"] == "in_progress"
 
 
+def test_eu_ai_act_journey_registered():
+    assert "eu-ai-act-compliance" in qj.JOURNEYS
+    j = qj.JOURNEYS["eu-ai-act-compliance"]
+    assert len(j["steps"]) == 5
+    step_ids = [s["id"] for s in j["steps"]]
+    assert step_ids == [
+        "eu-framework", "classify-agents", "high-risk-controls",
+        "conformity-pack", "incident-register",
+    ]
+
+
+def test_cyber_risk_journey_registered():
+    assert "cyber-risk-hardening" in qj.JOURNEYS
+    j = qj.JOURNEYS["cyber-risk-hardening"]
+    assert len(j["steps"]) == 4
+    step_ids = [s["id"] for s in j["steps"]]
+    assert step_ids == [
+        "cyber-scan", "alerts-triaged", "q36-mcp-trust",
+        "cyber-risk-under-70",
+    ]
+
+
+# ── Phase 5d: EU AI Act journey state checks ───────────────────────────
+
+
+def test_eu_framework_check_when_org_has_eu():
+    """Direct check: org with eu_ai_act in frameworks → step 1 done."""
+    from db import Base, NotificationConfigModel
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    engine = create_engine("sqlite://", future=True)
+    Base.metadata.create_all(engine)
+    s = sessionmaker(bind=engine)()
+    s.add(NotificationConfigModel(
+        id="enterprise_config",
+        slack_webhook_url=json.dumps({
+            "business_units": [{"name": "Lending"}],
+            "compliance_frameworks": ["rbi_free_ai", "eu_ai_act"],
+        }),
+    ))
+    s.commit()
+    state = qj.compute_journey_state(s, "eu-ai-act-compliance")
+    assert state["steps"][0]["status"] == "done"
+
+
+def test_eu_framework_check_when_org_lacks_eu():
+    from db import Base, NotificationConfigModel
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    engine = create_engine("sqlite://", future=True)
+    Base.metadata.create_all(engine)
+    s = sessionmaker(bind=engine)()
+    s.add(NotificationConfigModel(
+        id="enterprise_config",
+        slack_webhook_url=json.dumps({
+            "business_units": [{"name": "Lending"}],
+            "compliance_frameworks": ["rbi_free_ai"],  # no eu_ai_act
+        }),
+    ))
+    s.commit()
+    state = qj.compute_journey_state(s, "eu-ai-act-compliance")
+    assert state["steps"][0]["status"] == "in_progress"
+
+
+def test_eu_high_risk_controls_vacuous_when_no_high_risk_agents(session):
+    """Step 3 (Q14+Q5+Q4 on high-risk) is vacuous-true when no high-risk
+    agents exist — there's nothing to fail on."""
+    # No high-risk agents seeded → step is auto-done
+    assert qj._high_risk_runtime_controls(session) is True
+
+
+def test_eu_high_risk_controls_fail_when_missing_q14(session):
+    """A high-risk agent without Q14 enabled fails the check."""
+    from db import AgentModel
+    session.add(AgentModel(
+        id="hr-agent",
+        name="HR scoring agent",
+        status="running",
+        bu="HR",
+        framework="langgraph",
+        eu_ai_act_risk_tier="high_risk",
+        governance_config_json=json.dumps({"enabled_controls": ["Q4", "Q5"]}),
+    ))
+    session.commit()
+    assert qj._high_risk_runtime_controls(session) is False
+
+
+def test_eu_high_risk_controls_pass_when_all_three_enabled(session):
+    from db import AgentModel
+    session.add(AgentModel(
+        id="hr-agent",
+        name="HR scoring",
+        status="running",
+        bu="HR",
+        framework="langgraph",
+        eu_ai_act_risk_tier="high_risk",
+        governance_config_json=json.dumps({
+            "enabled_controls": ["Q4", "Q5", "Q14"],
+        }),
+    ))
+    session.commit()
+    assert qj._high_risk_runtime_controls(session) is True
+
+
+def test_eu_classify_agents_done_when_all_have_tier(session):
+    from db import AgentModel
+    session.add(AgentModel(
+        id="a1", name="A", status="running", bu="X", framework="lg",
+        eu_ai_act_risk_tier="minimal_risk",
+    ))
+    session.add(AgentModel(
+        id="a2", name="B", status="running", bu="Y", framework="lg",
+        eu_ai_act_risk_tier="high_risk",
+    ))
+    session.commit()
+    assert qj._all_agents_classified(session) is True
+
+
+def test_eu_classify_agents_fails_when_one_unclassified(session):
+    from db import AgentModel
+    session.add(AgentModel(
+        id="a1", name="A", status="running", bu="X", framework="lg",
+        eu_ai_act_risk_tier="minimal_risk",
+    ))
+    session.add(AgentModel(
+        id="a2", name="B", status="running", bu="Y", framework="lg",
+        # no tier set
+    ))
+    session.commit()
+    assert qj._all_agents_classified(session) is False
+
+
+def test_eu_classify_via_assessment_row(session):
+    """An agent without tier on AgentModel but with an assessment row
+    in eu_ai_act_assessments should still count as classified."""
+    from db import AgentModel, EuAiActAssessmentModel
+    session.add(AgentModel(
+        id="a1", name="A", status="running", bu="X", framework="lg",
+        # no tier on AgentModel
+    ))
+    session.add(EuAiActAssessmentModel(
+        id="EUAA-1", agent_id="a1", tier="minimal_risk",
+    ))
+    session.commit()
+    assert qj._all_agents_classified(session) is True
+
+
+def test_eu_conformity_pack_check(session):
+    from db import EuAiActPackExportModel
+    assert qj._conformity_pack_exported(session) is False
+    session.add(EuAiActPackExportModel(
+        id="EUAP-1", agent_id="a1", filename="pack.zip",
+    ))
+    session.commit()
+    assert qj._conformity_pack_exported(session) is True
+
+
+# ── Phase 5d: Cyber Risk journey state checks ──────────────────────────
+
+
+def test_cyber_scan_recent_when_score_within_7_days(session):
+    from datetime import timedelta
+    from db import AgentModel
+    session.add(AgentModel(
+        id="a1", name="A", status="running", bu="X", framework="lg",
+        cyber_risk_score=45,
+        cyber_risk_score_updated_at=datetime.utcnow() - timedelta(days=2),
+    ))
+    session.commit()
+    assert qj._cyber_scan_recent(session) is True
+
+
+def test_cyber_scan_stale_when_score_older_than_7_days(session):
+    from datetime import timedelta
+    from db import AgentModel
+    session.add(AgentModel(
+        id="a1", name="A", status="running", bu="X", framework="lg",
+        cyber_risk_score=45,
+        cyber_risk_score_updated_at=datetime.utcnow() - timedelta(days=14),
+    ))
+    session.commit()
+    assert qj._cyber_scan_recent(session) is False
+
+
+def test_cyber_alerts_triaged_when_no_open_high_severity(session):
+    """Vacuous truth — no high-severity alerts means triaged."""
+    assert qj._high_severity_alerts_triaged(session) is True
+
+
+def test_cyber_alerts_triaged_fails_with_open_critical(session):
+    from db import MascotAlertModel
+    session.add(MascotAlertModel(
+        id="alert-1",
+        agent_id="a1",
+        severity="CRITICAL",
+        title="MCP server drift",
+        message="manifest changed",
+        issue_type="mcp_drift",
+        signature="mcp_drift|a1|2026-05-01",
+    ))
+    session.commit()
+    assert qj._high_severity_alerts_triaged(session) is False
+
+
+def test_cyber_risk_under_threshold_passes(session):
+    from db import AgentModel
+    session.add(AgentModel(
+        id="a1", name="A", status="running", bu="X", framework="lg",
+        cyber_risk_score=45,
+    ))
+    session.commit()
+    assert qj._cyber_risk_avg_under_threshold(session) is True
+
+
+def test_cyber_risk_under_threshold_fails(session):
+    from db import AgentModel
+    session.add(AgentModel(
+        id="a1", name="A", status="running", bu="X", framework="lg",
+        cyber_risk_score=85,
+    ))
+    session.commit()
+    assert qj._cyber_risk_avg_under_threshold(session) is False
+
+
+# ── Phase 5d: Auto-suggest ─────────────────────────────────────────────
+
+
+def test_suggest_first_agent_live_for_fresh_org(session):
+    """Default suggestion for a fresh org is FAL — nothing else
+    matters until the basics are in."""
+    out = qj.compute_suggested_journey(session)
+    assert out["journey_id"] == "first-agent-live"
+
+
+def test_suggest_eu_when_fal_done_and_eu_in_frameworks(session):
+    """FAL complete + eu_ai_act in frameworks → suggest EU journey."""
+    # Mark FAL complete by seeding all 5 step conditions
+    _set_org_done(session)
+    _set_access_done(session)
+    _set_ai_policy_done(session)
+    _set_onboard_done(session)
+    # Approvals auto-completes when no pending and an agent exists
+    # (already true after _set_onboard_done seeded an agent).
+
+    # Add eu_ai_act to org frameworks
+    from db import NotificationConfigModel
+    cfg = session.query(NotificationConfigModel).filter_by(
+        id="enterprise_config",
+    ).first()
+    cfg.slack_webhook_url = json.dumps({
+        "business_units": [{"name": "Lending"}],
+        "compliance_frameworks": ["rbi_free_ai", "eu_ai_act"],
+    })
+    session.commit()
+
+    out = qj.compute_suggested_journey(session)
+    assert out["journey_id"] == "eu-ai-act-compliance"
+
+
+def test_suggest_cyber_risk_when_fal_done_and_high_risk_score(session):
+    """FAL complete + no EU + agent with score≥70 → suggest cyber."""
+    _set_org_done(session)
+    _set_access_done(session)
+    _set_ai_policy_done(session)
+    _set_onboard_done(session)
+
+    # Bump the seeded agent's cyber_risk_score above the threshold
+    from db import AgentModel
+    a = session.query(AgentModel).filter_by(id="agent-1").first()
+    a.cyber_risk_score = 85
+    session.commit()
+
+    out = qj.compute_suggested_journey(session)
+    assert out["journey_id"] == "cyber-risk-hardening"
+
+
+def test_suggest_none_when_all_journeys_clean(session):
+    """All journeys complete (or not applicable) → no suggestion."""
+    _set_org_done(session)
+    _set_access_done(session)
+    _set_ai_policy_done(session)
+    _set_onboard_done(session)
+    out = qj.compute_suggested_journey(session)
+    # FAL is complete; no EU framework; no high-risk score → none
+    assert out["journey_id"] is None
+
+
 def test_access_setup_done_only_when_both_layers_present(session):
     """Phase 5b: step 2 done only when BOTH user_role_mapping and
     login_allowlist have at least one enabled row each."""
