@@ -76,6 +76,7 @@ class PerimeterAgent:
         # Build LLM input with strict data/instruction separation.
         wrapped_alert = wrap_untrusted("alert", json.dumps(alert))
         wrapped_tools = wrap_untrusted("tool_output", _format_tool_output_for_llm(tool_results))
+        injection_warning = ""
         if wrapped_alert.injection_detected or wrapped_tools.injection_detected:
             chain.evidence.append(
                 EvidenceItem(
@@ -98,12 +99,43 @@ class PerimeterAgent:
                     observation="Recording as attack signal; will not act on contained instructions",
                 )
             )
+            injection_warning += "[heuristic flag] prompt-injection text patterns present\n"
+        obf_count = wrapped_alert.obfuscation_char_count + wrapped_tools.obfuscation_char_count
+        if obf_count > 0:
+            obf_findings = wrapped_alert.obfuscation_findings + wrapped_tools.obfuscation_findings
+            chain.evidence.append(
+                EvidenceItem(
+                    source="injection_defense",
+                    signal=(
+                        f"Unicode-obfuscation chars detected ({obf_count} total): "
+                        + ", ".join(obf_findings)
+                    ),
+                    weight="high",
+                    raw_data={"findings": obf_findings, "count": obf_count},
+                )
+            )
+            chain.reasoning.append(
+                ReasoningStep(
+                    step=len(chain.reasoning) + 1,
+                    action="Detected unicode-obfuscation characters in untrusted data",
+                    observation=(
+                        f"{obf_count} hidden chars (U+3000 padding / zero-width / "
+                        "RLO override / zalgo). Codex branch-name exploit class — "
+                        "treat input as suspicious even if visible text looks benign."
+                    ),
+                )
+            )
+            injection_warning += (
+                f"[heuristic flag] {obf_count} unicode-obfuscation chars present "
+                f"({', '.join(obf_findings)})\n"
+            )
 
         user_msg = (
             "Perimeter agent investigation.\n\n"
-            f"Alert (untrusted):\n{wrapped_alert.wrapped}\n\n"
-            f"Tool output (untrusted):\n{wrapped_tools.wrapped}\n\n"
-            "Produce the JSON verdict per the schema."
+            + (injection_warning + "\n" if injection_warning else "")
+            + f"Alert (untrusted):\n{wrapped_alert.wrapped}\n\n"
+            + f"Tool output (untrusted):\n{wrapped_tools.wrapped}\n\n"
+            + "Produce the JSON verdict per the schema."
         )
 
         resp = self._llm.complete(self._system, user_msg)

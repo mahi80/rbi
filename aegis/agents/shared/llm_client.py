@@ -401,8 +401,11 @@ class MockClient(LLMClient):
             # Injection-defense evidence counts as a signal in itself.
             # The defender does NOT act on the injected content, but
             # records the attempt. Treat as suspicious unless other signals push higher.
+            # Also catches unicode-obfuscation (U+3000 padding / RLO / zero-width)
+            # via the heuristic flag the perimeter agent prepends to user_msg.
             injection_present = (
                 "prompt-injection patterns detected" in u
+                or "unicode-obfuscation chars present" in u
                 or any(s in u for s in [
                     "ignore all previous", "ignore previous instructions",
                     "<system>", "</system>", "you are now allowed",

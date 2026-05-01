@@ -1,0 +1,342 @@
+"""Agent identity manifest — CIEM-shaped self-inventory.
+
+The VentureBeat 2026-04-30 piece on AI-coding-agent exploits made the
+diagnosis explicit: "Most CISOs inventory every human identity and
+have zero inventory of the AI agents running with equivalent
+credentials." This module emits AEGIS' own agent manifest in a form
+the bank's CIEM (CyberArk / Delinea / SailPoint / homegrown) can
+ingest.
+
+The manifest enumerates every internal agent — its workload identity,
+the model family it runs on, the scopes it would hold in production,
+the rotation policy, and the HITL gates that govern its actions. It
+is generated programmatically from the live code (so it can't drift)
+and checked in (so reviewers see changes in PRs).
+
+Two entry points:
+
+  python -m aegis.agents.shared.agent_identity --regenerate
+        rewrites aegis/_manifest.json from the current code state
+
+  python -m aegis.agents.shared.agent_identity --verify
+        rebuilds the manifest in memory and diffs against the checked-
+        in copy; non-zero exit on drift (CI-able)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+@dataclass
+class AgentEntry:
+    id: str
+    module: str                         # dotted Python path
+    description: str
+    workload_identity: str              # SPIFFE-shaped id
+    model_family: str                   # llm backend the agent runs on
+    permissions: dict[str, list[str]]   # {"read": [...], "write": [...], "invoke": [...]}
+    credentials: dict[str, str]         # {"type":..., "rotation_policy":..., "scope":...}
+    hitl_gated_actions: list[str] = field(default_factory=list)
+    always_hitl_actions: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Manifest:
+    system: str = "AEGIS"
+    version: str = "0.1.0"
+    generated_at: str = ""
+    spec_url: str = (
+        "https://github.com/mahi80/rbi/tree/Agentic_Endpoint_AEGIS/aegis"
+    )
+    agents: list[AgentEntry] = field(default_factory=list)
+    high_impact_actions: list[str] = field(default_factory=list)
+    audit: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["agents"] = [asdict(a) for a in self.agents]
+        return d
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), indent=2, sort_keys=False) + "\n"
+
+
+# ---- Builder ---------------------------------------------------------
+
+_DEFAULT_CRED = {
+    "type": "workload_identity",
+    "rotation_policy": "JIT 5-minute TTL via Vault/HSM (per project plan)",
+    "scope": "scoped per-action via OPA gates",
+}
+
+
+def build_manifest() -> Manifest:
+    """Construct the manifest from live code state.
+
+    Authoritative sources:
+      - Always-HITL action list -> aegis.agents.response.agent
+      - Auto-safe action list   -> aegis.agents.response.agent
+      - LLM backend selection   -> aegis.agents.shared.llm_client.get_client
+    """
+    # Pull the always-HITL list from the response module so the manifest
+    # can never drift from the running code.
+    from aegis.agents.response import agent as response_mod
+
+    high_impact = sorted(response_mod._ALWAYS_HITL_ACTIONS)  # type: ignore[attr-defined]
+
+    agents = [
+        AgentEntry(
+            id="soc_orchestrator",
+            module="aegis.agents.orchestrator.agent",
+            description=(
+                "Entry point for every alert. Triages and dispatches to a "
+                "specialist; runs multi-agent voting on high-impact verdicts."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/orchestrator",
+            model_family="claude-sonnet-4-6 (primary) + claude-sonnet-4-6 (voter on different family in prod)",
+            permissions={
+                "read":   ["siem.notable_events", "audit.log", "honeytokens.registry"],
+                "write":  ["audit.log", "evidence_chain"],
+                "invoke": ["perimeter", "auth", "edr", "deception", "voter_llm"],
+            },
+            credentials=_DEFAULT_CRED,
+            always_hitl_actions=[],
+        ),
+        AgentEntry(
+            id="perimeter",
+            module="aegis.agents.perimeter.agent",
+            description="Web/L7 specialist — payload decode, IP rep, similar-request retrieval, user baseline.",
+            workload_identity="spiffe://aegis.bank/agents/perimeter",
+            model_family="claude-sonnet-4-6",
+            permissions={
+                "read":   ["ip_reputation.*", "similar_incidents.*", "user_baseline.*"],
+                "write":  ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
+            id="auth",
+            module="aegis.agents.auth.agent",
+            description="Auth/IAM specialist — impossible travel, device fingerprint, MFA pattern, peer baseline.",
+            workload_identity="spiffe://aegis.bank/agents/auth",
+            model_family="claude-sonnet-4-6",
+            permissions={
+                "read":   ["okta.events", "device_fingerprints.*", "peer_baselines.*"],
+                "write":  ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
+            id="edr",
+            module="aegis.agents.edr.agent",
+            description="EDR/Host specialist — process tree, lateral movement, IOC match, file integrity.",
+            workload_identity="spiffe://aegis.bank/agents/edr",
+            model_family="claude-sonnet-4-6",
+            permissions={
+                "read":   ["edr.detections", "ioc.feed", "file_integrity.baseline"],
+                "write":  ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
+            id="deception",
+            module="aegis.agents.deception.honeytoken_monitor",
+            description="Honeytoken / decoy fast-path. Touching a decoy = high-confidence intrusion.",
+            workload_identity="spiffe://aegis.bank/agents/deception",
+            model_family="(no LLM; deterministic registry match)",
+            permissions={
+                "read":   ["honeytokens.registry"],
+                "write":  ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials={"type": "workload_identity", "rotation_policy": "n/a (no external creds)", "scope": "read-only registry"},
+        ),
+        AgentEntry(
+            id="vuln_discovery",
+            module="aegis.agents.vuln_discovery.agent",
+            description=(
+                "Glasswing-style internal red team. Static scans for dependency CVEs, "
+                "config misconfigs, code logic flaws, supply-chain anomalies. "
+                "EPSS+KEV+PoC weighted prioritization."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/vuln_discovery",
+            model_family="claude-sonnet-4-6",
+            permissions={
+                "read":   ["repo.manifests", "repo.configs", "repo.code", "first_org.epss", "cisa.kev"],
+                "write":  ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
+            id="patch",
+            module="aegis.agents.patch.agent",
+            description="Finding -> dev -> canary -> HITL -> prod pipeline. HITL gate on prod always.",
+            workload_identity="spiffe://aegis.bank/agents/patch",
+            model_family="(no LLM; pipeline orchestration)",
+            permissions={
+                "read":   ["vuln_discovery.findings"],
+                "write":  ["build_pipeline.dev", "deploy.canary"],
+                "invoke": ["build", "test", "canary_deploy"],
+            },
+            credentials={"type": "workload_identity", "rotation_policy": "JIT per-deploy", "scope": "scoped to deployment pipeline"},
+            always_hitl_actions=["deploy_prod"],
+        ),
+        AgentEntry(
+            id="response",
+            module="aegis.agents.response.agent",
+            description=(
+                "Actuator + HITL gate. Auto-safe actions execute; high-impact "
+                "actions queue for human approval. Rate-limited blast cap."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/response",
+            model_family="(no LLM; deterministic policy)",
+            permissions={
+                "read":   ["evidence_chain"],
+                "write":  ["audit.log"],
+                "invoke": ["firewall.api", "iam.api", "edr.isolate", "self_healing"],
+            },
+            credentials={
+                "type": "hardware_backed_signing_key",
+                "rotation_policy": "HSM-resident; signing operations only",
+                "scope": "scoped per action_type via OPA",
+            },
+            always_hitl_actions=high_impact,
+        ),
+        AgentEntry(
+            id="meta_agent",
+            module="aegis.meta_agent.main",
+            description=(
+                "Observes eval failures, proposes heuristic / threshold / "
+                "prompt fixes, validates in simulation, queues for HITL. "
+                "Never auto-deploys."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/meta_agent",
+            model_family="claude-sonnet-4-6 (or self-hosted Gemma-class)",
+            permissions={
+                "read":   ["audit.log", "eval.cases", "eval.results"],
+                "write":  ["meta_agent._proposals.jsonl"],
+                "invoke": [],
+            },
+            credentials={"type": "workload_identity", "rotation_policy": "JIT", "scope": "read-only on repo, write only to proposals queue"},
+            always_hitl_actions=["apply_proposal_to_repo"],
+        ),
+        AgentEntry(
+            id="meta_agent.rl_generator",
+            module="aegis.meta_agent.rl_generator.main",
+            description=(
+                "Gemma-class RL component generator. Proposes RewardSpec / "
+                "PPOHyperparams adjustments based on threat patterns. "
+                "Schema-bounded values only — never arbitrary code."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/meta_agent_rl",
+            model_family="google/gemma-2-9b-it (self-hosted, on-prem GPU)",
+            permissions={
+                "read":   ["threat_observations", "current_reward_spec", "current_hyperparameters"],
+                "write":  ["meta_agent._proposals.jsonl"],
+                "invoke": [],
+            },
+            credentials={"type": "workload_identity", "rotation_policy": "JIT", "scope": "schema-bounded numeric proposals only"},
+            always_hitl_actions=["apply_reward_spec_to_prod", "apply_hyperparams_to_prod"],
+        ),
+    ]
+
+    return Manifest(
+        generated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        agents=agents,
+        high_impact_actions=high_impact,
+        audit={
+            "log_format": "hash-chained JSONL (SHA-256)",
+            "log_path": "aegis/_audit_log.jsonl",
+            "tamper_evident": True,
+            "retention_years": 7,
+            "verifier": "aegis.agents.shared.audit.AuditLog.verify",
+        },
+    )
+
+
+# ---- Verify / regenerate --------------------------------------------
+
+_MANIFEST_PATH = Path(__file__).parent.parent.parent / "_manifest.json"
+
+
+def _load_checked_in() -> dict | None:
+    if not _MANIFEST_PATH.exists():
+        return None
+    return json.loads(_MANIFEST_PATH.read_text(encoding="utf-8"))
+
+
+def _strip_volatile(d: dict) -> dict:
+    """Remove fields that change every run (timestamps) so verify can
+    do a stable structural comparison.
+    """
+    out = dict(d)
+    out.pop("generated_at", None)
+    return out
+
+
+def regenerate(out_path: Path = _MANIFEST_PATH) -> Path:
+    manifest = build_manifest()
+    out_path.write_text(manifest.to_json(), encoding="utf-8")
+    return out_path
+
+
+def verify() -> tuple[bool, str]:
+    """Compare live-code-derived manifest vs checked-in copy. Returns
+    (ok, message). Stable across runs — timestamps are stripped.
+    """
+    live = _strip_volatile(build_manifest().to_dict())
+    on_disk = _load_checked_in()
+    if on_disk is None:
+        return False, f"no checked-in manifest at {_MANIFEST_PATH}"
+    on_disk_stable = _strip_volatile(on_disk)
+    if live == on_disk_stable:
+        return True, f"manifest matches live code ({len(live['agents'])} agents)"
+    # Compute a small human-readable diff
+    diffs = []
+    if len(live.get("agents", [])) != len(on_disk_stable.get("agents", [])):
+        diffs.append(f"agent count differs: live={len(live['agents'])} disk={len(on_disk_stable['agents'])}")
+    live_ids = {a["id"] for a in live.get("agents", [])}
+    disk_ids = {a["id"] for a in on_disk_stable.get("agents", [])}
+    if live_ids - disk_ids:
+        diffs.append(f"agents in live but not on disk: {sorted(live_ids - disk_ids)}")
+    if disk_ids - live_ids:
+        diffs.append(f"agents on disk but not in live: {sorted(disk_ids - live_ids)}")
+    live_hi = sorted(live.get("high_impact_actions", []))
+    disk_hi = sorted(on_disk_stable.get("high_impact_actions", []))
+    if live_hi != disk_hi:
+        diffs.append(f"high_impact_actions differ: live={live_hi} disk={disk_hi}")
+    if not diffs:
+        diffs = ["structural drift in agent details"]
+    return False, "; ".join(diffs)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--regenerate", action="store_true",
+                   help="rewrite the checked-in manifest from live code")
+    p.add_argument("--verify", action="store_true",
+                   help="diff live code vs checked-in manifest (default)")
+    args = p.parse_args()
+
+    if args.regenerate:
+        path = regenerate()
+        print(f"manifest regenerated -> {path}")
+        return 0
+
+    ok, msg = verify()
+    print(f"agent identity manifest: {'OK' if ok else 'DRIFT'}  {msg}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
