@@ -23,7 +23,11 @@ import {
   RocketOutlined,
 } from '@ant-design/icons';
 import { useJourneyStore } from '../../store/useJourneyStore';
-import { useGuideStore } from '../../store/useGuideStore';
+import { useGuideStore, type InterviewChapter } from '../../store/useGuideStore';
+
+const INTERVIEW_CHAPTER_VALUES: Set<string> = new Set([
+  'onboard', 'organization-setup', 'access-setup',
+]);
 
 const TYPE_LABELS: Record<string, string> = {
   guided: 'Q will walk you through',
@@ -36,6 +40,7 @@ export default function NextStepCard() {
   const state = useJourneyStore((s) => s.state);
   const dismissed = useJourneyStore((s) => s.dismissed);
   const setActiveTab = useGuideStore((s) => s.setActiveTab);
+  const setInterviewChapter = useGuideStore((s) => s.setInterviewChapter);
 
   if (dismissed || !state || state.error || state.total_count === 0) return null;
 
@@ -68,12 +73,20 @@ export default function NextStepCard() {
 
   const handleContinue = () => {
     if (currentStep.type === 'guided' && currentStep.interview_chapter) {
-      // Navigate to the chapter's destination page with the query
-      // params that auto-open Q's Guide tab on that chapter.
-      // FloatingMascot listens for q:auto-open + reads the tab from
-      // useGuideStore (set just before nav so it's there on land).
-      setActiveTab('guide');
-      navigate(`${currentStep.href}?q=help&tab=guide&from=${currentStep.interview_chapter}`);
+      // Phase 5b: open the interview directly inside the Guide tab via
+      // useGuideStore.interviewChapter. ChapterPanel reads the store and
+      // renders QSmartInterview when it's set, regardless of which
+      // chapter card is currently selected. No page navigation — the
+      // user stays on whatever page they were on, which keeps context
+      // and avoids a flash of unrelated chapter content.
+      const ic = currentStep.interview_chapter;
+      if (INTERVIEW_CHAPTER_VALUES.has(ic)) {
+        setActiveTab('guide');
+        setInterviewChapter(ic as InterviewChapter);
+      } else {
+        // Unknown interview chapter — fall through to navigation.
+        navigate(currentStep.href);
+      }
     } else {
       // DIRECTED or AUTO without interview: just go to the page.
       navigate(currentStep.href);

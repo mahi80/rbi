@@ -14,14 +14,16 @@
 import { useEffect, useState } from 'react';
 import {
   Button, Form, Input, Modal, Select, Space, Switch, Table, Tabs, Tag,
-  Tooltip, Typography, Popconfirm, message, Alert,
+  Tooltip, Typography, Popconfirm, message, Alert, Collapse,
 } from 'antd';
 import {
   EditOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined,
-  TeamOutlined, KeyOutlined,
+  TeamOutlined, KeyOutlined, ThunderboltFilled,
 } from '@ant-design/icons';
 import api from '../api/client';
 import type { UserRole } from '../api/hooks/useAuth';
+import { useAccessDraft } from '../store/useAccessDraft';
+import { useGuideStore } from '../store/useGuideStore';
 
 const { Title, Text } = Typography;
 
@@ -544,7 +546,167 @@ function LoginAllowlistTab() {
 
 // ── Top-level page (Tabs) ───────────────────────────────────────────────
 
+// ── Phase 5b: Q smart-interview draft banner ────────────────────────────
+//
+// Shown only when the user landed on /admin/users from the access-setup
+// smart-interview (draft is non-null). One-click "Apply Q's draft" loops
+// both lists into the existing /api/admin/login-allowlist + /api/admin/users
+// endpoints, then clears the draft + reloads the table data.
+
+function AccessDraftBanner({ onApplied }: { onApplied: () => void }) {
+  const draft = useAccessDraft((s) => s.draft);
+  const reasoning = useAccessDraft((s) => s.reasoning);
+  const profile = useAccessDraft((s) => s.profile);
+  const clearDraft = useAccessDraft((s) => s.clearDraft);
+  const setInterviewChapter = useGuideStore((s) => s.setInterviewChapter);
+  const setActiveTab = useGuideStore((s) => s.setActiveTab);
+  const [applying, setApplying] = useState(false);
+
+  if (!draft) return null;
+
+  const allowlistCount = draft.login_allowlist_entries?.length || 0;
+  const rolesCount = draft.user_role_mappings?.length || 0;
+
+  const apply = async () => {
+    setApplying(true);
+    let allowlistOk = 0;
+    let allowlistErr = 0;
+    let rolesOk = 0;
+    let rolesErr = 0;
+    // Loop allowlist entries
+    for (const e of draft.login_allowlist_entries || []) {
+      try {
+        await api.post('/api/admin/login-allowlist', {
+          entry: e.entry,
+          description: e.description || null,
+        });
+        allowlistOk += 1;
+      } catch {
+        allowlistErr += 1;
+      }
+    }
+    // Loop user role mappings — skip rows with placeholder bu_name
+    // ('PICK_BU') because the backend rejects bu_head without a real
+    // BU. Operator must edit these manually after applying.
+    for (const r of draft.user_role_mappings || []) {
+      if (r.role === 'bu_head' && r.bu_name === 'PICK_BU') {
+        rolesErr += 1;
+        continue;
+      }
+      try {
+        await api.post('/api/admin/users', {
+          email: r.email,
+          role: r.role,
+          bu_name: r.bu_name || null,
+        });
+        rolesOk += 1;
+      } catch {
+        rolesErr += 1;
+      }
+    }
+    setApplying(false);
+
+    if (allowlistErr === 0 && rolesErr === 0) {
+      message.success(
+        `Applied ${allowlistOk} allowlist entr${allowlistOk === 1 ? 'y' : 'ies'} ` +
+        `+ ${rolesOk} role mapping${rolesOk === 1 ? '' : 's'}.`,
+      );
+      clearDraft();
+      onApplied();
+    } else {
+      message.warning(
+        `Partially applied. allowlist: ${allowlistOk} ok / ${allowlistErr} err. ` +
+        `roles: ${rolesOk} ok / ${rolesErr} err. Check rows with "PICK_BU" — ` +
+        `bu_head needs a real BU name.`,
+      );
+      onApplied();
+    }
+  };
+
+  const reRun = () => {
+    clearDraft();
+    setActiveTab('guide');
+    setInterviewChapter('access-setup');
+    // Open the mascot panel via the existing event
+    window.dispatchEvent(new CustomEvent('q:auto-open', { detail: { tab: 'guide' } }));
+  };
+
+  return (
+    <Alert
+      type="info"
+      showIcon
+      icon={<ThunderboltFilled style={{ color: '#6366f1' }} />}
+      style={{
+        marginBottom: 16,
+        background: 'rgba(99, 102, 241, 0.08)',
+        border: '1px solid rgba(99, 102, 241, 0.4)',
+      }}
+      message={
+        <Space>
+          <span style={{ fontWeight: 600 }}>Q drafted your access setup</span>
+          {profile && (
+            <Tag color="purple" style={{ margin: 0 }}>
+              {profile} mode
+            </Tag>
+          )}
+          <Tag color="blue" style={{ margin: 0 }}>
+            {allowlistCount} allowlist
+          </Tag>
+          <Tag color="cyan" style={{ margin: 0 }}>
+            {rolesCount} roles
+          </Tag>
+        </Space>
+      }
+      description={
+        <div>
+          <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
+            Apply both layers in one click — or dismiss and configure manually.
+          </div>
+          {reasoning.length > 0 && (
+            <Collapse
+              size="small"
+              ghost
+              items={[{
+                key: 'why',
+                label: <span style={{ fontSize: 12, color: '#6366f1' }}>Why these settings?</span>,
+                children: (
+                  <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.5 }}>
+                    {reasoning.map((r, i) => (
+                      <li key={i} style={{ marginBottom: 4 }}>{r.why}</li>
+                    ))}
+                  </ul>
+                ),
+              }]}
+            />
+          )}
+          <Space style={{ marginTop: 6 }}>
+            <Button type="primary" size="small" onClick={apply} loading={applying}>
+              Apply Q's draft
+            </Button>
+            <Button size="small" type="link" onClick={reRun} style={{ padding: 0 }}>
+              🪄 Re-run interview
+            </Button>
+            <Button
+              size="small"
+              type="link"
+              onClick={clearDraft}
+              style={{ padding: 0, color: '#94a3b8' }}
+            >
+              Dismiss
+            </Button>
+          </Space>
+        </div>
+      }
+    />
+  );
+}
+
+
 export default function AdminUsers() {
+  // Phase 5b: bump a key when the draft is applied so RolesTab and
+  // LoginAllowlistTab reload their data. Both tabs `useEffect` on mount
+  // already, so re-mounting them via key prop is the simplest refresh.
+  const [refreshKey, setRefreshKey] = useState(0);
   return (
     <div>
       <Title level={3} style={{ marginTop: 0 }}>Admin · users</Title>
@@ -552,6 +714,11 @@ export default function AdminUsers() {
         Two orthogonal layers: <b>Login allowlist</b> decides who can sign in;{' '}
         <b>User roles</b> decides what they can do once they're in.
       </Text>
+
+      <div style={{ marginTop: 12 }}>
+        <AccessDraftBanner onApplied={() => setRefreshKey((k) => k + 1)} />
+      </div>
+
       <Tabs
         defaultActiveKey="roles"
         style={{ marginTop: 12 }}
@@ -559,12 +726,12 @@ export default function AdminUsers() {
           {
             key: 'roles',
             label: <span><TeamOutlined /> User roles</span>,
-            children: <RolesTab />,
+            children: <RolesTab key={`roles-${refreshKey}`} />,
           },
           {
             key: 'allowlist',
             label: <span><KeyOutlined /> Login allowlist</span>,
-            children: <LoginAllowlistTab />,
+            children: <LoginAllowlistTab key={`allowlist-${refreshKey}`} />,
           },
         ]}
       />

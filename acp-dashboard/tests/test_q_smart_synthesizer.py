@@ -647,3 +647,210 @@ def test_org_synthesizer_returns_empty_self_review():
     })
     assert out.get("self_review") == []
     assert out.get("applied_fixes") == []
+
+
+# ── Phase 5b: Access Setup synthesizer ─────────────────────────────────
+
+
+def test_access_just_me_creates_single_admin_with_self_email():
+    out = syn.synthesize_access_setup({
+        "self_email": "alice@bank.com",
+        "organization_email_domain": "bank.com",
+        "access_model": "just_me",
+        "role_mode": "solo",
+    })
+    cfg = out["proposed_config"]
+    # Login allowlist gets self email
+    assert len(cfg["login_allowlist_entries"]) == 1
+    assert cfg["login_allowlist_entries"][0]["entry"] == "alice@bank.com"
+    # Roles: just one admin (self)
+    assert len(cfg["user_role_mappings"]) == 1
+    assert cfg["user_role_mappings"][0]["email"] == "alice@bank.com"
+    assert cfg["user_role_mappings"][0]["role"] == "admin"
+
+
+def test_access_team_solo_first_is_admin_rest_developer():
+    out = syn.synthesize_access_setup({
+        "self_email": "alice@bank.com",
+        "organization_email_domain": "bank.com",
+        "access_model": "team",
+        "team_emails": "bob@bank.com, charlie@bank.com",
+        "role_mode": "solo",
+    })
+    cfg = out["proposed_config"]
+    # 3 emails on allowlist (self + 2 team)
+    entries = [e["entry"] for e in cfg["login_allowlist_entries"]]
+    assert "alice@bank.com" in entries
+    assert "bob@bank.com" in entries
+    assert "charlie@bank.com" in entries
+    # Self = admin, others = developer
+    roles = {r["email"]: r["role"] for r in cfg["user_role_mappings"]}
+    assert roles["alice@bank.com"] == "admin"
+    assert roles["bob@bank.com"] == "developer"
+    assert roles["charlie@bank.com"] == "developer"
+
+
+def test_access_team_centralised_assigns_cio():
+    out = syn.synthesize_access_setup({
+        "self_email": "alice@bank.com",
+        "organization_email_domain": "bank.com",
+        "access_model": "team",
+        "team_emails": "bob@bank.com, charlie@bank.com",
+        "role_mode": "centralised",
+    })
+    cfg = out["proposed_config"]
+    roles = {r["email"]: r["role"] for r in cfg["user_role_mappings"]}
+    assert roles["alice@bank.com"] == "admin"
+    assert roles["bob@bank.com"] == "cio"
+    assert roles["charlie@bank.com"] == "developer"
+
+
+def test_access_team_bu_split_assigns_bu_head_with_placeholder():
+    out = syn.synthesize_access_setup({
+        "self_email": "alice@bank.com",
+        "organization_email_domain": "bank.com",
+        "access_model": "team",
+        "team_emails": "bob@bank.com",
+        "role_mode": "bu_split",
+    })
+    cfg = out["proposed_config"]
+    bob = next(r for r in cfg["user_role_mappings"] if r["email"] == "bob@bank.com")
+    assert bob["role"] == "bu_head"
+    # Placeholder bu_name nudges the operator to fill it on /admin/users
+    assert bob["bu_name"] == "PICK_BU"
+
+
+def test_access_domain_creates_at_suffix_entry():
+    out = syn.synthesize_access_setup({
+        "self_email": "alice@bank.com",
+        "organization_email_domain": "bank.com",
+        "access_model": "domain",
+        "role_mode": "solo",
+    })
+    cfg = out["proposed_config"]
+    assert len(cfg["login_allowlist_entries"]) == 1
+    assert cfg["login_allowlist_entries"][0]["entry"] == "@bank.com"
+
+
+def test_access_domain_strips_leading_at_if_user_typed_one():
+    out = syn.synthesize_access_setup({
+        "self_email": "alice@bank.com",
+        "organization_email_domain": "@bank.com",  # user added the @
+        "access_model": "domain",
+        "role_mode": "solo",
+    })
+    cfg = out["proposed_config"]
+    # Synthesizer normalises to a single @ prefix, doesn't double it
+    assert cfg["login_allowlist_entries"][0]["entry"] == "@bank.com"
+
+
+def test_access_domain_invalid_falls_back_to_self():
+    out = syn.synthesize_access_setup({
+        "self_email": "alice@bank.com",
+        "organization_email_domain": "not-a-domain",
+        "access_model": "domain",
+        "role_mode": "solo",
+    })
+    cfg = out["proposed_config"]
+    # Falls back to single-user when domain is invalid
+    entries = [e["entry"] for e in cfg["login_allowlist_entries"]]
+    assert "alice@bank.com" in entries
+
+
+def test_access_open_creates_no_allowlist_entries():
+    out = syn.synthesize_access_setup({
+        "self_email": "alice@bank.com",
+        "organization_email_domain": "bank.com",
+        "access_model": "open",
+        "role_mode": "solo",
+    })
+    cfg = out["proposed_config"]
+    assert cfg["login_allowlist_entries"] == []
+    # But still has self as admin in role mappings
+    assert any(r["email"] == "alice@bank.com" and r["role"] == "admin"
+               for r in cfg["user_role_mappings"])
+
+
+def test_access_team_emails_with_whitespace_or_newlines_parses():
+    out = syn.synthesize_access_setup({
+        "self_email": "alice@bank.com",
+        "organization_email_domain": "bank.com",
+        "access_model": "team",
+        "team_emails": "  bob@bank.com\n charlie@bank.com,  ",
+        "role_mode": "solo",
+    })
+    cfg = out["proposed_config"]
+    entries = {e["entry"] for e in cfg["login_allowlist_entries"]}
+    assert "bob@bank.com" in entries
+    assert "charlie@bank.com" in entries
+
+
+def test_access_malformed_email_silently_dropped():
+    """Stray garbage in team_emails shouldn't crash the synthesizer."""
+    out = syn.synthesize_access_setup({
+        "self_email": "alice@bank.com",
+        "organization_email_domain": "bank.com",
+        "access_model": "team",
+        "team_emails": "bob@bank.com, not_an_email, @just-domain.com, charlie@bank.com",
+        "role_mode": "solo",
+    })
+    cfg = out["proposed_config"]
+    entries = {e["entry"] for e in cfg["login_allowlist_entries"]}
+    # bob + charlie + alice (self), garbage rejected
+    assert "bob@bank.com" in entries
+    assert "charlie@bank.com" in entries
+    assert "not_an_email" not in entries
+    assert "@just-domain.com" not in entries
+
+
+# ── Phase 5b: Chapter dispatcher for access-setup ──────────────────────
+
+
+def test_interview_dispatch_access_setup_first_question():
+    step = qsi.next_step([], chapter="access-setup")
+    assert step["done"] is False
+    assert step["question"]["id"] == "organization_email_domain"
+
+
+def test_interview_access_setup_skips_team_emails_when_not_team():
+    """When access_model != team, the team_emails question is skipped."""
+    step = qsi.next_step(
+        [
+            {"question_id": "self_email", "answer": "alice@bank.com"},
+            {"question_id": "organization_email_domain", "answer": "bank.com"},
+            {"question_id": "access_model", "answer": "domain"},
+        ],
+        chapter="access-setup",
+    )
+    # Should jump straight to role_mode, not team_emails
+    assert step["done"] is False
+    assert step["question"]["id"] == "role_mode"
+
+
+def test_interview_access_setup_asks_team_emails_when_team():
+    step = qsi.next_step(
+        [
+            {"question_id": "self_email", "answer": "alice@bank.com"},
+            {"question_id": "organization_email_domain", "answer": "bank.com"},
+            {"question_id": "access_model", "answer": "team"},
+        ],
+        chapter="access-setup",
+    )
+    assert step["done"] is False
+    assert step["question"]["id"] == "team_emails"
+
+
+def test_interview_access_setup_completes_full_flow():
+    step = qsi.next_step(
+        [
+            {"question_id": "self_email", "answer": "alice@bank.com"},
+            {"question_id": "organization_email_domain", "answer": "bank.com"},
+            {"question_id": "access_model", "answer": "domain"},
+            {"question_id": "role_mode", "answer": "solo"},
+        ],
+        chapter="access-setup",
+    )
+    assert step["done"] is True
+    assert step["result"]["profile"] == "domain"
+    cfg = step["result"]["proposed_config"]
+    assert len(cfg["login_allowlist_entries"]) >= 1

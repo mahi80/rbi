@@ -17,7 +17,7 @@
  *          forward path through onboarding)
  */
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { Button, Statistic, Tooltip } from 'antd';
 import {
   ArrowRightOutlined,
@@ -100,10 +100,17 @@ export default function ChapterPanel({
   const totalChapters = CHAPTERS.length;
 
   // Smart-interview mode — when active, replaces the chapter content with
-  // Q's conversational configurator. Reset whenever the chapter changes.
-  const [showInterview, setShowInterview] = useState(false);
+  // Q's conversational configurator. Phase 5b lifted this to useGuideStore
+  // so NextStepCard (in the journey UI) can also open the interview for
+  // chapters that don't have a 🪄 button on a chapter card (e.g.
+  // 'access-setup' lives in Admin, not in the 12-chapter list).
+  const interviewChapterFromStore = useGuideStore((s) => s.interviewChapter);
+  const setInterviewChapterStore = useGuideStore((s) => s.setInterviewChapter);
   const interviewChapterKey = SMART_INTERVIEW_CHAPTERS[chapter.id];
   const smartInterviewAvailable = !!interviewChapterKey;
+  // Treat as showing the interview if the store has any interview chapter set.
+  const showInterview = interviewChapterFromStore !== null;
+  const activeInterviewChapter = interviewChapterFromStore;
 
   // Are we already on this chapter's destination? If so, show "Done →
   // Next chapter" instead of "Go to {cta}". The next-chapter pointer
@@ -134,10 +141,10 @@ export default function ChapterPanel({
   // Smart-interview takes over the panel content when active. Same outer
   // chrome (so Prev/Next chapter ribbon stays visible) but the body is
   // QSmartInterview's chat bubbles instead of the chapter detail.
-  if (showInterview && floating && interviewChapterKey) {
+  if (showInterview && floating && activeInterviewChapter) {
     return (
       <div
-        key={`${chapter.id}-interview`}
+        key={`${activeInterviewChapter}-interview`}
         style={{
           background: 'transparent',
           height: '100%',
@@ -147,8 +154,8 @@ export default function ChapterPanel({
         }}
       >
         <QSmartInterview
-          chapter={interviewChapterKey}
-          onExit={() => setShowInterview(false)}
+          chapter={activeInterviewChapter}
+          onExit={() => setInterviewChapterStore(null)}
         />
       </div>
     );
@@ -326,13 +333,13 @@ export default function ChapterPanel({
       )}
 
       {/* Q smart-interview — only in floating mode + chapters that support it. */}
-      {smartInterviewAvailable && floating && (
+      {smartInterviewAvailable && floating && interviewChapterKey && (
         <div style={{ marginTop: 14 }}>
           <Tooltip title="Q interviews you in 3-5 questions and pre-fills the form with the right tier, controls, and budget for your use case.">
             <Button
               block
               icon={<ThunderboltFilled />}
-              onClick={() => setShowInterview(true)}
+              onClick={() => setInterviewChapterStore(interviewChapterKey)}
               style={{
                 background: 'rgba(99, 102, 241, 0.08)',
                 border: '1.5px dashed rgba(99, 102, 241, 0.5)',
