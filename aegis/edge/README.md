@@ -31,9 +31,30 @@ echo '{"id":"e1","features":{"primitive_count":2.0,"ip_known_bad":1.0}}' | ./tie
 |---|---|---|
 | Input | stdin JSONL | Kafka consumer (segmentio/kafka-go or sarama) |
 | Output | stdout JSONL | Kafka produce + Envoy ext_authz response |
-| Policy | linear classifier JSON | ONNX or torchserve for the trained PPO |
+| Policy | linear classifier JSON | ONNX (preferred) or torchserve for trained PPO |
 | Observability | none | OpenTelemetry traces + Prometheus metrics |
 | HITL on block | flag in output | Slack approval webhook + ticket creation |
+
+### Upgrading the policy: linear JSON -> ONNX
+
+The current `Policy` struct in `tier0.go` parses linear weights from
+JSON. For non-linear policies (real PPO output), swap to ONNX:
+
+1. Export the trained model:
+   ```bash
+   # sklearn baseline (no torch needed):
+   python -m aegis.rl.onnx_export --from sklearn --out aegis/rl/policy.onnx
+   # PPO checkpoint (needs torch + sb3):
+   python -m aegis.rl.onnx_export --from ppo --checkpoint runs/ppo_baseline.zip --out aegis/rl/policy.onnx
+   ```
+2. Replace the `Policy.decide()` body in tier0.go with an ONNX runtime
+   inference call. Recommended Go bindings:
+   - `github.com/yalue/onnxruntime_go` — cgo binding to Microsoft's
+     ONNX Runtime. Best perf, handles all opsets, used in production.
+   - `github.com/owulveryck/onnx-go` — pure-Go, lighter, narrower opset
+     coverage. Fine for small linear models, weaker for full nets.
+3. Verify the model loads and inference matches the Python verdict on
+   a held-out batch before promoting.
 
 ## Why Go (not Python or Rust)
 

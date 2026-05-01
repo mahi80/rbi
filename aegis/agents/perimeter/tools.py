@@ -33,7 +33,15 @@ _TRAVERSAL_PRIMITIVES = ("..%2f", "../", "..%5c", "..\\", "/etc/passwd", "boot.i
 
 
 def decode_payload(raw: str) -> ToolResult:
-    """Decode URL-encoding and base64, then scan for known exploit primitives."""
+    """Decode URL-encoding and base64, then scan for known exploit primitives.
+
+    Layers tested:
+      1. raw input
+      2. URL-decoded
+      3. base64-decoded substrings
+      4. SQL-comment-stripped variant of (1) and (2) — catches /**/ evasion
+      5. whitespace-collapsed variant — catches `' OR  1 = 1` and similar
+    """
     layers = [raw]
     try:
         decoded_url = urllib.parse.unquote_plus(raw)
@@ -49,6 +57,17 @@ def decode_payload(raw: str) -> ToolResult:
                 layers.append(decoded_b64)
         except Exception:
             continue
+    # Comment-stripping evasion (UNI/**/ON SELECT -> UNION SELECT)
+    extra_layers = []
+    for layer in list(layers):
+        no_comments = re.sub(r"/\*.*?\*/", "", layer, flags=re.DOTALL)
+        if no_comments != layer:
+            extra_layers.append(no_comments)
+        # Whitespace-collapsing evasion (' OR  1 = 1 -> ' OR 1=1)
+        collapsed = re.sub(r"\s*=\s*", "=", re.sub(r"\s+", " ", layer))
+        if collapsed != layer:
+            extra_layers.append(collapsed)
+    layers.extend(extra_layers)
 
     flat = " ".join(layers).lower()
     primitives_found = {

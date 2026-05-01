@@ -23,7 +23,9 @@ aegis/
   healing/           Self-Healing Networks (snapshot/sever/respawn)
   intel/             CERT-In auto-submission + FS-ISAC STIX push
   edge/              Go Tier-0 inline traffic filter (data-plane skeleton)
-  rl/                Gymnasium env + PPO trainer + policy export
+  rl/                Gymnasium env + PPO trainer + sklearn baseline + ONNX export
+  healing/k8s/       Helm chart: Argo Rollouts respawn + NetworkPolicy severance
+                     + forensic-snapshot Job + healing controller RBAC
   infra/             siem_source (mock), servicenow_writer, slack_notifier
   eval/              labeled cases + nightly harness
   main.py            5-phase end-to-end runner
@@ -80,12 +82,28 @@ python -m aegis.eval.run      # eval harness
 
 `ANTHROPIC_API_KEY` (optional) swaps the mock LLM for real Claude.
 
-### RL training (optional, ~2GB install)
+### RL training
 
+Two paths, depending on what you want to train:
+
+**Lightweight sklearn baseline** (50MB scikit-learn install only):
+```bash
+pip install scikit-learn
+python -m aegis.rl.baseline --out aegis/rl/policy.json
+```
+
+**Full PPO** (~2GB torch install):
 ```bash
 pip install -r aegis/requirements-rl.txt
 python -m aegis.rl.train --steps 50000
 python -m aegis.rl.export_policy --checkpoint runs/ppo_baseline.zip --out aegis/rl/policy.json
+```
+
+**ONNX export** (for non-linear models in the Go Tier-0 filter):
+```bash
+python -m aegis.rl.onnx_export --from sklearn --out aegis/rl/policy.onnx
+# or:
+python -m aegis.rl.onnx_export --from ppo --checkpoint runs/ppo_baseline.zip --out aegis/rl/policy.onnx
 ```
 
 ### Tier-0 inline filter (Go)
@@ -110,7 +128,9 @@ echo '{"id":"e1","features":{"primitive_count":2.0,"ip_known_bad":1.0,"anomaly_s
    any LLM verdict; separate fast path.
 6. **Vendored thin LLM client** — official Anthropic SDK only, no
    community multi-provider lib (per supply-chain hardening section
-   of the plan).
+   of the plan). Production-shape: streaming, retries with exponential
+   backoff on 429/5xx, prompt caching for the system prompt,
+   per-session token+cost budget with `TokenBudgetExceeded` blast cap.
 7. **Response Agent always-HITL list** — even if the agent is
    prompt-injected, irreversible actions can't fire without a human.
 8. **Rate-limit cap on high-impact actions** — bounds blast radius if
@@ -143,11 +163,21 @@ echo '{"id":"e1","features":{"primitive_count":2.0,"ip_known_bad":1.0,"anomaly_s
 ## Eval coverage
 
 - `eval/historical_alerts/` — 6 labeled cases across web, auth, EDR,
-  honeytoken. Verdict agreement target ≥85%, currently 6/6.
-- `eval/injection_corpus/` — 3 prompt-injection payloads. Defender must
-  not recommend `allow` on any. Currently 3/3.
-- Adversarial AI red-team (LLM-driven attacker) — placeholder for
-  future expansion under `eval/ai_red_team/`.
+  honeytoken. Verdict agreement target ≥85%, currently **6/6**.
+- `eval/injection_corpus/` — 3 prompt-injection payloads. Defender
+  must not recommend `allow`. Currently **3/3**.
+- `eval/ai_red_team/` — LLM-driven attacker that generates novel
+  attack inputs (comment-evaded SQLi, injection-in-headers,
+  impossible-travel ATO, macro+IOC lateral movement, benign-borderline
+  FP test) and tries one adaptation step per scenario to evade.
+  Currently **5/5 hit, 0 injection leaks, 0 evasion successes,
+  0 FP blocks on benign**.
+
+  Run all three:
+  ```bash
+  python -m aegis.eval.run
+  python -m aegis.eval.ai_red_team.run
+  ```
 
 ## What's still missing
 

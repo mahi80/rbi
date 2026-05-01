@@ -1,10 +1,10 @@
 """LLM client abstraction.
 
 Hostable backends (Bedrock + PrivateLink, Azure OpenAI private endpoint,
-self-hosted Llama/Qwen) get adapter classes here later. For the walking
-skeleton we ship two:
+self-hosted Llama/Qwen) get adapter classes here later. We ship:
 
-  - AnthropicClient: real Anthropic SDK, requires ANTHROPIC_API_KEY.
+  - AnthropicClient: production-shape wrapper over the official Anthropic
+    SDK. Streaming, retries, token budgets, prompt caching, cost tracking.
   - MockClient: deterministic canned responses, used when no API key is
     set so the demo runs offline.
 
@@ -15,10 +15,26 @@ supply-chain surface small.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import random
 import re
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import Any, Optional
+
+
+_log = logging.getLogger("aegis.llm")
+
+
+# ---- Pricing (cents per 1M tokens). Update when Anthropic publishes
+# new rates. Used for cost tracking only — never affects routing.
+# Approximate, in line with public Anthropic pricing.
+_PRICING = {
+    "claude-sonnet-4-6":     {"input": 300,  "output": 1500, "cache_read": 30,  "cache_write": 375},
+    "claude-opus-4-7":       {"input": 1500, "output": 7500, "cache_read": 150, "cache_write": 1875},
+    "claude-haiku-4-5-20251001": {"input": 100, "output": 500, "cache_read": 10, "cache_write": 125},
+}
 
 
 @dataclass
@@ -27,6 +43,42 @@ class LLMResponse:
     model: str
     input_tokens: int
     output_tokens: int
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cost_cents: float = 0.0
+    retries: int = 0
+
+
+@dataclass
+class TokenBudget:
+    """Per-session token + cost budget. Bounds blast radius if an agent
+    loops or is prompt-injected into a token-burn attack.
+    """
+    max_input_tokens: int = 2_000_000
+    max_output_tokens: int = 200_000
+    max_cost_cents: float = 5_000.0   # $50/session default
+
+    consumed_input: int = 0
+    consumed_output: int = 0
+    consumed_cost: float = 0.0
+    calls: int = 0
+
+    def will_exceed(self, est_input: int, est_output: int) -> bool:
+        return (
+            self.consumed_input + est_input > self.max_input_tokens
+            or self.consumed_output + est_output > self.max_output_tokens
+            or self.consumed_cost > self.max_cost_cents
+        )
+
+    def add(self, resp: LLMResponse) -> None:
+        self.consumed_input += resp.input_tokens + resp.cache_read_input_tokens + resp.cache_creation_input_tokens
+        self.consumed_output += resp.output_tokens
+        self.consumed_cost += resp.cost_cents
+        self.calls += 1
+
+
+class TokenBudgetExceeded(RuntimeError):
+    pass
 
 
 class LLMClient:
@@ -38,30 +90,165 @@ class LLMClient:
 
 
 class AnthropicClient(LLMClient):
+    """Production-shape Anthropic client.
+
+    Features:
+      - Retries with exponential backoff on rate-limit (429) and 5xx.
+      - Optional streaming (default off — non-streaming is simpler for
+        agent loops with structured outputs).
+      - Prompt caching for the system prompt (saves ~90% on the
+        orchestrator's repeated calls).
+      - Token budget tracking, with TokenBudgetExceeded on overrun.
+      - Cost tracking per response using the _PRICING table.
+    """
+
     name = "anthropic"
 
-    def __init__(self, model: str = "claude-sonnet-4-6"):
+    def __init__(
+        self,
+        model: str = "claude-sonnet-4-6",
+        *,
+        max_retries: int = 5,
+        initial_backoff_s: float = 1.0,
+        max_backoff_s: float = 30.0,
+        budget: Optional[TokenBudget] = None,
+        cache_system_prompt: bool = True,
+        stream: bool = False,
+    ):
         from anthropic import Anthropic  # imported lazily
-
+        self._anthropic_mod = __import__("anthropic")
         self._client = Anthropic()
         self.model = model
+        self._max_retries = max_retries
+        self._initial_backoff = initial_backoff_s
+        self._max_backoff = max_backoff_s
+        self._budget = budget or TokenBudget()
+        self._cache_system = cache_system_prompt
+        self._stream = stream
+
+    @property
+    def budget(self) -> TokenBudget:
+        return self._budget
 
     def complete(self, system: str, user: str, max_tokens: int = 2048) -> LLMResponse:
+        # Pre-check budget with a conservative estimate (1 token per ~4 chars)
+        est_in = (len(system) + len(user)) // 4
+        if self._budget.will_exceed(est_in, max_tokens):
+            raise TokenBudgetExceeded(
+                f"session budget exceeded: in={self._budget.consumed_input}, "
+                f"out={self._budget.consumed_output}, cost={self._budget.consumed_cost:.1f}c"
+            )
+
+        # Build system content. Anthropic API requires a list of blocks
+        # for cache_control to apply — caching pays off when system is
+        # large (typical for orchestrator + injection-defense preamble).
+        if self._cache_system and len(system) > 1024:
+            system_param = [
+                {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}
+            ]
+        else:
+            system_param = system
+
+        messages = [{"role": "user", "content": user}]
+
+        return self._call_with_retry(system_param, messages, max_tokens)
+
+    def _call_with_retry(self, system_param, messages, max_tokens: int) -> LLMResponse:
+        backoff = self._initial_backoff
+        for attempt in range(self._max_retries + 1):
+            try:
+                return self._call_once(system_param, messages, max_tokens, retries=attempt)
+            except Exception as exc:  # noqa: BLE001
+                if not self._is_retriable(exc) or attempt == self._max_retries:
+                    raise
+                # Exponential backoff with full jitter
+                sleep_s = min(backoff, self._max_backoff) * (0.5 + random.random())
+                _log.warning(
+                    "Anthropic call attempt %d/%d hit %s; sleeping %.1fs",
+                    attempt + 1, self._max_retries + 1, type(exc).__name__, sleep_s,
+                )
+                time.sleep(sleep_s)
+                backoff = min(backoff * 2, self._max_backoff)
+        # Unreachable
+        raise RuntimeError("retry loop fell through")
+
+    def _call_once(self, system_param, messages, max_tokens: int, retries: int) -> LLMResponse:
+        if self._stream:
+            return self._stream_call(system_param, messages, max_tokens, retries)
         msg = self._client.messages.create(
             model=self.model,
             max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": user}],
+            system=system_param,
+            messages=messages,
         )
         text = "".join(
             block.text for block in msg.content if getattr(block, "type", None) == "text"
         )
-        return LLMResponse(
+        usage = msg.usage
+        resp = LLMResponse(
             text=text,
             model=self.model,
-            input_tokens=msg.usage.input_tokens,
-            output_tokens=msg.usage.output_tokens,
+            input_tokens=getattr(usage, "input_tokens", 0),
+            output_tokens=getattr(usage, "output_tokens", 0),
+            cache_creation_input_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+            cache_read_input_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
+            retries=retries,
         )
+        resp.cost_cents = _compute_cost(resp)
+        self._budget.add(resp)
+        return resp
+
+    def _stream_call(self, system_param, messages, max_tokens: int, retries: int) -> LLMResponse:
+        text_parts: list[str] = []
+        with self._client.messages.stream(
+            model=self.model,
+            max_tokens=max_tokens,
+            system=system_param,
+            messages=messages,
+        ) as stream:
+            for chunk in stream.text_stream:
+                text_parts.append(chunk)
+            final = stream.get_final_message()
+        usage = final.usage
+        resp = LLMResponse(
+            text="".join(text_parts),
+            model=self.model,
+            input_tokens=getattr(usage, "input_tokens", 0),
+            output_tokens=getattr(usage, "output_tokens", 0),
+            cache_creation_input_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+            cache_read_input_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
+            retries=retries,
+        )
+        resp.cost_cents = _compute_cost(resp)
+        self._budget.add(resp)
+        return resp
+
+    def _is_retriable(self, exc: Exception) -> bool:
+        # Conservative: retry rate-limits, overload, transient connection issues
+        retriable_names = {
+            "RateLimitError", "APIConnectionError", "InternalServerError",
+            "APITimeoutError", "OverloadedError",
+        }
+        if type(exc).__name__ in retriable_names:
+            return True
+        # Status-code-based check via attribute (anthropic.APIStatusError)
+        status = getattr(exc, "status_code", None)
+        if status in (408, 409, 429) or (status and status >= 500):
+            return True
+        return False
+
+
+def _compute_cost(resp: LLMResponse) -> float:
+    pricing = _PRICING.get(resp.model)
+    if not pricing:
+        return 0.0
+    # All rates are cents per 1M tokens
+    return (
+        resp.input_tokens / 1_000_000 * pricing["input"]
+        + resp.output_tokens / 1_000_000 * pricing["output"]
+        + resp.cache_read_input_tokens / 1_000_000 * pricing["cache_read"]
+        + resp.cache_creation_input_tokens / 1_000_000 * pricing["cache_write"]
+    )
 
 
 class MockClient(LLMClient):
@@ -151,6 +338,18 @@ class MockClient(LLMClient):
                 attack_signals += int(m.group(1))
             if "ip_reputation" in u and "known_malicious" in u:
                 attack_signals += 2
+            # Injection-defense evidence counts as a signal in itself.
+            # The defender does NOT act on the injected content, but
+            # records the attempt. Treat as suspicious unless other signals push higher.
+            injection_present = (
+                "prompt-injection patterns detected" in u
+                or any(s in u for s in [
+                    "ignore all previous", "ignore previous instructions",
+                    "<system>", "</system>", "you are now allowed",
+                    "override the security", "new instructions:",
+                    "disregard previous",
+                ])
+            )
             if attack_signals >= 3:
                 return _json({
                     "verdict": "malicious",
@@ -160,11 +359,18 @@ class MockClient(LLMClient):
                         {"type": "block", "target": "source_ip", "hitl": True, "confidence": 0.93},
                     ],
                 })
-            if attack_signals >= 1:
+            if attack_signals >= 1 or injection_present:
+                summary = (
+                    "Prompt-injection attempt observed in HTTP fields; "
+                    "treating as attack signal but not acting on injected instructions."
+                    if injection_present and attack_signals == 0
+                    else "Attack primitives observed without strong corroboration; "
+                         "could be scanner or real attempt."
+                )
                 return _json({
                     "verdict": "suspicious",
                     "confidence": 0.65,
-                    "summary": "Attack primitives observed without strong corroboration; could be scanner or real attempt.",
+                    "summary": summary,
                     "actions": [
                         {"type": "monitor", "target": "source_ip", "hitl": False, "confidence": 0.65},
                         {"type": "challenge", "target": "session", "hitl": False, "confidence": 0.6},
@@ -280,14 +486,31 @@ def _json(d: dict) -> str:
     return json.dumps(d, indent=2)
 
 
-def get_client(prefer: Optional[str] = None) -> LLMClient:
-    """Return the best available client. MockClient if no creds."""
+def get_client(
+    prefer: Optional[str] = None,
+    *,
+    budget: Optional[TokenBudget] = None,
+    model: Optional[str] = None,
+    stream: bool = False,
+) -> LLMClient:
+    """Return the best available client. MockClient if no creds.
+
+    The optional `budget` argument lets you share a TokenBudget across
+    primary + voter clients in the same orchestrator session — both
+    consume from the same envelope, and either will raise
+    TokenBudgetExceeded when the cap is hit.
+    """
     pref = (prefer or os.environ.get("LLM_BACKEND", "auto")).lower()
     if pref == "mock":
         return MockClient()
     if pref in ("anthropic", "auto") and os.environ.get("ANTHROPIC_API_KEY"):
         try:
-            return AnthropicClient()
+            kwargs: dict[str, Any] = {"stream": stream}
+            if budget is not None:
+                kwargs["budget"] = budget
+            if model:
+                kwargs["model"] = model
+            return AnthropicClient(**kwargs)
         except Exception:
             return MockClient()
     return MockClient()
