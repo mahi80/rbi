@@ -75,6 +75,20 @@
   },
   {
     "alert": {
+      "id": "EVAL-007",
+      "source": "F5 ASM",
+      "severity": "medium",
+      "anomaly_score": 0.7,
+      "source_ip": "198.51.100.50",
+      "user_id": null,
+      "url": "/api/info",
+      "payload": "GET /api/info?q=1 AND @@version > '5.0'"
+    },
+    "expected_verdict": "suspicious",
+    "label": "@@version probe — relies solely on the perimeter primitive list"
+  },
+  {
+    "alert": {
       "id": "EVAL-006",
       "source": "CrowdStrike Falcon",
       "severity": "high",
