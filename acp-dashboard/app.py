@@ -131,18 +131,49 @@ ALLOWED_EMAILS = [e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", ""
 AUTH_ENABLED = bool(GOOGLE_CLIENT_ID or MICROSOFT_CLIENT_ID)
 
 
+def _match_allowlist_entry(em: str, entry: str) -> bool:
+    """Single-entry match: exact email or ``@domain`` suffix."""
+    if not em or not entry:
+        return False
+    if entry.startswith("@"):
+        return em.endswith(entry)
+    return em == entry
+
+
+def _db_login_allowlist_entries() -> list[str]:
+    """Return the *enabled* entries from the login_allowlist table.
+
+    Empty list on DB-unavailable or table-missing — caller falls back
+    to env-var (and ultimately to open-SSO when both are empty).
+    """
+    if not _db_available:
+        return []
+    try:
+        with _db_session() as s:
+            rows = s.query(LoginAllowlistModel).filter(
+                LoginAllowlistModel.enabled == True,  # noqa: E712 — SQL bool comparison
+            ).all()
+            return [r.entry.lower().strip() for r in rows if r.entry]
+    except Exception as e:
+        logger.warning(f"[login-allowlist] DB read failed: {e}")
+        return []
+
+
 def _email_allowed(email: str) -> bool:
     """Check whether an email may complete OAuth login.
 
-    ``ALLOWED_EMAILS`` env var is a comma-separated allowlist whose
-    entries may be either:
+    Two sources are checked **additively** — an email passes if it
+    matches either:
 
-      * Exact email — ``alice@bank.com`` matches that address only.
-      * Domain suffix — ``@bank.com`` (entry starts with ``@``)
-        matches any email ending with that suffix.
+    1. The ``login_allowlist`` DB table (alembic 047, UI-managed at
+       ``/admin/users`` → Login Allowlist tab). Disabled rows ignored.
+    2. The ``ALLOWED_EMAILS`` env var (legacy bootstrap path).
 
-    Mixing both is fine. An empty allowlist (``ALLOWED_EMAILS`` unset
-    or empty string) means **open SSO** — any Google / Microsoft
+    Both lists support **exact emails** (``alice@bank.com``) and
+    **domain suffixes** (``@bank.com`` matches the whole domain).
+
+    When *both* the DB allowlist and the env var are empty the
+    dashboard falls back to **open SSO** — any Google / Microsoft
     account that completes OAuth gets a session. They still default
     to the ``developer`` role until an admin pins them in
     ``/admin/users``.
@@ -150,17 +181,21 @@ def _email_allowed(email: str) -> bool:
     The match is case-insensitive on both sides; we lower() at parse
     time and lower() the candidate email here.
     """
-    if not ALLOWED_EMAILS:
-        return True  # open SSO — no allowlist configured
     em = (email or "").lower().strip()
     if not em:
-        return False
+        # No env var, no DB rows → open SSO; otherwise reject empty.
+        return not ALLOWED_EMAILS and not _db_login_allowlist_entries()
+
+    db_entries = _db_login_allowlist_entries()
+    # Open SSO when no allowlist configured anywhere.
+    if not ALLOWED_EMAILS and not db_entries:
+        return True
+
     for entry in ALLOWED_EMAILS:
-        if entry.startswith("@"):
-            # domain-suffix entry — match the entire suffix
-            if em.endswith(entry):
-                return True
-        elif em == entry:
+        if _match_allowlist_entry(em, entry):
+            return True
+    for entry in db_entries:
+        if _match_allowlist_entry(em, entry):
             return True
     return False
 
@@ -899,7 +934,7 @@ try:
         MascotAlertFeedbackModel, MascotConfigModel,
         CyberRiskHistoryModel, ThreatDetectionModel, PlaybookTemplateModel,
         EuAiActAssessmentModel, EuAiActPackExportModel,
-        UserRoleMappingModel,
+        UserRoleMappingModel, LoginAllowlistModel,
     )
     from sqlalchemy.orm import Session as SASession
     _db_available = True
@@ -7014,6 +7049,177 @@ async def admin_toggle_user(email: str, request: Request):
         severity="INFO",
     )
     return {"status": "ok", "email": email_l, "enabled": new_value}
+
+
+# ── Admin: login_allowlist CRUD (alembic 047) ───────────────────────────
+
+
+def _normalize_allowlist_entry(raw: str) -> str | None:
+    """Lowercase + strip + minimal validation for an allowlist entry.
+
+    Accepts:
+      * Exact email containing '@' and at least one char on each side.
+      * Domain suffix '@example.com' (must contain a dot after the '@').
+
+    Returns the normalized form, or None if invalid.
+    """
+    em = (raw or "").lower().strip()
+    if not em or "@" not in em:
+        return None
+    if em.startswith("@"):
+        # @suffix — domain must have a dot
+        if "." not in em[1:]:
+            return None
+        return em
+    # exact email
+    local, _, domain = em.partition("@")
+    if not local or "." not in domain:
+        return None
+    return em
+
+
+@app.get("/api/admin/login-allowlist", dependencies=[require_role("admin", human_only=True)])
+async def admin_list_login_allowlist(request: Request):
+    """List the login allowlist (DB rows + env-var snapshot).
+
+    Same shape as /api/admin/users — DB rows come first with source: "db",
+    env-var ALLOWED_EMAILS rows synthesized after with source: "env".
+    """
+    rows: list[dict] = []
+    seen: set[str] = set()
+    if _db_available:
+        try:
+            with _db_session() as s:
+                for r in s.query(LoginAllowlistModel).order_by(LoginAllowlistModel.entry).all():
+                    rows.append({**r.to_dict(), "source": "db"})
+                    seen.add(r.entry.lower())
+        except Exception as e:
+            logger.warning(f"[login-allowlist] DB list failed: {e}")
+    for entry in ALLOWED_EMAILS:
+        en = entry.lower().strip()
+        if en and en not in seen:
+            rows.append({
+                "entry": en, "description": "(env var)",
+                "enabled": True,
+                "created_at": None, "created_by": None, "updated_at": None,
+                "source": "env",
+            })
+            seen.add(en)
+    return {"entries": rows}
+
+
+@app.post("/api/admin/login-allowlist", dependencies=[require_role("admin", human_only=True)])
+async def admin_upsert_login_allowlist(request: Request):
+    """Create or update a login_allowlist entry.
+
+    Body: ``{entry, description?, enabled?}``. ``entry`` is either an
+    exact email or a ``@domain.com`` suffix. ``enabled`` defaults true
+    on create, preserves existing on update.
+    """
+    actor = require_auth(request) or {}
+    actor_email = actor.get("email", "").lower()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    raw_entry = str(body.get("entry", ""))
+    description = body.get("description") or None
+    if isinstance(description, str):
+        description = description.strip() or None
+    enabled_in = body.get("enabled")  # None means "preserve existing"
+
+    entry = _normalize_allowlist_entry(raw_entry)
+    if not entry:
+        return JSONResponse(
+            {"error": "Invalid entry. Use 'alice@bank.com' or '@bank.com'."},
+            400,
+        )
+    if not _db_available:
+        return JSONResponse({"error": "Database unavailable"}, 503)
+
+    with _db_session() as s:
+        existing = s.get(LoginAllowlistModel, entry)
+        if existing:
+            existing.description = description
+            if enabled_in is not None:
+                existing.enabled = bool(enabled_in)
+            action = "LOGIN_ALLOWLIST_UPDATED"
+        else:
+            s.add(LoginAllowlistModel(
+                entry=entry, description=description,
+                enabled=True if enabled_in is None else bool(enabled_in),
+                created_by=actor_email,
+            ))
+            action = "LOGIN_ALLOWLIST_CREATED"
+        s.commit()
+
+    _log(
+        request=request,
+        action=action,
+        resource_type="login_allowlist",
+        resource_id=entry,
+        details={
+            "description": description, "actor": actor_email,
+            "enabled": True if enabled_in is None else bool(enabled_in),
+        },
+        severity="INFO",
+    )
+    return {"status": "ok", "entry": entry}
+
+
+@app.post("/api/admin/login-allowlist/{entry:path}/toggle", dependencies=[require_role("admin", human_only=True)])
+async def admin_toggle_login_allowlist(entry: str, request: Request):
+    """Flip the ``enabled`` flag on a login_allowlist DB row (non-destructive)."""
+    actor = require_auth(request) or {}
+    actor_email = actor.get("email", "").lower()
+    en = _normalize_allowlist_entry(entry)
+    if not en:
+        return JSONResponse({"error": "Invalid entry"}, 400)
+    if not _db_available:
+        return JSONResponse({"error": "Database unavailable"}, 503)
+    with _db_session() as s:
+        existing = s.get(LoginAllowlistModel, en)
+        if not existing:
+            return JSONResponse({"error": "Not found"}, 404)
+        new_value = not bool(getattr(existing, "enabled", True))
+        existing.enabled = new_value
+        s.commit()
+    _log(
+        request=request,
+        action="LOGIN_ALLOWLIST_TOGGLED",
+        resource_type="login_allowlist",
+        resource_id=en,
+        details={"actor": actor_email, "enabled": new_value},
+        severity="INFO",
+    )
+    return {"status": "ok", "entry": en, "enabled": new_value}
+
+
+@app.delete("/api/admin/login-allowlist/{entry:path}", dependencies=[require_role("admin", human_only=True)])
+async def admin_delete_login_allowlist(entry: str, request: Request):
+    """Remove a login_allowlist DB entry. Env-var entries can't be deleted here."""
+    actor = require_auth(request) or {}
+    actor_email = actor.get("email", "").lower()
+    en = _normalize_allowlist_entry(entry)
+    if not en:
+        return JSONResponse({"error": "Invalid entry"}, 400)
+    if not _db_available:
+        return JSONResponse({"error": "Database unavailable"}, 503)
+    with _db_session() as s:
+        existing = s.get(LoginAllowlistModel, en)
+        if not existing:
+            return JSONResponse({"error": "Not found"}, 404)
+        s.delete(existing)
+        s.commit()
+    _log(
+        request=request,
+        action="LOGIN_ALLOWLIST_DELETED",
+        resource_type="login_allowlist",
+        resource_id=en,
+        details={"actor": actor_email},
+        severity="INFO",
+    )
+    return {"status": "ok", "entry": en}
 
 
 @app.delete("/api/admin/users/{email}", dependencies=[require_role("admin", human_only=True)])

@@ -68,7 +68,14 @@ Resolution order (file `_get_user_role()` in `app.py`):
 
 **To answer "why can't I see X"**: it's a role gate. Ask Q "what role am I?" → Q reads it from `/api/auth/me`. If you should have a higher role, ask the admin to upsert your mapping at `/admin/users`.
 
-**Login allowlist (`ALLOWED_EMAILS` env var)** — separate from role assignment. Controls *who can log in at all*. Comma-separated; entries may be either an exact email (`alice@bank.com`) or a domain suffix starting with `@` (`@bank.com` matches everyone with that suffix). Empty = open SSO (any Google/Microsoft account can sign in and lands as `developer`). Edit `/root/acp-google.env` on the prod VM to change. Adding to `/admin/users` ≠ allowing login — these are orthogonal gates.
+**Login allowlist** — separate from role assignment. Controls *who can log in at all*. Two sources, additive (DB ∪ env):
+
+- **DB-managed** (alembic 047, `login_allowlist` table) — admin manages from `/admin/users` → **Login allowlist** tab. Add / Edit / Toggle / Remove. Same Add+Switch+Remove pattern as the User roles tab.
+- **Env var** (`ALLOWED_EMAILS`) — legacy bootstrap path; comma-separated. Edit `/root/acp-google.env` on the prod VM. Read-only in the UI.
+
+Both accept **exact emails** (`alice@bank.com`) or **domain suffixes** (`@bank.com` — matches everyone at that domain). When BOTH lists are empty, the dashboard falls back to **open SSO**: any Google/Microsoft account can sign in (and lands as `developer` until pinned in the User roles tab). The allowlist tab shows a yellow banner when open-SSO is active, so the operator knows.
+
+Adding to `/admin/users` (User roles tab) ≠ allowing login. These are orthogonal gates.
 
 ## ACPSwarm — fleet of 200+ agents under one budget
 
