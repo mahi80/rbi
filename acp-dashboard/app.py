@@ -11717,6 +11717,136 @@ async def get_risk_quantification(bu: str = "all"):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
+# ── Cyber Risk: Per-vendor risk dashboard (Day 3 of FM Sitharaman) ─────
+#
+# Pivots existing data on agent.framework (the LLM provider — anthropic,
+# openai, bedrock, langgraph, etc.) so a bank board can see "how exposed
+# are we to Anthropic specifically?" on one screen. Direct response to
+# the FM's framing about Claude Mythos — banks need to see per-vendor
+# exposure, not just per-agent.
+@app.get("/api/cyber-risk/by-vendor", dependencies=[Depends(require_api_key)])
+async def cyber_risk_by_vendor(bu: str = "all"):
+    """Aggregate cyber-risk + threat exposure per LLM provider / framework.
+
+    Returns one row per ``agent.framework`` value with:
+      agent_count            non-deleted, non-test agents using this provider
+      avg_cyber_risk_score   mean Q34 score across the set (None if unscored)
+      max_cyber_risk_score   highest score in the set
+      agents_high_risk       count with score >= 70 (banking-grade ceiling)
+      agents_paused          count where paused_at is not null
+      open_threat_alerts     unack'd HIGH/CRITICAL MascotAlert rows tied to
+                              any agent in the set
+      eu_high_risk_count     subset with eu_ai_act_risk_tier='high_risk'
+
+    Plus a top-level aggregate roll-up so the page can render an org-wide
+    summary card alongside the per-vendor table.
+    """
+    try:
+        with _db_session() as s:
+            agent_q = s.query(AgentModel).filter(
+                AgentModel.status != "deleted",
+            ).filter(AgentModel.is_test_agent.is_(False))
+            if bu and bu != "all":
+                agent_q = agent_q.filter(AgentModel.bu == bu)
+            agents = agent_q.all()
+
+            # Group by framework (lower-cased to dedup "Anthropic" / "anthropic")
+            by_vendor: dict[str, dict] = {}
+            for a in agents:
+                vendor = (a.framework or "unknown").strip().lower() or "unknown"
+                bucket = by_vendor.setdefault(vendor, {
+                    "vendor": vendor,
+                    "agent_ids": [],
+                    "scores": [],
+                    "agents_paused": 0,
+                    "agents_high_risk": 0,
+                    "eu_high_risk_count": 0,
+                    "agents_by_tier": {},
+                })
+                bucket["agent_ids"].append(a.id)
+                if a.cyber_risk_score is not None:
+                    bucket["scores"].append(int(a.cyber_risk_score))
+                    if a.cyber_risk_score >= 70:
+                        bucket["agents_high_risk"] += 1
+                if a.paused_at:
+                    bucket["agents_paused"] += 1
+                if a.eu_ai_act_risk_tier == "high_risk":
+                    bucket["eu_high_risk_count"] += 1
+                tier = a.risk_tier or "MEDIUM"
+                bucket["agents_by_tier"][tier] = (
+                    bucket["agents_by_tier"].get(tier, 0) + 1
+                )
+
+            # Open threat alerts per vendor — one query, then group
+            try:
+                from db import MascotAlertModel
+                alerts = (
+                    s.query(MascotAlertModel)
+                    .filter(MascotAlertModel.severity.in_(["HIGH", "CRITICAL"]))
+                    .filter(MascotAlertModel.acknowledged_at.is_(None))
+                    .filter(MascotAlertModel.agent_id.isnot(None))
+                    .all()
+                )
+            except Exception:
+                alerts = []
+            agent_to_vendor: dict[str, str] = {}
+            for vendor, bucket in by_vendor.items():
+                for aid in bucket["agent_ids"]:
+                    agent_to_vendor[aid] = vendor
+            for alert in alerts:
+                vendor = agent_to_vendor.get(alert.agent_id)
+                if vendor and vendor in by_vendor:
+                    by_vendor[vendor].setdefault("open_threat_alerts", 0)
+                    by_vendor[vendor]["open_threat_alerts"] += 1
+
+            # Finalise — compute averages, drop the agent_ids list (chatty)
+            rows = []
+            for vendor, bucket in by_vendor.items():
+                scores = bucket["scores"]
+                avg = round(sum(scores) / len(scores), 1) if scores else None
+                rows.append({
+                    "vendor": vendor,
+                    "agent_count": len(bucket["agent_ids"]),
+                    "scored_count": len(scores),
+                    "avg_cyber_risk_score": avg,
+                    "max_cyber_risk_score": max(scores) if scores else None,
+                    "agents_high_risk": bucket["agents_high_risk"],
+                    "agents_paused": bucket["agents_paused"],
+                    "open_threat_alerts": bucket.get("open_threat_alerts", 0),
+                    "eu_high_risk_count": bucket["eu_high_risk_count"],
+                    "agents_by_tier": bucket["agents_by_tier"],
+                })
+            # Sort: most exposed first (high-risk count desc, then avg score desc)
+            rows.sort(
+                key=lambda r: (
+                    -(r.get("agents_high_risk") or 0),
+                    -(r.get("avg_cyber_risk_score") or 0),
+                    -(r.get("agent_count") or 0),
+                ),
+            )
+
+            # Aggregate
+            all_scores = [s for r in rows for s in [r["avg_cyber_risk_score"]] if s is not None]
+            aggregate = {
+                "total_vendors": len(rows),
+                "total_agents": sum(r["agent_count"] for r in rows),
+                "vendor_with_highest_risk": rows[0]["vendor"] if rows else None,
+                "any_high_risk_open_alerts": any(
+                    r["open_threat_alerts"] > 0 for r in rows
+                ),
+                "weighted_avg_score": (
+                    round(sum(all_scores) / len(all_scores), 1) if all_scores else None
+                ),
+            }
+
+            return {"vendors": rows, "aggregate": aggregate}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:
+        logger.error(f"[cyber_risk_by_vendor] failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
 # ── Cyber Risk: AI Threat Intel (Phase 5) ───────────────
 
 # Cached at process start; reloaded on the next deploy. Keeping it in

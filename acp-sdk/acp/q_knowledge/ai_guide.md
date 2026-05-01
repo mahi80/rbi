@@ -712,9 +712,15 @@ curl -X POST -H "X-API-Key: $K" -H "Content-Type: application/json" \
 
 **Schema**: `incident_reports` (alembic 049) — one row per dispatch attempt.
 
-### Day 3 — Per-vendor risk dashboard (in flight)
+### Day 3 — Per-vendor risk dashboard (shipped v60.25, May 1 2026)
 
-Pivots existing data on `agent.framework` (the LLM provider) so a bank board can see *"how exposed are we to Anthropic specifically?"* on one screen. Endpoint `GET /api/cyber-risk/by-vendor` returns counts + average cyber risk score + open threat alerts per provider. Frontend tab on `/cyber-risk`.
+Pivots existing fleet data on `agent.framework` (the LLM provider — anthropic, openai, bedrock, langgraph, etc.) so a bank board can see *"how exposed are we to Anthropic specifically?"* on one screen.
+
+**Endpoint**: `GET /api/cyber-risk/by-vendor?bu=<filter|all>` returns per-vendor stats (agent_count, avg/max cyber risk score, agents_high_risk, agents_paused, open_threat_alerts, eu_high_risk_count, agents_by_tier) + an aggregate roll-up (total_vendors, total_agents, weighted_avg_score, vendor_with_highest_risk, any_high_risk_open_alerts).
+
+Sort: most exposed first. Open threat alerts are unack'd HIGH/CRITICAL MascotAlert rows tied to agents on that vendor — direct answer to *"if Anthropic discloses tomorrow, which subset of our fleet is hit?"*
+
+**Frontend**: `/cyber-risk/by-vendor` tab. Aggregate cards + per-vendor table with score band tags + "any open alerts" banner.
 
 ### CISO Q&A for the FM-stream press cycle
 
