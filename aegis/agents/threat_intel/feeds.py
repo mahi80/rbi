@@ -120,6 +120,23 @@ def pull_misp(*, types: Optional[list[str]] = None,
     ))
 
 
+# ---- Recorded Future bridge ----------------------------------------
+
+def pull_recorded_future(*, entity_types: Optional[list[str]] = None) -> list[IOC]:
+    """Pull risklists from Recorded Future via recordedfuture_client.
+    Returns combined IOC list across the requested entity types.
+    Defaults to ('ip', 'domain', 'vulnerability'); production typically
+    pulls all five (ip, domain, url, hash, vulnerability).
+    """
+    from .recordedfuture_client import get_client as _rf_client
+    client = _rf_client()
+    types = entity_types or ["ip", "domain", "vulnerability"]
+    out: list[IOC] = []
+    for t in types:
+        out.extend(client.fetch_risklist(entity_type=t))
+    return out
+
+
 # ---- CISA KEV bridge -------------------------------------------------
 
 def pull_cisa_kev() -> list[IOC]:

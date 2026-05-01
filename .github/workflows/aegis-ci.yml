@@ -72,6 +72,23 @@ jobs:
       - name: Async orchestrator throughput demo
         run: python -m aegis.agents.orchestrator.async_demo --alerts 50 --concurrency 8
 
+      - name: Performance flame profile (cProfile)
+        run: python -m aegis.eval.flame --alerts 100 --top 30
+
+      - name: Eval dashboard (HTML aggregator)
+        run: python -m aegis.eval.dashboard --skip-benchmarks --out /tmp/dashboard.html --out-json /tmp/dashboard.json
+
+      - name: Upload dashboard + flame profile (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: aegis-eval-dashboard
+          path: |
+            /tmp/dashboard.html
+            /tmp/dashboard.json
+            aegis/_flame.html
+            aegis/_profile.pstats
+          retention-days: 30
+
       - name: PII tokenization roundtrip
         run: python -m aegis.agents.shared.pii_demo
 

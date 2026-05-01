@@ -57,7 +57,9 @@ class ThreatIntelAgent:
                            stix_urls: Optional[list[str]] = None,
                            include_kev: bool = False,
                            include_misp: bool = False,
-                           misp_since: Optional[str] = None) -> dict:
+                           misp_since: Optional[str] = None,
+                           include_rf: bool = False,
+                           rf_entity_types: Optional[list[str]] = None) -> dict:
         """Pull from configured feeds and merge into the store. Returns
         per-source counts plus the resulting store stats.
         """
@@ -77,6 +79,10 @@ class ThreatIntelAgent:
             iocs = feeds.pull_misp(since=misp_since)
             n = self._store.add_many(iocs)
             results["misp"] = n
+        if include_rf:
+            iocs = feeds.pull_recorded_future(entity_types=rf_entity_types)
+            n = self._store.add_many(iocs)
+            results["recorded_future"] = n
         return {
             "added": results,
             "total_active": self._store.stats().total,

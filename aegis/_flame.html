@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AEGIS — Flame Profile</title>
+<style>
+body { font-family: -apple-system, system-ui, sans-serif; margin: 24px;
+        max-width: 1200px; color: #222; }
+h1 { margin: 0 0 4px 0; }
+.timestamp { color: #666; font-size: 13px; margin-bottom: 24px; }
+.bar { height: 22px; line-height: 22px; margin: 1px 0; padding: 0 8px;
+        color: white; font-size: 12px; font-family: ui-monospace, Menlo, monospace;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        border-radius: 2px; min-width: 200px; }
+.label { font-weight: 600; }
+.time { float: right; opacity: 0.9; }
+.note { background: #fff3cd; border: 1px solid #ffe69c;
+         padding: 12px; border-radius: 6px; margin-bottom: 20px;
+         font-size: 13px; }
+</style>
+</head>
+<body>
+  <h1>AEGIS — Flame Profile (top 30 by cumulative time)</h1>
+  <div class="timestamp">Generated 2026-05-01T08:18:44Z</div>
+  <div class="note">
+    cProfile cumulative-time view. Bar width = cumulative time as fraction
+    of the slowest call. Real flame graphs (with stack samples) need py-spy
+    or Austin — for production deployment, profile the running pod via:
+    <code>py-spy record -o flame.svg --pid &lt;pid&gt;</code> or
+    <code>snakeviz aegis/_profile.pstats</code>.
+  </div>
+  <div class="bar" style="width:100.0%; background:hsl(30,70%,55%);"><span class="label">agent.py:59(handle)</span><span class="time">436.00ms · 100 calls</span></div><div class="bar" style="width:70.6%; background:hsl(30,70%,55%);"><span class="label">__init__.py:1(&lt;module&gt;)</span><span class="time">308.00ms · 9 calls</span></div><div class="bar" style="width:61.0%; background:hsl(30,70%,55%);"><span class="label">agent.py:73(_handle_inner)</span><span class="time">266.00ms · 85 calls</span></div><div class="bar" style="width:38.3%; background:hsl(60,70%,55%);"><span class="label">&lt;frozen importlib._bootstrap&gt;:1360(_find_and_load)</span><span class="time">167.00ms · 41 calls</span></div><div class="bar" style="width:38.3%; background:hsl(60,70%,55%);"><span class="label">&lt;frozen importlib._bootstrap&gt;:1308(_find_and_load_unlocked)</span><span class="time">167.00ms · 39 calls</span></div><div class="bar" style="width:38.3%; background:hsl(60,70%,55%);"><span class="label">&lt;frozen importlib._bootstrap&gt;:914(_load_unlocked)</span><span class="time">167.00ms · 38 calls</span></div><div class="bar" style="width:38.3%; background:hsl(60,70%,55%);"><span class="label">&lt;frozen importlib._bootstrap_external&gt;:753(exec_module)</span><span class="time">167.00ms · 35 calls</span></div><div class="bar" style="width:35.8%; background:hsl(60,70%,55%);"><span class="label">&lt;frozen importlib._bootstrap&gt;:483(_call_with_frames_removed)</span><span class="time">156.00ms · 101 calls</span></div><div class="bar" style="width:35.6%; background:hsl(60,70%,55%);"><span class="label">&lt;frozen importlib._bootstrap&gt;:1401(_handle_fromlist)</span><span class="time">155.00ms · 205 calls</span></div><div class="bar" style="width:35.6%; background:hsl(60,70%,55%);"><span class="label">{built-in method builtins.__import__}</span><span class="time">155.00ms · 25 calls</span></div><div class="bar" style="width:33.7%; background:hsl(60,70%,55%);"><span class="label">{built-in method builtins.exec}</span><span class="time">147.00ms · 39 calls</span></div><div class="bar" style="width:33.5%; background:hsl(60,70%,55%);"><span class="label">observability.py:1(&lt;module&gt;)</span><span class="time">146.00ms · 1 calls</span></div><div class="bar" style="width:25.7%; background:hsl(60,70%,55%);"><span class="label">pii_tokenizing_client.py:47(complete)</span><span class="time">112.00ms · 221 calls</span></div><div class="bar" style="width:23.2%; background:hsl(60,70%,55%);"><span class="label">pii_tokenizing_client.py:74(_tokenize_pair)</span><span class="time">101.00ms · 221 calls</span></div><div class="bar" style="width:22.7%; background:hsl(60,70%,55%);"><span class="label">pii_tokenizer.py:99(tokenize)</span><span class="time">99.00ms · 442 calls</span></div><div class="bar" style="width:22.5%; background:hsl(60,70%,55%);"><span class="label">{method &#x27;sub&#x27; of &#x27;re.Pattern&#x27; objects}</span><span class="time">98.00ms · 4869 calls</span></div><div class="bar" style="width:18.6%; background:hsl(200,70%,55%);"><span class="label">__init__.py:31(_load_runtime_context)</span><span class="time">81.00ms · 1 calls</span></div><div class="bar" style="width:18.1%; background:hsl(200,70%,55%);"><span class="label">_importlib_metadata.py:39(entry_points)</span><span class="time">79.00ms · 1 calls</span></div><div class="bar" style="width:17.9%; background:hsl(200,70%,55%);"><span class="label">_importlib_metadata.py:34(_original_entry_points_cached)</span><span class="time">78.00ms · 1 calls</span></div><div class="bar" style="width:17.9%; background:hsl(200,70%,55%);"><span class="label">__init__.py:1098(entry_points)</span><span class="time">78.00ms · 1 calls</span></div><div class="bar" style="width:17.9%; background:hsl(200,70%,55%);"><span class="label">&lt;frozen importlib._bootstrap_external&gt;:826(get_code)</span><span class="time">78.00ms · 35 calls</span></div><div class="bar" style="width:17.7%; background:hsl(200,70%,55%);"><span class="label">__init__.py:1107(&lt;genexpr&gt;)</span><span class="time">77.00ms · 393 calls</span></div><div class="bar" style="width:15.6%; background:hsl(200,70%,55%);"><span class="label">audit.py:37(append)</span><span class="time">68.00ms · 100 calls</span></div><div class="bar" style="width:15.4%; background:hsl(200,70%,55%);"><span class="label">&lt;frozen importlib._bootstrap_external&gt;:947(get_data)</span><span class="time">67.00ms · 35 calls</span></div><div class="bar" style="width:14.2%; background:hsl(200,70%,55%);"><span class="label">{built-in method _io.open_code}</span><span class="time">62.00ms · 35 calls</span></div><div class="bar" style="width:13.5%; background:hsl(200,70%,55%);"><span class="label">agent.py:141(_triage)</span><span class="time">59.00ms · 85 calls</span></div><div class="bar" style="width:10.8%; background:hsl(200,70%,55%);"><span class="label">__init__.py:763(open)</span><span class="time">47.00ms · 492 calls</span></div><div class="bar" style="width:10.8%; background:hsl(200,70%,55%);"><span class="label">{built-in method _io.open}</span><span class="time">47.00ms · 493 calls</span></div><div class="bar" style="width:10.1%; background:hsl(200,70%,55%);"><span class="label">agent.py:50(investigate)</span><span class="time">44.00ms · 18 calls</span></div><div class="bar" style="width:9.2%; background:hsl(200,70%,55%);"><span class="label">_itertools.py:5(unique_everseen)</span><span class="time">40.00ms · 393 calls</span></div>
+</body>
+</html>
