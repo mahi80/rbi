@@ -78,14 +78,41 @@ function RolesTab() {
     load();
   }, []);
 
-  const onFinish = async (values: { email: string; role: UserRole; bu_name?: string }) => {
+  const onFinish = async (values: { email: string; role: UserRole; bu_name?: string; also_allow_login?: boolean }) => {
+    const isEdit = !!editing;
+    const email = values.email.trim().toLowerCase();
+    // The two layers are orthogonal — admins kept missing this and getting "access
+    // denied" complaints from new users (role set but allowlist empty). On create
+    // we also write the login_allowlist row by default; admin can uncheck to keep
+    // them as a role-only grant when the email is already covered by a domain-level
+    // allowlist (e.g. @bank.com).
+    const alsoAllow = !isEdit && values.also_allow_login !== false;
     try {
       await api.post('/api/admin/users', {
-        email: values.email.trim().toLowerCase(),
+        email,
         role: values.role,
         bu_name: values.bu_name?.trim() || null,
       });
-      message.success(editing ? 'Role updated' : 'User added');
+      let allowlistFailed = false;
+      if (alsoAllow) {
+        try {
+          await api.post('/api/admin/login-allowlist', {
+            entry: email,
+            description: `Auto-added with role=${values.role}`,
+          });
+        } catch {
+          allowlistFailed = true;
+        }
+      }
+      if (isEdit) {
+        message.success('Role updated');
+      } else if (alsoAllow && !allowlistFailed) {
+        message.success('User added — role granted and allowed to sign in');
+      } else if (alsoAllow && allowlistFailed) {
+        message.warning('Role saved, but login allowlist update failed — add via Login allowlist tab');
+      } else {
+        message.success('Role saved (login allowlist not updated — user cannot sign in until added there)');
+      }
       setEditing(null);
       setCreating(false);
       form.resetFields();
@@ -281,6 +308,17 @@ function RolesTab() {
             })]}>
             <Input placeholder="treasury / lending / retail / ..." />
           </Form.Item>
+          {!editing && (
+            <Form.Item
+              label="Also add to login allowlist"
+              name="also_allow_login"
+              valuePropName="checked"
+              initialValue={true}
+              tooltip="The two layers are orthogonal — without this the user has a role but cannot sign in. Uncheck only when the email is already covered by a domain-level allowlist row (e.g. @bank.com)."
+            >
+              <Switch checkedChildren="Yes" unCheckedChildren="No" />
+            </Form.Item>
+          )}
         </Form>
       </Modal>
     </div>
