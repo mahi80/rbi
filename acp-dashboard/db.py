@@ -1067,7 +1067,9 @@ class NotificationConfigModel(Base):
     __tablename__ = "notification_config"
 
     id = Column(String(32), primary_key=True, default="default")
-    slack_webhook_url = Column(String(512), default="")
+    # Reused for the id="enterprise_config" row to store the full enterprise
+    # config JSON — must be TEXT, was String(512) and truncated silently. See migration 050.
+    slack_webhook_url = Column(Text, default="")
     teams_webhook_url = Column(String(512), default="")
     telegram_bot_token = Column(String(256), default="")
     telegram_chat_id = Column(String(128), default="")
