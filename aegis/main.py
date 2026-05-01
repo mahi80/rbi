@@ -21,6 +21,7 @@ RL training pipeline is separate:
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -53,10 +54,26 @@ def _section(title: str) -> None:
     print(f"\n\n{'#' * 76}\n# {title}\n{'#' * 76}")
 
 
+def _alert_source():
+    """Pick the alert source based on env. SPLUNK_URL set -> Splunk; else in-memory."""
+    if os.environ.get("SPLUNK_URL"):
+        from aegis.infra.splunk_source import SplunkConfig, SplunkConsumer
+        cfg = SplunkConfig.from_env()
+        consumer = SplunkConsumer(cfg)
+        search = os.environ.get(
+            "AEGIS_SPLUNK_SEARCH",
+            'search index=aegis_security sourcetype=aegis:notable',
+        )
+        print(f"  source=splunk url={cfg.base_url} search={search!r}")
+        return consumer.iter_alerts(search=search)
+    print("  source=in-memory (set SPLUNK_URL to switch to Splunk REST)")
+    return iter_sample_alerts()
+
+
 def _phase_alerts(orch, response):
     _section("Phase A — alert stream through orchestrator + response")
     chains = []
-    for alert in iter_sample_alerts():
+    for alert in _alert_source():
         chain = orch.handle(alert)
         write_ticket(chain)
         notify(chain)
