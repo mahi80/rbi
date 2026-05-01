@@ -89,6 +89,66 @@ class LLMClient:
         raise NotImplementedError
 
 
+class GemmaClient(LLMClient):
+    """Self-hosted Gemma client via HuggingFace transformers.
+
+    Right model class for the meta-agent's RL component generator
+    specifically: open-weight, runs in the bank's GPU cluster, no PII
+    leaves the network — the data-residency story the project plan
+    requires for self-hosted inference. Reward-function design and
+    hyperparameter tuning are tasks open models handle reasonably
+    well, so this is where Gemma earns its keep over a frontier
+    proprietary model.
+
+    Lazy import: the transformers + torch stack is multi-GB, and the
+    model weights themselves are 9-27 GB depending on size. Production
+    runs this in a container with weights pre-loaded; local dev usually
+    falls back to MockClient via get_client() unless the model is
+    already cached in HF_HOME.
+    """
+
+    name = "gemma"
+
+    def __init__(self, model: str = "google/gemma-2-9b-it",
+                 device: str = "cuda", dtype: str = "bfloat16"):
+        try:
+            from transformers import AutoTokenizer, AutoModelForCausalLM
+            import torch
+        except ImportError as exc:  # noqa: BLE001
+            raise RuntimeError(
+                "transformers + torch not installed. "
+                "Install: pip install transformers torch  "
+                "(plus the model weights via HF_HOME or a pre-pulled snapshot)"
+            ) from exc
+        self.model = model
+        self._tokenizer = AutoTokenizer.from_pretrained(model)
+        self._model = AutoModelForCausalLM.from_pretrained(
+            model, torch_dtype=getattr(torch, dtype), device_map=device,
+        )
+        self._device = device
+
+    def complete(self, system: str, user: str, max_tokens: int = 2048) -> LLMResponse:
+        # Use Gemma's chat template (system + user roles)
+        messages = [
+            {"role": "user", "content": f"{system}\n\n---\n\n{user}"},
+        ]
+        prompt = self._tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True,
+        )
+        inputs = self._tokenizer(prompt, return_tensors="pt").to(self._device)
+        n_in = inputs.input_ids.shape[-1]
+        out = self._model.generate(
+            **inputs, max_new_tokens=max_tokens,
+            do_sample=False, temperature=1.0,
+        )
+        text = self._tokenizer.decode(out[0][n_in:], skip_special_tokens=True)
+        return LLMResponse(
+            text=text, model=self.model,
+            input_tokens=int(n_in),
+            output_tokens=int(out.shape[-1] - n_in),
+        )
+
+
 class AnthropicClient(LLMClient):
     """Production-shape Anthropic client.
 
@@ -503,6 +563,12 @@ def get_client(
     pref = (prefer or os.environ.get("LLM_BACKEND", "auto")).lower()
     if pref == "mock":
         return MockClient()
+    if pref == "gemma":
+        try:
+            return GemmaClient(model=model or "google/gemma-2-9b-it")
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("GemmaClient unavailable (%s) — falling back to mock", exc)
+            return MockClient()
     if pref in ("anthropic", "auto") and os.environ.get("ANTHROPIC_API_KEY"):
         try:
             kwargs: dict[str, Any] = {"stream": stream}
