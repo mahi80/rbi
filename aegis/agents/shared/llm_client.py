@@ -813,6 +813,76 @@ def get_client(
     return inner
 
 
+def get_voter_client(
+    *,
+    budget: Optional[TokenBudget] = None,
+    avoid_family: Optional[str] = None,
+) -> LLMClient:
+    """Return a voter-role LLMClient on a DIFFERENT model family from
+    the primary, per the project plan's hardening principle:
+
+      "Two different model families for voting (e.g., Claude + a
+       self-hosted Llama). A prompt injection that fools one rarely
+       fools both."
+
+    Resolution order:
+      1. If AEGIS_VOTER_BACKEND env is set, honor it (operators
+         override).
+      2. If avoid_family is "anthropic" or unset, prefer Gemma if
+         available; fall back to Anthropic with a different model id
+         (sonnet vs opus); fall back to MockClient.
+      3. If avoid_family is "gemma", prefer Anthropic; etc.
+
+    Used by the orchestrator to construct its voter LLM. The PII
+    tokenization wrap is preserved.
+    """
+    pref = os.environ.get("AEGIS_VOTER_BACKEND", "").lower()
+    if pref:
+        return get_client(prefer=pref, budget=budget)
+
+    avoid = (avoid_family or "anthropic").lower()
+    inner: LLMClient
+
+    if avoid != "gemma":
+        # Try Gemma first — preferred voter family for Anthropic-primary
+        try:
+            inner = GemmaClient(model="google/gemma-2-9b-it")
+        except Exception as exc:  # noqa: BLE001
+            _log.info("Gemma voter unavailable (%s); trying alt Anthropic model", exc)
+            inner = _alt_anthropic_or_mock(budget, primary_model="claude-sonnet-4-6")
+    else:
+        # Primary is Gemma, voter should be Anthropic
+        inner = _alt_anthropic_or_mock(budget, primary_model="claude-sonnet-4-6")
+
+    if os.environ.get("AEGIS_PII_TOKENIZATION", "1") != "0":
+        try:
+            from .pii_tokenizing_client import TokenizingLLMClient
+            return TokenizingLLMClient(inner)
+        except Exception:  # noqa: BLE001
+            return inner
+    return inner
+
+
+def _alt_anthropic_or_mock(budget: Optional[TokenBudget], primary_model: str) -> LLMClient:
+    """Fallback for the voter when Gemma isn't available: Anthropic on
+    a DIFFERENT model than the primary. Better than nothing — different
+    models within the same family share less than two distinct families,
+    but model-checkpoint diversity does help for prompt-injection
+    resistance.
+    """
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return MockClient()
+    # Pick a model different from the primary
+    voter_model = "claude-opus-4-7" if "sonnet" in primary_model else "claude-sonnet-4-6"
+    try:
+        kwargs: dict[str, Any] = {"model": voter_model}
+        if budget is not None:
+            kwargs["budget"] = budget
+        return AnthropicClient(**kwargs)
+    except Exception:  # noqa: BLE001
+        return MockClient()
+
+
 def parse_json(text: str) -> dict[str, Any]:
     """Best-effort extract a JSON object from LLM text."""
     text = text.strip()

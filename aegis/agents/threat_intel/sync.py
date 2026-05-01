@@ -71,8 +71,9 @@ def import_from_peer(store: IOCStore, bundle: dict, *,
     becomes "0.92 * 0.95 = 0.874" before merge to favor locally-
     sourced IOCs in close-call decisions. Set to 1.0 to disable.
     """
-    if bundle.get("format") != "aegis-ioc-sync/1":
-        raise ValueError(f"unknown bundle format: {bundle.get('format')!r}")
+    fmt = bundle.get("format")
+    if fmt not in ("aegis-ioc-sync/1", "aegis-ioc-sync/2"):
+        raise ValueError(f"unknown bundle format: {fmt!r}")
     iocs_data = bundle.get("iocs", [])
     incoming: list[IOC] = []
     for d in iocs_data:

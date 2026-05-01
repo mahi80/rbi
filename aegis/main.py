@@ -42,7 +42,7 @@ from aegis.agents.patch.agent import PatchAgent
 from aegis.agents.perimeter.agent import PerimeterAgent
 from aegis.agents.response.agent import ResponseAgent
 from aegis.agents.shared.audit import AuditLog
-from aegis.agents.shared.llm_client import get_client
+from aegis.agents.shared.llm_client import get_client, get_voter_client
 from aegis.agents.threat_intel.agent import ThreatIntelAgent
 from aegis.agents.vuln_discovery.agent import VulnDiscoveryAgent
 from aegis.healing.pipeline import SelfHealingPipeline
@@ -181,7 +181,11 @@ def main() -> int:
         audit_path.unlink()  # fresh demo
 
     primary = get_client()
-    voter = get_client()
+    # Voter on a DIFFERENT model family for prompt-injection resistance
+    # (per the project plan's hardening section + SECURITY_REVIEW.md).
+    # Gemma if available; falls back to a different Claude model
+    # (sonnet vs opus); falls back to MockClient.
+    voter = get_voter_client(avoid_family="anthropic")
     perimeter = PerimeterAgent(llm=primary)
     auth = AuthAgent(llm=primary)
     edr = EDRAgent(llm=primary)
