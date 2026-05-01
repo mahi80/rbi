@@ -26,6 +26,8 @@ import { useGuideStats } from '../api/hooks/useGuideStats';
 import { useGuideStore } from '../store/useGuideStore';
 import { CHAPTERS } from '../data/guide_chapters';
 import ChapterPanel from './guide/ChapterPanel';
+import JourneyProgressBar from './guide/JourneyProgressBar';
+import NextStepCard from './guide/NextStepCard';
 import type { AiQuickAction, MascotAlert } from '../api/types';
 
 interface Props {
@@ -534,14 +536,22 @@ export default function MascotChatPanel({ open, anchor, onClose }: Props) {
         )}
 
         {tab === 'guide' && (
-          <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: '#fafbfc' }}>
-            <ChapterPanel
-              chapter={currentChapter}
-              stats={guideStats.data}
-              floating
-              onPrev={retreat}
-              onNext={advance}
-            />
+          <div style={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column', background: '#fafbfc', padding: '8px 8px 12px' }}>
+            {/* Phase 5a journey: progress bar above chapter content */}
+            <JourneyProgressBar />
+
+            <div style={{ flex: 1, minHeight: 0 }}>
+              <ChapterPanel
+                chapter={currentChapter}
+                stats={guideStats.data}
+                floating
+                onPrev={retreat}
+                onNext={advance}
+              />
+            </div>
+
+            {/* Phase 5a journey: next-step card below chapter content */}
+            <NextStepCard />
           </div>
         )}
 
