@@ -319,6 +319,10 @@ def build_manifest() -> Manifest:
             "verifier": "aegis.agents.shared.audit.AuditLog.verify",
         },
         privacy={
+            "causal_inference_module": "aegis.agents.shared.causal",
+            "causal_networks": ["ato (Account Takeover SCM, 5 nodes)"],
+            "observability_module": "aegis.agents.shared.observability",
+            "observability_format": "Prometheus exposition + optional OpenTelemetry SDK",
             "pii_tokenization_enabled": pii_active,
             "tokenizer_module": "aegis.agents.shared.pii_tokenizer",
             "wrapper_module": "aegis.agents.shared.pii_tokenizing_client",

@@ -71,6 +71,47 @@ class AuthAgent:
             )
         )
 
+        # Causal-inference layer: distinguish correlation from causation.
+        # Build observation dict from the toolkit results in the format the
+        # ATO causal network expects, then ask the network for the posterior
+        # P(phished | observations). This is what separates "user travelled
+        # + bought new phone" (low P) from "attacker has phished creds" (high P).
+        from ..shared.causal import infer_ato
+        causal_obs: dict[str, str] = {}
+        for r in results:
+            if r.name == "impossible_travel" and r.data.get("impossible") is not None:
+                causal_obs["impossible_travel"] = "yes" if r.data["impossible"] else "no"
+            elif r.name == "device_fingerprint" and "known" in r.data:
+                causal_obs["new_device"] = "no" if r.data["known"] else "yes"
+            elif r.name == "mfa_failure_pattern":
+                causal_obs["mfa_burst"] = "yes" if r.data.get("burst_pattern") else "no"
+        if causal_obs:
+            causal = infer_ato(causal_obs)
+            chain.evidence.append(EvidenceItem(
+                source="causal_inference",
+                signal=(
+                    f"P(phished_credentials)={causal['p_phished']:.2f}; "
+                    f"most_likely_root_cause={causal['most_likely_root_cause'][0]} "
+                    f"(P={causal['most_likely_root_cause'][1]:.2f})"
+                ),
+                weight="high" if causal["p_phished"] >= 0.7 else "medium" if causal["p_phished"] >= 0.4 else "low",
+                raw_data=causal,
+            ))
+            chain.reasoning.append(ReasoningStep(
+                step=len(chain.reasoning) + 1,
+                action="Causal-inference posterior over root cause",
+                observation=(
+                    f"Bayesian inference on ATO causal network: "
+                    f"P(phished|observations)={causal['p_phished']:.2f}, "
+                    f"P(attacker_active|observations)={causal['p_attacker_active']:.2f}"
+                ),
+                conclusion=(
+                    "Causal signal supports ATO hypothesis"
+                    if causal['p_phished'] >= 0.7 else
+                    "Causal signal weakly supports / refutes ATO; review with caution"
+                ),
+            ))
+
         wrapped_alert = wrap_untrusted("auth_alert", json.dumps(alert))
         wrapped_tools = wrap_untrusted(
             "tool_output",

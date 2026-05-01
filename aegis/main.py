@@ -164,9 +164,15 @@ def _phase_intel(chains):
 
 
 def _phase_audit(audit, audit_path):
-    _section("Phase E — audit log")
+    from aegis.agents.shared import observability as obs
+
+    _section("Phase E — audit log + observability")
+    integrity_ok = audit.verify()
+    obs.record_audit_integrity(integrity_ok)
     print(f"  Path:      {audit_path}")
-    print(f"  Integrity: {'PASS' if audit.verify() else 'FAIL'}")
+    print(f"  Integrity: {'PASS' if integrity_ok else 'FAIL'}")
+    print()
+    obs.dump_summary(stream=__import__('sys').stdout)
 
 
 def main() -> int:

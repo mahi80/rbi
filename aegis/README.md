@@ -114,6 +114,20 @@ go build -o tier0 .
 echo '{"id":"e1","features":{"primitive_count":2.0,"ip_known_bad":1.0,"anomaly_score":0.9,"user_baseline_match":0.0}}' | ./tier0 -policy ../rl/policy.json
 ```
 
+## Cross-cutting modules (added across iterations)
+
+| Module | Purpose |
+|---|---|
+| [shared/causal.py](agents/shared/causal.py) | Bayesian-network inference; ATO root-cause SCM distinguishes "phished credentials" (P=0.86 under impossible-travel + new device) from coincidence |
+| [shared/observability.py](agents/shared/observability.py) | OpenTelemetry-shape spans + Prometheus counters (alerts/verdicts/HITL/audit integrity); falls back to internal recording if SDK absent |
+| [shared/pii_tokenizer.py](agents/shared/pii_tokenizer.py) | DPDP/PCI-DSS-compliant PII redaction before LLM; 8 PII kinds incl India-specific Aadhaar/PAN/IFSC |
+| [shared/pii_tokenizing_client.py](agents/shared/pii_tokenizing_client.py) | Transparent middleware: wraps any LLMClient |
+| [shared/injection_defense.py](agents/shared/injection_defense.py) | Text-pattern + Unicode-obfuscation detection (catches Codex U+3000 trick) |
+| [shared/agent_identity.py](agents/shared/agent_identity.py) | CIEM-shaped agent manifest builder + drift verifier |
+| [shared/audit.py](agents/shared/audit.py) | SHA-256 hash-chained tamper-evident JSONL audit log |
+| [shared/llm_client.py](agents/shared/llm_client.py) | Anthropic + Gemma + Mock clients with budget/retry/cache |
+| [compliance/report.py](compliance/report.py) | Audit-log walker → JSON + Markdown for regulators |
+
 ## Design principles applied here
 
 1. **Strict data/instruction separation** — every untrusted input goes

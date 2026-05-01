@@ -57,22 +57,44 @@ class SOCOrchestrator:
         self._system = _build_system_prompt()
 
     def handle(self, alert: dict) -> EvidenceChain:
-        # Fast-path: honeytoken bypass.
-        if self._honeytoken.alert_touches_decoy(alert):
-            chain = self._honeytoken.build_chain(alert)
-            return self._audit.append(chain)
+        from ..shared import observability as obs
+
+        with obs.span("aegis.orchestrator.handle", alert_id=alert.get("id", "?")) as sp:
+            # Fast-path: honeytoken bypass.
+            if self._honeytoken.alert_touches_decoy(alert):
+                chain = self._honeytoken.build_chain(alert)
+                obs.record_alert_processed("deception")
+                obs.record_verdict(chain.verdict, "deception")
+                sp.attributes["specialist"] = "deception"
+                sp.attributes["verdict"] = chain.verdict
+                return self._audit.append(chain)
+            return self._handle_inner(alert, sp)
+
+    def _handle_inner(self, alert: dict, span_record) -> EvidenceChain:
+        from ..shared import observability as obs
 
         # Triage with primary LLM.
         triage = self._triage(alert)
 
         if triage["next"] == "auto_close":
             chain = self._build_auto_close_chain(alert, triage)
+            obs.record_alert_processed("orchestrator")
+            obs.record_verdict(chain.verdict, "orchestrator")
+            span_record.attributes["specialist"] = "orchestrator"
+            span_record.attributes["verdict"] = chain.verdict
             return self._audit.append(chain)
 
         specialist = self._select_specialist(triage["next"])
         if specialist is not None:
-            chain = specialist.investigate(alert)
+            with obs.span("aegis.specialist.investigate",
+                          specialist=specialist.name,
+                          alert_id=alert.get("id", "?")):
+                chain = specialist.investigate(alert)
             chain.specialist_invocations.append(specialist.name)
+            obs.record_alert_processed(specialist.name)
+            obs.record_verdict(chain.verdict, specialist.name)
+            span_record.attributes["specialist"] = specialist.name
+            span_record.attributes["verdict"] = chain.verdict
             # Multi-agent vote on the specialist's verdict.
             v = vote(self._voter, chain)
             chain.metadata["vote_concur"] = v.concur

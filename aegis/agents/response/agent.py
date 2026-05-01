@@ -52,14 +52,22 @@ class ResponseAgent:
         self._high_impact_max = 10
 
     def execute(self, chain: EvidenceChain) -> ResponseSummary:
-        summary = ResponseSummary(alert_id=chain.alert_id)
-        for action in chain.recommended_actions:
-            decision = self._dispatch(action, chain)
-            if decision.status == "executed":
-                summary.executed.append(decision)
-            elif decision.status == "queued_for_hitl":
-                summary.hitl_queue.append(decision)
-                self._print_hitl_card(action, chain)
+        from ..shared import observability as obs
+
+        with obs.span("aegis.response.execute",
+                      alert_id=chain.alert_id,
+                      actions_count=len(chain.recommended_actions)):
+            summary = ResponseSummary(alert_id=chain.alert_id)
+            for action in chain.recommended_actions:
+                obs.record_action_proposed(action.action_type, action.requires_hitl)
+                decision = self._dispatch(action, chain)
+                if decision.status == "executed":
+                    summary.executed.append(decision)
+                    obs.record_action_executed()
+                elif decision.status == "queued_for_hitl":
+                    summary.hitl_queue.append(decision)
+                    obs.record_action_hitl_queued()
+                    self._print_hitl_card(action, chain)
         return summary
 
     # ---- decision logic ------------------------------------------------
