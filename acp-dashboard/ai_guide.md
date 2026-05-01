@@ -699,3 +699,146 @@ A: Q evolves. Every operator pause/kill/dismiss feeds the RewardSignal table; th
 
 **Q: "Can I get a free trial?"**
 A: The Embedded PRO mode IS the free trial: 50 agents, all 36 active controls active, indefinite. Spin up via `git clone … && ./setup.sh` or onboard against the hosted demo at `dashboard.acpgovernance.com`.
+
+
+## FM Sitharaman / Claude Mythos work stream — May 2026 (the bank-security press cycle)
+
+**Context for any operator question that touches "RBI pack", "CERT-In", "vendor risk", "Anthropic exposure", or the FM's April 24, 2026 high-level meeting with bank heads about Anthropic Claude Mythos**:
+
+The FM's framing was *"identify and act on cyberattacks on the financial sector"* with *"better coordination across financial institutions and banks"*. ACP's existing detection layer (25 Mythos detectors + AEGIS scanner + AI threat intel + threat-impact scanner + 11 runtime Q-controls) already covers "identify". The "act" half (auto-pause + quarantine + TIER_2 gating + kill switch + Q27 escalation) was already shipped. May 2026 added three deliverables to package what was already there for the regulator's reading level:
+
+### Day 1 — RBI FREE-AI quarterly conformance pack (shipped v60.23, May 1 2026)
+
+Org-wide quarterly evidence pack covering the 13 RE-facing recommendations (Recs 10, 14-25). One-click export from the bank CISO's dashboard.
+
+**How to generate**:
+```bash
+curl -X POST -H "X-API-Key: $K" -H "Content-Type: application/json" \
+  -d '{"quarter":"2026Q2","exported_by":"ciso@bank.com"}' \
+  -o rbi_pack.zip \
+  https://dashboard.acpgovernance.com/api/rbi-free-ai/pack
+```
+
+Default quarter is current calendar quarter. The zip contains:
+- `README.html` — auditor cover sheet
+- `00_executive_summary.pdf` — board-level rollup with conformance scoreboard (12 of 13 fully covered, 1 partial)
+- `rec_10_capacity_building.pdf` through `rec_25_disclosures.pdf` — one PDF per RE-facing rec with verbatim RBI text + ACP coverage map + live evidence counts
+- `99_gap_analysis.pdf` — honest about partial coverage + live posture concerns
+- `evidence/audit_log.csv` — org-wide audit log for the quarter window
+- `evidence/incidents.csv` — every incident with severity + reporting status
+- `evidence/ai_registry.csv` — full fleet snapshot
+
+**Audit trail**: every export is logged in `rbi_pack_exports` (alembic 048). `GET /api/rbi-free-ai/pack/history` returns the dispatch trail — Rec 24 audit framework requires this.
+
+**Conformance score**: weighted sum where COVERED=1.0 and PARTIAL=0.5. Default state (12 COVERED + 1 PARTIAL on Rec 21) = 0.962. Score is logged in the audit row and embedded in the executive summary.
+
+**Per-rec status today** (current ACP version):
+| Rec | Status | Notes |
+|---|---|---|
+| 10 Capacity building | COVERED | ai_guide.md (37 KB) + /guide page + onboarding tooltips |
+| 14 Board-approved policy | COVERED | AIPolicyModel + Phase 5c smart interview + R001 hard-block |
+| 15 Data lifecycle | COVERED | Q8 + Q25 + Q31 + Q34 + Q35 + onboarding rules R006/R008/R010 |
+| 16 Governance framework | COVERED | Q3 + Q6 + Q9 + Q10 + Q15 + Q17 + R001 |
+| 17 Product approval | COVERED | AEGIS scanner + Q23 RedTeam + R009 |
+| 18 Consumer protection | COVERED | Q14 + Q15 + Q19 + Q34 + GrievanceModel |
+| 19 Cybersecurity | COVERED | Q8 + Q23 + Q29 + Q36 + VulnOps + threat-impact + auto-pause |
+| 20 Red teaming | COVERED | Q23 + RedTeamRunModel + sandbox cron |
+| 21 Business continuity | PARTIAL | DR torn down 2026-04-29 to save cost; re-activate via `cd deploy/dr && terraform apply` |
+| 22 Incident reporting | COVERED (with Day 2) | Q27 + IncidentModel + CERT-In auto-report (Day 2 deliverable) |
+| 23 AI inventory | COVERED | /ai-registry page + AgentModel.eu_ai_act_risk_tier + risk_tier |
+| 24 Audit framework | COVERED | Q4 Tracing + Q13 + AuditModel + per-tier audit cadence |
+| 25 Disclosures | COVERED | Q32 ProvenanceTracker + R007 + DpiaReportModel + /reports |
+
+### Day 2 — CERT-In auto-reporting (shipped v60.24, May 1 2026)
+
+Closes the "act" half of the FM's "identify and act" with the regulator on the receiving end. P1/P2 incidents auto-dispatch to a configurable webhook within seconds of creation. No retries on failure (audit row records the attempt; operator decides whether to retry via the manual endpoint).
+
+**Configuration** (set on the bank's deployment, not centralised):
+```bash
+# bank's CERT-In submission gateway URL
+ACP_CERT_IN_WEBHOOK_URL="https://siem.bank.com/cert-in-gateway"
+# severity threshold — defaults to "P2" (P1+P2 dispatch; P3+P4 skipped)
+ACP_CERT_IN_SEVERITY_THRESHOLD="P2"
+```
+
+When `ACP_CERT_IN_WEBHOOK_URL` is empty, dispatch is logged as `skipped_no_webhook` and the operator knows manual reporting is still required for that incident. The audit row's `error_excerpt` says "ACP_CERT_IN_WEBHOOK_URL not configured. Manual reporting required."
+
+**Payload shape** sent to the webhook (regulator-agnostic JSON):
+```json
+{
+  "schema_version": "1.0",
+  "submitted_by": "ACP Governance Platform",
+  "organization_name": "Acme Bank Ltd",
+  "incident_id": "INC-abc123",
+  "incident_type": "PII_LEAK",
+  "severity": "P1",
+  "title": "...",
+  "details": "...",
+  "agent_id": "a1",
+  "agent_name": "Loan agent",
+  "business_unit": "Lending",
+  "status": "OPEN",
+  "occurred_at": "2026-05-01T...",
+  "submitted_at": "2026-05-01T...",
+  "regulatory_context": {
+    "rbi_free_ai_rec": "19",
+    "rbi_incident_reporting_rec": "22",
+    "cert_in_directive": "2022-04-28-CERT-In-Directions",
+    "expected_dispatch_within_hours": 6
+  }
+}
+```
+
+The receiving gateway maps these fields to CERT-In's incident-reporting form (the gateway is bank-specific because CERT-In doesn't publish a uniform API).
+
+**Manual retry / over-ride**:
+```bash
+# Retry on a failed dispatch
+curl -X POST -H "X-API-Key: $K" \
+  https://dashboard.acpgovernance.com/api/incidents/INC-abc/report-cert-in
+
+# Force dispatch on a P3/P4 (over-ride threshold)
+curl -X POST -H "X-API-Key: $K" -H "Content-Type: application/json" \
+  -d '{"force": true, "exported_by": "ciso@bank.com"}' \
+  https://dashboard.acpgovernance.com/api/incidents/INC-abc/report-cert-in
+```
+
+**History query** (Rec 22 + Rec 24 audit trail):
+```bash
+curl -H "X-API-Key: $K" \
+  https://dashboard.acpgovernance.com/api/incidents/INC-abc/reports
+```
+
+Returns dispatch history per incident, with status (success / failed / skipped_no_webhook / skipped_below_threshold), HTTP status, response excerpt, and `webhook_hash` (SHA-256 truncated — the URL itself isn't logged because operators may bake secret tokens into it; we audit the destination identity without leaking the credential).
+
+**Schema**: `incident_reports` (alembic 049) — one row per dispatch attempt. ACP records every attempt regardless of outcome.
+
+### Day 3 — Per-vendor risk dashboard (in flight)
+
+Pivots existing data on `agent.framework` (the LLM provider) so a bank board can see *"how exposed are we to Anthropic specifically?"* on one screen. Endpoint `GET /api/cyber-risk/by-vendor` returns counts + average cyber risk score + open threat alerts per provider. Frontend tab on `/cyber-risk`.
+
+### CISO Q&A for the FM-stream press cycle
+
+**Q: "FM raised alarm about Claude Mythos. What does ACP do about it specifically?"**
+A: The FM's actual ask was "mechanisms that identify and act on cyberattacks". ACP's "identify" verb is covered by 25 Mythos detectors firing every 30s + AEGIS vulnerability scanner + AI threat intel feed (16+ advisories including OWASP LLM Top 10 + MCP supply chain) + hourly threat-impact scanner cross-referencing every agent against the feed + 11 runtime Q-controls (Q23 RedTeam, Q29 InjectionFirewall, Q36 MCPServerTrust, Q34 CyberRiskScore, etc.). The "act" verb is covered by auto-pause (HIGH/CRITICAL threat-impact match → SDK heartbeats return 423 Locked), AEGIS quarantine (writes blocked on critical CVE), TIER_2 approval gating, kill switch, Q27 IncidentEscalation, and Day 2's CERT-In auto-reporting. Day 1 RBI pack packages all of this for the regulator.
+
+**Q: "How do I export the quarterly RBI pack for an inspection?"**
+A: One curl: `curl -X POST -H "X-API-Key: $K" -d '{"quarter":"2026Q2","exported_by":"<your email>"}' -o rbi_pack.zip https://dashboard.acpgovernance.com/api/rbi-free-ai/pack`. Or hit the button on /compliance (frontend coming in a follow-up). The zip has 13 rec PDFs + executive summary + gap analysis + audit/incidents/registry CSVs. Audit trail in `rbi_pack_exports` so RBI can verify dispatch history.
+
+**Q: "Was incident INC-xyz reported to CERT-In?"**
+A: `GET /api/incidents/INC-xyz/reports` returns the dispatch history. status field is one of: success / failed / skipped_no_webhook / skipped_below_threshold. http_status + response_excerpt for success/failed; error_excerpt explains skip reasons.
+
+**Q: "What's our exposure to Anthropic specifically?"**
+A: Day 3 deliverable surfaces this explicitly. Until that ships, query `/api/agents` + filter on `framework='anthropic'` (or whatever provider name your agents register under). Each agent carries a `cyber_risk_score` (0-100) — average that subset for "Anthropic exposure".
+
+**Q: "What if Anthropic discloses a Mythos-grade vulnerability tomorrow?"**
+A: Three layers fire automatically. (1) The threat-intel feed gets updated (curated centrally for now; sector-share is a future deliverable). (2) The hourly threat-impact scanner cross-references every non-test agent against the new advisory and writes HIGH/CRITICAL MascotAlert rows for matches. (3) If `ACP_THREAT_AUTO_PAUSE=1`, matched agents are auto-paused; SDK heartbeats return 423 Locked and the LLM call doesn't go out. Operator unpauses via the red banner on /agents/{id}/monitor with a written rationale.
+
+**Q: "Did we hit the 6-hour CERT-In reporting window for incident X?"**
+A: Compare incident `created_at` vs the dispatch row's `dispatched_at` from `/api/incidents/X/reports`. P1/P2 auto-dispatch fires within seconds of incident creation when `ACP_CERT_IN_WEBHOOK_URL` is configured. If status='skipped_no_webhook', the audit row is your evidence that ACP attempted dispatch but the bank's gateway wasn't configured at incident time — operator's responsibility from there, but the trail is intact.
+
+**Q: "What's the difference between EU AI Act conformity pack and RBI FREE-AI pack?"**
+A: EU pack is **per-agent** (one zip per high-risk agent — the EU AI Act conformity assessment under Article 43 is agent-by-agent). RBI pack is **org-wide** (one zip per quarter — RBI looks at the RE's AI posture as a whole). EU pack ships with `eu_ai_act_pack/`, audit table `eu_ai_act_pack_exports`. RBI pack ships with `rbi_free_ai_pack/`, audit table `rbi_pack_exports`. Both reuse the same reportlab style for visual consistency.
+
+**Q: "Why is Rec 21 BCP marked PARTIAL?"**
+A: The DR storage account (`acpdrbackups31845`) was provisioned + tested but is currently torn down to save ~$50/mo (per CLAUDE.md memory). Code is retained at `deploy/dr/`. To go COVERED for Rec 21, run `cd deploy/dr && terraform apply` to re-activate the DR storage + cron jobs. The PARTIAL status is honest about this in the gap-analysis PDF rather than claiming false coverage.
