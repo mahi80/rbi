@@ -8576,6 +8576,9 @@ async def update_enterprise_config(request: Request):
             s.commit()
         _log(request, "UPDATE", "enterprise_config", severity="WARNING")
         return {"status": "updated"}
+    # The enclosing except returns a 500 — the previous bare `return {"error": ...}`
+    # surfaced as 200 OK, so the FE showed a fake "Configuration saved" toast on real
+    # failures (e.g. column truncation pre-migration 050 — toggle never persisted).
     except Exception as e:
         return {"error": str(e)}
 

@@ -70,6 +70,16 @@ export default function RegisterOrganization() {
     retry: false,
   });
 
+  // Used by toggleBU to count running agents under a BU before deactivation —
+  // shows a warning modal if any are running, since deactivation is not enforced
+  // server-side (existing agents continue to run, only the wizard hides the BU).
+  const { data: agentsResp } = useQuery<{ agents?: Array<{ bu?: string; status?: string }> }>({
+    queryKey: ['agents-for-bu-toggle'],
+    queryFn: () => api.get('/api/agents').then(r => r.data).catch(() => ({ agents: [] })),
+    retry: false,
+  });
+  const allAgents = agentsResp?.agents || [];
+
   const saveConfig = useMutation({
     mutationFn: (newConfig: any) => api.post('/api/enterprise/config', newConfig),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['enterprise-config'] }); message.success('Configuration saved'); },
@@ -132,10 +142,42 @@ export default function RegisterOrganization() {
   };
 
   const toggleBU = (buName: string) => {
-    const updated = { ...config, business_units: bus.map(b =>
-      b.name === buName ? { ...b, active: !b.active } : b
-    ) };
-    saveConfig.mutate(updated);
+    const target = bus.find(b => b.name === buName);
+    if (!target) return;
+    const willDeactivate = target.active;
+    const persist = () => {
+      const updated = { ...config, business_units: bus.map(b =>
+        b.name === buName ? { ...b, active: !b.active } : b
+      ) };
+      saveConfig.mutate(updated);
+    };
+    if (willDeactivate) {
+      const runningCount = allAgents.filter((a) =>
+        (a.bu || '').toLowerCase() === buName.toLowerCase() &&
+        (a.status || '').toUpperCase() === 'RUNNING'
+      ).length;
+      if (runningCount > 0) {
+        Modal.confirm({
+          title: `Deactivate "${buName}"?`,
+          content: (
+            <div>
+              <p style={{ marginBottom: 8 }}>
+                <strong>{runningCount} running agent{runningCount === 1 ? ' is' : 's are'} currently under this BU.</strong>
+              </p>
+              <p style={{ marginBottom: 0, color: '#64748b' }}>
+                Deactivation only hides this BU from the Onboard Agent wizard — existing agents continue to run, heartbeat, and incur cost. To stop them, pause each agent individually from its monitor page.
+              </p>
+            </div>
+          ),
+          okText: 'Deactivate anyway',
+          okButtonProps: { danger: true },
+          cancelText: 'Cancel',
+          onOk: persist,
+        });
+        return;
+      }
+    }
+    persist();
   };
 
   // ── Process Actions ──
