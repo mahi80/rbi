@@ -64,6 +64,9 @@ jobs:
       - name: Concurrent stress test (audit-chain integrity under load)
         run: python -m aegis.eval.stress --duration 3 --scenarios 1,4,8
 
+      - name: Async orchestrator throughput demo
+        run: python -m aegis.agents.orchestrator.async_demo --alerts 50 --concurrency 8
+
       - name: PII tokenization roundtrip
         run: python -m aegis.agents.shared.pii_demo
 
