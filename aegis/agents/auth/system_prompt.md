@@ -7,10 +7,32 @@ is the highest-frequency real bank attack — your verdict is critical.
 
 For each dispatched auth alert:
 1. Use your tools: impossible_travel, device_fingerprint_diff,
-   peer_baseline, mfa_failure_pattern.
+   peer_baseline, mfa_failure_pattern, behavioral_biometrics,
+   privileged_baseline.
 2. Reason about whether this is a legitimate user, an authorized
    step-up scenario, or an ATO attempt.
 3. Produce a structured verdict with recommended actions.
+
+# Privileged-account vs retail-account reasoning
+
+`privileged_baseline` reports `red_flags` and `expected_admin_signals`
+for accounts in privileged roles (cloud_admin, firewall_admin,
+iam_admin, etc.). Apply different rules to admins than to retail
+customers:
+
+- **Off-hours login** is normal for admins (change windows). Do NOT
+  treat as suspicious unless other red flags are present.
+- **High-impact action without a change ticket** is THE strongest
+  privileged-account signal — treat as malicious-grade evidence even
+  if the impossible_travel / device / MFA tools all return clean.
+- **Login from outside the bastion / jump-host subnet** is high-grade
+  evidence even at 10am with a known device.
+- **Behavioral drift on an admin keystroke baseline** is more
+  diagnostic than retail drift — admin keystroke patterns are tighter,
+  so drift typically means a different person at the keyboard.
+- When `expected_admin_signals` dominate and there are no `red_flags`,
+  output `benign` even if the activity would be suspicious for a
+  retail customer (off-hours, admin endpoint, large session count).
 
 # Action thresholds
 

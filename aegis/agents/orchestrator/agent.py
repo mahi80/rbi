@@ -7,10 +7,15 @@ from typing import Optional
 
 from ..api_abuse.agent import APIAbuseAgent
 from ..auth.agent import AuthAgent
+from ..cloud_controlplane.agent import CloudControlPlaneAgent
 from ..deception.honeytoken_monitor import HoneytokenMonitor
+from ..dlp.agent import DLPAgent
 from ..edr.agent import EDRAgent
+from ..email.agent import EmailAgent
+from ..mobile.agent import MobileAgent
 from ..perimeter.agent import PerimeterAgent
 from ..transaction.agent import TransactionAgent
+from ..wireless.agent import WirelessAgent
 from ..shared.audit import AuditLog
 from ..shared.evidence_chain import (
     EvidenceChain,
@@ -44,6 +49,11 @@ class SOCOrchestrator:
         edr: Optional[EDRAgent] = None,
         api_abuse: Optional[APIAbuseAgent] = None,
         transaction: Optional[TransactionAgent] = None,
+        cloud_controlplane: Optional[CloudControlPlaneAgent] = None,
+        dlp: Optional[DLPAgent] = None,
+        email: Optional[EmailAgent] = None,
+        mobile: Optional[MobileAgent] = None,
+        wireless: Optional[WirelessAgent] = None,
     ):
         self._primary = primary_llm
         self._voter = voter_llm
@@ -52,6 +62,11 @@ class SOCOrchestrator:
         self._edr = edr
         self._api_abuse = api_abuse
         self._transaction = transaction
+        self._cloud_controlplane = cloud_controlplane
+        self._dlp = dlp
+        self._email = email
+        self._mobile = mobile
+        self._wireless = wireless
         self._honeytoken = honeytoken
         self._audit = audit
         self._system = _build_system_prompt()
@@ -134,6 +149,16 @@ class SOCOrchestrator:
             return self._api_abuse
         if next_step == "dispatch_transaction" and self._transaction is not None:
             return self._transaction
+        if next_step == "dispatch_cloud_controlplane" and self._cloud_controlplane is not None:
+            return self._cloud_controlplane
+        if next_step == "dispatch_dlp" and self._dlp is not None:
+            return self._dlp
+        if next_step == "dispatch_email" and self._email is not None:
+            return self._email
+        if next_step == "dispatch_mobile" and self._mobile is not None:
+            return self._mobile
+        if next_step == "dispatch_wireless" and self._wireless is not None:
+            return self._wireless
         return None
 
     # ---- triage helpers --------------------------------------------------

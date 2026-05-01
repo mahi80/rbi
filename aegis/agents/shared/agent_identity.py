@@ -249,6 +249,100 @@ def build_manifest() -> Manifest:
             credentials=_DEFAULT_CRED,
         ),
         AgentEntry(
+            id="dlp",
+            module="aegis.agents.dlp.agent",
+            description=(
+                "DLP / data-exfiltration specialist — reasons over bulk reads, "
+                "sensitive-data egress, external-recipient mail with attachments, "
+                "HR-context-aware insider-threat scoring. Covers BOTH compromised-"
+                "admin smash-grab AND intentional insider with valid creds."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/dlp",
+            model_family="claude-sonnet-4-6",
+            permissions={
+                "read": ["dlp.events", "db.audit_stream", "object_storage.access_logs",
+                         "email_gateway.attachments", "hr_system.risk_signals"],
+                "write": ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
+            id="email",
+            module="aegis.agents.email.agent",
+            description=(
+                "Email / phishing specialist — consumes M365 Defender / Mimecast / "
+                "Proofpoint detections. Reasons over header-auth fails, display-name "
+                "spoof, lookalike domains, attachment risk, body lexical patterns, "
+                "and reply-chain anomaly indicating compromised-sender mass-blast."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/email",
+            model_family="claude-sonnet-4-6",
+            permissions={
+                "read": ["m365.defender", "mimecast.*", "proofpoint.*",
+                         "exchange.message_trace"],
+                "write": ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
+            id="mobile",
+            module="aegis.agents.mobile.agent",
+            description=(
+                "Mobile-app specialist — jailbreak/root, SDK integrity, SSL pinning "
+                "bypass, SIM-swap correlation, mobile session anomaly. Catches the "
+                "mobile-ATO chain (tampered device + recent SIM swap)."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/mobile",
+            model_family="claude-sonnet-4-6",
+            permissions={
+                "read": ["mobile_sdk.events", "mno.sim_swap_signals",
+                         "mobile_session.*"],
+                "write": ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
+            id="wireless",
+            module="aegis.agents.wireless.agent",
+            description=(
+                "Wireless specialist — rogue AP detection, evil-twin SSIDs (esp. "
+                "PoS-Wi-Fi targeting), deauth bursts, WPA-handshake / PMKID capture, "
+                "KRACK indicators. Reads from Aruba ClearPass / Cisco WLC / Meraki / Mist."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/wireless",
+            model_family="claude-sonnet-4-6",
+            permissions={
+                "read": ["aruba.clearpass", "cisco.wlc", "meraki.*", "mist.*"],
+                "write": ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
+            id="cloud_controlplane",
+            module="aegis.agents.cloud_controlplane.agent",
+            description=(
+                "Cloud control-plane specialist — reasons about admin actions "
+                "in CloudTrail / Azure Activity Logs / GCP Audit / network device "
+                "audit (Panorama, Checkpoint, Juniper). Posture-weakening detection: "
+                "wildcard IAM, public S3, internet-open NSG, KMS disable, log-disable, "
+                "ANY-ANY firewall rules."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/cloud_controlplane",
+            model_family="claude-sonnet-4-6",
+            permissions={
+                "read":   ["cloudtrail.events", "azure.activity_log", "gcp.audit_log",
+                           "panorama.audit_log", "checkpoint.smartconsole_audit",
+                           "juniper.space_audit"],
+                "write":  ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
             id="threat_intel",
             module="aegis.agents.threat_intel.agent",
             description=(

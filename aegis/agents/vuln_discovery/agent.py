@@ -54,6 +54,10 @@ class VulnDiscoveryAgent:
             findings.extend(tools.config_scan(cfg))
         findings.extend(tools.code_scan(scope.get("code_paths", [])))
         findings.extend(tools.supply_chain_anomaly(scope.get("supply_chain_events", [])))
+        findings.extend(tools.cicd_drift_check(
+            scope.get("cicd_workflows", []),
+            scope.get("cicd_runners", []),
+        ))
         # Sort by risk_score desc so top-priority findings lead the evidence chain
         findings.sort(key=lambda f: (f.risk_score or 0.0), reverse=True)
 

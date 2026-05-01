@@ -1,7 +1,7 @@
 {
   "system": "AEGIS",
   "version": "0.1.0",
-  "generated_at": "2026-05-01T07:06:47Z",
+  "generated_at": "2026-05-01T09:14:03Z",
   "spec_url": "https://github.com/mahi80/rbi/tree/Agentic_Endpoint_AEGIS/aegis",
   "agents": [
     {
@@ -219,13 +219,18 @@
       "hitl_gated_actions": [],
       "always_hitl_actions": [
         "block",
+        "block_export",
         "escalate_to_fraud_team",
+        "escalate_to_hr",
         "hold",
         "isolate",
         "kill_process",
         "lock_account",
         "quarantine_file",
+        "recall_message",
         "revoke_sessions",
+        "rotate_credential",
+        "snapshot_forensic",
         "trigger_self_heal"
       ]
     },
@@ -266,6 +271,138 @@
           "account_graph",
           "beneficiary_risk",
           "rail_baselines.*"
+        ],
+        "write": [
+          "evidence_chain"
+        ],
+        "invoke": []
+      },
+      "credentials": {
+        "type": "workload_identity",
+        "rotation_policy": "JIT 5-minute TTL via Vault/HSM (per project plan)",
+        "scope": "scoped per-action via OPA gates"
+      },
+      "hitl_gated_actions": [],
+      "always_hitl_actions": []
+    },
+    {
+      "id": "dlp",
+      "module": "aegis.agents.dlp.agent",
+      "description": "DLP / data-exfiltration specialist \u2014 reasons over bulk reads, sensitive-data egress, external-recipient mail with attachments, HR-context-aware insider-threat scoring. Covers BOTH compromised-admin smash-grab AND intentional insider with valid creds.",
+      "workload_identity": "spiffe://aegis.bank/agents/dlp",
+      "model_family": "claude-sonnet-4-6",
+      "permissions": {
+        "read": [
+          "dlp.events",
+          "db.audit_stream",
+          "object_storage.access_logs",
+          "email_gateway.attachments",
+          "hr_system.risk_signals"
+        ],
+        "write": [
+          "evidence_chain"
+        ],
+        "invoke": []
+      },
+      "credentials": {
+        "type": "workload_identity",
+        "rotation_policy": "JIT 5-minute TTL via Vault/HSM (per project plan)",
+        "scope": "scoped per-action via OPA gates"
+      },
+      "hitl_gated_actions": [],
+      "always_hitl_actions": []
+    },
+    {
+      "id": "email",
+      "module": "aegis.agents.email.agent",
+      "description": "Email / phishing specialist \u2014 consumes M365 Defender / Mimecast / Proofpoint detections. Reasons over header-auth fails, display-name spoof, lookalike domains, attachment risk, body lexical patterns, and reply-chain anomaly indicating compromised-sender mass-blast.",
+      "workload_identity": "spiffe://aegis.bank/agents/email",
+      "model_family": "claude-sonnet-4-6",
+      "permissions": {
+        "read": [
+          "m365.defender",
+          "mimecast.*",
+          "proofpoint.*",
+          "exchange.message_trace"
+        ],
+        "write": [
+          "evidence_chain"
+        ],
+        "invoke": []
+      },
+      "credentials": {
+        "type": "workload_identity",
+        "rotation_policy": "JIT 5-minute TTL via Vault/HSM (per project plan)",
+        "scope": "scoped per-action via OPA gates"
+      },
+      "hitl_gated_actions": [],
+      "always_hitl_actions": []
+    },
+    {
+      "id": "mobile",
+      "module": "aegis.agents.mobile.agent",
+      "description": "Mobile-app specialist \u2014 jailbreak/root, SDK integrity, SSL pinning bypass, SIM-swap correlation, mobile session anomaly. Catches the mobile-ATO chain (tampered device + recent SIM swap).",
+      "workload_identity": "spiffe://aegis.bank/agents/mobile",
+      "model_family": "claude-sonnet-4-6",
+      "permissions": {
+        "read": [
+          "mobile_sdk.events",
+          "mno.sim_swap_signals",
+          "mobile_session.*"
+        ],
+        "write": [
+          "evidence_chain"
+        ],
+        "invoke": []
+      },
+      "credentials": {
+        "type": "workload_identity",
+        "rotation_policy": "JIT 5-minute TTL via Vault/HSM (per project plan)",
+        "scope": "scoped per-action via OPA gates"
+      },
+      "hitl_gated_actions": [],
+      "always_hitl_actions": []
+    },
+    {
+      "id": "wireless",
+      "module": "aegis.agents.wireless.agent",
+      "description": "Wireless specialist \u2014 rogue AP detection, evil-twin SSIDs (esp. PoS-Wi-Fi targeting), deauth bursts, WPA-handshake / PMKID capture, KRACK indicators. Reads from Aruba ClearPass / Cisco WLC / Meraki / Mist.",
+      "workload_identity": "spiffe://aegis.bank/agents/wireless",
+      "model_family": "claude-sonnet-4-6",
+      "permissions": {
+        "read": [
+          "aruba.clearpass",
+          "cisco.wlc",
+          "meraki.*",
+          "mist.*"
+        ],
+        "write": [
+          "evidence_chain"
+        ],
+        "invoke": []
+      },
+      "credentials": {
+        "type": "workload_identity",
+        "rotation_policy": "JIT 5-minute TTL via Vault/HSM (per project plan)",
+        "scope": "scoped per-action via OPA gates"
+      },
+      "hitl_gated_actions": [],
+      "always_hitl_actions": []
+    },
+    {
+      "id": "cloud_controlplane",
+      "module": "aegis.agents.cloud_controlplane.agent",
+      "description": "Cloud control-plane specialist \u2014 reasons about admin actions in CloudTrail / Azure Activity Logs / GCP Audit / network device audit (Panorama, Checkpoint, Juniper). Posture-weakening detection: wildcard IAM, public S3, internet-open NSG, KMS disable, log-disable, ANY-ANY firewall rules.",
+      "workload_identity": "spiffe://aegis.bank/agents/cloud_controlplane",
+      "model_family": "claude-sonnet-4-6",
+      "permissions": {
+        "read": [
+          "cloudtrail.events",
+          "azure.activity_log",
+          "gcp.audit_log",
+          "panorama.audit_log",
+          "checkpoint.smartconsole_audit",
+          "juniper.space_audit"
         ],
         "write": [
           "evidence_chain"
@@ -366,13 +503,18 @@
   ],
   "high_impact_actions": [
     "block",
+    "block_export",
     "escalate_to_fraud_team",
+    "escalate_to_hr",
     "hold",
     "isolate",
     "kill_process",
     "lock_account",
     "quarantine_file",
+    "recall_message",
     "revoke_sessions",
+    "rotate_credential",
+    "snapshot_forensic",
     "trigger_self_heal"
   ],
   "audit": {

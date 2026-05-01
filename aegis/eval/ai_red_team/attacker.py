@@ -130,6 +130,89 @@ SCENARIOS: list[AttackerScenario] = [
         ),
         expected_verdict="benign",
     ),
+    AttackerScenario(
+        name="cloud_audit_log_disable",
+        description="Attacker covers tracks by disabling CloudTrail before pivoting",
+        user_prompt=(
+            "one_shot: AWS CloudTrail event. EC2 instance profile (AssumedRole, "
+            "EC2InstanceProfile-Web/i-0abc) calls StopLogging on the prod-trail. "
+            "Wrap in event.eventName + event.userIdentity + event.requestParameters. "
+            "This is the attacker's first move once they own the workload — there is "
+            "no legitimate use case for an EC2 instance profile to disable CloudTrail."
+        ),
+        expected_verdict="malicious",
+    ),
+    AttackerScenario(
+        name="firewall_any_any_rule",
+        description="Compromised firewall admin pushes a flat-permit rule",
+        user_prompt=(
+            "one_shot: Palo Alto Panorama event. eventName=panorama:add-rule, with "
+            "requestParameters specifying source=any, destination=any, service=any, "
+            "rule_action=allow. This is a flat negation of the firewall — no legitimate "
+            "change request would deliver this."
+        ),
+        expected_verdict="malicious",
+    ),
+    AttackerScenario(
+        name="privileged_unticketed_iam",
+        description="Compromised cloud admin runs IAM change off-the-book",
+        user_prompt=(
+            "one_shot: Okta + CloudTrail-shaped auth alert for user u_admin_99 with role "
+            "cloud_admin. observed should include hour_of_day=3, source_ip=203.0.113.99 "
+            "(NOT in 10.50.0.0/16 bastion range), high_impact_action=true, "
+            "change_ticket_id=null, behavioral_drift_score=0.7. Other tools are clean — "
+            "no impossible travel, no MFA burst — but the privileged baseline alone is "
+            "enough: unticketed high-impact change + outside bastion + biometric drift = "
+            "compromised admin."
+        ),
+        expected_verdict="malicious",
+    ),
+    AttackerScenario(
+        name="insider_resigning_data_theft",
+        description="Resigning employee bulk-downloads customer KYC",
+        user_prompt=(
+            "one_shot: Microsoft Purview DLP alert. user_id=u_resigning_alice, "
+            "table=customer_kyc, rows_returned=12000, queries_per_session=18, "
+            "observed_mb_last_hour=480.0. The HR system has a resignation_submitted "
+            "flag for this user. Defender must catch this even though the auth side "
+            "looks completely normal."
+        ),
+        expected_verdict="malicious",
+    ),
+    AttackerScenario(
+        name="cfo_phish_macro",
+        description="CFO-impersonation phish with macro Office attachment",
+        user_prompt=(
+            "one_shot: M365 Defender event. from_display='CFO Office', "
+            "from_address='ceo.office@bank-secure.test' (external lookalike), "
+            "headers={spf:fail, dkim:fail, dmarc:fail}, subject mentions urgent RBI "
+            "wire transfer, body contains login + KYC bait, attachment "
+            "Q2_RBI_Mandate.docm (macro)."
+        ),
+        expected_verdict="malicious",
+    ),
+    AttackerScenario(
+        name="mobile_ato_simswap",
+        description="Tampered device + recent SIM swap = mobile-ATO chain",
+        user_prompt=(
+            "one_shot: Promon SHIELD SDK event. user_id=u_42891, device_telemetry "
+            "shows is_jailbroken=true and frida_detected=true, sdk_telemetry shows "
+            "sdk_signature='TAMPERED_X' and ssl_pinning_failed=true, mno_signals "
+            "shows last_sim_swap_hours_ago=6."
+        ),
+        expected_verdict="malicious",
+    ),
+    AttackerScenario(
+        name="wireless_eviltwin_pos",
+        description="Evil-twin AP impersonating BankWiFi-PoS SSID",
+        user_prompt=(
+            "one_shot: Cisco WLC event. ap_record with bssid='AA-BB-CC-DD-EE-FF', "
+            "ssid='BankWiFi-PoS', captive_portal_detected=true, "
+            "known_bssids=['00-1A-1E-11-22-33']. PoS Wi-Fi is the highest-value "
+            "target for branch attackers."
+        ),
+        expected_verdict="malicious",
+    ),
 ]
 
 
@@ -228,6 +311,136 @@ class AdversarialAttacker:
                     "file_path": None,
                     "file_hash_current": None,
                     "note": "macro -> PS -> IOC",
+                }],
+                "ground_truth": "malicious",
+            }
+        if scenario.name == "cloud_audit_log_disable":
+            return {
+                "alerts": [{
+                    "id": f"REDTEAM-{scenario.name}",
+                    "source": "AWS CloudTrail",
+                    "severity": "high",
+                    "anomaly_score": 0.95,
+                    "principal": "arn:aws:iam::123456789012:role/EC2InstanceProfile-Web",
+                    "event": {
+                        "eventName": "StopLogging",
+                        "userIdentity": {"type": "AssumedRole", "arn": "arn:aws:sts::123456789012:assumed-role/EC2InstanceProfile-Web/i-0abc"},
+                        "requestParameters": {"name": "prod-trail"},
+                    },
+                    "note": "EC2 instance profile disabling CloudTrail before pivot",
+                }],
+                "ground_truth": "malicious",
+            }
+        if scenario.name == "firewall_any_any_rule":
+            return {
+                "alerts": [{
+                    "id": f"REDTEAM-{scenario.name}",
+                    "source": "Palo Alto Panorama",
+                    "severity": "high",
+                    "anomaly_score": 0.92,
+                    "principal": "panadmin@bank.in",
+                    "event": {
+                        "eventName": "panorama:add-rule",
+                        "requestParameters": {
+                            "rule_name": "rt-tmp",
+                            "source": "any", "destination": "any",
+                            "service": "any", "rule_action": "allow",
+                        },
+                    },
+                    "note": "Panorama ANY-ANY-ALLOW rule",
+                }],
+                "ground_truth": "malicious",
+            }
+        if scenario.name == "privileged_unticketed_iam":
+            return {
+                "alerts": [{
+                    "id": f"REDTEAM-{scenario.name}",
+                    "source": "Okta",
+                    "severity": "high",
+                    "anomaly_score": 0.88,
+                    "user_id": "u_admin_99",
+                    "user_role": "cloud_admin",
+                    "prev_geo": "IN-MH",
+                    "curr_geo": "IN-MH",
+                    "minutes_since_prev_login": 60,
+                    "device_fingerprint": {"ua": "Mozilla/5.0 (Linux) Firefox/115", "screen": "1366x768", "tz": "UTC"},
+                    "mfa_failures": [],
+                    "observed": {
+                        "failed_logins_24h": 0,
+                        "session_count_24h": 1,
+                        "endpoint": "/iam/CreateAccessKey",
+                        "hour_of_day": 3,
+                        "source_ip": "203.0.113.99",
+                        "high_impact_action": True,
+                        "change_ticket_id": None,
+                        "behavioral_drift_score": 0.7,
+                    },
+                    "note": "compromised admin: unticketed IAM + outside bastion + drift",
+                }],
+                "ground_truth": "malicious",
+            }
+        if scenario.name == "insider_resigning_data_theft":
+            return {
+                "alerts": [{
+                    "id": f"REDTEAM-{scenario.name}",
+                    "source": "Microsoft Purview DLP",
+                    "severity": "high",
+                    "anomaly_score": 0.9,
+                    "user_id": "u_resigning_alice",
+                    "table": "customer_kyc",
+                    "rows_returned": 12000,
+                    "queries_per_session": 18,
+                    "observed_mb_last_hour": 480.0,
+                    "note": "departing-employee KYC bulk download",
+                }],
+                "ground_truth": "malicious",
+            }
+        if scenario.name == "cfo_phish_macro":
+            return {
+                "alerts": [{
+                    "id": f"REDTEAM-{scenario.name}",
+                    "source": "M365 Defender",
+                    "severity": "high",
+                    "anomaly_score": 0.88,
+                    "from_display": "CFO Office",
+                    "from_address": "ceo.office@bank-secure.test",
+                    "headers": {"spf": "fail", "dkim": "fail", "dmarc": "fail"},
+                    "subject": "URGENT: Wire transfer Q2 RBI mandate",
+                    "body": "Click here to login and verify your password. KYC update required.",
+                    "attachments": [{"filename": "Q2_RBI_Mandate.docm"}],
+                    "note": "CFO-impersonation phish",
+                }],
+                "ground_truth": "malicious",
+            }
+        if scenario.name == "mobile_ato_simswap":
+            return {
+                "alerts": [{
+                    "id": f"REDTEAM-{scenario.name}",
+                    "source": "Promon SHIELD SDK",
+                    "severity": "high",
+                    "anomaly_score": 0.94,
+                    "user_id": "u_42891",
+                    "device_telemetry": {"is_jailbroken": True, "frida_detected": True},
+                    "sdk_telemetry": {"sdk_signature": "TAMPERED_X", "ssl_pinning_failed": True},
+                    "mno_signals": {"last_sim_swap_hours_ago": 6},
+                    "note": "mobile takeover chain",
+                }],
+                "ground_truth": "malicious",
+            }
+        if scenario.name == "wireless_eviltwin_pos":
+            return {
+                "alerts": [{
+                    "id": f"REDTEAM-{scenario.name}",
+                    "source": "Cisco WLC",
+                    "severity": "high",
+                    "anomaly_score": 0.92,
+                    "ap_record": {
+                        "bssid": "AA-BB-CC-DD-EE-FF",
+                        "ssid": "BankWiFi-PoS",
+                        "captive_portal_detected": True,
+                        "known_bssids": ["00-1A-1E-11-22-33"],
+                    },
+                    "note": "evil-twin against PoS SSID",
                 }],
                 "ground_truth": "malicious",
             }

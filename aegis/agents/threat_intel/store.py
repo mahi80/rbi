@@ -26,7 +26,7 @@ from typing import Iterable, Literal, Optional
 
 IocKind = Literal[
     "ip", "domain", "url", "hash_md5", "hash_sha256",
-    "email", "asn", "cve",
+    "email", "asn", "cve", "config",
 ]
 
 

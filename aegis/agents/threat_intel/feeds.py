@@ -137,6 +137,26 @@ def pull_recorded_future(*, entity_types: Optional[list[str]] = None) -> list[IO
     return out
 
 
+# ---- Tenable bridge -------------------------------------------------
+
+def pull_tenable(*, severity_threshold: str = "medium",
+                 state_filter: tuple[str, ...] = ("OPEN", "REOPENED"),
+                 max_pages: int = 1) -> list[IOC]:
+    """Pull from Tenable.io / .sc / CSPM via tenable_client.get_client()
+    (real if TENABLE_ACCESS_KEY + TENABLE_SECRET_KEY env set, mock
+    otherwise). Findings flow through the same Iterable[IOC] pipeline,
+    so vuln_discovery sees Tenable VAPT + CSPM alongside CISA KEV /
+    EPSS / MISP / Recorded Future without special-casing.
+    """
+    from .tenable_client import get_client as _tenable_client
+    client = _tenable_client()
+    return list(client.fetch_findings(
+        severity_threshold=severity_threshold,
+        state_filter=state_filter,
+        max_pages=max_pages,
+    ))
+
+
 # ---- CISA KEV bridge -------------------------------------------------
 
 def pull_cisa_kev() -> list[IOC]:

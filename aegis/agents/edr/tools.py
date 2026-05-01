@@ -144,6 +144,67 @@ def file_integrity_diff(path: str | None, current_hash: str | None) -> ToolResul
     )
 
 
+# ---- DNS exfiltration / tunneling check -----------------------------
+
+# Heuristics: long-label DNS queries, high-entropy subdomain content,
+# burst frequency to a single second-level domain. Real DNS exfil
+# scenarios (Iodine, dnscat2, custom) exhibit at least two of these.
+def _entropy(s: str) -> float:
+    from math import log2
+    if not s:
+        return 0.0
+    counts: dict[str, int] = {}
+    for c in s:
+        counts[c] = counts.get(c, 0) + 1
+    n = len(s)
+    return -sum((c / n) * log2(c / n) for c in counts.values() if c > 0)
+
+
+def dns_exfil_check(dns_queries: list[str] | None,
+                    dns_query_count_5min: int | None = None) -> ToolResult:
+    if not dns_queries:
+        return ToolResult(name="dns_exfil", data={"verdict": "no_data"}, weight="low")
+    long_label_count = 0
+    high_entropy_count = 0
+    domains_seen: dict[str, int] = {}
+    for q in dns_queries:
+        labels = q.lower().rstrip(".").split(".")
+        if labels and len(labels[0]) >= 40:
+            long_label_count += 1
+        if labels and _entropy(labels[0]) >= 4.0:
+            high_entropy_count += 1
+        # Count by registered second-level + TLD
+        if len(labels) >= 2:
+            sld = ".".join(labels[-2:])
+            domains_seen[sld] = domains_seen.get(sld, 0) + 1
+    top_domain, top_count = (max(domains_seen.items(), key=lambda kv: kv[1])
+                              if domains_seen else (None, 0))
+    burst = bool(dns_query_count_5min and dns_query_count_5min >= 200)
+    high_concentration = top_count >= 50
+
+    severity = sum([
+        long_label_count >= 5,
+        high_entropy_count >= 5,
+        burst,
+        high_concentration,
+    ])
+    if severity >= 3:
+        weight = "high"
+    elif severity >= 1:
+        weight = "medium"
+    else:
+        weight = "low"
+
+    return ToolResult(name="dns_exfil", data={
+        "queries_count": len(dns_queries),
+        "long_label_count": long_label_count,
+        "high_entropy_count": high_entropy_count,
+        "top_domain": top_domain, "top_count": top_count,
+        "burst": burst, "high_concentration": high_concentration,
+        "exfil_likely": severity >= 2,
+    }, weight=weight)
+
+
 def run_all_tools(alert: dict) -> list[ToolResult]:
     return [
         parent_process_tree(alert.get("parent_process"), alert.get("child_process"), alert.get("cmdline")),
@@ -155,4 +216,5 @@ def run_all_tools(alert: dict) -> list[ToolResult]:
         ),
         ioc_match(alert.get("file_hash"), alert.get("dest_domain"), alert.get("dest_ip")),
         file_integrity_diff(alert.get("file_path"), alert.get("file_hash_current")),
+        dns_exfil_check(alert.get("dns_queries"), alert.get("dns_query_count_5min")),
     ]

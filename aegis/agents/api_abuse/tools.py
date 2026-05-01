@@ -149,6 +149,63 @@ def auth_boundary_check(role: str | None, endpoint: str | None) -> ToolResult:
     }, weight="high" if not in_allowed else "low")
 
 
+# ---- DB-direct query check ------------------------------------------
+
+# Database queries that bypass the API layer (DBA tooling, ad-hoc
+# psql / mysql / SSMS connections to prod). Different signal class
+# from API abuse — these are AUTHENTICATED via DB creds, not the
+# application's auth layer.
+
+_RISKY_QUERY_PATTERNS = [
+    re.compile(r"\bselect\s+\*\s+from\s+(?:customers?|customer_kyc|loan_applications)\b", re.I),
+    re.compile(r"\binto\s+outfile\b", re.I),
+    re.compile(r"\bdumpfile\b", re.I),
+    re.compile(r"\bcopy\s+\(.*\)\s+to\b", re.I),         # postgres COPY
+    re.compile(r"\bbcp\b", re.I),                          # MSSQL bulk copy
+    re.compile(r"\bdrop\s+table\b", re.I),
+    re.compile(r"\btruncate\s+table\b", re.I),
+    re.compile(r"\bgrant\s+all\s+privileges\b", re.I),
+]
+
+
+def db_direct_query_check(client_app: str | None,
+                          query: str | None,
+                          rows_returned: int | None,
+                          source_ip: str | None) -> ToolResult:
+    """Detects ad-hoc DB queries from non-application clients (psql,
+    mysql CLI, DBeaver, SSMS, pgAdmin) — DBAs/data-scientists going
+    direct without the application's audit + authorization layer.
+    """
+    if not query:
+        return ToolResult(name="db_direct_query", data={"verdict": "no_query"}, weight="low")
+    is_app_client = bool(client_app and client_app.startswith(("app:", "service:")))
+    is_dba_client = bool(client_app and any(
+        c in (client_app or "").lower()
+        for c in ("psql", "mysql cli", "dbeaver", "ssms", "pgadmin", "mongo shell")
+    ))
+    risky_pattern_hits = [str(rx.pattern) for rx in _RISKY_QUERY_PATTERNS if rx.search(query)]
+    bulk = bool(rows_returned and rows_returned >= 5000)
+    if is_dba_client and (risky_pattern_hits or bulk):
+        weight = "high"
+    elif risky_pattern_hits:
+        weight = "high" if not is_app_client else "medium"
+    elif is_dba_client and bulk:
+        weight = "medium"
+    elif is_dba_client:
+        weight = "low"
+    else:
+        weight = "low"
+    return ToolResult(name="db_direct_query", data={
+        "client_app": client_app,
+        "is_app_client": is_app_client,
+        "is_dba_client": is_dba_client,
+        "risky_patterns": risky_pattern_hits,
+        "rows_returned": rows_returned,
+        "bulk": bulk,
+        "source_ip": source_ip,
+    }, weight=weight)
+
+
 def run_all_tools(alert: dict) -> list[ToolResult]:
     return [
         bola_pattern_check(
@@ -160,4 +217,10 @@ def run_all_tools(alert: dict) -> list[ToolResult]:
         schema_drift_check(alert.get("endpoint"), alert.get("params")),
         volumetric_anomaly_check(alert.get("endpoint"), alert.get("observed_per_min")),
         auth_boundary_check(alert.get("role"), alert.get("endpoint")),
+        db_direct_query_check(
+            alert.get("client_app"),
+            alert.get("query"),
+            alert.get("rows_returned"),
+            alert.get("source_ip"),
+        ),
     ]

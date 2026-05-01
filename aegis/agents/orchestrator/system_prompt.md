@@ -11,6 +11,11 @@ For each incoming alert, decide ONE of:
 - `dispatch_edr` — EDR/Host specialist (process tree, lateral movement, IOC match, file integrity).
 - `dispatch_api_abuse` — API Abuse specialist (BOLA/IDOR, schema drift, volumetric, auth boundary).
 - `dispatch_transaction` — Transaction/Fraud specialist (mule patterns, beneficiary risk, velocity, AML structuring, payment-rail anomaly).
+- `dispatch_cloud_controlplane` — Cloud control-plane specialist (CloudTrail / Azure Activity Logs / GCP Audit / network device audit — IAM changes, S3/storage policy, NSG/SG, KMS, log-disable, firewall rule changes).
+- `dispatch_dlp` — DLP / data-exfiltration specialist (bulk reads, sensitive-data egress, HR-context insider-threat).
+- `dispatch_email` — Email / phishing specialist (M365 / Mimecast / Proofpoint detections).
+- `dispatch_mobile` — Mobile-app specialist (jailbreak/root, SDK integrity, SIM-swap).
+- `dispatch_wireless` — Wireless specialist (rogue AP, evil-twin, deauth burst).
 - `respond` — already-confirmed malicious (e.g. honeytoken hit) — skip
   investigation and route directly to Response Agent for HITL gate.
 
@@ -32,6 +37,7 @@ Return ONLY this JSON object:
 - Web-layer signatures (SQLi, XSS, RCE, traversal, scanner UA): dispatch_perimeter.
 - Auth signals (login from new geo, MFA burst, impossible travel, new device): dispatch_auth.
 - Host signals (unusual process tree, lateral movement, IOC match, file integrity drift): dispatch_edr.
+- Cloud control-plane signals (eventName / operationName / userIdentity / requestParameters — CloudTrail, Azure Activity, Panorama/Checkpoint audit): dispatch_cloud_controlplane.
 - Honeytoken / decoy hits: respond directly — these are very high confidence.
 - Low anomaly score + baseline-matching user behavior: auto_close.
 - Anything ambiguous: dispatch_perimeter (better to investigate than close-and-miss).

@@ -23,6 +23,7 @@ signal don't drown the queue.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 
@@ -265,4 +266,100 @@ def supply_chain_anomaly(events: list[dict]) -> list[Finding]:
                 epss=0.85,
                 poc_available=True,
             )))
+    return findings
+
+
+# ---- CI/CD pipeline drift -------------------------------------------
+
+# Suspicious patterns in CI/CD config diffs and runner inventory.
+# Source: GitHub Actions workflows, Jenkinsfile, GitLab CI, Argo
+# Workflows manifests + the runner registration log.
+_CI_RISKY_PATTERNS = [
+    re.compile(r"curl\s+[^|]*\|\s*(?:bash|sh)", re.I),    # pipe-to-shell
+    re.compile(r"\b(?:wget|curl)\s+[^\s]*\.(?:sh|py|bin)\b", re.I),
+    re.compile(r"echo\s+[^|]*\|\s*base64\s+-d\s*\|\s*sh", re.I),
+    re.compile(r"\bpip\s+install\s+--index-url\s+https?://", re.I),  # alt index
+    re.compile(r"\bnpm\s+install\s+--registry\s+https?://", re.I),
+    re.compile(r"AWS_SECRET_ACCESS_KEY\s*[:=]\s*['\"]?[A-Z0-9/+=]{20,}", re.I),
+    re.compile(r"to:\s*['\"]?(?:0xattacker|attacker@|paste(?:bin)?\.com)", re.I),
+]
+
+
+def cicd_drift_check(workflows: list[dict] | None,
+                     runner_inventory: list[dict] | None) -> list[Finding]:
+    """Reasons about CI/CD pipeline drift:
+      - workflow steps that pipe untrusted content to shell
+      - alternative package-registry URLs (typosquat / mirror swap)
+      - unauthorized runners registered to the org
+      - long-running self-hosted runners with stale OS
+
+    Production seam: GitHub Audit Log + Actions API for workflow
+    file diffs; org-runner-registration events; runner OS-version
+    inventory from a sweep.
+    """
+    findings: list[Finding] = []
+
+    for wf in (workflows or []):
+        path = wf.get("path", "<unknown>")
+        content = wf.get("content", "")
+        diff_added = wf.get("diff_added_lines", []) or []
+        scan_text = content + "\n" + "\n".join(diff_added)
+        risky_hits = [rx.pattern for rx in _CI_RISKY_PATTERNS if rx.search(scan_text)]
+        if risky_hits:
+            findings.append(_enrich_with_score(Finding(
+                id=f"VULN-CICD-{wf.get('id', path)}",
+                severity="info",
+                confidence=0.85,
+                category="cicd_drift",
+                affected_component=path,
+                evidence=(
+                    f"CI/CD workflow {path} contains risky patterns: "
+                    f"{', '.join(risky_hits[:3])}"
+                ),
+                recommended_remediation=(
+                    "Revert change; require two-person review on pipeline diffs; "
+                    "lock pipeline file via CODEOWNERS + branch protection"
+                ),
+                cvss_estimate=7.5,
+                epss=0.6,
+                poc_available=False,
+            )))
+
+    for runner in (runner_inventory or []):
+        if runner.get("self_hosted") and not runner.get("authorized", True):
+            findings.append(_enrich_with_score(Finding(
+                id=f"VULN-CICD-RUNNER-{runner.get('id','unknown')}",
+                severity="info",
+                confidence=0.9,
+                category="cicd_drift",
+                affected_component=runner.get("name", "unknown"),
+                evidence=(
+                    f"Unauthorized self-hosted runner registered "
+                    f"(id={runner.get('id')}, registered_by={runner.get('registered_by')})"
+                ),
+                recommended_remediation=(
+                    "De-register runner; rotate any tokens it had access to; "
+                    "audit recent jobs that ran on it for command tampering"
+                ),
+                cvss_estimate=8.5,
+                epss=0.7,
+                poc_available=False,
+            )))
+        if runner.get("self_hosted") and runner.get("os_age_days", 0) > 365:
+            findings.append(_enrich_with_score(Finding(
+                id=f"VULN-CICD-RUNNER-STALE-{runner.get('id','unknown')}",
+                severity="info",
+                confidence=0.7,
+                category="cicd_drift",
+                affected_component=runner.get("name", "unknown"),
+                evidence=(
+                    f"Self-hosted runner OS age {runner.get('os_age_days')}d; "
+                    "above 1y threshold for prod-touching runners"
+                ),
+                recommended_remediation="Replace with fresh image; set max-age policy",
+                cvss_estimate=5.0,
+                epss=0.3,
+                poc_available=False,
+            )))
+
     return findings

@@ -92,6 +92,95 @@ class TokenBudgetExceeded(RuntimeError):
     pass
 
 
+class DegradedModeClient:
+    """Last-resort fallback when the LLM token budget is exhausted —
+    the canonical attack against an agentic system is to flood it with
+    alerts to burn the LLM budget, then sneak the real attack through
+    while the defender is rate-limited.
+
+    DegradedModeClient wraps a real LLMClient and a fallback
+    deterministic responder. When the wrapped client raises
+    TokenBudgetExceeded (or fails for any retriable reason), we emit
+    a CONSERVATIVE verdict via the fallback that:
+
+      - Never auto-allows.
+      - Defaults to 'suspicious' / 'uncertain'.
+      - Forces HITL on every recommended action.
+
+    This bounds the blast radius if an attacker successfully exhausts
+    the budget — the system stays available, just much more
+    conservative.
+    """
+
+    name = "degraded"
+
+    def __init__(self, primary: "LLMClient", fallback: Optional["LLMClient"] = None):
+        self._primary = primary
+        self._fallback = fallback or MockClient()
+        self.model = f"degraded({primary.model})"
+        self._tripped = False
+
+    @property
+    def tripped(self) -> bool:
+        return self._tripped
+
+    def complete(self, system: str, user: str, max_tokens: int = 2048) -> "LLMResponse":
+        if not self._tripped:
+            try:
+                return self._primary.complete(system, user, max_tokens=max_tokens)
+            except TokenBudgetExceeded:
+                self._tripped = True
+                _log.warning("LLM token budget exhausted — degraded-mode active for session")
+            except Exception as exc:  # noqa: BLE001
+                # On any other failure we still try the fallback to keep the
+                # pipeline up; surface the error in the response model field.
+                _log.warning("Primary LLM failed (%s) — degraded-mode for this call", exc)
+        # Either tripped permanently or this call failed; use fallback +
+        # post-process the verdict to be conservative.
+        resp = self._fallback.complete(system, user, max_tokens=max_tokens)
+        resp.text = _force_conservative_verdict(resp.text)
+        resp.model = self.model
+        return resp
+
+    def complete_with_tools(self, system: str, user: str, tools: "list[ToolDef]",
+                            *, max_tokens: int = 2048) -> "LLMResponse":
+        # Tool-use under degraded mode: same conservative envelope.
+        if not self._tripped:
+            try:
+                return self._primary.complete_with_tools(system, user, tools, max_tokens=max_tokens)
+            except TokenBudgetExceeded:
+                self._tripped = True
+                _log.warning("LLM token budget exhausted — degraded-mode active (tool-use)")
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("Primary tool-use failed (%s) — degraded-mode for this call", exc)
+        resp = self._fallback.complete_with_tools(system, user, tools, max_tokens=max_tokens)
+        resp.text = _force_conservative_verdict(resp.text)
+        resp.model = self.model
+        return resp
+
+
+def _force_conservative_verdict(text: str) -> str:
+    """Post-process a fallback verdict to never auto-allow and to
+    force HITL on any non-monitor action. Idempotent: applying twice
+    yields the same result.
+    """
+    try:
+        obj = parse_json(text)
+    except Exception:  # noqa: BLE001
+        return text
+    if "verdict" in obj and obj["verdict"] == "benign":
+        obj["verdict"] = "uncertain"
+        obj["confidence"] = min(float(obj.get("confidence", 0.5)), 0.5)
+        obj["summary"] = "[degraded-mode] " + obj.get("summary", "")
+    actions = obj.get("actions") or []
+    for a in actions:
+        if a.get("type") == "allow":
+            a["type"] = "monitor"
+        if a.get("type") not in ("monitor",):
+            a["hitl"] = True
+    return json.dumps(obj, indent=2)
+
+
 class LLMClient:
     name: str = "abstract"
     model: str = "abstract"
@@ -500,6 +589,66 @@ class MockClient(LLMClient):
                     "next": "dispatch_transaction",
                     "reason": "Transaction signals present (mule/velocity/rail/AML); route to Transaction specialist.",
                 })
+            # DLP / data-exfiltration signals
+            if any(k in u for k in [
+                '"rows_returned"', '"observed_mb_last_hour"',
+                '"recipients"', '"attachment_summary"',
+                '"table"', '"sensitivity"', '"egress_volume"',
+                "dlp", "purview", "forcepoint",
+            ]):
+                return _json({
+                    "next": "dispatch_dlp",
+                    "reason": "Data-egress / bulk-read signals present; route to DLP specialist.",
+                })
+            # Email / phishing signals
+            if any(k in u for k in [
+                '"from_address"', '"from_display"', '"headers"',
+                '"subject"', '"body"', '"attachments"',
+                '"spf"', '"dkim"', '"dmarc"',
+                "mimecast", "proofpoint", "m365 atp", "exchange trace",
+            ]):
+                return _json({
+                    "next": "dispatch_email",
+                    "reason": "Email / phishing signals present; route to Email specialist.",
+                })
+            # Mobile-app signals
+            if any(k in u for k in [
+                '"device_telemetry"', '"sdk_telemetry"',
+                '"is_jailbroken"', '"is_rooted"', '"frida_detected"',
+                '"mno_signals"', '"sim_swap"',
+                "verimatrix", "promon shield", "approov",
+            ]):
+                return _json({
+                    "next": "dispatch_mobile",
+                    "reason": "Mobile-device-integrity signals present; route to Mobile specialist.",
+                })
+            # Wireless signals
+            if any(k in u for k in [
+                '"ap_record"', '"bssid"', '"ssid"',
+                '"deauth_metrics"', '"wpa_signals"',
+                "aruba clearpass", "cisco wlc", "meraki", "mist",
+            ]):
+                return _json({
+                    "next": "dispatch_wireless",
+                    "reason": "Wireless-infrastructure signals present; route to Wireless specialist.",
+                })
+            # Cloud control-plane signals (CloudTrail / Azure Activity / GCP Audit
+            # / OpenStack Keystone+Neutron / firewall audit)
+            if any(k in u for k in [
+                '"eventname"', '"operationname"', '"useridentity"',
+                '"requestparameters"', "cloudtrail", "azure activity",
+                "panorama:", "checkpoint:", "juniper:",
+                '"iam:createaccesskey"', '"putbucketpolicy"',
+                '"authorizesecuritygroupingress"', '"stoplogging"',
+                '"deletetrail"', '"disablekey"',
+                # OpenStack
+                '"event_type"', "openstack ", "identity.role_assignment",
+                "network.security_group_rule", "compute.instance.create",
+            ]):
+                return _json({
+                    "next": "dispatch_cloud_controlplane",
+                    "reason": "Cloud control-plane signals present (IAM/network/KMS/logging admin actions); route to Cloud Control-Plane specialist.",
+                })
             # Read anomaly_score directly from alert JSON
             m = re.search(r'"anomaly_score":\s*([\d.]+)', u)
             anom = float(m.group(1)) if m else None
@@ -586,6 +735,54 @@ class MockClient(LLMClient):
             burst = '"burst_pattern": true' in u
             unknown_device = '"known": false' in u
             deviations = u.count('"deviations": [')
+            # Privileged-baseline signals
+            unticketed_admin = "high_impact_action_without_change_ticket" in u
+            outside_bastion = "admin_login_outside_bastion_subnet" in u
+            admin_drift = "admin_behavioral_drift" in u
+            is_privileged_role = '"is_privileged": true' in u
+            login_from_bastion = "login_from_bastion_subnet" in u
+            has_admin_normal_signals = (
+                is_privileged_role
+                and login_from_bastion
+                and not (unticketed_admin or outside_bastion or admin_drift)
+            )
+
+            # Privileged-aware paths come first so they short-circuit the
+            # normal logic — the whole point of the privileged baseline
+            # is that admin behavior doesn't follow the retail rules.
+            if unticketed_admin and (outside_bastion or admin_drift):
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.93,
+                    "summary": "Privileged account: high-impact change without ticket + bastion/biometric anomaly — compromised admin pattern.",
+                    "actions": [
+                        {"type": "lock_account", "target": "user_id", "hitl": True, "confidence": 0.93},
+                        {"type": "revoke_sessions", "target": "user_id", "hitl": True, "confidence": 0.93},
+                        {"type": "escalate_to_fraud_team", "target": "user_id", "hitl": True, "confidence": 0.93},
+                    ],
+                })
+            if unticketed_admin:
+                return _json({
+                    "verdict": "suspicious",
+                    "confidence": 0.78,
+                    "summary": "Privileged account ran high-impact action with no change ticket; verify with admin owner.",
+                    "actions": [
+                        {"type": "challenge", "target": "session", "hitl": False, "confidence": 0.78},
+                        {"type": "monitor", "target": "user_id", "hitl": False, "confidence": 0.78},
+                    ],
+                })
+            if has_admin_normal_signals and not (impossible or burst):
+                # Privileged-aware: bastion-subnet admin with no red flags
+                # is normal admin work; bastion enforces device cert + MFA
+                # so unknown-device-fingerprint here is a known artifact
+                # of admin device rotation, not a credential-theft signal.
+                return _json({
+                    "verdict": "benign",
+                    "confidence": 0.88,
+                    "summary": "Activity matches admin's privileged baseline (bastion subnet, no red flags); suppressing retail-baseline FPs.",
+                    "actions": [{"type": "allow", "target": "session", "hitl": False, "confidence": 0.88}],
+                })
+
             if impossible:
                 return _json({
                     "verdict": "malicious",
@@ -630,7 +827,8 @@ class MockClient(LLMClient):
             cmdline_indicators = '"cmdline_indicators": true' in u
             cross_zone_admin = '"cross_zone_admin": true' in u
             file_drift = '"drifted": true' in u
-            severity = sum([ioc_n > 0, susp_pair, cmdline_indicators, cross_zone_admin, file_drift])
+            dns_exfil = '"exfil_likely": true' in u
+            severity = sum([ioc_n > 0, susp_pair, cmdline_indicators, cross_zone_admin, file_drift, dns_exfil])
             if severity >= 3 or (ioc_n > 0 and (susp_pair or cmdline_indicators)):
                 return _json({
                     "verdict": "malicious",
@@ -738,6 +936,350 @@ class MockClient(LLMClient):
                 "confidence": 0.88,
                 "summary": "Transaction within customer baseline; no fraud indicators.",
                 "actions": [{"type": "allow", "target": "transaction_id", "hitl": False, "confidence": 0.88}],
+            })
+
+        # Cloud control-plane specialist verdict
+        if "cloud control-plane agent investigation" in u:
+            iam_risk_match = re.search(r'"risk_score":\s*(\d+)', u)
+            iam_risk = int(iam_risk_match.group(1)) if iam_risk_match else 0
+            grants_public = '"grants_public": true' in u
+            encryption_removed = '"encryption_removed": true' in u
+            opens_internet_sensitive = '"opens_internet_to_sensitive_port": true' in u
+            unknown_peer = '"unknown_peer": true' in u
+            kms_high_risk = '"high_risk": true' in u
+            logging_disabled = '"logging_disabled": true' in u
+            firewall_weakens = '"weakens_posture": true' in u
+            wildcard = '"has_wildcard_policy": true' in u
+            dangerous_role = '"has_dangerous_role_grant": true' in u
+            # K8s + cost-abuse + HSM additions
+            k8s_rbac_widened = '"rbac_widened_to_admin": true' in u
+            k8s_dangerous = '"dangerous_pod_features": ["' in u
+            k8s_exec = '"exec_or_portforward": true' in u
+            burst_pattern = '"burst_pattern": true' in u
+            gpu_burst = '"is_gpu_instance": true' in u and burst_pattern
+            hsm_high_risk = '"hsm_audit"' in u and '"high_risk": true' in u
+
+            if hsm_high_risk:
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.97,
+                    "summary": "HSM key export / delete / audit-disable — outside any legitimate key ceremony. Highest-impact event class.",
+                    "actions": [
+                        {"type": "block", "target": "principal", "hitl": True, "confidence": 0.97},
+                        {"type": "lock_account", "target": "principal", "hitl": True, "confidence": 0.97},
+                        {"type": "escalate", "target": "principal", "hitl": True, "confidence": 0.97},
+                        {"type": "snapshot_forensic", "target": "principal", "hitl": True, "confidence": 0.97},
+                    ],
+                })
+            if k8s_rbac_widened:
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.94,
+                    "summary": "K8s RBAC binding widened to cluster-admin — privilege escalation tradecraft.",
+                    "actions": [
+                        {"type": "block", "target": "principal", "hitl": True, "confidence": 0.94},
+                        {"type": "revoke_sessions", "target": "principal", "hitl": True, "confidence": 0.94},
+                    ],
+                })
+            if gpu_burst or (burst_pattern and not (k8s_exec or k8s_dangerous)):
+                return _json({
+                    "verdict": "malicious" if gpu_burst else "suspicious",
+                    "confidence": 0.92 if gpu_burst else 0.7,
+                    "summary": (
+                        "GPU instance burst — classic post-compromise crypto-mining shape."
+                        if gpu_burst
+                        else "Compute spin-up burst beyond normal admin workflow."
+                    ),
+                    "actions": [
+                        {"type": "block_export", "target": "principal", "hitl": True, "confidence": 0.92 if gpu_burst else 0.7},
+                        {"type": "monitor", "target": "principal", "hitl": False, "confidence": 0.7},
+                    ],
+                })
+
+            severity = sum([
+                iam_risk >= 2 or wildcard or dangerous_role,
+                grants_public or encryption_removed,
+                opens_internet_sensitive or unknown_peer,
+                kms_high_risk,
+                logging_disabled,
+                firewall_weakens,
+                k8s_exec or k8s_dangerous,
+            ])
+
+            if logging_disabled:
+                # Disabling audit logging is never a routine admin task —
+                # treat as malicious-by-default per the system prompt.
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.95,
+                    "summary": "Audit logging disabled — attacker tradecraft (hide tracks before campaign).",
+                    "actions": [
+                        {"type": "block", "target": "principal", "hitl": True, "confidence": 0.95},
+                        {"type": "revoke_sessions", "target": "principal", "hitl": True, "confidence": 0.95},
+                        {"type": "escalate", "target": "principal", "hitl": True, "confidence": 0.95},
+                    ],
+                })
+            if firewall_weakens:
+                # ANY-ANY firewall rule or disabled IPS profile = flat negation
+                # of the perimeter; never legitimate change-control output.
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.92,
+                    "summary": "Firewall posture-weakening rule (ANY-ANY allow / disabled IPS profile).",
+                    "actions": [
+                        {"type": "block", "target": "principal", "hitl": True, "confidence": 0.92},
+                        {"type": "escalate", "target": "principal", "hitl": True, "confidence": 0.92},
+                    ],
+                })
+            if severity >= 3 or (grants_public and opens_internet_sensitive):
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.92,
+                    "summary": "Multiple corroborating control-plane posture-weakening signals; intrusion or insider abuse.",
+                    "actions": [
+                        {"type": "lock_account", "target": "principal", "hitl": True, "confidence": 0.92},
+                        {"type": "escalate", "target": "principal", "hitl": True, "confidence": 0.92},
+                    ],
+                })
+            if severity >= 1:
+                return _json({
+                    "verdict": "suspicious",
+                    "confidence": 0.7,
+                    "summary": "Single posture-weakening signal in control plane; verify against change ticket.",
+                    "actions": [
+                        {"type": "challenge", "target": "principal", "hitl": False, "confidence": 0.7},
+                        {"type": "monitor", "target": "principal", "hitl": False, "confidence": 0.7},
+                    ],
+                })
+            return _json({
+                "verdict": "benign",
+                "confidence": 0.85,
+                "summary": "Control-plane action consistent with routine admin work; no posture weakening.",
+                "actions": [{"type": "allow", "target": "principal", "hitl": False, "confidence": 0.85}],
+            })
+
+        # DLP specialist verdict
+        if "dlp agent investigation" in u:
+            critical_secret = '"critical_secret": true' in u
+            bulk_anomaly = '"is_bulk_anomaly": true' in u
+            egress_anomaly = '"is_egress_anomaly": true' in u
+            external_with_attach = '"has_attachment": true' in u and '"external_count":' in u and '"external_count": 0' not in u
+            hr_risk = '"has_hr_risk": true' in u
+            sensitive_pii_match = re.search(r'"pii_count":\s*(\d+)', u)
+            pii_count = int(sensitive_pii_match.group(1)) if sensitive_pii_match else 0
+
+            if critical_secret:
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.95,
+                    "summary": "Critical secret material in egress payload (private key / AWS key / GitHub token).",
+                    "actions": [
+                        {"type": "block_export", "target": "principal", "hitl": True, "confidence": 0.95},
+                        {"type": "revoke_sessions", "target": "principal", "hitl": True, "confidence": 0.95},
+                        {"type": "snapshot_forensic", "target": "principal", "hitl": True, "confidence": 0.95},
+                    ],
+                })
+            if hr_risk and (bulk_anomaly or egress_anomaly or pii_count >= 5):
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.93,
+                    "summary": "Insider-threat pattern: HR risk flag + bulk-read / egress anomaly. Departing-employee data theft shape.",
+                    "actions": [
+                        {"type": "block_export", "target": "principal", "hitl": True, "confidence": 0.93},
+                        {"type": "revoke_sessions", "target": "principal", "hitl": True, "confidence": 0.93},
+                        {"type": "escalate_to_hr", "target": "principal", "hitl": True, "confidence": 0.93},
+                        {"type": "snapshot_forensic", "target": "principal", "hitl": True, "confidence": 0.93},
+                    ],
+                })
+            severity = sum([
+                bulk_anomaly,
+                egress_anomaly,
+                external_with_attach,
+                pii_count >= 50,
+                hr_risk,
+            ])
+            if severity >= 3:
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.92,
+                    "summary": "Multiple corroborating data-exfil signals; treat as compromised admin smash-grab.",
+                    "actions": [
+                        {"type": "block_export", "target": "principal", "hitl": True, "confidence": 0.92},
+                        {"type": "revoke_sessions", "target": "principal", "hitl": True, "confidence": 0.92},
+                    ],
+                })
+            if severity >= 1:
+                return _json({
+                    "verdict": "suspicious",
+                    "confidence": 0.7,
+                    "summary": "Single data-egress signal; redact + throttle pending review.",
+                    "actions": [
+                        {"type": "redact", "target": "egress_payload", "hitl": False, "confidence": 0.7},
+                        {"type": "throttle", "target": "principal", "hitl": False, "confidence": 0.7},
+                        {"type": "monitor", "target": "principal", "hitl": False, "confidence": 0.7},
+                    ],
+                })
+            return _json({
+                "verdict": "benign",
+                "confidence": 0.85,
+                "summary": "Egress within baseline; no sensitive-data leakage indicators.",
+                "actions": [{"type": "allow", "target": "request", "hitl": False, "confidence": 0.85}],
+            })
+
+        # Email/phishing specialist verdict
+        if "email/phishing agent investigation" in u:
+            display_spoof = '"is_spoof": true' in u
+            macro_attach = re.search(r'"macro":\s*\[\s*"', u) is not None
+            dangerous_attach = re.search(r'"dangerous":\s*\[\s*"', u) is not None
+            lookalike = '"matches": [{"observed":' in u
+            phish_score_match = re.search(r'"phish_lexical_score":\s*(\d+)', u)
+            phish_score = int(phish_score_match.group(1)) if phish_score_match else 0
+            blast_pattern = '"is_blast_pattern": true' in u
+            header_fail_match = re.search(r'"fail_count":\s*(\d+)', u)
+            header_fails = int(header_fail_match.group(1)) if header_fail_match else 0
+
+            severity = sum([
+                display_spoof,
+                macro_attach or dangerous_attach,
+                lookalike,
+                phish_score >= 4,
+                blast_pattern,
+                header_fails >= 2,
+            ])
+            if blast_pattern and header_fails >= 1:
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.94,
+                    "summary": "Internal account blasting external mail with auth fails — sender account is compromised.",
+                    "actions": [
+                        {"type": "lock_account", "target": "internal_sender", "hitl": True, "confidence": 0.94},
+                        {"type": "revoke_sessions", "target": "internal_sender", "hitl": True, "confidence": 0.94},
+                        {"type": "recall_message", "target": "message_id", "hitl": True, "confidence": 0.94},
+                    ],
+                })
+            if severity >= 3 or (display_spoof and (macro_attach or dangerous_attach)):
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.92,
+                    "summary": "Multiple phishing indicators including spoof + dangerous attachment.",
+                    "actions": [
+                        {"type": "quarantine_message", "target": "message_id", "hitl": False, "confidence": 0.92},
+                        {"type": "block", "target": "from_address", "hitl": True, "confidence": 0.92},
+                    ],
+                })
+            if severity >= 1:
+                return _json({
+                    "verdict": "suspicious",
+                    "confidence": 0.7,
+                    "summary": "Single phishing indicator; quarantine pending review.",
+                    "actions": [
+                        {"type": "quarantine_message", "target": "message_id", "hitl": False, "confidence": 0.7},
+                        {"type": "notify_user", "target": "recipient", "hitl": False, "confidence": 0.7},
+                    ],
+                })
+            return _json({
+                "verdict": "benign",
+                "confidence": 0.85,
+                "summary": "No phishing indicators above threshold.",
+                "actions": [{"type": "allow", "target": "message_id", "hitl": False, "confidence": 0.85}],
+            })
+
+        # Mobile-app specialist verdict
+        if "mobile-app agent investigation" in u:
+            tampered = '"tampered": true' in u
+            repackaged = '"repackaged": true' in u
+            pinning_failed = '"ssl_pinning_failed": true' in u
+            sim_swap_recent = '"swap_within_24h": true' in u
+            porting = '"number_porting_in_progress": true' in u
+            overlay = '"screen_overlay_detected": true' in u
+            side_loaded = '"side_loaded": true' in u
+            impossible_velocity = '"impossible_velocity": true' in u
+
+            if (tampered or repackaged) and (sim_swap_recent or porting):
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.94,
+                    "summary": "Mobile-ATO chain: tampered device + recent SIM swap = canonical mobile takeover pattern.",
+                    "actions": [
+                        {"type": "lock_account", "target": "user_id", "hitl": True, "confidence": 0.94},
+                        {"type": "force_logout", "target": "user_id", "hitl": False, "confidence": 0.94},
+                        {"type": "escalate_to_fraud_team", "target": "user_id", "hitl": True, "confidence": 0.94},
+                    ],
+                })
+            severity = sum([
+                tampered, repackaged, pinning_failed, sim_swap_recent, porting,
+                overlay, side_loaded, impossible_velocity,
+            ])
+            if overlay or severity >= 3:
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.92,
+                    "summary": "Mobile device-integrity violation — overlay attack or multiple corroborating tamper signals.",
+                    "actions": [
+                        {"type": "force_logout", "target": "user_id", "hitl": False, "confidence": 0.92},
+                        {"type": "lock_account", "target": "user_id", "hitl": True, "confidence": 0.92},
+                    ],
+                })
+            if severity >= 1:
+                return _json({
+                    "verdict": "suspicious",
+                    "confidence": 0.7,
+                    "summary": "Single mobile-integrity signal; force step-up auth on next critical action.",
+                    "actions": [
+                        {"type": "challenge", "target": "session", "hitl": False, "confidence": 0.7},
+                        {"type": "monitor", "target": "user_id", "hitl": False, "confidence": 0.7},
+                    ],
+                })
+            return _json({
+                "verdict": "benign",
+                "confidence": 0.85,
+                "summary": "Mobile device integrity within baseline.",
+                "actions": [{"type": "allow", "target": "session", "hitl": False, "confidence": 0.85}],
+            })
+
+        # Wireless specialist verdict
+        if "wireless agent investigation" in u:
+            rogue_with_authorized = '"rogue_with_authorized_ssid": true' in u
+            twin_targets_pos = '"targets_pos_ssid": true' in u and '"twin_match": true' in u
+            twin_match = '"twin_match": true' in u
+            captive_portal = '"captive_portal": true' in u
+            burst = '"burst_pattern": true' in u
+            wpa_active = '"active_attack": true' in u
+            if twin_targets_pos or rogue_with_authorized:
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.94,
+                    "summary": "Rogue AP impersonating authorized SSID — physical-presence attack on bank infrastructure.",
+                    "actions": [
+                        {"type": "block", "target": "bssid", "hitl": True, "confidence": 0.94},
+                        {"type": "escalate", "target": "physical_security", "hitl": True, "confidence": 0.94},
+                    ],
+                })
+            severity = sum([twin_match, captive_portal, burst, wpa_active])
+            if severity >= 2 or wpa_active:
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.9,
+                    "summary": "Active wireless attack (WPA capture / evil-twin with captive portal / deauth flood).",
+                    "actions": [
+                        {"type": "block", "target": "bssid", "hitl": True, "confidence": 0.9},
+                    ],
+                })
+            if severity >= 1:
+                return _json({
+                    "verdict": "suspicious",
+                    "confidence": 0.7,
+                    "summary": "Single wireless-attack indicator; locate AP via walkdown.",
+                    "actions": [
+                        {"type": "monitor", "target": "bssid", "hitl": False, "confidence": 0.7},
+                        {"type": "escalate", "target": "physical_security", "hitl": True, "confidence": 0.7},
+                    ],
+                })
+            return _json({
+                "verdict": "benign",
+                "confidence": 0.85,
+                "summary": "Wireless event within baseline; likely guest device hotspot or misconfiguration.",
+                "actions": [{"type": "allow", "target": "bssid", "hitl": False, "confidence": 0.85}],
             })
 
         # Vulnerability discovery summary

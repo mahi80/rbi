@@ -165,7 +165,7 @@ def mfa_failure_pattern(failure_history: list[float]) -> ToolResult:
 def run_all_tools(alert: dict) -> list[ToolResult]:
     # Lazy import — biometrics module re-exports the same ToolResult
     # shape so the auth agent's _summarize() picks it up uniformly.
-    from .biometrics import behavioral_baseline_diff
+    from .biometrics import behavioral_baseline_diff, privileged_user_baseline_check
     results = [
         impossible_travel(
             alert.get("prev_geo"),
@@ -175,6 +175,11 @@ def run_all_tools(alert: dict) -> list[ToolResult]:
         device_fingerprint_diff(alert.get("user_id"), alert.get("device_fingerprint")),
         peer_baseline(alert.get("user_role"), alert.get("observed", {})),
         mfa_failure_pattern(alert.get("mfa_failures", [])),
+        privileged_user_baseline_check(
+            alert.get("user_id"),
+            alert.get("user_role"),
+            alert.get("observed", {}),
+        ),
     ]
     # Behavioral biometrics — only run if telemetry is present in the alert
     if alert.get("behavioral_telemetry"):

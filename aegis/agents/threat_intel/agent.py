@@ -59,7 +59,9 @@ class ThreatIntelAgent:
                            include_misp: bool = False,
                            misp_since: Optional[str] = None,
                            include_rf: bool = False,
-                           rf_entity_types: Optional[list[str]] = None) -> dict:
+                           rf_entity_types: Optional[list[str]] = None,
+                           include_tenable: bool = False,
+                           tenable_severity: str = "medium") -> dict:
         """Pull from configured feeds and merge into the store. Returns
         per-source counts plus the resulting store stats.
         """
@@ -83,6 +85,10 @@ class ThreatIntelAgent:
             iocs = feeds.pull_recorded_future(entity_types=rf_entity_types)
             n = self._store.add_many(iocs)
             results["recorded_future"] = n
+        if include_tenable:
+            iocs = feeds.pull_tenable(severity_threshold=tenable_severity)
+            n = self._store.add_many(iocs)
+            results["tenable"] = n
         return {
             "added": results,
             "total_active": self._store.stats().total,

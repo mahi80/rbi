@@ -217,6 +217,66 @@ def aml_structuring_check(recent_amounts_inr: list[float] | None,
     }, weight="high" if structuring_pattern else "low")
 
 
+# ---- SWIFT-specific check (LAU verification, RMA changes) ----------
+
+# SWIFT's critical event classes that aren't visible to a generic
+# fraud check: LAU (Local Authentication) MAC verification failures,
+# RMA (Relationship Management Application) authorization changes,
+# Alliance Access user role grants, BIC-blacklist hits.
+
+_SWIFT_CRITICAL_EVENTS = {
+    "lau:mac_verification_fail",
+    "rma:authorization_added",
+    "rma:authorization_removed",
+    "alliance:user_role_grant",
+    "alliance:user_login_failed_burst",
+    "fin:bic_blacklist_hit",
+    "fin:mt103_amount_above_internal_threshold",
+}
+
+
+def swift_specific_check(alert: dict) -> ToolResult:
+    """Reads SWIFT-specific event flags. Most banks log these via
+    SWIFT Alliance Access -> SIEM; the orchestrator pre-routes by
+    rail=SWIFT into here.
+    """
+    rail = (alert.get("rail") or "").upper()
+    if rail != "SWIFT":
+        return ToolResult(name="swift_specific", data={"rail": rail, "tracked": False}, weight="low")
+
+    event_type = alert.get("swift_event_type") or ""
+    bic = alert.get("beneficiary_bic") or ""
+    mac_fail = alert.get("lau_mac_verification_failed", False)
+    rma_change = alert.get("rma_change", False)
+    bic_blacklisted = alert.get("bic_blacklisted", False)
+
+    severity = sum([
+        event_type in _SWIFT_CRITICAL_EVENTS,
+        mac_fail,
+        rma_change,
+        bic_blacklisted,
+    ])
+
+    if mac_fail or bic_blacklisted:
+        weight = "high"
+    elif rma_change:
+        weight = "high"
+    elif severity >= 1:
+        weight = "medium"
+    else:
+        weight = "low"
+
+    return ToolResult(name="swift_specific", data={
+        "rail": "SWIFT",
+        "event_type": event_type,
+        "beneficiary_bic": bic,
+        "lau_mac_verification_failed": mac_fail,
+        "rma_change": rma_change,
+        "bic_blacklisted": bic_blacklisted,
+        "severity": severity,
+    }, weight=weight)
+
+
 def run_all_tools(alert: dict) -> list[ToolResult]:
     return [
         mule_pattern_check(alert.get("beneficiary_account")),
@@ -235,4 +295,5 @@ def run_all_tools(alert: dict) -> list[ToolResult]:
             alert.get("amount_inr"),
         ),
         aml_structuring_check(alert.get("recent_amounts_inr")),
+        swift_specific_check(alert),
     ]

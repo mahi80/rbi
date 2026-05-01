@@ -35,6 +35,12 @@ def _summarize(r: tools.ToolResult) -> str:
         return f"failures={r.data.get('failures')} burst={r.data.get('burst_pattern')}"
     if r.name == "behavioral_biometrics":
         return f"drift_score={r.data.get('drift_score', 'n/a')} severe={r.data.get('drift_severe')}"
+    if r.name == "privileged_baseline":
+        if r.data.get("is_privileged"):
+            return (f"role={r.data.get('role')} "
+                    f"red_flags={r.data.get('red_flags', [])} "
+                    f"expected_admin_signals={r.data.get('expected_admin_signals', [])}")
+        return f"role={r.data.get('role')} privileged=False"
     return "tool_result"
 
 

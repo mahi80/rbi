@@ -30,6 +30,14 @@ ActionType = Literal[
     "trigger_self_heal",
     "escalate_to_fraud_team",
     "hold",
+    "redact",
+    "block_export",
+    "quarantine_message",
+    "recall_message",
+    "force_logout",
+    "rotate_credential",
+    "escalate_to_hr",
+    "snapshot_forensic",
 ]
 
 
