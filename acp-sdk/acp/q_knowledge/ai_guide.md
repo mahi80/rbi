@@ -62,7 +62,7 @@ Resolution order:
 
 **BU scoping**: `bu_head` is pinned to a `bu_name`. `POST /api/onboarding/{id}/bu-approve` refuses cross-BU approvals; `GET /api/onboarding` scopes the list by `bu_name`. admin/cio bypass.
 
-**Login allowlist** (`ALLOWED_EMAILS` env var, separate from role assignment): comma-separated; entries may be exact emails (`alice@bank.com`) or domain suffixes (`@bank.com`). Empty = open SSO. Adding to `/admin/users` ≠ allowing login — orthogonal gates.
+**Login allowlist** (separate from role assignment, controls who can sign in): two sources, additive (DB ∪ env). DB-managed via `/admin/users` → Login allowlist tab (alembic 047 `login_allowlist` table); env-var `ALLOWED_EMAILS` legacy. Both accept exact emails or `@suffix` patterns. Both empty = open SSO. Adding to `/admin/users` (User roles tab) ≠ allowing login — orthogonal gates.
 
 ## ACPSwarm — fleet of 200+ agents under one budget
 

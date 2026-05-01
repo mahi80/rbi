@@ -1,32 +1,36 @@
 /**
- * AdminUsers — admin-only user role management.
+ * AdminUsers — admin-only user-management page with two tabs:
  *
- * Lists every email → role mapping (DB rows + env-var fallback flagged
- * separately) and lets the admin upsert / delete DB-managed rows. Env-
- * var rows are read-only here — to remove them, edit the env on the prod
- * VM (ACP_ADMIN_EMAILS / ACP_CIO_EMAILS / ACP_BU_HEAD_EMAILS).
+ *  1. **User roles** — alembic 045 user_role_mapping. Decides what
+ *     someone can DO once they're signed in.
+ *  2. **Login allowlist** — alembic 047 login_allowlist (UI-managed)
+ *     plus the legacy ALLOWED_EMAILS env-var snapshot. Decides who
+ *     CAN sign in at all. Empty allowlist (DB + env both empty) =
+ *     open SSO.
  *
- * Backed by GET / POST / DELETE /api/admin/users (alembic 045 +
- * require_role('admin', human_only=True) on every endpoint).
+ * Both layers are orthogonal — adding to one doesn't grant the other.
+ * Env-var rows are read-only here; edit on the prod VM to change.
  */
 import { useEffect, useState } from 'react';
 import {
-  Button, Form, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip,
-  Typography, Popconfirm, message,
+  Button, Form, Input, Modal, Select, Space, Switch, Table, Tabs, Tag,
+  Tooltip, Typography, Popconfirm, message, Alert,
 } from 'antd';
 import {
   EditOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined,
+  TeamOutlined, KeyOutlined,
 } from '@ant-design/icons';
 import api from '../api/client';
 import type { UserRole } from '../api/hooks/useAuth';
 
 const { Title, Text } = Typography;
 
+// ── User-role tab ───────────────────────────────────────────────────────
+
 interface UserRow {
   email: string;
   role: UserRole;
   bu_name: string | null;
-  /** alembic 046 — non-destructive disable. Env-var rows synthesize true. */
   enabled: boolean;
   created_at: string | null;
   created_by: string | null;
@@ -48,7 +52,7 @@ const ROLE_COLORS: Record<UserRole, string> = {
   admin: 'purple',
 };
 
-export default function AdminUsers() {
+function RolesTab() {
   const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<UserRow | null>(null);
@@ -101,7 +105,6 @@ export default function AdminUsers() {
     }
   };
 
-  /** Flip the enabled flag on a DB row. Env-var rows can't be toggled. */
   const onToggle = async (row: UserRow) => {
     if (row.source === 'env') {
       message.warning('Env-var rows are always active. Edit env on prod VM to remove.');
@@ -113,7 +116,6 @@ export default function AdminUsers() {
       message.success(newVal ? `Enabled ${row.email}` : `Disabled ${row.email}`);
       load();
     } catch (e: unknown) {
-      // Self-disable guard returns 403 with a friendly message — surface it.
       const msg =
         (e as { response?: { data?: { error?: string } } })?.response?.data?.error
         || (e instanceof Error ? e.message : 'toggle failed');
@@ -160,9 +162,7 @@ export default function AdminUsers() {
       dataIndex: 'role',
       key: 'role',
       render: (r: UserRole, row: UserRow) => (
-        <Tag color={row.enabled ? (ROLE_COLORS[r] || 'default') : 'default'}>
-          {r}
-        </Tag>
+        <Tag color={row.enabled ? (ROLE_COLORS[r] || 'default') : 'default'}>{r}</Tag>
       ),
       filters: ROLE_OPTIONS.map(o => ({ text: o.value, value: o.value })),
       onFilter: (v: unknown, row: UserRow) => row.role === v,
@@ -180,30 +180,14 @@ export default function AdminUsers() {
       width: 90,
       render: (en: boolean, row: UserRow) => {
         const sw = (
-          <Switch
-            checked={en}
-            disabled={row.source === 'env'}
-            onChange={() => onToggle(row)}
-            size="small"
-          />
+          <Switch checked={en} disabled={row.source === 'env'} onChange={() => onToggle(row)} size="small" />
         );
         if (row.source === 'env') {
-          return (
-            <Tooltip title="Env-var rows are always active. Edit env on prod VM to remove.">
-              {sw}
-            </Tooltip>
-          );
+          return <Tooltip title="Env-var rows are always active. Edit env on prod VM to remove.">{sw}</Tooltip>;
         }
-        return (
-          <Tooltip title={en ? 'Disable this role grant (non-destructive)' : 'Re-enable this role grant'}>
-            {sw}
-          </Tooltip>
-        );
+        return <Tooltip title={en ? 'Disable this role grant (non-destructive)' : 'Re-enable this role grant'}>{sw}</Tooltip>;
       },
-      filters: [
-        { text: 'Active', value: true },
-        { text: 'Disabled', value: false },
-      ],
+      filters: [{ text: 'Active', value: true }, { text: 'Disabled', value: false }],
       onFilter: (v: unknown, row: UserRow) => row.enabled === v,
     },
     {
@@ -211,9 +195,7 @@ export default function AdminUsers() {
       dataIndex: 'source',
       key: 'source',
       render: (s: 'db' | 'env', row: UserRow) => {
-        if (s === 'db' && !row.enabled) {
-          return <Tag color="red">disabled</Tag>;
-        }
+        if (s === 'db' && !row.enabled) return <Tag color="red">disabled</Tag>;
         return <Tag color={s === 'db' ? 'green' : 'orange'}>{s}</Tag>;
       },
     },
@@ -231,27 +213,19 @@ export default function AdminUsers() {
       width: 160,
       render: (_: unknown, row: UserRow) => (
         <Space size="small">
-          <Button
-            type="text"
-            size="small"
-            icon={<EditOutlined />}
-            onClick={() => startEdit(row)}
+          <Button type="text" size="small" icon={<EditOutlined />} onClick={() => startEdit(row)}
             disabled={row.source === 'env'}
-            title={row.source === 'env' ? 'Env-var row — edit on prod VM' : 'Edit'}
-          >
+            title={row.source === 'env' ? 'Env-var row — edit on prod VM' : 'Edit'}>
             Edit
           </Button>
           {row.source === 'db' && (
             <Popconfirm
               title="Remove this role mapping?"
-              description={`The user will fall back to env-var lists or 'developer'.`}
+              description="The user will fall back to env-var lists or 'developer'."
               onConfirm={() => onDelete(row.email)}
-              okText="Remove"
-              cancelText="Cancel"
+              okText="Remove" cancelText="Cancel"
             >
-              <Button type="text" size="small" danger icon={<DeleteOutlined />}>
-                Remove
-              </Button>
+              <Button type="text" size="small" danger icon={<DeleteOutlined />}>Remove</Button>
             </Popconfirm>
           )}
         </Space>
@@ -263,30 +237,18 @@ export default function AdminUsers() {
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
         <div>
-          <Title level={3} style={{ margin: 0 }}>User role management</Title>
+          <Title level={4} style={{ margin: 0 }}>User role management</Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            DB rows take precedence over env vars. Pin a bu_head to a BU
-            so they only see / approve their own BU's onboarding requests.
+            DB rows take precedence over env vars. Pin a bu_head to a BU so they only see / approve their own BU's onboarding requests.
           </Text>
         </div>
         <Space>
-          <Button icon={<ReloadOutlined />} onClick={load}>
-            Refresh
-          </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={startCreate}>
-            Add user
-          </Button>
+          <Button icon={<ReloadOutlined />} onClick={load}>Refresh</Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={startCreate}>Add user</Button>
         </Space>
       </div>
 
-      <Table
-        rowKey="email"
-        loading={loading}
-        dataSource={users}
-        columns={columns}
-        size="small"
-        pagination={{ pageSize: 25 }}
-      />
+      <Table rowKey="email" loading={loading} dataSource={users} columns={columns} size="small" pagination={{ pageSize: 25 }} />
 
       <Modal
         title={editing ? `Edit ${editing.email}` : 'Add user'}
@@ -296,43 +258,316 @@ export default function AdminUsers() {
         okText={editing ? 'Save' : 'Add'}
       >
         <Form form={form} layout="vertical" onFinish={onFinish}>
-          <Form.Item
-            label="Email"
-            name="email"
-            rules={[
-              { required: true, message: 'Email is required' },
-              { type: 'email', message: 'Must be a valid email' },
-            ]}
-          >
+          <Form.Item label="Email" name="email"
+            rules={[{ required: true, message: 'Email is required' },
+                    { type: 'email', message: 'Must be a valid email' }]}>
             <Input disabled={!!editing} placeholder="alice@bank.com" />
           </Form.Item>
-          <Form.Item
-            label="Role"
-            name="role"
-            rules={[{ required: true, message: 'Role is required' }]}
-          >
+          <Form.Item label="Role" name="role" rules={[{ required: true, message: 'Role is required' }]}>
             <Select options={ROLE_OPTIONS} />
           </Form.Item>
-          <Form.Item
-            label="BU pin (required for bu_head)"
-            name="bu_name"
+          <Form.Item label="BU pin (required for bu_head)" name="bu_name"
             tooltip="Restricts this bu_head to a single BU's onboarding requests. Leave empty for cio / admin / developer."
             dependencies={['role']}
-            rules={[
-              ({ getFieldValue }) => ({
-                validator(_, value) {
-                  if (getFieldValue('role') === 'bu_head' && !value) {
-                    return Promise.reject(new Error('bu_name required for role=bu_head'));
-                  }
-                  return Promise.resolve();
-                },
-              }),
-            ]}
-          >
+            rules={[({ getFieldValue }) => ({
+              validator(_, value) {
+                if (getFieldValue('role') === 'bu_head' && !value) {
+                  return Promise.reject(new Error('bu_name required for role=bu_head'));
+                }
+                return Promise.resolve();
+              },
+            })]}>
             <Input placeholder="treasury / lending / retail / ..." />
           </Form.Item>
         </Form>
       </Modal>
+    </div>
+  );
+}
+
+// ── Login-allowlist tab ─────────────────────────────────────────────────
+
+interface AllowlistRow {
+  entry: string;
+  description: string | null;
+  enabled: boolean;
+  created_at: string | null;
+  created_by: string | null;
+  updated_at: string | null;
+  source: 'db' | 'env';
+}
+
+function LoginAllowlistTab() {
+  const [entries, setEntries] = useState<AllowlistRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState<AllowlistRow | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [form] = Form.useForm();
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const r = await api.get('/api/admin/login-allowlist');
+      setEntries((r.data?.entries || []) as AllowlistRow[]);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'failed to load allowlist';
+      message.error(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const onFinish = async (values: { entry: string; description?: string }) => {
+    try {
+      await api.post('/api/admin/login-allowlist', {
+        entry: values.entry.trim().toLowerCase(),
+        description: values.description?.trim() || null,
+      });
+      message.success(editing ? 'Entry updated' : 'Entry added');
+      setEditing(null);
+      setCreating(false);
+      form.resetFields();
+      load();
+    } catch (e: unknown) {
+      const msg =
+        (e as { response?: { data?: { error?: string } } })?.response?.data?.error
+        || (e instanceof Error ? e.message : 'save failed');
+      message.error(msg);
+    }
+  };
+
+  const onDelete = async (entry: string) => {
+    try {
+      await api.delete(`/api/admin/login-allowlist/${encodeURIComponent(entry)}`);
+      message.success('Removed');
+      load();
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'delete failed';
+      message.error(msg);
+    }
+  };
+
+  const onToggle = async (row: AllowlistRow) => {
+    if (row.source === 'env') {
+      message.warning('Env-var entries are always active. Edit ALLOWED_EMAILS on prod VM to remove.');
+      return;
+    }
+    try {
+      const r = await api.post(`/api/admin/login-allowlist/${encodeURIComponent(row.entry)}/toggle`);
+      const newVal = r.data?.enabled;
+      message.success(newVal ? `Enabled ${row.entry}` : `Disabled ${row.entry}`);
+      load();
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'toggle failed';
+      message.error(msg);
+    }
+  };
+
+  const startEdit = (row: AllowlistRow) => {
+    if (row.source === 'env') {
+      message.warning('Env-var entries are read-only here. Edit ALLOWED_EMAILS on the prod VM.');
+      return;
+    }
+    setEditing(row);
+    form.setFieldsValue({ entry: row.entry, description: row.description || '' });
+  };
+
+  const startCreate = () => {
+    setCreating(true);
+    form.resetFields();
+  };
+
+  const cancel = () => {
+    setEditing(null);
+    setCreating(false);
+    form.resetFields();
+  };
+
+  // Detect "open SSO" — both DB and env empty.
+  const dbEntries = entries.filter(e => e.source === 'db' && e.enabled);
+  const envEntries = entries.filter(e => e.source === 'env');
+  const openSSO = dbEntries.length === 0 && envEntries.length === 0;
+
+  const columns = [
+    {
+      title: 'Entry',
+      dataIndex: 'entry',
+      key: 'entry',
+      render: (e: string, row: AllowlistRow) => (
+        <Space>
+          <Text code style={{ opacity: row.enabled ? 1 : 0.55 }}>{e}</Text>
+          {e.startsWith('@') && <Tag color="purple" style={{ fontSize: 10 }}>suffix</Tag>}
+        </Space>
+      ),
+      sorter: (a: AllowlistRow, b: AllowlistRow) => a.entry.localeCompare(b.entry),
+    },
+    {
+      title: 'Description',
+      dataIndex: 'description',
+      key: 'description',
+      render: (d: string | null) => d ? <Text style={{ fontSize: 12 }}>{d}</Text> : <Text type="secondary">—</Text>,
+    },
+    {
+      title: 'Active',
+      dataIndex: 'enabled',
+      key: 'enabled',
+      width: 90,
+      render: (en: boolean, row: AllowlistRow) => {
+        const sw = (
+          <Switch checked={en} disabled={row.source === 'env'} onChange={() => onToggle(row)} size="small" />
+        );
+        if (row.source === 'env') {
+          return <Tooltip title="Env-var entries are always active. Edit ALLOWED_EMAILS on prod VM.">{sw}</Tooltip>;
+        }
+        return <Tooltip title={en ? 'Disable (non-destructive)' : 'Re-enable'}>{sw}</Tooltip>;
+      },
+    },
+    {
+      title: 'Source',
+      dataIndex: 'source',
+      key: 'source',
+      render: (s: 'db' | 'env', row: AllowlistRow) => {
+        if (s === 'db' && !row.enabled) return <Tag color="red">disabled</Tag>;
+        return <Tag color={s === 'db' ? 'green' : 'orange'}>{s}</Tag>;
+      },
+    },
+    {
+      title: 'Updated',
+      dataIndex: 'updated_at',
+      key: 'updated_at',
+      render: (u: string | null) => u
+        ? <Text style={{ fontSize: 11 }}>{new Date(u).toLocaleString()}</Text>
+        : <Text type="secondary">—</Text>,
+    },
+    {
+      title: 'Actions',
+      key: 'actions',
+      width: 160,
+      render: (_: unknown, row: AllowlistRow) => (
+        <Space size="small">
+          <Button type="text" size="small" icon={<EditOutlined />} onClick={() => startEdit(row)}
+            disabled={row.source === 'env'}
+            title={row.source === 'env' ? 'Env-var row — edit on prod VM' : 'Edit'}>
+            Edit
+          </Button>
+          {row.source === 'db' && (
+            <Popconfirm
+              title="Remove this allowlist entry?"
+              description="The entry will fall back to env-var match (if any) or open SSO if both are empty."
+              onConfirm={() => onDelete(row.entry)}
+              okText="Remove" cancelText="Cancel"
+            >
+              <Button type="text" size="small" danger icon={<DeleteOutlined />}>Remove</Button>
+            </Popconfirm>
+          )}
+        </Space>
+      ),
+    },
+  ];
+
+  return (
+    <div>
+      {openSSO && (
+        <Alert
+          type="warning"
+          showIcon
+          message="Open SSO is currently active"
+          description={
+            <span>
+              No allowlist entries (DB or env var) are configured. Anyone with a Google or Microsoft account can
+              currently sign in. Add at least one entry below to restrict — they're additive (DB ∪ env). Empty
+              allowlist = open SSO, which preserves day-zero deployment.
+            </span>
+          }
+          style={{ marginBottom: 16 }}
+        />
+      )}
+
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+        <div>
+          <Title level={4} style={{ margin: 0 }}>Login allowlist</Title>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            Who's permitted to complete OAuth login. Use exact emails (alice@bank.com)
+            or domain suffixes (@bank.com — matches everyone at that domain). DB ∪ env-var ALLOWED_EMAILS.
+          </Text>
+        </div>
+        <Space>
+          <Button icon={<ReloadOutlined />} onClick={load}>Refresh</Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={startCreate}>Add entry</Button>
+        </Space>
+      </div>
+
+      <Table rowKey="entry" loading={loading} dataSource={entries} columns={columns} size="small" pagination={{ pageSize: 25 }} />
+
+      <Modal
+        title={editing ? `Edit ${editing.entry}` : 'Add allowlist entry'}
+        open={!!editing || creating}
+        onCancel={cancel}
+        onOk={() => form.submit()}
+        okText={editing ? 'Save' : 'Add'}
+      >
+        <Form form={form} layout="vertical" onFinish={onFinish}>
+          <Form.Item
+            label="Entry"
+            name="entry"
+            tooltip="Either an exact email (alice@bank.com) or a domain suffix starting with @ (@bank.com)."
+            rules={[
+              { required: true, message: 'Entry is required' },
+              {
+                validator(_, value) {
+                  const v = String(value || '').trim().toLowerCase();
+                  if (!v.includes('@')) {
+                    return Promise.reject(new Error('Must contain @'));
+                  }
+                  if (v.startsWith('@') && !v.slice(1).includes('.')) {
+                    return Promise.reject(new Error('Suffix must be like @example.com'));
+                  }
+                  return Promise.resolve();
+                },
+              },
+            ]}
+          >
+            <Input disabled={!!editing} placeholder="alice@bank.com or @bank.com" />
+          </Form.Item>
+          <Form.Item label="Description (optional)" name="description">
+            <Input placeholder="e.g. Treasury team domain" />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </div>
+  );
+}
+
+// ── Top-level page (Tabs) ───────────────────────────────────────────────
+
+export default function AdminUsers() {
+  return (
+    <div>
+      <Title level={3} style={{ marginTop: 0 }}>Admin · users</Title>
+      <Text type="secondary" style={{ fontSize: 12 }}>
+        Two orthogonal layers: <b>Login allowlist</b> decides who can sign in;{' '}
+        <b>User roles</b> decides what they can do once they're in.
+      </Text>
+      <Tabs
+        defaultActiveKey="roles"
+        style={{ marginTop: 12 }}
+        items={[
+          {
+            key: 'roles',
+            label: <span><TeamOutlined /> User roles</span>,
+            children: <RolesTab />,
+          },
+          {
+            key: 'allowlist',
+            label: <span><KeyOutlined /> Login allowlist</span>,
+            children: <LoginAllowlistTab />,
+          },
+        ]}
+      />
     </div>
   );
 }

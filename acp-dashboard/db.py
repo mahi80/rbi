@@ -1941,6 +1941,53 @@ class UserRoleMappingModel(Base):
         }
 
 
+class LoginAllowlistModel(Base):
+    """DB-managed login allowlist (alembic 047).
+
+    Each row is one entry permitted to complete OAuth login. Entries may
+    be either an exact email (``alice@bank.com``) or a domain-suffix
+    pattern starting with ``@`` (``@bank.com`` matches everyone with that
+    suffix). ``_email_allowed()`` accepts the union of DB enabled rows
+    and the legacy env-var ``ALLOWED_EMAILS``; when both are empty the
+    dashboard falls back to open SSO (any signed-in account permitted).
+
+    Columns:
+        entry        — primary key, lower-cased on write. Either email
+                       or @suffix.
+        description  — optional human note, surfaced in the admin UI.
+        enabled      — non-destructive disable flag (matches the
+                       v60.16 user_role_mapping pattern). Disabled rows
+                       are treated as absent by the matcher.
+        created_at / updated_at / created_by — audit.
+    """
+    __tablename__ = "login_allowlist"
+
+    entry = Column(String(255), primary_key=True)
+    description = Column(String(512), nullable=True)
+    enabled = Column(
+        Boolean, nullable=False, default=True,
+        server_default=text("true"), index=True,
+    )
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+    created_by = Column(String(255), nullable=True)
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "entry": self.entry,
+            "description": self.description,
+            "enabled": bool(self.enabled),
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "created_by": self.created_by,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
 def _loads(raw: str | None) -> dict | list:
     """Defensive json.loads for Text columns holding JSON — used by v46 models."""
     if not raw:
