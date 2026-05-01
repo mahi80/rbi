@@ -5539,6 +5539,57 @@ async def q_smart_interview(request: Request):
     return step
 
 
+# ── v60.15 Q journey conductor ───────────────────────────────────────────
+# Phase 5a: a "journey" is a named, ordered sequence of platform setup
+# steps with explicit completion criteria. Each step is one of three
+# types — AUTO (Q does it via API), GUIDED (Q opens a smart-interview),
+# DIRECTED (Q points the user at a page).
+#
+# State is computed live from the DB on every fetch — no client-side
+# state to drift. The user can leave mid-journey and come back next day;
+# their progress is computed fresh from the data.
+#
+# Phase 5a ships only the canonical "first-agent-live" journey. Phase
+# 5d will add EU AI Act Compliance and Cyber Risk Hardening + auto-
+# suggest based on org signals.
+@app.get("/api/ai/q/journey",
+         dependencies=[Depends(require_api_key)])
+async def list_journeys():
+    """List all available journeys (compact summaries for the picker)."""
+    try:
+        import q_journey as _qj
+        return {"journeys": _qj.list_journeys()}
+    except Exception as exc:
+        logger.warning(f"[Q-journey] list crashed: {exc}")
+        from starlette.responses import JSONResponse
+        return JSONResponse(status_code=500, content={
+            "error": "journey_list_error",
+        })
+
+
+@app.get("/api/ai/q/journey/{journey_id}/state",
+         dependencies=[Depends(require_api_key)])
+async def get_journey_state(journey_id: str):
+    """Compute the live state of a journey for the org. Each step's
+    completion check runs as a deterministic DB query — no caching, no
+    stale state."""
+    from starlette.responses import JSONResponse
+    if not _db_available:
+        return JSONResponse(status_code=503, content={
+            "error": "db_unavailable",
+        })
+    try:
+        import q_journey as _qj
+        with _db_session() as s:
+            state = _qj.compute_journey_state(s, journey_id)
+        return state
+    except Exception as exc:
+        logger.warning(f"[Q-journey] state crashed: {exc}")
+        return JSONResponse(status_code=500, content={
+            "error": "journey_state_error",
+        })
+
+
 @app.post("/api/onboarding")
 async def submit_onboarding(request: Request):
     user, role = _get_user_role(request)
