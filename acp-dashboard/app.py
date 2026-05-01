@@ -1695,7 +1695,29 @@ async def create_incident(request: Request):
         )
         s.add(inc)
         s.commit()
-        return {"status": "created", "id": inc.id}
+
+        # ── Day 2 of FM Sitharaman work stream: auto-dispatch to CERT-In ──
+        # Material incidents (P1/P2) auto-trigger a regulator dispatch.
+        # The reporter records an audit row for every attempt — success,
+        # failure, or skipped (no webhook configured / below threshold).
+        # Sync but with a 5s timeout — incident creation gets +0-5s.
+        report_result: dict | None = None
+        try:
+            import cert_in_reporter as _cir
+            report_result = _cir.report_incident(
+                s,
+                inc.id,
+                dispatched_by=body.get("submitted_by") or "system",
+            )
+        except Exception as exc:  # pragma: no cover — defensive
+            logger.warning(f"[CERT-In] auto-dispatch crashed: {exc}")
+            report_result = {"status": "internal_error", "error": str(exc)[:256]}
+
+        return {
+            "status": "created",
+            "id": inc.id,
+            "regulator_dispatch": report_result,
+        }
 
 
 # ── Customer Complaints (RBI Rec 18) ─────────────────────
@@ -2876,6 +2898,66 @@ async def eu_ai_act_pack_generate(agent_id: str, request: Request):
                 "X-EU-AI-Act-Pack-Articles": ",".join(metadata.get("articles_included") or []),
             },
         )
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── CERT-In Auto-Reporting (Day 2 of FM Sitharaman work stream) ────────
+#
+# Closes the "act" half of the FM's "identify and act" by giving
+# operators a manual retry endpoint + a history endpoint for every
+# regulator dispatch attempt. The auto-trigger is wired into POST
+# /api/incidents above (P1/P2 dispatch on creation by default).
+@app.post("/api/incidents/{incident_id}/report-cert-in",
+          dependencies=[Depends(require_api_key)])
+async def manual_cert_in_report(incident_id: str, request: Request):
+    """Manually dispatch (or retry) a CERT-In report for one incident.
+
+    Useful when the auto-trigger fired with status='failed' (webhook
+    timeout / 5xx) and the operator wants to retry, or when severity
+    was below threshold but the operator decides it's material after
+    review.
+
+    Body (optional)::
+
+        {"force": true, "exported_by": "ciso@bank.com"}
+
+    ``force=true`` over-rides the severity threshold check.
+    """
+    try:
+        body: dict = {}
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        actor = str(body.get("exported_by") or "operator")
+        force = bool(body.get("force"))
+
+        import cert_in_reporter as _cir
+        with _db_session() as s:
+            result = _cir.report_incident(
+                s, incident_id,
+                dispatched_by=actor,
+                force=force,
+            )
+        if result["status"] == "incident_not_found":
+            return JSONResponse(result, status_code=404)
+        return result
+    except Exception as e:
+        logger.warning(f"[CERT-In] manual dispatch crashed: {e}")
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/incidents/{incident_id}/reports",
+         dependencies=[Depends(require_api_key)])
+async def get_incident_report_history(incident_id: str):
+    """Return the dispatch history for one incident — RBI Rec 22 +
+    Rec 24 audit trail."""
+    try:
+        import cert_in_reporter as _cir
+        with _db_session() as s:
+            rows = _cir.report_history_for_incident(s, incident_id)
+        return {"incident_id": incident_id, "reports": rows, "total": len(rows)}
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 
