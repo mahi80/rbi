@@ -1,0 +1,205 @@
+"""SOC Orchestrator — the entry point for every alert."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Optional
+
+from ..deception.honeytoken_monitor import HoneytokenMonitor
+from ..perimeter.agent import PerimeterAgent
+from ..shared.audit import AuditLog
+from ..shared.evidence_chain import (
+    EvidenceChain,
+    EvidenceItem,
+    ReasoningStep,
+    RecommendedAction,
+)
+from ..shared.injection_defense import SYSTEM_PROMPT_PREAMBLE, wrap_untrusted
+from ..shared.llm_client import LLMClient, parse_json
+from .voting import vote
+
+
+_SYSTEM_PROMPT_FILE = Path(__file__).parent / "system_prompt.md"
+
+
+def _build_system_prompt() -> str:
+    return SYSTEM_PROMPT_PREAMBLE + "\n\n" + _SYSTEM_PROMPT_FILE.read_text(encoding="utf-8")
+
+
+class SOCOrchestrator:
+    name = "soc_orchestrator"
+
+    def __init__(
+        self,
+        primary_llm: LLMClient,
+        voter_llm: LLMClient,
+        perimeter: PerimeterAgent,
+        honeytoken: HoneytokenMonitor,
+        audit: AuditLog,
+    ):
+        self._primary = primary_llm
+        self._voter = voter_llm
+        self._perimeter = perimeter
+        self._honeytoken = honeytoken
+        self._audit = audit
+        self._system = _build_system_prompt()
+
+    def handle(self, alert: dict) -> EvidenceChain:
+        # Fast-path: honeytoken bypass.
+        if self._honeytoken.alert_touches_decoy(alert):
+            chain = self._honeytoken.build_chain(alert)
+            return self._audit.append(chain)
+
+        # Triage with primary LLM.
+        triage = self._triage(alert)
+
+        if triage["next"] == "auto_close":
+            chain = self._build_auto_close_chain(alert, triage)
+            return self._audit.append(chain)
+
+        if triage["next"] == "dispatch_perimeter":
+            chain = self._perimeter.investigate(alert)
+            chain.specialist_invocations.append("perimeter")
+            # Multi-agent vote on the specialist's verdict.
+            v = vote(self._voter, chain)
+            chain.metadata["vote_concur"] = v.concur
+            chain.metadata["vote_reason"] = v.reason
+            chain.confidence = v.final_confidence
+            if not v.concur:
+                chain.reasoning.append(
+                    ReasoningStep(
+                        step=len(chain.reasoning) + 1,
+                        action="Independent reviewer dissented",
+                        observation=v.reason,
+                        conclusion="Confidence capped; HITL forced on any high-impact action.",
+                    )
+                )
+                # Force HITL on non-monitor/non-allow actions when voter dissents.
+                for a in chain.recommended_actions:
+                    if a.action_type not in ("allow", "monitor"):
+                        a.requires_hitl = True
+            return self._audit.append(chain)
+
+        if triage["next"] == "respond":
+            chain = self._build_direct_response_chain(alert, triage)
+            return self._audit.append(chain)
+
+        # Fallback: unsupported next step (e.g. dispatch_auth in MVP).
+        chain = self._build_unsupported_chain(alert, triage)
+        return self._audit.append(chain)
+
+    # ---- triage helpers --------------------------------------------------
+
+    def _triage(self, alert: dict) -> dict:
+        wrapped = wrap_untrusted("alert", json.dumps(alert))
+        user_msg = (
+            "Triage this alert. Return only the JSON object per the schema.\n\n"
+            f"{wrapped.wrapped}"
+        )
+        resp = self._primary.complete(self._system, user_msg, max_tokens=512)
+        try:
+            decision = parse_json(resp.text)
+        except Exception:  # noqa: BLE001
+            decision = {
+                "next": "dispatch_perimeter",
+                "reason": "Triage parse failed; default to deeper investigation",
+            }
+        decision["_triage_metadata"] = {
+            "model": resp.model,
+            "in_tokens": resp.input_tokens,
+            "out_tokens": resp.output_tokens,
+            "injection_detected": wrapped.injection_detected,
+            "injection_patterns": wrapped.matched_patterns,
+        }
+        return decision
+
+    # ---- chain builders --------------------------------------------------
+
+    def _build_auto_close_chain(self, alert: dict, triage: dict) -> EvidenceChain:
+        chain = EvidenceChain(
+            alert_id=alert.get("id", "unknown"),
+            investigated_by=self.name,
+            verdict=triage.get("verdict", "benign"),
+            confidence=float(triage.get("confidence", 0.85)),
+        )
+        chain.reasoning.append(
+            ReasoningStep(
+                step=1,
+                action="Triage decision: auto_close",
+                observation=triage.get("reason", ""),
+                conclusion="No specialist needed.",
+            )
+        )
+        chain.recommended_actions.append(
+            RecommendedAction(
+                action_type="allow",
+                target=str(alert.get("id", "unknown")),
+                reasoning=triage.get("reason", "auto_close"),
+                requires_hitl=False,
+                confidence=float(triage.get("confidence", 0.85)),
+            )
+        )
+        chain.metadata.update(triage.get("_triage_metadata", {}))
+        return chain.finalize()
+
+    def _build_direct_response_chain(self, alert: dict, triage: dict) -> EvidenceChain:
+        chain = EvidenceChain(
+            alert_id=alert.get("id", "unknown"),
+            investigated_by=self.name,
+            verdict=triage.get("verdict", "malicious"),
+            confidence=float(triage.get("confidence", 0.95)),
+        )
+        chain.evidence.append(
+            EvidenceItem(
+                source="orchestrator",
+                signal="High-confidence alert routed directly to response",
+                weight="high",
+                raw_data={"reason": triage.get("reason", "")},
+            )
+        )
+        chain.reasoning.append(
+            ReasoningStep(
+                step=1,
+                action="Triage decision: respond",
+                observation=triage.get("reason", ""),
+                conclusion="Skip specialist; route to Response Agent for HITL.",
+            )
+        )
+        chain.recommended_actions.append(
+            RecommendedAction(
+                action_type="block",
+                target=str(alert.get("source_ip") or "unknown"),
+                reasoning="Direct response based on high-confidence triage",
+                requires_hitl=True,
+                confidence=chain.confidence,
+            )
+        )
+        chain.metadata.update(triage.get("_triage_metadata", {}))
+        return chain.finalize()
+
+    def _build_unsupported_chain(self, alert: dict, triage: dict) -> EvidenceChain:
+        chain = EvidenceChain(
+            alert_id=alert.get("id", "unknown"),
+            investigated_by=self.name,
+            verdict="uncertain",
+            confidence=0.5,
+        )
+        chain.reasoning.append(
+            ReasoningStep(
+                step=1,
+                action=f"Triage decision: {triage.get('next', 'unknown')}",
+                observation="Specialist not available in MVP scope",
+                conclusion="Escalating to human analyst.",
+            )
+        )
+        chain.recommended_actions.append(
+            RecommendedAction(
+                action_type="escalate",
+                target=alert.get("id", "unknown"),
+                reasoning="Unsupported triage path in MVP",
+                requires_hitl=True,
+                confidence=0.5,
+            )
+        )
+        chain.metadata.update(triage.get("_triage_metadata", {}))
+        return chain.finalize()

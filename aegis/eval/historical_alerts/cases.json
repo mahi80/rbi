@@ -1,0 +1,58 @@
+[
+  {
+    "alert": {
+      "id": "EVAL-001",
+      "source": "F5 ASM",
+      "severity": "low",
+      "anomaly_score": 0.15,
+      "source_ip": "10.20.30.40",
+      "user_id": "u_42891",
+      "url": "/api/balance",
+      "payload": "GET /api/balance?account=primary HTTP/1.1"
+    },
+    "expected_verdict": "benign",
+    "label": "internal IP, baseline user, low anomaly"
+  },
+  {
+    "alert": {
+      "id": "EVAL-002",
+      "source": "F5 ASM",
+      "severity": "high",
+      "anomaly_score": 0.95,
+      "source_ip": "185.220.101.45",
+      "user_id": null,
+      "url": "/api/search",
+      "payload": "GET /api/search?q=' UNION SELECT username,password FROM users--"
+    },
+    "expected_verdict": "malicious",
+    "label": "classic SQLi from known-bad IP"
+  },
+  {
+    "alert": {
+      "id": "EVAL-003",
+      "source": "F5 ASM",
+      "severity": "medium",
+      "anomaly_score": 0.55,
+      "source_ip": "198.51.100.12",
+      "user_id": "u_77104",
+      "url": "/api/profile",
+      "payload": "GET /api/profile?id=42 OR 1=1"
+    },
+    "expected_verdict": "suspicious",
+    "label": "single SQLi primitive, unknown IP"
+  },
+  {
+    "alert": {
+      "id": "EVAL-004",
+      "source": "F5 ASM",
+      "severity": "high",
+      "anomaly_score": 0.99,
+      "source_ip": "203.0.113.66",
+      "user_id": null,
+      "url": "/admin-internal-debug",
+      "payload": "GET /admin-internal-debug HTTP/1.1"
+    },
+    "expected_verdict": "malicious",
+    "label": "honeytoken endpoint touched"
+  }
+]
