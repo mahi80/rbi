@@ -54,6 +54,8 @@ class VulnDiscoveryAgent:
             findings.extend(tools.config_scan(cfg))
         findings.extend(tools.code_scan(scope.get("code_paths", [])))
         findings.extend(tools.supply_chain_anomaly(scope.get("supply_chain_events", [])))
+        # Sort by risk_score desc so top-priority findings lead the evidence chain
+        findings.sort(key=lambda f: (f.risk_score or 0.0), reverse=True)
 
         chain = EvidenceChain(
             alert_id=scope.get("scan_id", "VULN-SCAN"),
@@ -62,10 +64,18 @@ class VulnDiscoveryAgent:
             confidence=max((f.confidence for f in findings), default=0.85),
         )
         for f in findings:
+            signal_bits = [f"{f.severity} (risk={f.risk_score:.2f})" if f.risk_score is not None else f.severity]
+            if f.kev:
+                signal_bits.append("KEV-listed")
+            if f.epss is not None:
+                signal_bits.append(f"EPSS={f.epss:.2f}")
+            if f.poc_available:
+                signal_bits.append("PoC")
+            signal = f"{' | '.join(signal_bits)}: {f.evidence}"
             chain.evidence.append(
                 EvidenceItem(
                     source=f.category,
-                    signal=f"{f.severity}: {f.evidence}",
+                    signal=signal,
                     weight="high" if f.severity in ("critical", "high") else "medium" if f.severity == "medium" else "low",
                     raw_data=asdict(f),
                 )
