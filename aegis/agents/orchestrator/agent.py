@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from ..api_abuse.agent import APIAbuseAgent
 from ..auth.agent import AuthAgent
 from ..deception.honeytoken_monitor import HoneytokenMonitor
 from ..edr.agent import EDRAgent
@@ -40,12 +41,14 @@ class SOCOrchestrator:
         audit: AuditLog,
         auth: Optional[AuthAgent] = None,
         edr: Optional[EDRAgent] = None,
+        api_abuse: Optional[APIAbuseAgent] = None,
     ):
         self._primary = primary_llm
         self._voter = voter_llm
         self._perimeter = perimeter
         self._auth = auth
         self._edr = edr
+        self._api_abuse = api_abuse
         self._honeytoken = honeytoken
         self._audit = audit
         self._system = _build_system_prompt()
@@ -102,6 +105,8 @@ class SOCOrchestrator:
             return self._auth
         if next_step == "dispatch_edr" and self._edr is not None:
             return self._edr
+        if next_step == "dispatch_api_abuse" and self._api_abuse is not None:
+            return self._api_abuse
         return None
 
     # ---- triage helpers --------------------------------------------------

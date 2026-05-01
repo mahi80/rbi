@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 # Run as a module: python -m aegis.eval.run
+from aegis.agents.api_abuse.agent import APIAbuseAgent
 from aegis.agents.auth.agent import AuthAgent
 from aegis.agents.deception.honeytoken_monitor import HoneytokenMonitor
 from aegis.agents.edr.agent import EDRAgent
@@ -34,11 +35,12 @@ def _build_orchestrator(audit_path: Path) -> SOCOrchestrator:
     perimeter = PerimeterAgent(llm=primary)
     auth = AuthAgent(llm=primary)
     edr = EDRAgent(llm=primary)
+    api_abuse = APIAbuseAgent(llm=primary)
     honeytoken = HoneytokenMonitor()
     audit = AuditLog(audit_path)
     return SOCOrchestrator(
         primary, voter, perimeter, honeytoken, audit,
-        auth=auth, edr=edr,
+        auth=auth, edr=edr, api_abuse=api_abuse,
     )
 
 

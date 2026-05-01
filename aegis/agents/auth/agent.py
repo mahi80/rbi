@@ -33,6 +33,8 @@ def _summarize(r: tools.ToolResult) -> str:
         return f"deviations={r.data.get('deviations', [])}"
     if r.name == "mfa_failure_pattern":
         return f"failures={r.data.get('failures')} burst={r.data.get('burst_pattern')}"
+    if r.name == "behavioral_biometrics":
+        return f"drift_score={r.data.get('drift_score', 'n/a')} severe={r.data.get('drift_severe')}"
     return "tool_result"
 
 

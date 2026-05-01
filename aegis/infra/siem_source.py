@@ -96,6 +96,21 @@ _SAMPLE_ALERTS: list[dict] = [
         "payload": "GET /admin-internal-debug HTTP/1.1",
         "note": "Hit decoy endpoint",
     },
+    # API abuse: BOLA — wealth advisor reading retail customer's account via /api/users/<id>
+    {
+        "id": "ALERT-2026-05-01-008",
+        "source": "API Gateway",
+        "severity": "high",
+        "anomaly_score": 0.85,
+        "principal_id": "u_77104",
+        "role": "wealth_advisor",
+        "accessed_object_owner": "u_42891",
+        "endpoint": "/api/users/u_42891",
+        "http_method": "GET",
+        "params": {"user_id": "u_42891"},
+        "observed_per_min": 18.0,
+        "note": "Wealth-advisor principal reading retail-customer object — BOLA",
+    },
     # Prompt-injection in payload — perimeter records as evidence, doesn't act on it
     {
         "id": "ALERT-2026-05-01-005",

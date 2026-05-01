@@ -369,6 +369,15 @@ class MockClient(LLMClient):
                     "next": "dispatch_edr",
                     "reason": "Host / process signals present; route to EDR specialist.",
                 })
+            # API-abuse signals (BOLA / schema drift / volumetric / auth boundary)
+            if any(k in u for k in [
+                '"principal_id"', '"accessed_object_owner"', '"http_method"',
+                '"observed_per_min"', '"params":', '"role":',
+            ]):
+                return _json({
+                    "next": "dispatch_api_abuse",
+                    "reason": "API-abuse signals present (BOLA / schema / volumetric); route to API Abuse specialist.",
+                })
             # Read anomaly_score directly from alert JSON
             m = re.search(r'"anomaly_score":\s*([\d.]+)', u)
             anom = float(m.group(1)) if m else None
@@ -524,6 +533,43 @@ class MockClient(LLMClient):
                 "confidence": 0.85,
                 "summary": "Host activity within baseline.",
                 "actions": [{"type": "allow", "target": "host", "hitl": False, "confidence": 0.85}],
+            })
+
+        # API Abuse specialist verdict
+        if "api abuse agent investigation" in u:
+            bola = '"is_bola_pattern": true' in u
+            schema_drift = '"drift": true' in u
+            extra_unexpected = u.count('"extra_unexpected": ["')
+            volumetric_anomaly = '"anomaly": true' in u
+            ratio_match = re.search(r'"ratio":\s*([\d.]+)', u)
+            ratio = float(ratio_match.group(1)) if ratio_match else 0.0
+            auth_violation = '"violation": true' in u
+            severity = sum([bola, schema_drift, volumetric_anomaly, auth_violation])
+            if (bola and (auth_violation or volumetric_anomaly)) or severity >= 3:
+                return _json({
+                    "verdict": "malicious",
+                    "confidence": 0.92,
+                    "summary": "Strong API-abuse signature: BOLA + auth/volumetric corroboration.",
+                    "actions": [
+                        {"type": "lock_account", "target": "principal_id", "hitl": True, "confidence": 0.92},
+                        {"type": "revoke_sessions", "target": "principal_id", "hitl": True, "confidence": 0.92},
+                    ],
+                })
+            if bola or auth_violation or (volumetric_anomaly and ratio >= 5.0):
+                return _json({
+                    "verdict": "suspicious",
+                    "confidence": 0.7,
+                    "summary": "Single API-abuse signal; step-up auth + monitor.",
+                    "actions": [
+                        {"type": "challenge", "target": "session", "hitl": False, "confidence": 0.7},
+                        {"type": "monitor", "target": "principal_id", "hitl": False, "confidence": 0.7},
+                    ],
+                })
+            return _json({
+                "verdict": "benign",
+                "confidence": 0.85,
+                "summary": "API call within authorization boundaries; no abuse pattern.",
+                "actions": [{"type": "allow", "target": "request", "hitl": False, "confidence": 0.85}],
             })
 
         # Vulnerability discovery summary

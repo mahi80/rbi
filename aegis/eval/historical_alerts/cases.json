@@ -89,6 +89,23 @@
   },
   {
     "alert": {
+      "id": "EVAL-008",
+      "source": "API Gateway",
+      "severity": "high",
+      "anomaly_score": 0.85,
+      "principal_id": "u_77104",
+      "role": "wealth_advisor",
+      "accessed_object_owner": "u_42891",
+      "endpoint": "/api/users/u_42891",
+      "http_method": "PUT",
+      "params": {"user_id": "u_42891", "extra_admin_flag": true},
+      "observed_per_min": 18.0
+    },
+    "expected_verdict": "malicious",
+    "label": "BOLA: wealth advisor mutating retail customer object + schema drift"
+  },
+  {
+    "alert": {
       "id": "EVAL-006",
       "source": "CrowdStrike Falcon",
       "severity": "high",

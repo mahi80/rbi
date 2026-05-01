@@ -163,7 +163,10 @@ def mfa_failure_pattern(failure_history: list[float]) -> ToolResult:
 
 
 def run_all_tools(alert: dict) -> list[ToolResult]:
-    return [
+    # Lazy import — biometrics module re-exports the same ToolResult
+    # shape so the auth agent's _summarize() picks it up uniformly.
+    from .biometrics import behavioral_baseline_diff
+    results = [
         impossible_travel(
             alert.get("prev_geo"),
             alert.get("curr_geo"),
@@ -173,3 +176,14 @@ def run_all_tools(alert: dict) -> list[ToolResult]:
         peer_baseline(alert.get("user_role"), alert.get("observed", {})),
         mfa_failure_pattern(alert.get("mfa_failures", [])),
     ]
+    # Behavioral biometrics — only run if telemetry is present in the alert
+    if alert.get("behavioral_telemetry"):
+        bio = behavioral_baseline_diff(
+            alert.get("user_id"),
+            alert.get("behavioral_telemetry"),
+        )
+        # behavioral_baseline_diff returns its own ToolResult dataclass
+        # but with the same shape; cast to our local ToolResult so the
+        # caller doesn't care about the import boundary.
+        results.append(ToolResult(name=bio.name, data=bio.data, weight=bio.weight))
+    return results

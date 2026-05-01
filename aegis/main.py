@@ -32,6 +32,7 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
+from aegis.agents.api_abuse.agent import APIAbuseAgent
 from aegis.agents.auth.agent import AuthAgent
 from aegis.agents.deception.honeytoken_monitor import HoneytokenMonitor
 from aegis.agents.edr.agent import EDRAgent
@@ -41,6 +42,7 @@ from aegis.agents.perimeter.agent import PerimeterAgent
 from aegis.agents.response.agent import ResponseAgent
 from aegis.agents.shared.audit import AuditLog
 from aegis.agents.shared.llm_client import get_client
+from aegis.agents.threat_intel.agent import ThreatIntelAgent
 from aegis.agents.vuln_discovery.agent import VulnDiscoveryAgent
 from aegis.healing.pipeline import SelfHealingPipeline
 from aegis.infra.servicenow_writer import write_ticket
@@ -176,13 +178,23 @@ def main() -> int:
     perimeter = PerimeterAgent(llm=primary)
     auth = AuthAgent(llm=primary)
     edr = EDRAgent(llm=primary)
+    api_abuse = APIAbuseAgent(llm=primary)
     honeytoken = HoneytokenMonitor()
     audit = AuditLog(audit_path)
     self_healing = SelfHealingPipeline()
     response = ResponseAgent(self_healing=self_healing)
+
+    # Threat-intel agent: refresh IOC store from feeds and distribute
+    # into perimeter/edr matchers BEFORE the alert stream runs, so
+    # those agents have fresh signals.
+    threat_intel = ThreatIntelAgent(llm=primary)
+    threat_intel.refresh_from_feeds(include_mock=True)
+    threat_intel.distribute_to_perimeter()
+    threat_intel.distribute_to_edr()
+
     orch = SOCOrchestrator(
         primary_llm=primary, voter_llm=voter,
-        perimeter=perimeter, auth=auth, edr=edr,
+        perimeter=perimeter, auth=auth, edr=edr, api_abuse=api_abuse,
         honeytoken=honeytoken, audit=audit,
     )
 

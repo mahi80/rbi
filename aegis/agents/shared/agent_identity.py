@@ -214,6 +214,40 @@ def build_manifest() -> Manifest:
             always_hitl_actions=high_impact,
         ),
         AgentEntry(
+            id="api_abuse",
+            module="aegis.agents.api_abuse.agent",
+            description=(
+                "API Abuse specialist — BOLA/IDOR, schema drift, volumetric "
+                "anomaly, auth-boundary violations. Reasons about authorization "
+                "context, which signature defenses miss."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/api_abuse",
+            model_family="claude-sonnet-4-6",
+            permissions={
+                "read":   ["api_gateway.events", "rbac.policies", "schema_registry.*"],
+                "write":  ["evidence_chain"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
+            id="threat_intel",
+            module="aegis.agents.threat_intel.agent",
+            description=(
+                "Pull-side IOC service + LLM advisory analyst. Maintains "
+                "in-memory IOC store; pulls STIX 2.1 feeds, mock seed, and "
+                "CISA KEV; distributes fresh IOCs into perimeter/edr matchers."
+            ),
+            workload_identity="spiffe://aegis.bank/agents/threat_intel",
+            model_family="claude-sonnet-4-6 (advisory analysis only; lookup is no-LLM)",
+            permissions={
+                "read":   ["external_feeds.stix", "cisa.kev", "fs_isac.shares"],
+                "write":  ["perimeter._KNOWN_BAD", "edr._IOC_HASHES", "edr._IOC_DOMAINS", "edr._IOC_IPS"],
+                "invoke": [],
+            },
+            credentials=_DEFAULT_CRED,
+        ),
+        AgentEntry(
             id="meta_agent",
             module="aegis.meta_agent.main",
             description=(
