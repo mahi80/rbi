@@ -10,7 +10,7 @@ import {
   LockOutlined, AlertOutlined, BookOutlined, FileTextOutlined, SecurityScanOutlined,
   ReadOutlined, ThunderboltOutlined,
   RadarChartOutlined, NodeIndexOutlined, FireOutlined, MedicineBoxOutlined,
-  SignalFilled, FundOutlined,
+  SignalFilled, FundOutlined, ApiOutlined,
 } from '@ant-design/icons';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useWebSocketStore } from '../store/useWebSocket';
@@ -122,6 +122,7 @@ const menuItems = [
     { key: '/cyber-risk/playbooks', icon: <MedicineBoxOutlined />, label: 'IR Playbooks', requiredRole: 'cio' },
     { key: '/cyber-risk/threat-intel', icon: <BookOutlined />, label: 'AI Threat Intel', requiredRole: 'cio' },
     { key: '/cyber-risk/quantification', icon: <FundOutlined />, label: 'Risk Quantification', requiredRole: 'cio' },
+    { key: '/cyber-risk/by-vendor', icon: <ApiOutlined />, label: 'By Vendor', requiredRole: 'cio' },
   ]},
   { key: 'grp-regulatory', icon: <FileTextOutlined />, label: 'REGULATORY', requiredRole: 'cio', children: [
     { key: '/reports', icon: <FileTextOutlined />, label: 'Reports', requiredRole: 'cio' },
@@ -186,6 +187,7 @@ const GROUP_BY_PATH: Record<string, string> = {
   '/cyber-risk/playbooks': 'grp-cyber-risk',
   '/cyber-risk/threat-intel': 'grp-cyber-risk',
   '/cyber-risk/quantification': 'grp-cyber-risk',
+  '/cyber-risk/by-vendor': 'grp-cyber-risk',
   '/reports': 'grp-regulatory', '/dpia': 'grp-regulatory',
   '/ai-policy': 'grp-regulatory', '/grievances': 'grp-regulatory',
   '/bcp-drills': 'grp-regulatory', '/eu-ai-act': 'grp-regulatory',

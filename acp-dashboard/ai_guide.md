@@ -813,9 +813,47 @@ Returns dispatch history per incident, with status (success / failed / skipped_n
 
 **Schema**: `incident_reports` (alembic 049) — one row per dispatch attempt. ACP records every attempt regardless of outcome.
 
-### Day 3 — Per-vendor risk dashboard (in flight)
+### Day 3 — Per-vendor risk dashboard (shipped v60.25, May 1 2026)
 
-Pivots existing data on `agent.framework` (the LLM provider) so a bank board can see *"how exposed are we to Anthropic specifically?"* on one screen. Endpoint `GET /api/cyber-risk/by-vendor` returns counts + average cyber risk score + open threat alerts per provider. Frontend tab on `/cyber-risk`.
+Pivots existing fleet data on `agent.framework` (the LLM provider — anthropic, openai, bedrock, langgraph, etc.) so a bank board can see *"how exposed are we to Anthropic specifically?"* on one screen.
+
+**Endpoint**: `GET /api/cyber-risk/by-vendor?bu=<filter|all>` returns:
+```json
+{
+  "vendors": [
+    {
+      "vendor": "anthropic",
+      "agent_count": 12,
+      "scored_count": 12,
+      "avg_cyber_risk_score": 47.3,
+      "max_cyber_risk_score": 72,
+      "agents_high_risk": 2,
+      "agents_paused": 0,
+      "open_threat_alerts": 1,
+      "eu_high_risk_count": 1,
+      "agents_by_tier": {"HIGH": 5, "MEDIUM": 7}
+    },
+    ...
+  ],
+  "aggregate": {
+    "total_vendors": 4,
+    "total_agents": 47,
+    "vendor_with_highest_risk": "anthropic",
+    "any_high_risk_open_alerts": true,
+    "weighted_avg_score": 38.1
+  }
+}
+```
+
+Sort: most exposed first (high-risk count desc, then avg score desc). Open threat alerts are unack'd HIGH/CRITICAL MascotAlert rows tied to agents on that vendor — direct answer to *"if Anthropic discloses tomorrow, which subset of our fleet is hit?"*
+
+**Frontend**: `/cyber-risk/by-vendor` tab in the Cyber Risk section. Aggregate cards (total vendors / agents / weighted avg / highest-risk vendor) + per-vendor table with score band tags (CRITICAL red, HIGH orange, MEDIUM yellow, LOW green) + an "any open alerts" banner at the top when there's something to triage.
+
+**What this view answers**:
+- FM Sitharaman / Claude Mythos question: how exposed are we to Anthropic specifically
+- Vendor disclosure response: which subset of our fleet is affected when a provider discloses a vuln
+- Multi-vendor diversification: concentration risk if one vendor holds >70% of high-risk agents
+- EU AI Act overlay: how many Annex III high-risk agents per vendor
 
 ### CISO Q&A for the FM-stream press cycle
 
