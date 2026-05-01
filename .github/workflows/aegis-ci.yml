@@ -58,6 +58,12 @@ jobs:
       - name: Latency benchmarks (tier SLO check)
         run: python -m aegis.eval.benchmarks --iterations 500 --llm-iterations 100
 
+      - name: Multi-tenant isolation demo
+        run: python -m aegis.agents.shared.tenant_demo
+
+      - name: Concurrent stress test (audit-chain integrity under load)
+        run: python -m aegis.eval.stress --duration 3 --scenarios 1,4,8
+
       - name: PII tokenization roundtrip
         run: python -m aegis.agents.shared.pii_demo
 
