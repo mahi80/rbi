@@ -5567,6 +5567,29 @@ async def list_journeys():
         })
 
 
+@app.get("/api/ai/q/journey/suggest",
+         dependencies=[Depends(require_api_key)])
+async def get_suggested_journey():
+    """Phase 5d: pick the most relevant journey for the org's current
+    state. Logic in q_journey.compute_suggested_journey:
+      1. first-agent-live not complete → suggest it
+      2. eu_ai_act in frameworks + EU journey not complete → suggest EU
+      3. Any agent cyber_risk_score >= 70 + Cyber journey not complete
+         → suggest Cyber Risk Hardening
+      4. Else → null (user picks from picker)
+    """
+    from starlette.responses import JSONResponse
+    if not _db_available:
+        return JSONResponse(status_code=503, content={"error": "db_unavailable"})
+    try:
+        import q_journey as _qj
+        with _db_session() as s:
+            return _qj.compute_suggested_journey(s)
+    except Exception as exc:
+        logger.warning(f"[Q-journey] suggest crashed: {exc}")
+        return JSONResponse(status_code=500, content={"error": "suggest_error"})
+
+
 @app.get("/api/ai/q/journey/{journey_id}/state",
          dependencies=[Depends(require_api_key)])
 async def get_journey_state(journey_id: str):
