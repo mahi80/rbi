@@ -1892,6 +1892,54 @@ class EuAiActPackExportModel(Base):
         }
 
 
+class RbiPackExportModel(Base):
+    """RBI FREE-AI Compliance Pack — export audit trail (alembic 048).
+
+    One row per generated quarterly pack zip. RBI Rec 24 (AI audit
+    framework) requires ACP itself to log evidence-pack generation.
+    An RBI inspector asks "show me every quarterly pack you exported"
+    and we answer with row evidence.
+
+    Mirrors ``EuAiActPackExportModel``. Differs in that RBI packs are
+    **org-wide** (no ``agent_id``) and are quarter-keyed.
+    """
+
+    __tablename__ = "rbi_pack_exports"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"RBIP-{uuid.uuid4().hex[:8]}")
+    quarter = Column(String(16), nullable=False, index=True)  # e.g. "2026Q1"
+    filename = Column(String(256), nullable=False)
+    file_size_bytes = Column(Integer, nullable=True)
+    recs_included_json = Column(Text, nullable=True)
+    agents_included = Column(Integer, nullable=True)
+    incidents_included = Column(Integer, nullable=True)
+    audit_rows_included = Column(Integer, nullable=True)
+    conformance_score = Column(Float, nullable=True)
+    exported_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    exported_by = Column(String(128), nullable=True)
+
+    def to_dict(self) -> dict:
+        recs: list = []
+        try:
+            if self.recs_included_json:
+                recs = json.loads(self.recs_included_json)
+        except Exception:
+            recs = []
+        return {
+            "id": self.id,
+            "quarter": self.quarter,
+            "filename": self.filename,
+            "file_size_bytes": self.file_size_bytes,
+            "recs_included": recs,
+            "agents_included": self.agents_included,
+            "incidents_included": self.incidents_included,
+            "audit_rows_included": self.audit_rows_included,
+            "conformance_score": self.conformance_score,
+            "exported_at": self.exported_at.isoformat() if self.exported_at else None,
+            "exported_by": self.exported_by,
+        }
+
+
 class UserRoleMappingModel(Base):
     """DB-driven RBAC for the dashboard (alembic 045).
 

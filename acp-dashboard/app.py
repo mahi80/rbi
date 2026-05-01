@@ -2880,6 +2880,89 @@ async def eu_ai_act_pack_generate(agent_id: str, request: Request):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
+# ── RBI FREE-AI Compliance Pack (Day 1 of FM Sitharaman work stream) ───
+#
+# Quarterly evidence pack covering the 13 RE-facing recs of the RBI
+# FREE-AI framework. Org-wide (not per-agent like the EU AI Act pack)
+# because RBI cares about the RE's posture as a whole. CISO clicks the
+# button on /compliance, picks a quarter, downloads the zip.
+@app.post("/api/rbi-free-ai/pack",
+          dependencies=[Depends(require_api_key)])
+async def rbi_free_ai_pack_generate(request: Request):
+    """Generate the quarterly RBI FREE-AI compliance pack zip.
+
+    Optional body::
+
+        {"quarter": "2026Q1", "exported_by": "ciso@bank.com"}
+
+    When ``quarter`` is omitted, defaults to the current calendar quarter.
+    Records a row in ``rbi_pack_exports`` for the Rec 24 audit trail.
+    """
+    try:
+        body: dict = {}
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        quarter = body.get("quarter") or None
+        exported_by = str(body.get("exported_by") or "system")
+
+        import rbi_free_ai_pack as _rbi_pack
+        from db import RbiPackExportModel
+
+        with _db_session() as s:
+            bundle, filename, metadata = _rbi_pack.generate_pack(
+                s, quarter=quarter, exported_by=exported_by,
+            )
+            export_row = RbiPackExportModel(
+                quarter=metadata["quarter"],
+                filename=metadata["filename"],
+                file_size_bytes=metadata["file_size_bytes"],
+                recs_included_json=json.dumps(metadata.get("recs_included") or []),
+                agents_included=metadata.get("agents_included"),
+                incidents_included=metadata.get("incidents_included"),
+                audit_rows_included=metadata.get("audit_rows_included"),
+                conformance_score=metadata.get("conformance_score"),
+                exported_by=exported_by,
+            )
+            s.add(export_row)
+            s.commit()
+
+        return Response(
+            content=bundle,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-RBI-Pack-Quarter": metadata["quarter"],
+                "X-RBI-Pack-Conformance-Score": str(metadata.get("conformance_score") or ""),
+            },
+        )
+    except Exception as e:
+        logger.warning(f"[RBI-pack] generation crashed: {e}")
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/rbi-free-ai/pack/history",
+         dependencies=[Depends(require_api_key)])
+async def rbi_free_ai_pack_history():
+    """Return the export history for the org. RBI Rec 24 audit trail."""
+    try:
+        from db import RbiPackExportModel
+        with _db_session() as s:
+            rows = (
+                s.query(RbiPackExportModel)
+                .order_by(RbiPackExportModel.exported_at.desc())
+                .limit(200)
+                .all()
+            )
+            return {
+                "exports": [r.to_dict() for r in rows],
+                "total": len(rows),
+            }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
 @app.get("/api/eu-ai-act/agent/{agent_id}/pack/history")
 async def eu_ai_act_pack_history(agent_id: str):
     """Return the full export history for an agent — audit trail required by
