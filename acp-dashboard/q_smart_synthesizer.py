@@ -1093,3 +1093,308 @@ def synthesize_access_setup(answers: dict[str, Any]) -> dict[str, Any]:
         "self_review": [],
         "applied_fixes": [],
     }
+
+
+# ── Phase 5c: AI Policy synthesizer ─────────────────────────────────────
+
+
+# Allowed jurisdiction codes mirror _ALLOWED_AI_POLICY_JURISDICTIONS in app.py.
+_ALLOWED_POLICY_JURISDICTIONS = frozenset({
+    "rbi_free_ai", "eu_ai_act", "uk_ai", "nist_ai_rmf",
+})
+
+
+def _ai_policy_jurisdictions_from_org_or_default(
+    answers: dict[str, Any],
+) -> list[str]:
+    """Pick jurisdictions for the policy from the org draft if available,
+    falling back to RBI FREE-AI as the most common starting point for
+    Indian customers.
+
+    Frontend can pass `jurisdictions` directly in the answer dict (from
+    the org draft); otherwise we default. Filter to allowed values only —
+    the backend rejects unknown jurisdictions.
+    """
+    raw = answers.get("jurisdictions") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    if isinstance(raw, list):
+        filtered = [j for j in raw if j in _ALLOWED_POLICY_JURISDICTIONS]
+        if filtered:
+            return filtered
+    return ["rbi_free_ai"]
+
+
+_TIER3_APPETITE_LABEL = {
+    "none": "No autonomous (TIER_3) agents permitted anywhere in the org",
+    "read_only": "TIER_3 permitted only for read-only flows",
+    "case_by_case": "TIER_3 permitted on a per-agent basis with explicit board approval",
+}
+
+_HITL_THRESHOLD_LABEL = {
+    "all_writes": "All writes (state-changing actions) require human approval before execution",
+    "financial_only": "Financial transactions require human approval; non-financial writes auto-approve",
+    "high_value": "Transactions valued at ₹50,000 or above require human approval; smaller writes auto-approve",
+}
+
+_PII_DEFAULT_LABEL = {
+    "block": "Block — agents must not store PII in their memory at all",
+    "redact": "Redact — PII is masked (e.g. '****1234') before storage; full values are scrubbed in audit logs",
+    "allow_with_doc": "Allow with documented justification — per-agent rationale must be on file before raw PII is stored",
+}
+
+
+def _synthesize_policy_body_md(
+    *,
+    organization_name: str | None,
+    bu_scope: str,
+    bu_name: str,
+    tier3_appetite: str,
+    hitl_threshold: str,
+    pii_default: str,
+    jurisdictions: list[str],
+) -> str:
+    """Generate the policy body markdown. Defensible-but-editable: covers
+    the sections most boards expect to see (scope, risk appetite, HITL,
+    PII, jurisdictions, lifecycle) without locking the operator into
+    language that won't fit their organisation.
+    """
+    org = organization_name or "[Organisation]"
+    scope_line = (
+        f"All AI agents operated by {org} across every business unit"
+        if bu_scope == "org_wide"
+        else f"AI agents operated within the {bu_name} business unit only"
+    )
+    juris_line = ", ".join(jurisdictions)
+
+    return f"""# AI Governance Policy
+
+**Organisation:** {org}
+**Version:** v1.0.0 (draft)
+**Scope:** {scope_line}.
+**Jurisdictions:** {juris_line}
+
+## 1. Purpose
+
+This policy establishes the principles and controls under which {org}
+designs, deploys, and operates AI agents. It aligns to {juris_line} and
+sets the floor for risk appetite, human oversight, and data handling
+across every agent on the ACP platform.
+
+## 2. Scope
+
+{scope_line}. The policy applies to:
+
+- All agents registered through the ACP onboarding flow.
+- All sub-agents and tool calls invoked by registered agents.
+- All third-party AI services (MCP servers, external APIs) consumed
+  by registered agents.
+
+## 3. Risk Appetite
+
+**Autonomy tiers:** {_TIER3_APPETITE_LABEL[tier3_appetite]}.
+
+Tier 1 agents (read-only) are permitted broadly. Tier 2 agents
+(supervised — every write reviewed) are the default for write-capable
+flows. Tier 3 agents (autonomous) are restricted as stated above.
+
+## 4. Human Oversight (HITL)
+
+{_HITL_THRESHOLD_LABEL[hitl_threshold]}. The Q5 HumanInLoop control
+enforces this at runtime; bypassing it requires CIO sign-off and is
+audited.
+
+## 5. Data Governance
+
+**PII handling default:** {_PII_DEFAULT_LABEL[pii_default]}.
+
+The Q25 PII/DLP control enforces the chosen default at runtime. Any
+deviation per agent must be justified in the agent's onboarding
+governance config and approved by the CIO.
+
+## 6. Auditability
+
+Every agent decision is captured by Q4 Tracing. Audit retention is at
+least 90 days; financial-BU agents retain audit data for the longer
+of 7 years or the regulator-mandated period.
+
+## 7. Lifecycle
+
+Each agent is reviewed annually or after any material change (new
+tools, new data sources, new jurisdiction). A policy review cycle
+runs every 12 months from the board-approval date below.
+
+## 8. Liability & Incident Reporting
+
+Operational liability rests with the BU owning the agent. Platform
+liability rests with the CIO via the ACP platform team. Serious
+incidents are reported through the ACP incident register
+(`/incidents`) within the timeframe required by the relevant
+regulator (EU AI Act Art 73: 15 days; RBI: 24 hours for material
+incidents).
+
+## 9. Approval
+
+This policy takes effect upon board approval.
+"""
+
+
+def synthesize_ai_policy(answers: dict[str, Any]) -> dict[str, Any]:
+    """Turn AI Policy interview answers into a draft policy payload.
+
+    Expected ``answers`` shape::
+
+        {
+            "policy_scope": "org_wide" | "per_bu",
+            "tier3_appetite": "none" | "read_only" | "case_by_case",
+            "hitl_threshold": "all_writes" | "financial_only" | "high_value",
+            "pii_default": "block" | "redact" | "allow_with_doc",
+            "jurisdictions": list[str] | None,    # implicit from org draft
+            "organization_name": str | None,      # implicit from org draft
+            "bu_name": str | None,                # only when policy_scope=per_bu
+        }
+
+    Returns a payload shaped for POST /api/ai-policy::
+
+        {
+            "blocked": False,
+            "profile": <policy_scope>,
+            "proposed_config": {
+                "title": str,
+                "version": "v1.0.0",
+                "bu": str,                         # "" for org_wide
+                "status": "draft",
+                "body_md": str,                    # synthesized markdown
+                "jurisdictions": list[str],
+                "scope": dict,
+                "risk_appetite": dict,
+                "operational_safeguards": dict,
+                "consumer_protection": dict,
+                "liability_framework": dict,
+            },
+            "reasoning": list[{field, why}],
+        }
+    """
+    policy_scope = str(answers.get("policy_scope") or "org_wide")
+    tier3_appetite = str(answers.get("tier3_appetite") or "case_by_case")
+    hitl_threshold = str(answers.get("hitl_threshold") or "all_writes")
+    pii_default = str(answers.get("pii_default") or "redact")
+    organization_name = answers.get("organization_name") or None
+    bu_name_raw = str(answers.get("bu_name") or "").strip()
+
+    jurisdictions = _ai_policy_jurisdictions_from_org_or_default(answers)
+
+    # When per-BU but no BU named, fall back to org-wide rather than
+    # a placeholder — operator can split later.
+    if policy_scope == "per_bu" and not bu_name_raw:
+        policy_scope = "org_wide"
+        bu_name = ""
+    else:
+        bu_name = bu_name_raw if policy_scope == "per_bu" else ""
+
+    org_label = organization_name or "ACP-governed organisation"
+    title = (
+        f"{org_label} — AI Governance Policy v1.0"
+        if policy_scope == "org_wide"
+        else f"{org_label} — {bu_name} AI Governance Policy v1.0"
+    )
+
+    body_md = _synthesize_policy_body_md(
+        organization_name=organization_name,
+        bu_scope=policy_scope,
+        bu_name=bu_name,
+        tier3_appetite=tier3_appetite,
+        hitl_threshold=hitl_threshold,
+        pii_default=pii_default,
+        jurisdictions=jurisdictions,
+    )
+
+    proposed_config: dict[str, Any] = {
+        "title": title,
+        "version": "v1.0.0",
+        "bu": bu_name,
+        "status": "draft",
+        "body_md": body_md,
+        "jurisdictions": jurisdictions,
+        "scope": {
+            "policy_scope": policy_scope,
+            "covers_subagents": True,
+            "covers_third_party_mcp": True,
+        },
+        "risk_appetite": {
+            "max_autonomy_tier": "TIER_2" if tier3_appetite == "none" else "TIER_3",
+            "tier3_policy": tier3_appetite,
+            "tier3_rationale": _TIER3_APPETITE_LABEL[tier3_appetite],
+        },
+        "operational_safeguards": {
+            "hitl_threshold": hitl_threshold,
+            "hitl_rationale": _HITL_THRESHOLD_LABEL[hitl_threshold],
+            "pii_default": pii_default,
+            "pii_rationale": _PII_DEFAULT_LABEL[pii_default],
+            "audit_retention_days_min": 90,
+            "audit_retention_days_financial": 365 * 7,  # 7 years
+        },
+        "consumer_protection": {
+            "ai_disclosure_required": True,
+            "redaction_default": pii_default in ("block", "redact"),
+        },
+        "liability_framework": {
+            "operational_owner": "BU_OWNER",
+            "platform_owner": "CIO",
+            "incident_report_eu_ai_act_days": 15,
+            "incident_report_rbi_hours": 24,
+        },
+    }
+
+    reasoning: list[dict[str, str]] = []
+    reasoning.append(_reason(
+        "policy_scope",
+        f"Policy scope: {policy_scope}. " +
+        ("One document covers every agent across all BUs — simpler and the " +
+         "default for first-time operators."
+         if policy_scope == "org_wide"
+         else f"Scoped to the {bu_name} BU only — separate policies per BU "
+              f"is right for orgs whose BUs have very different AI use cases."),
+    ))
+    reasoning.append(_reason(
+        "risk_appetite",
+        f"TIER_3 policy: **{_TIER3_APPETITE_LABEL[tier3_appetite]}**. " +
+        ("This means Q's onboarding advisor will hard-block any TIER_3 "
+         "agent submission via R001 (financial BU) + a new policy-tier "
+         "rule (any BU). Strictest profile."
+         if tier3_appetite == "none"
+         else "Operator-friendly default — matches what most banks and "
+              "regulated NBFCs ship with on day one."),
+    ))
+    reasoning.append(_reason(
+        "operational_safeguards",
+        f"HITL: **{_HITL_THRESHOLD_LABEL[hitl_threshold]}**. " +
+        f"PII: **{_PII_DEFAULT_LABEL[pii_default]}**. " +
+        "Q5 HumanInLoop + Q25 PII/DLP enforce these at runtime; the "
+        "policy makes them documented (audit-ready).",
+    ))
+    reasoning.append(_reason(
+        "jurisdictions",
+        f"Jurisdictions: {', '.join(jurisdictions)}. Pulled from your "
+        f"org-setup draft (or defaulted to RBI FREE-AI for fresh orgs). "
+        f"You can edit on /ai-policy if your CISO requires more.",
+    ))
+    reasoning.append(_reason(
+        "_post_apply_note",
+        "Status starts as 'draft'. Edit the policy body if needed, then "
+        "click **Submit for board approval** on /ai-policy — that flips "
+        "status to 'board_approved' and unlocks agent onboarding "
+        "(satisfies R001 NO_POLICY_EXISTS hard prereq).",
+    ))
+
+    return {
+        "blocked": False,
+        "block_reason": None,
+        "profile": policy_scope,
+        "proposed_config": proposed_config,
+        "reasoning": reasoning,
+        "annex_iii_match": None,
+        "needs_eu_wizard": "eu_ai_act" in jurisdictions,
+        "self_review": [],
+        "applied_fixes": [],
+    }

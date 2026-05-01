@@ -1,15 +1,17 @@
 import { useState } from 'react';
 import {
   Typography, Card, Table, Tag, Button, Modal, Input, Form, Select, Space,
-  message, DatePicker, Row, Col, Statistic, Spin, Checkbox,
+  message, DatePicker, Row, Col, Statistic, Spin, Checkbox, Alert, Collapse,
 } from 'antd';
 import {
   FileProtectOutlined, CheckCircleOutlined, DownloadOutlined,
-  PlusOutlined, EditOutlined,
+  PlusOutlined, EditOutlined, ThunderboltFilled,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../api/client';
 import dayjs from 'dayjs';
+import { useAiPolicyDraft } from '../store/useAiPolicyDraft';
+import { useGuideStore } from '../store/useGuideStore';
 
 interface AIPolicy {
   id: string;
@@ -59,6 +61,158 @@ const STATUS_COLOR: Record<string, string> = {
   board_approved: 'green',
   superseded: 'orange',
 };
+
+// ── Phase 5c: Q smart-interview draft banner ───────────────────────────
+//
+// Renders only when the user landed on /ai-policy from the ai-policy
+// smart-interview (draft is non-null). One-click "Apply Q's draft"
+// POSTs to /api/ai-policy with the synthesizer's full payload. Status
+// starts as 'draft' — operator clicks "Submit for board approval" on
+// the table row to flip it to 'board_approved' and unblock onboarding.
+function AiPolicyDraftBanner() {
+  const draft = useAiPolicyDraft((s) => s.draft);
+  const reasoning = useAiPolicyDraft((s) => s.reasoning);
+  const profile = useAiPolicyDraft((s) => s.profile);
+  const clearDraft = useAiPolicyDraft((s) => s.clearDraft);
+  const setInterviewChapter = useGuideStore((s) => s.setInterviewChapter);
+  const setActiveTab = useGuideStore((s) => s.setActiveTab);
+  const qc = useQueryClient();
+  const [applying, setApplying] = useState(false);
+
+  if (!draft) return null;
+
+  const apply = async () => {
+    setApplying(true);
+    try {
+      await api.post('/api/ai-policy', {
+        title: draft.title,
+        version: draft.version || 'v1.0.0',
+        bu: draft.bu || '',
+        status: draft.status || 'draft',
+        body_md: draft.body_md || '',
+        jurisdictions: draft.jurisdictions || ['rbi_free_ai'],
+        scope: draft.scope || {},
+        risk_appetite: draft.risk_appetite || {},
+        operational_safeguards: draft.operational_safeguards || {},
+        consumer_protection: draft.consumer_protection || {},
+        liability_framework: draft.liability_framework || {},
+      });
+      message.success("Policy created as draft. Click 'Submit for board approval' on the new row to satisfy R001.");
+      clearDraft();
+      qc.invalidateQueries({ queryKey: ['ai-policy'] });
+    } catch (e) {
+      const err = e as { response?: { data?: { error?: string } }; message?: string };
+      message.error(`Apply failed: ${err.response?.data?.error || err.message || 'unknown error'}`);
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const reRun = () => {
+    clearDraft();
+    setActiveTab('guide');
+    setInterviewChapter('ai-policy');
+    window.dispatchEvent(new CustomEvent('q:auto-open', { detail: { tab: 'guide' } }));
+  };
+
+  return (
+    <Alert
+      type="info"
+      showIcon
+      icon={<ThunderboltFilled style={{ color: '#6366f1' }} />}
+      style={{
+        marginBottom: 16,
+        background: 'rgba(99, 102, 241, 0.08)',
+        border: '1px solid rgba(99, 102, 241, 0.4)',
+      }}
+      message={
+        <Space>
+          <span style={{ fontWeight: 600 }}>Q drafted your AI policy</span>
+          {profile && (
+            <Tag color="purple" style={{ margin: 0 }}>
+              {profile} scope
+            </Tag>
+          )}
+          {(draft.jurisdictions || []).map((j) => (
+            <Tag key={j} color="blue" style={{ margin: 0 }}>
+              {j}
+            </Tag>
+          ))}
+        </Space>
+      }
+      description={
+        <div>
+          <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
+            Click <b>Apply Q's draft</b> to create the policy as a draft.
+            Then on the table below, click <b>Submit for board approval</b>{' '}
+            on the new row — that flips status to 'board_approved' and
+            satisfies R001 NO_POLICY_EXISTS so you can onboard agents.
+          </div>
+          {reasoning.length > 0 && (
+            <Collapse
+              size="small"
+              ghost
+              items={[{
+                key: 'why',
+                label: <span style={{ fontSize: 12, color: '#6366f1' }}>Why these settings?</span>,
+                children: (
+                  <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.5 }}>
+                    {reasoning.map((r, i) => (
+                      <li key={i} style={{ marginBottom: 4 }}>{r.why}</li>
+                    ))}
+                  </ul>
+                ),
+              }]}
+            />
+          )}
+          {draft.body_md && (
+            <Collapse
+              size="small"
+              ghost
+              items={[{
+                key: 'body',
+                label: <span style={{ fontSize: 12, color: '#6366f1' }}>Preview policy body</span>,
+                children: (
+                  <pre style={{
+                    margin: 0,
+                    padding: 8,
+                    fontSize: 11,
+                    lineHeight: 1.5,
+                    background: 'rgba(15, 23, 42, 0.04)',
+                    border: '1px solid rgba(15, 23, 42, 0.08)',
+                    borderRadius: 4,
+                    maxHeight: 240,
+                    overflowY: 'auto',
+                    whiteSpace: 'pre-wrap',
+                  }}>
+                    {draft.body_md}
+                  </pre>
+                ),
+              }]}
+            />
+          )}
+          <Space style={{ marginTop: 6 }}>
+            <Button type="primary" size="small" onClick={apply} loading={applying}>
+              Apply Q's draft
+            </Button>
+            <Button size="small" type="link" onClick={reRun} style={{ padding: 0 }}>
+              🪄 Re-run interview
+            </Button>
+            <Button
+              size="small"
+              type="link"
+              onClick={clearDraft}
+              style={{ padding: 0, color: '#94a3b8' }}
+            >
+              Dismiss
+            </Button>
+          </Space>
+        </div>
+      }
+    />
+  );
+}
+
 
 export default function AIPolicy() {
   const qc = useQueryClient();
@@ -268,6 +422,9 @@ export default function AIPolicy() {
         regulator-references appendix lists them in full. Approval requires an approver name,
         role, and reference to board meeting minutes.
       </Typography.Paragraph>
+
+      <AiPolicyDraftBanner />
+
 
       <Row gutter={16} style={{ marginBottom: 16 }}>
         <Col span={6}><Card><Statistic title="Total Policies" value={counts.total} /></Card></Col>

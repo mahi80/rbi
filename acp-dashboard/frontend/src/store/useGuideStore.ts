@@ -19,13 +19,15 @@ import { CHAPTERS } from '../data/guide_chapters';
 
 export type GuidePanelTab = 'chat' | 'watch' | 'guide';
 
-/** Smart-interview chapter keys. Phase 5b adds 'access-setup' which has
- *  no 12-chapter card — it's only reachable via the journey's
- *  NextStepCard, so we lift the interview-trigger here. */
+/** Smart-interview chapter keys. Phase 5b adds 'access-setup' and
+ *  Phase 5c adds 'ai-policy' — both have no 12-chapter card and are
+ *  only reachable via the journey's NextStepCard, so we lift the
+ *  interview-trigger here. */
 export type InterviewChapter =
   | 'onboard'
   | 'organization-setup'
   | 'access-setup'
+  | 'ai-policy'
   | null;
 
 interface GuideStore {

@@ -274,6 +274,72 @@ _QUESTIONS: dict[str, dict[str, Any]] = {
         ],
         "kind": "pill",
     },
+    # ── AI Policy question bank (Phase 5c) ──
+    "policy_scope": {
+        "id": "policy_scope",
+        "prompt": "Should this be one org-wide policy, or a separate policy per BU?",
+        "placeholder": None,
+        "options": [
+            {"value": "org_wide",
+             "label": "One org-wide policy",
+             "hint": "Simpler — one document covers every agent. Most orgs start here."},
+            {"value": "per_bu",
+             "label": "Per-BU policy",
+             "hint": "Each BU gets its own (Lending, Treasury, etc.). For orgs with very different AI use cases by BU."},
+        ],
+        "kind": "pill",
+    },
+    "tier3_appetite": {
+        "id": "tier3_appetite",
+        "prompt": "What's your appetite for fully-autonomous (TIER_3) agents?",
+        "placeholder": None,
+        "options": [
+            {"value": "none",
+             "label": "No TIER_3 anywhere",
+             "hint": "Strictest — every agent must be supervised. Banking-grade."},
+            {"value": "read_only",
+             "label": "TIER_3 only on read-only flows",
+             "hint": "Autonomous reads OK; any write needs supervision. Common middle ground."},
+            {"value": "case_by_case",
+             "label": "TIER_3 case-by-case with board approval",
+             "hint": "Each TIER_3 agent goes through a separate board review. Most flexible."},
+        ],
+        "kind": "pill",
+    },
+    "hitl_threshold": {
+        "id": "hitl_threshold",
+        "prompt": "When must a human review an agent's action?",
+        "placeholder": None,
+        "options": [
+            {"value": "all_writes",
+             "label": "All writes",
+             "hint": "Every state change queues for human approval. Strictest."},
+            {"value": "financial_only",
+             "label": "Financial transactions only",
+             "hint": "Money flows queue; non-financial writes are auto-approved."},
+            {"value": "high_value",
+             "label": "High-value (>₹50,000) only",
+             "hint": "Threshold-based: small writes auto, big ones queue."},
+        ],
+        "kind": "pill",
+    },
+    "pii_default": {
+        "id": "pii_default",
+        "prompt": "How should agents handle PII (PAN, Aadhaar, account numbers, etc.) in their memory?",
+        "placeholder": None,
+        "options": [
+            {"value": "block",
+             "label": "Block — refuse to store any PII",
+             "hint": "Strictest. Agents simply can't remember PII across calls."},
+            {"value": "redact",
+             "label": "Redact — mask PII before storage",
+             "hint": "Common default for finance: store '****1234' not the real number."},
+            {"value": "allow_with_doc",
+             "label": "Allow with documented justification",
+             "hint": "Permitted on a per-agent basis with a written rationale on file."},
+        ],
+        "kind": "pill",
+    },
     "primary_regulator": {
         "id": "primary_regulator",
         "prompt": "Which regulator is most likely to audit you first?",
@@ -352,6 +418,31 @@ def _next_step_org_setup(answers: dict[str, Any]) -> dict[str, Any]:
     return {"done": True, "result": result, "answers": answers}
 
 
+def _next_step_ai_policy(answers: dict[str, Any]) -> dict[str, Any]:
+    """AI Policy chapter question tree (Phase 5c).
+
+    Produces a draft AIPolicyModel row covering scope, risk appetite,
+    HITL threshold, and PII handling. The synthesized body_md is enough
+    for an initial board read; operator edits before submitting for
+    board approval (which flips status to 'board_approved' and
+    satisfies R001 NO_POLICY_EXISTS).
+
+    `jurisdictions` is provided implicitly by the frontend from the
+    org draft (if available) — it doesn't need to be re-asked since
+    the org-setup interview already pinned it.
+    """
+    if "policy_scope" not in answers:
+        return {"done": False, "question": _QUESTIONS["policy_scope"]}
+    if "tier3_appetite" not in answers:
+        return {"done": False, "question": _QUESTIONS["tier3_appetite"]}
+    if "hitl_threshold" not in answers:
+        return {"done": False, "question": _QUESTIONS["hitl_threshold"]}
+    if "pii_default" not in answers:
+        return {"done": False, "question": _QUESTIONS["pii_default"]}
+    result = _syn.synthesize_ai_policy(answers)
+    return {"done": True, "result": result, "answers": answers}
+
+
 def _next_step_access_setup(answers: dict[str, Any]) -> dict[str, Any]:
     """Access Setup chapter question tree (Phase 5b).
 
@@ -382,6 +473,7 @@ _CHAPTER_HANDLERS = {
     "onboard": _next_step_onboard,
     "organization-setup": _next_step_org_setup,
     "access-setup": _next_step_access_setup,
+    "ai-policy": _next_step_ai_policy,
 }
 
 
@@ -431,6 +523,9 @@ def list_questions(chapter: str = "onboard") -> list[dict[str, Any]]:
     elif chapter == "access-setup":
         keys = ("organization_email_domain", "access_model",
                 "team_emails", "role_mode")
+    elif chapter == "ai-policy":
+        keys = ("policy_scope", "tier3_appetite", "hitl_threshold",
+                "pii_default")
     else:
         keys = ()
     return [_QUESTIONS[k] for k in keys if k in _QUESTIONS]

@@ -27,6 +27,7 @@ import api from '../../api/client';
 import { useOnboardingDraft, type OnboardingDraft, type DraftReason } from '../../store/useOnboardingDraft';
 import { useOrgDraft, type OrgDraft } from '../../store/useOrgDraft';
 import { useAccessDraft, type AccessDraft } from '../../store/useAccessDraft';
+import { useAiPolicyDraft, type AiPolicyDraft } from '../../store/useAiPolicyDraft';
 import { useAuth } from '../../api/hooks/useAuth';
 
 interface QuestionOption {
@@ -45,7 +46,10 @@ interface InterviewQuestion {
 
 interface InterviewTurn {
   question_id: string;
-  answer: string | boolean;
+  // string/boolean for user-facing answers; number for swarm subagent_count;
+  // string[] used internally for synthetic seed turns (e.g. jurisdictions
+  // pulled from the org draft on ai-policy chapter mount).
+  answer: string | boolean | number | string[];
 }
 
 /** Phase 3: result shape is union — onboarding fields OR org-setup fields,
@@ -65,7 +69,7 @@ interface SynthesizerResult {
   blocked: boolean;
   block_reason: string | null;
   profile: string | null;
-  proposed_config: OnboardingDraft & OrgDraft & AccessDraft;
+  proposed_config: OnboardingDraft & OrgDraft & AccessDraft & AiPolicyDraft;
   reasoning: DraftReason[];
   annex_iii_match: string | null;
   needs_eu_wizard: boolean;
@@ -87,7 +91,7 @@ interface Props {
   /** Which chapter the interview drives. Selects the question tree on
    *  the backend and the destination + draft store on Apply. Default
    *  is "onboard" for backward compat. */
-  chapter?: 'onboard' | 'organization-setup' | 'access-setup';
+  chapter?: 'onboard' | 'organization-setup' | 'access-setup' | 'ai-policy';
 }
 
 const PROFILE_COLOR: Record<string, string> = {
@@ -107,12 +111,19 @@ export default function QSmartInterview({ onExit, chapter = 'onboard' }: Props) 
   const setOnboardDraft = useOnboardingDraft((s) => s.setDraft);
   const setOrgDraft = useOrgDraft((s) => s.setDraft);
   const setAccessDraft = useAccessDraft((s) => s.setDraft);
+  const setAiPolicyDraft = useAiPolicyDraft((s) => s.setDraft);
   // Phase 5b: pull self_email from auth so the synthesizer can seed
   // the operator as initial admin without asking. useAuth wraps a
   // tanstack query — drill into data.user.email; quietly degrades
   // to empty string if auth context isn't available yet.
   const auth = useAuth();
   const selfEmail = auth?.data?.user?.email || '';
+  // Phase 5c: pull org context (name + jurisdictions) from the org
+  // draft if available, so the AI Policy interview doesn't have to
+  // re-ask information the operator already provided in step 1.
+  const orgDraftSnap = useOrgDraft((s) => s.draft);
+  const orgName = orgDraftSnap?.organization_name || '';
+  const orgJurisdictions = orgDraftSnap?.compliance_frameworks || [];
   const [turns, setTurns] = useState<InterviewTurn[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<InterviewQuestion | null>(null);
   const [result, setResult] = useState<SynthesizerResult | null>(null);
@@ -121,13 +132,26 @@ export default function QSmartInterview({ onExit, chapter = 'onboard' }: Props) 
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Kick off the conversation on mount — backend returns Q1.
-  // For access-setup we seed self_email as a synthetic first turn so
-  // the synthesizer can use it for the initial admin assignment.
+  // For access-setup we seed self_email; for ai-policy we seed org
+  // context (name + jurisdictions) from the org draft if available.
+  // Both use synthetic first turns that the state machine ignores —
+  // the synthesizer reads them at the end.
   useEffect(() => {
-    const initialTurns: InterviewTurn[] =
-      chapter === 'access-setup' && selfEmail
-        ? [{ question_id: 'self_email', answer: selfEmail }]
-        : [];
+    const initialTurns: InterviewTurn[] = [];
+    if (chapter === 'access-setup' && selfEmail) {
+      initialTurns.push({ question_id: 'self_email', answer: selfEmail });
+    }
+    if (chapter === 'ai-policy') {
+      if (orgName) {
+        initialTurns.push({ question_id: 'organization_name', answer: orgName });
+      }
+      if (orgJurisdictions.length > 0) {
+        // Pass as a synthetic turn — backend's _turns_to_answers will
+        // drop it into the answer dict for synthesize_ai_policy(),
+        // which accepts list[str] for jurisdictions.
+        initialTurns.push({ question_id: 'jurisdictions', answer: orgJurisdictions });
+      }
+    }
     setTurns(initialTurns);
     void postNext(initialTurns);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -180,6 +204,11 @@ export default function QSmartInterview({ onExit, chapter = 'onboard' }: Props) 
       message.success("Q drafted your access setup. Review and apply on /admin/users.");
       onExit();
       navigate('/admin/users?from=q-interview');
+    } else if (chapter === 'ai-policy') {
+      setAiPolicyDraft(result.proposed_config as AiPolicyDraft, result.reasoning, result.profile);
+      message.success("Q drafted your AI policy. Review and submit for board approval on /ai-policy.");
+      onExit();
+      navigate('/ai-policy?from=q-interview');
     } else {
       setOnboardDraft(result.proposed_config as OnboardingDraft, result.reasoning, result.profile, {
         needsEuWizard: result.needs_eu_wizard,
@@ -392,7 +421,7 @@ function ResultCard({
   onApply,
 }: {
   result: SynthesizerResult;
-  chapter: 'onboard' | 'organization-setup' | 'access-setup';
+  chapter: 'onboard' | 'organization-setup' | 'access-setup' | 'ai-policy';
   onApply: () => void;
 }) {
   if (result.blocked) {
@@ -419,7 +448,9 @@ function ResultCard({
 
   const cfg = result.proposed_config;
   const profileColor =
-    chapter === 'organization-setup' || chapter === 'access-setup'
+    chapter === 'organization-setup'
+    || chapter === 'access-setup'
+    || chapter === 'ai-policy'
       ? '#6366f1'
       : (PROFILE_COLOR[result.profile] || '#6366f1');
   const profileLabel =
@@ -427,7 +458,9 @@ function ResultCard({
       ? `${result.profile} org`
       : chapter === 'access-setup'
         ? `${result.profile} access`
-        : (PROFILE_LABEL[result.profile] || result.profile);
+        : chapter === 'ai-policy'
+          ? `${result.profile} policy`
+          : (PROFILE_LABEL[result.profile] || result.profile);
   const controlsCount = cfg.enabled_controls?.length ?? 0;
 
   return (
@@ -518,6 +551,50 @@ function ResultCard({
         </div>
       )}
 
+      {chapter === 'ai-policy' && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: 6,
+            marginBottom: 10,
+            fontSize: 12,
+          }}
+        >
+          <KV label="Title" value={cfg.title} />
+          <KV label="Status" value={cfg.status} />
+          <KV label="Scope" value={cfg.bu ? `BU: ${cfg.bu}` : 'org-wide'} />
+          <KV
+            label="TIER_3 policy"
+            value={
+              cfg.risk_appetite
+                ? String((cfg.risk_appetite as Record<string, unknown>).tier3_policy)
+                : '—'
+            }
+          />
+          <KV
+            label="HITL"
+            value={
+              cfg.operational_safeguards
+                ? String(
+                    (cfg.operational_safeguards as Record<string, unknown>).hitl_threshold,
+                  )
+                : '—'
+            }
+          />
+          <KV
+            label="PII default"
+            value={
+              cfg.operational_safeguards
+                ? String(
+                    (cfg.operational_safeguards as Record<string, unknown>).pii_default,
+                  )
+                : '—'
+            }
+          />
+        </div>
+      )}
+
       {chapter === 'access-setup' && cfg.user_role_mappings && cfg.user_role_mappings.length > 0 && (
         <div style={{ marginBottom: 10 }}>
           <div style={{ fontSize: 11, color: '#64748b', marginBottom: 4 }}>
@@ -547,19 +624,30 @@ function ResultCard({
         </div>
       )}
 
-      {/* Frameworks */}
-      {cfg.compliance_frameworks && cfg.compliance_frameworks.length > 0 && (
-        <div style={{ marginBottom: 10 }}>
-          <div style={{ fontSize: 11, color: '#64748b', marginBottom: 4 }}>Frameworks</div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-            {cfg.compliance_frameworks.map((f) => (
-              <Tag key={f} color="blue" style={{ margin: 0, fontSize: 10 }}>
-                {f}
-              </Tag>
-            ))}
+      {/* Frameworks (onboarding/org) or Jurisdictions (ai-policy). Same
+          UI, different field name in the proposed_config. */}
+      {(() => {
+        const list =
+          chapter === 'ai-policy'
+            ? cfg.jurisdictions
+            : cfg.compliance_frameworks;
+        const label = chapter === 'ai-policy' ? 'Jurisdictions' : 'Frameworks';
+        if (!list || list.length === 0) return null;
+        return (
+          <div style={{ marginBottom: 10 }}>
+            <div style={{ fontSize: 11, color: '#64748b', marginBottom: 4 }}>
+              {label}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {list.map((f) => (
+                <Tag key={f} color="blue" style={{ margin: 0, fontSize: 10 }}>
+                  {f}
+                </Tag>
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Starter BU list — org-setup only */}
       {chapter === 'organization-setup' && cfg.starter_business_units && (
