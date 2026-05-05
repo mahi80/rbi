@@ -2,7 +2,7 @@
 
 Driving the live loan agent at `https://loan.acpgovernance.com/` and showing governance reactions on `https://dashboard.acpgovernance.com/`. **No terminal commands** — every action is a click in the dashboard or a sentence typed at Q.
 
-Companion to [scripts/demo_sanity_check.py](../scripts/demo_sanity_check.py) (pre-flight) and [docs/how-to-use-q.md](how-to-use-q.md) (operator narration script).
+Companion to [scripts/demo_sanity_check.py](../../scripts/demo_sanity_check.py) (pre-flight) and [docs/how-to-use-q.md](../../docs/how-to-use-q.md) (operator narration script).
 
 ## Canonical identifiers
 
@@ -101,7 +101,7 @@ The Watch tab will pop new alert bubbles as activity fires from §3 and §4.
 
 ## 6. Things to pre-empt
 
-- **Loan stack might be cold** — no restart policy on the loan compose, so any crash or reboot leaves it down. Run [scripts/demo_sanity_check.py](../scripts/demo_sanity_check.py) 30 minutes before stage. If it fails — or if `/dashboard` shows "This page couldn't load" / 502 — follow §7 below to diagnose and recover.
+- **Loan stack might be cold** — no restart policy on the loan compose, so any crash or reboot leaves it down. Run [scripts/demo_sanity_check.py](../../scripts/demo_sanity_check.py) 30 minutes before stage. If it fails — or if `/dashboard` shows "This page couldn't load" / 502 — follow §7 below to diagnose and recover.
 - **`ACP_THREAT_AUTO_PAUSE` is OFF in prod** — manual scan finds matches but won't auto-pause unless you flipped the flag and redeployed (`acp-deploy.sh`, not `docker restart`)
 - **`/review-queue` is empty by design** — Q12 active-learning is off for the loan agent. Don't open this tab unless you want to explain why
 - **Notification send-test** — schema/dispatcher exist, but real Slack smoke hasn't been re-run for v60.x. Click **Send test alert** during pre-flight, not on stage
@@ -149,7 +149,7 @@ If the published port differs from what nginx expects, fix the compose ports bac
 
 ### Make this the last cold-stack incident (one-time fix)
 
-Once the stack is healthy, edit `~/loan-agent/Loan-origination-Agents/docker-compose.yml` and add `restart: unless-stopped` under each service, then `docker compose up -d`. After that the stack survives reboots and crashes — see [README.md:652](../README.md).
+Once the stack is healthy, edit `~/loan-agent/Loan-origination-Agents/docker-compose.yml` and add `restart: unless-stopped` under each service, then `docker compose up -d`. After that the stack survives reboots and crashes — see [README.md:652](../../README.md).
 
 ---
 
