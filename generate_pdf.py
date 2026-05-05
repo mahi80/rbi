@@ -26,7 +26,7 @@ GRAY = HexColor("#64748b")
 LIGHT_BG = HexColor("#f8fafc")
 BORDER = HexColor("#e2e8f0")
 
-OUTPUT = r"C:\Users\msb80\Documents\itc\project_rbi\ACP_Loan_Underwriting_Controls_Flow.pdf"
+OUTPUT = os.environ.get("ACP_DOC_PDF_OUTPUT") or "ACP_Loan_Underwriting_Controls_Flow.pdf"
 
 # Customer-deployable: the dashboard URL is read from env. Falls back to a
 # placeholder so a generated PDF never silently advertises the ACP demo
