@@ -291,7 +291,7 @@ Pin or rebuild your agent container against `acp-sdk==0.3.0` to pick up:
 - Q36 MCP Server Trust (new in 0.3.0)
 - PolicyLLM semantic classification (new in 0.3.0)
 
-For the ACP Governance loan-app (`rawathemant246/Loan-origination-Agents`),
+For the ACP Governance loan-app (`mahi80/loanapp`),
 either:
 
 1. **Vendor path** (fastest): copy `acp-sdk/` into the loan-app compose

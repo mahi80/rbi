@@ -143,7 +143,7 @@ runcmd:
   # Clone source repos.
   - sudo -u azureuser git clone https://github.com/mahi80/rbi.git /home/azureuser/rbi-git
   - mkdir -p /home/azureuser/loan-agent
-  - sudo -u azureuser git clone https://github.com/rawathemant246/Loan-origination-Agents.git /home/azureuser/loan-agent/Loan-origination-Agents || true
+  - sudo -u azureuser git clone https://github.com/mahi80/loanapp.git /home/azureuser/loan-agent/Loan-origination-Agents || true
 
   # Pre-pull base images so activation has no download latency for them.
   # The acp-google monolith image is NOT on Docker Hub — scripts/dr-
