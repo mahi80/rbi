@@ -21,7 +21,7 @@
 - **Redis**: still on Azure Cache for Redis (`acp-redis-cache.redis.cache.windows.net`). Migration to local container deferred — out of scope for the 2026-04-26 PG cutover.
 
 ## Deleted (April 16, 2026)
-- Loan AKS cluster + all loan infrastructure (rg-loan-underwriting-dev) — code preserved at `rawathemant246/Loan-origination-Agents:acp/govern-`
+- Loan AKS cluster + all loan infrastructure (rg-loan-underwriting-dev) — loan-app code now lives at `mahi80/loanapp` (migrated 2026-05-06 from the upstream private repo `rawathemant246/Loan-origination-Agents:acp/govern-`; history was squashed at import to scrub committed Google OAuth secrets)
 - NiveshAI standalone VM (20.116.221.81) — NiveshAI API still runs as Docker container on vm-mirofish:5001
 - FacilitationServer, cvbuilder-vm-prod, acp-platform-vm, JobCrawler, devbhoomi, soemticsearch, tf-ds-win11
 - Old duplicate PostgreSQL (acp-dashboard-db in cv_builder RG)
