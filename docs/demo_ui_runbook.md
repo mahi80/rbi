@@ -101,7 +101,7 @@ The Watch tab will pop new alert bubbles as activity fires from §3 and §4.
 
 ## 6. Things to pre-empt
 
-- **Loan stack might be cold** — there's no restart policy on the docker compose. Run [scripts/demo_sanity_check.py](../scripts/demo_sanity_check.py) 30 minutes before stage; if loan check fails, SSH and `docker compose up -d` ([README.md:644](../README.md))
+- **Loan stack might be cold** — no restart policy on the loan compose, so any crash or reboot leaves it down. Run [scripts/demo_sanity_check.py](../scripts/demo_sanity_check.py) 30 minutes before stage. If it fails — or if `/dashboard` shows "This page couldn't load" / 502 — follow §7 below to diagnose and recover.
 - **`ACP_THREAT_AUTO_PAUSE` is OFF in prod** — manual scan finds matches but won't auto-pause unless you flipped the flag and redeployed (`acp-deploy.sh`, not `docker restart`)
 - **`/review-queue` is empty by design** — Q12 active-learning is off for the loan agent. Don't open this tab unless you want to explain why
 - **Notification send-test** — schema/dispatcher exist, but real Slack smoke hasn't been re-run for v60.x. Click **Send test alert** during pre-flight, not on stage
@@ -110,7 +110,50 @@ The Watch tab will pop new alert bubbles as activity fires from §3 and §4.
 
 ---
 
-## 7. Cleanup (also UI)
+## 7. Troubleshooting: loan stack down or `/dashboard` returning 502
+
+The loan compose has no `restart: unless-stopped`, so any container exit leaves the stack down until somebody runs it back up. If `https://loan.acpgovernance.com/` or `/dashboard` shows "This page couldn't load" / 502, follow this in order.
+
+### Diagnose first (don't just `up -d` blindly)
+
+```bash
+ssh azureuser@20.219.134.205
+cd ~/loan-agent/Loan-origination-Agents
+docker compose ps              # which services + state (Up / Exit N)
+docker compose logs --tail 80  # why the failing service died
+```
+
+Read the exit code:
+- **`Exit (137)`** — OOM-killed. vm-mirofish is `Standard_B4ms` (16 GB) and shared with the dashboard. Bring up only the loan service first, watch `docker stats`.
+- **`Exit (1)`** — app crash. The logs above will have the traceback. Common cause: a missing env var or an upstream LLM key that rotated.
+- **`Exit (0)`** — clean exit (someone stopped it). Just `up -d`.
+
+### Bring it back
+
+```bash
+docker compose up -d
+curl -I https://loan.acpgovernance.com            # expect 200
+curl -I https://loan.acpgovernance.com/dashboard  # expect 200
+```
+
+### If the root works but `/dashboard` still 502s
+
+That's an nginx/upstream mismatch — the loan-app is up but nginx is pointing the `/dashboard` location at a port that didn't come back. Check:
+
+```bash
+sudo cat /etc/nginx/sites-enabled/* | grep -A 30 'loan.acpgovernance.com'
+docker compose config | grep -E 'ports|services:' -A 1
+```
+
+If the published port differs from what nginx expects, fix the compose ports back to the original or update the nginx upstream + reload (`sudo nginx -s reload`).
+
+### Make this the last cold-stack incident (one-time fix)
+
+Once the stack is healthy, edit `~/loan-agent/Loan-origination-Agents/docker-compose.yml` and add `restart: unless-stopped` under each service, then `docker compose up -d`. After that the stack survives reboots and crashes — see [README.md:652](../README.md).
+
+---
+
+## 8. Cleanup (also UI)
 
 - `/agents/{id}/monitor` → **Resume** if you paused
 - `/controls` → toggle any Q-control you flipped back to its original state
