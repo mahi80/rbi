@@ -1,0 +1,7 @@
+fastapi>=0.110
+uvicorn>=0.27
+pydantic>=2.5
+pytest>=8.0
+pytest-asyncio>=0.23
+# acp-sdk is consumed via sys.path insert from the repo checkout — no
+# pip install needed when running locally from the monorepo.

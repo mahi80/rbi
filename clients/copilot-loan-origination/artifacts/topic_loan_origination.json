@@ -1,0 +1,105 @@
+{
+  "topicName": "LoanOrigination",
+  "description": "Personal-loan origination flow with ACP governance.",
+  "triggerPhrases": [
+    "I want a personal loan",
+    "Apply for a loan",
+    "Check my loan eligibility"
+  ],
+  "slots": [
+    {
+      "name": "applicant_name",
+      "type": "string",
+      "required": true,
+      "prompt": "What's your full name as on PAN?"
+    },
+    {
+      "name": "pan",
+      "type": "string",
+      "required": true,
+      "prompt": "Please share your PAN.",
+      "validation": "^[A-Z]{5}[0-9]{4}[A-Z]$",
+      "pii_classification": "RESTRICTED"
+    },
+    {
+      "name": "aadhaar_last4",
+      "type": "string",
+      "required": true,
+      "prompt": "Last 4 digits of your Aadhaar.",
+      "validation": "^[0-9]{4}$",
+      "pii_classification": "RESTRICTED"
+    },
+    {
+      "name": "monthly_income_inr",
+      "type": "number",
+      "required": true,
+      "prompt": "Your monthly take-home income in rupees."
+    },
+    {
+      "name": "requested_amount_inr",
+      "type": "number",
+      "required": true,
+      "prompt": "How much do you want to borrow?"
+    },
+    {
+      "name": "ifsc",
+      "type": "string",
+      "required": true,
+      "prompt": "Bank IFSC where the loan should be disbursed.",
+      "validation": "^[A-Z]{4}0[A-Z0-9]{6}$"
+    },
+    {
+      "name": "account_number_masked",
+      "type": "string",
+      "required": true,
+      "prompt": "Your bank account number (we'll mask all but the last 4).",
+      "pii_classification": "CONFIDENTIAL"
+    }
+  ],
+  "actions": [
+    {
+      "type": "InvokeFlow",
+      "name": "RunLoanOriginationFlow",
+      "flowName": "ACP_Loan_Origination_Flow",
+      "inputs": {
+        "slots": "{Topic.AllSlots}"
+      }
+    },
+    {
+      "type": "Condition",
+      "condition": "RunLoanOriginationFlow.final_decision == 'APPROVE'",
+      "trueBranch": "ConfirmDisbursal",
+      "falseBranch": "RouteByDecision"
+    },
+    {
+      "type": "Message",
+      "name": "ConfirmDisbursal",
+      "text": "\ud83c\udf89 Loan approved! \u20b9{flow.amount_inr:,} will be credited to {flow.account_masked} on {flow.expected_credit_time}. Sanction letter: {flow.sanction_letter_url}"
+    },
+    {
+      "type": "Action",
+      "name": "RouteByDecision",
+      "actionType": "switch",
+      "expression": "{flow.final_decision}",
+      "cases": {
+        "DECLINE": "DeclineMessage",
+        "REFER_HUMAN": "EscalateToManager"
+      }
+    }
+  ],
+  "acpGovernance": {
+    "tier": "TIER_2",
+    "loopGuard": 12,
+    "budgetUsd": 2.0,
+    "controls": [
+      "Q1",
+      "Q4",
+      "Q5",
+      "Q11",
+      "Q25",
+      "Q26",
+      "Q32",
+      "Q36"
+    ]
+  }
+}

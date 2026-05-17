@@ -1,0 +1,37 @@
+{
+  "topicName": "ACP_Governance_Check",
+  "description": "ACP governance gate for CopilotLoanOrigination",
+  "triggerType": "system",
+  "isSystemTopic": true,
+  "nodes": [
+    {
+      "type": "Condition",
+      "name": "CheckAutonomyTier",
+      "condition": "user.aad_group IN ['Copilot_Managers', 'Copilot_ReadOnly', 'Copilot_Operators']",
+      "trueBranch": "AllowAction",
+      "falseBranch": "EscalateToHuman"
+    },
+    {
+      "type": "Condition",
+      "name": "CheckIterationLimit",
+      "condition": "conversation.iteration_count < 12",
+      "trueBranch": "AllowAction",
+      "falseBranch": "LoopDetected"
+    },
+    {
+      "type": "Message",
+      "name": "LoopDetected",
+      "text": "I've reached the maximum number of steps for this request. Let me connect you with a human agent for further assistance."
+    },
+    {
+      "type": "TransferToAgent",
+      "name": "EscalateToHuman",
+      "message": "This action requires manager approval. Transferring to a human agent."
+    },
+    {
+      "type": "Action",
+      "name": "AllowAction",
+      "actionType": "continue"
+    }
+  ]
+}

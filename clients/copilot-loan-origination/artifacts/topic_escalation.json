@@ -1,0 +1,37 @@
+{
+  "topicName": "ACP_Escalation",
+  "description": "Handles escalation from ACP governance checks",
+  "triggerPhrases": [
+    "I need approval",
+    "This requires manager sign-off",
+    "Escalate this action"
+  ],
+  "nodes": [
+    {
+      "type": "Message",
+      "text": "This action requires approval from your manager. I'll send an approval request via Teams."
+    },
+    {
+      "type": "Action",
+      "actionType": "power_automate",
+      "flowName": "ACP_Approval_Flow",
+      "inputs": {
+        "action_description": "{Topic.ActionDescription}",
+        "user_email": "{User.Email}",
+        "agent_name": "CopilotLoanOrigination",
+        "business_unit": "Lending"
+      }
+    },
+    {
+      "type": "Condition",
+      "condition": "ApprovalFlow.Approved == true",
+      "trueBranch": "ProceedWithAction",
+      "falseBranch": "ActionDenied"
+    },
+    {
+      "type": "Message",
+      "name": "ActionDenied",
+      "text": "The action was not approved. Let me know if you need anything else."
+    }
+  ]
+}

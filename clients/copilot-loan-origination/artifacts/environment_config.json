@@ -1,0 +1,12 @@
+{
+  "environmentName": "ACP_Lending",
+  "type": "Sandbox",
+  "securityGroup": "SG_Lending_Copilot_Users",
+  "dlpPolicy": "ACP_Lending_DLP",
+  "settings": {
+    "enableAuditLogs": true,
+    "enableMicrosoftPurview": true,
+    "enableSentinelMonitoring": true,
+    "dataResidency": "Lending"
+  }
+}

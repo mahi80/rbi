@@ -1,0 +1,32 @@
+{
+  "policyName": "ACP_Lending_DLP",
+  "description": "ACP governance DLP policy for Lending",
+  "rules": [
+    {
+      "name": "BlockSensitiveConnectors",
+      "description": "Block connectors that handle sensitive data across BU boundary",
+      "blockedConnectors": [
+        "sql_server"
+      ],
+      "classification": "RESTRICTED"
+    },
+    {
+      "name": "RequireAuthForHTTP",
+      "description": "All HTTP requests must use authenticated connections",
+      "httpPolicy": "authenticated_only"
+    },
+    {
+      "name": "BlockCrossEnvironment",
+      "description": "Prevent data flow between environments (BU isolation)",
+      "crossEnvironment": "blocked",
+      "allowedEnvironments": [
+        "Lending"
+      ]
+    }
+  ],
+  "auditSettings": {
+    "logAllActions": true,
+    "retentionDays": 2555,
+    "sentinelIntegration": true
+  }
+}

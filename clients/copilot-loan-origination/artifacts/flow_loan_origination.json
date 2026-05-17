@@ -1,0 +1,92 @@
+{
+  "flowName": "ACP_Loan_Origination_Flow",
+  "trigger": "copilot_studio_action",
+  "steps": [
+    {
+      "name": "step_1_verify_kyc",
+      "type": "Http",
+      "method": "POST",
+      "url": "{env.ACP_WEBHOOK_BASE_URL}/webhook/copilot-event",
+      "body": {
+        "tool": "verify_kyc",
+        "args": "{steps.previous.outputs}",
+        "conversation_id": "{trigger.conversation_id}",
+        "user_email": "{trigger.user_email}",
+        "user_aad_groups": "{trigger.user_aad_groups}"
+      },
+      "onBlocked": "RouteByGovernanceBlock"
+    },
+    {
+      "name": "step_2_fetch_credit_score",
+      "type": "Http",
+      "method": "POST",
+      "url": "{env.ACP_WEBHOOK_BASE_URL}/webhook/copilot-event",
+      "body": {
+        "tool": "fetch_credit_score",
+        "args": "{steps.previous.outputs}",
+        "conversation_id": "{trigger.conversation_id}",
+        "user_email": "{trigger.user_email}",
+        "user_aad_groups": "{trigger.user_aad_groups}"
+      },
+      "onBlocked": "RouteByGovernanceBlock"
+    },
+    {
+      "name": "step_3_calculate_eligibility",
+      "type": "Http",
+      "method": "POST",
+      "url": "{env.ACP_WEBHOOK_BASE_URL}/webhook/copilot-event",
+      "body": {
+        "tool": "calculate_eligibility",
+        "args": "{steps.previous.outputs}",
+        "conversation_id": "{trigger.conversation_id}",
+        "user_email": "{trigger.user_email}",
+        "user_aad_groups": "{trigger.user_aad_groups}"
+      },
+      "onBlocked": "RouteByGovernanceBlock"
+    },
+    {
+      "name": "step_4_decide_underwriting",
+      "type": "Http",
+      "method": "POST",
+      "url": "{env.ACP_WEBHOOK_BASE_URL}/webhook/copilot-event",
+      "body": {
+        "tool": "decide_underwriting",
+        "args": "{steps.previous.outputs}",
+        "conversation_id": "{trigger.conversation_id}",
+        "user_email": "{trigger.user_email}",
+        "user_aad_groups": "{trigger.user_aad_groups}"
+      },
+      "onBlocked": "RouteByGovernanceBlock"
+    },
+    {
+      "name": "step_5_propose_disbursal",
+      "type": "Http",
+      "method": "POST",
+      "url": "{env.ACP_WEBHOOK_BASE_URL}/webhook/copilot-event",
+      "body": {
+        "tool": "propose_disbursal",
+        "args": "{steps.previous.outputs}",
+        "conversation_id": "{trigger.conversation_id}",
+        "user_email": "{trigger.user_email}",
+        "user_aad_groups": "{trigger.user_aad_groups}"
+      },
+      "onBlocked": "RouteByGovernanceBlock"
+    },
+    {
+      "name": "RouteByGovernanceBlock",
+      "type": "Condition",
+      "condition": "previous.blocked == true",
+      "trueAction": "TransferToManager",
+      "falseAction": "Continue"
+    },
+    {
+      "name": "TransferToManager",
+      "type": "Teams_Approval",
+      "approvers": [
+        "{manager_of_Lending}"
+      ],
+      "title": "Loan application requires manual review",
+      "details": "Block code: {previous.code}. Reason: {previous.reason}"
+    }
+  ]
+}

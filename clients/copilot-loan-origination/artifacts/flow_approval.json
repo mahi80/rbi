@@ -1,0 +1,34 @@
+{
+  "flowName": "ACP_Approval_Flow",
+  "trigger": "copilot_studio_action",
+  "steps": [
+    {
+      "type": "Teams_Approval",
+      "name": "RequestApproval",
+      "approvers": [
+        "{manager_of_Lending}"
+      ],
+      "title": "ACP Agent Action Approval \u2014 CopilotLoanOrigination",
+      "details": "Agent: CopilotLoanOrigination\nBusiness Unit: Lending\nAction: {trigger.action_description}\nUser: {trigger.user_email}\nRisk Rating: HIGH",
+      "timeout_hours": 24
+    },
+    {
+      "type": "Condition",
+      "condition": "approval.outcome == 'Approve'",
+      "trueAction": "ReturnApproved",
+      "falseAction": "ReturnDenied"
+    },
+    {
+      "type": "AuditLog",
+      "name": "LogDecision",
+      "logTo": "SharePoint_ACP_Audit",
+      "fields": {
+        "agent": "CopilotLoanOrigination",
+        "bu": "Lending",
+        "outcome": "{approval.outcome}",
+        "approver": "{approval.approver}",
+        "timestamp": "{utcNow()}"
+      }
+    }
+  ]
+}
