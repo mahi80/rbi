@@ -1,0 +1,71 @@
+<form id="origination-form"
+      hx-post="/submit"
+      hx-target="#trace-target"
+      hx-swap="innerHTML"
+      hx-disabled-elt="find button[type=submit]">
+  <div class="row">
+    <div>
+      <label for="applicant_name">Applicant name</label>
+      <input type="text" id="applicant_name" name="applicant_name"
+             value="{{ prefill.applicant_name | default('') }}"
+             required maxlength="120">
+    </div>
+    <div>
+      <label for="phone">Phone</label>
+      <input type="text" id="phone" name="phone"
+             value="{{ prefill.phone | default('') }}"
+             maxlength="20">
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label for="pan">PAN (5 letters + 4 digits + 1 letter)</label>
+      <input type="text" id="pan" name="pan"
+             value="{{ prefill.pan | default('') }}"
+             pattern="[A-Za-z]{5}[0-9]{4}[A-Za-z]"
+             required maxlength="10" style="text-transform: uppercase">
+    </div>
+    <div>
+      <label for="aadhaar_last4">Aadhaar last 4</label>
+      <input type="text" id="aadhaar_last4" name="aadhaar_last4"
+             value="{{ prefill.aadhaar_last4 | default('') }}"
+             pattern="[0-9]{4}"
+             required maxlength="4">
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label for="monthly_income_inr">Monthly income (₹)</label>
+      <input type="number" id="monthly_income_inr" name="monthly_income_inr"
+             value="{{ prefill.monthly_income_inr | default('') }}"
+             min="0" required>
+    </div>
+    <div>
+      <label for="requested_amount_inr">Loan amount (₹)</label>
+      <input type="number" id="requested_amount_inr" name="requested_amount_inr"
+             value="{{ prefill.requested_amount_inr | default('') }}"
+             min="1000" required>
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label for="ifsc">Bank IFSC (4 letters + 0 + 6 alphanumeric)</label>
+      <input type="text" id="ifsc" name="ifsc"
+             value="{{ prefill.ifsc | default('') }}"
+             pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}"
+             required maxlength="11" style="text-transform: uppercase">
+    </div>
+    <div>
+      <label for="account_number_masked">Account # (masked)</label>
+      <input type="text" id="account_number_masked" name="account_number_masked"
+             value="{{ prefill.account_number_masked | default('') }}"
+             maxlength="20">
+    </div>
+  </div>
+  <div style="margin-top: 12px;">
+    <button type="submit" class="submit-btn">
+      Run loan-origination flow
+    </button>
+    <span class="htmx-indicator">⏳ governance check in progress…</span>
+  </div>
+</form>

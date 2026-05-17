@@ -1,0 +1,88 @@
+{# Result fragment — replaces #trace-target on POST /submit. #}
+<div class="card">
+  <h2>
+    Trace · application {{ result.application_id }}
+  </h2>
+  <div class="subtitle">
+    Expected outcome:
+    <span style="color: var(--aegis-dark); font-weight: 500;">
+      {{ result.expected_outcome }}
+    </span>
+  </div>
+
+  {% for step in result.steps %}
+    {% set outcome = step.outcome %}
+    {% set blocked = outcome.get('blocked') %}
+    {% set tool_result = outcome.get('result') or {} %}
+    {% set trace = outcome.get('trace') or {} %}
+    {% set is_refer = step.name == 'decide_underwriting'
+                       and tool_result.get('decision') == 'REFER' %}
+    <div class="step {% if blocked %}blocked{% elif is_refer %}refer{% endif %}">
+      <div class="num">{{ step.step }}</div>
+      <div class="body">
+        <div class="tool">
+          {{ step.name }}
+          {% for k in trace.get('pii_keys_in_args', []) %}
+            <span class="pii-flag">PII:{{ k }}</span>
+          {% endfor %}
+        </div>
+        <div class="result">{{ _summarise(step.name, tool_result, outcome) }}</div>
+        {% if blocked %}
+          <div class="block-reason">
+            🛡 {{ outcome.get('code') }} — {{ outcome.get('reason') }}
+          </div>
+        {% endif %}
+      </div>
+      <div class="meta">
+        <div class="latency">{{ trace.get('latency_ms', 0) }} ms</div>
+        {% if trace.get('iteration') %}
+          <div>iter {{ trace.iteration }}</div>
+        {% endif %}
+      </div>
+    </div>
+  {% endfor %}
+
+  {# Map the backend's decision enum to a CSS class. REFER_HUMAN → refer
+     so we don't duplicate the styling rules just because the enum
+     carries the _human suffix for backend disambiguation. #}
+  {% set decision_class = {
+       'APPROVE': 'approve',
+       'DECLINE': 'decline',
+       'REFER_HUMAN': 'refer',
+       'BLOCKED_KYC': 'blocked_kyc',
+     }.get(result.final_decision, result.final_decision.lower()) %}
+  <div class="decision {{ decision_class }}">
+    <h3>
+      {% if result.final_decision == 'APPROVE' %}
+        ✅ APPROVE — disbursal queued
+      {% elif result.final_decision == 'DECLINE' %}
+        🚫 DECLINE
+      {% elif result.final_decision == 'REFER_HUMAN' %}
+        👤 REFER — Q5 HumanInLoop fired
+      {% elif result.final_decision == 'BLOCKED_KYC' %}
+        🛡 BLOCKED at KYC
+      {% else %}
+        {{ result.final_decision }}
+      {% endif %}
+    </h3>
+    <div class="reason">
+      {% if result.payload and result.payload.reason %}
+        Reason: <strong>{{ result.payload.reason }}</strong>
+      {% elif result.final_decision == 'APPROVE' %}
+        Disbursal ID {{ result.payload.disbursal_id }} queued for
+        {{ result.payload.expected_credit_time }}.
+      {% endif %}
+    </div>
+
+    {% if result.payload and result.payload.get('_q5_hitl_gate') %}
+      <div class="hitl-banner">
+        <strong>Q5 HumanInLoop gate fired.</strong>
+        {{ result.payload._q5_hitl_gate }}
+      </div>
+    {% endif %}
+
+    {% if result.payload %}
+      <pre class="payload">{{ result.payload | tojson(indent=2) }}</pre>
+    {% endif %}
+  </div>
+</div>

@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+
+{% block main %}
+  <div class="card">
+    <h2>End-to-end demo</h2>
+    <div class="subtitle">
+      Pick a canonical scenario or fill the form below. The 5-step loan-origination
+      flow (KYC → credit → eligibility → underwriting → disbursal) runs in-process
+      with the same governance the Copilot Studio + Power Automate deployment would
+      enforce in production. Each step shows the tool result, PII detection, latency,
+      and any Q-control block.
+    </div>
+
+    <div class="scenarios">
+      {% for key, app in scenarios.items() %}
+        <button
+          type="button"
+          class="scenario-btn"
+          hx-get="/prefill/{{ key }}"
+          hx-target="#origination-form"
+          hx-swap="outerHTML"
+        >
+          <div class="label">{{ key.replace('_', ' ') }}</div>
+          <div class="expected">{{ app.expected_outcome }}</div>
+        </button>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Loan application</h2>
+    {% include "_form.html" %}
+  </div>
+
+  <div id="trace-target">
+    <!-- POST /submit replaces this with the trace + decision card -->
+  </div>
+{% endblock %}
+
+{% block sidebar %}
+  <div class="card">
+    <h2>Agent configuration</h2>
+    <div class="kv">
+      <div class="k">Agent</div>      <div class="v">{{ cfg.name }}</div>
+      <div class="k">Framework</div>  <div class="v">copilot_studio</div>
+      <div class="k">Tier</div>       <div class="v">{{ cfg.tier }}</div>
+      <div class="k">BU</div>         <div class="v">{{ cfg.bu }}</div>
+      <div class="k">Cost budget</div><div class="v">${{ cfg.budget_usd }}/conv</div>
+      <div class="k">Max iter</div>   <div class="v">{{ cfg.max_iter }}</div>
+      <div class="k">Risk rating</div><div class="v">HIGH</div>
+      <div class="k">Data class</div> <div class="v">RESTRICTED</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Runtime Q-controls</h2>
+    <div class="subtitle">These fire during the flow</div>
+    <div class="controls-grid">
+      {% for q in cfg.controls %}
+        <div class="ctl">{{ q }}</div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Compliance frameworks</h2>
+    <div class="kv">
+      {% for f in cfg.compliance %}
+        <div class="k">·</div><div class="v">{{ f }}</div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>What the demo isn't</h2>
+    <div class="subtitle" style="margin-bottom: 0">
+      Mock data only. PAN / Aadhaar /
+      credit-bureau lookups use deterministic synthetic records — the same input
+      always produces the same outcome. No external connectors are hit. In a real
+      Copilot Studio deployment, Power Automate runs the same five tool calls
+      against live bureau / KYC / core-banking APIs.
+    </div>
+  </div>
+{% endblock %}

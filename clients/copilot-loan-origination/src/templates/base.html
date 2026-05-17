@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}ACP × Copilot Studio — Loan Origination{% endblock %}</title>
+  <script src="https://unpkg.com/htmx.org@2.0.3"></script>
+  <style>
+    :root {
+      --aegis-purple: #6366f1;
+      --aegis-purple-soft: rgba(99, 102, 241, 0.08);
+      --aegis-purple-border: rgba(99, 102, 241, 0.3);
+      --aegis-dark: #1a1d2e;
+      --aegis-muted: #64748b;
+      --aegis-bg: #f8fafc;
+      --aegis-card: #ffffff;
+      --aegis-border: #e2e8f0;
+      --status-pass: #16a34a;
+      --status-warn: #f59e0b;
+      --status-block: #dc2626;
+      --status-info: #3b82f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+      margin: 0;
+      background: var(--aegis-bg);
+      color: var(--aegis-dark);
+      line-height: 1.5;
+      font-size: 14px;
+    }
+    header.top {
+      background: var(--aegis-card);
+      border-bottom: 1px solid var(--aegis-border);
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    header.top h1 {
+      margin: 0;
+      font-size: 18px;
+      color: var(--aegis-dark);
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    header.top .brand-mark {
+      width: 26px; height: 26px;
+      border-radius: 6px;
+      background: var(--aegis-purple);
+      color: white;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 700;
+    }
+    header.top .badges {
+      display: flex; gap: 8px; align-items: center;
+      font-size: 11px;
+    }
+    .badge {
+      padding: 3px 9px;
+      border-radius: 12px;
+      background: var(--aegis-purple-soft);
+      color: var(--aegis-purple);
+      border: 1px solid var(--aegis-purple-border);
+      font-weight: 600;
+    }
+    .badge.tier { background: rgba(245, 158, 11, 0.1); color: #b45309; border-color: rgba(245, 158, 11, 0.4); }
+    .badge.bu   { background: rgba(99, 102, 241, 0.1); color: var(--aegis-purple); border-color: var(--aegis-purple-border); }
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 320px;
+      gap: 20px;
+      padding: 24px;
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+    @media (max-width: 1000px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--aegis-card);
+      border: 1px solid var(--aegis-border);
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      color: var(--aegis-purple);
+      font-weight: 600;
+    }
+    .card .subtitle {
+      color: var(--aegis-muted);
+      margin-top: -4px;
+      margin-bottom: 12px;
+      font-size: 12px;
+    }
+    .scenarios {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .scenario-btn {
+      cursor: pointer;
+      border: 1.5px solid var(--aegis-border);
+      background: var(--aegis-card);
+      border-radius: 6px;
+      padding: 12px;
+      text-align: left;
+      transition: border 0.15s;
+      font-family: inherit;
+    }
+    .scenario-btn:hover { border-color: var(--aegis-purple); background: var(--aegis-purple-soft); }
+    .scenario-btn .label {
+      font-weight: 600;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+      color: var(--aegis-dark);
+    }
+    .scenario-btn .expected {
+      color: var(--aegis-muted);
+      font-size: 11px;
+      margin-top: 4px;
+    }
+    form .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    @media (max-width: 600px) {
+      form .row { grid-template-columns: 1fr; }
+    }
+    form label {
+      display: block;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--aegis-muted);
+      margin-bottom: 3px;
+      font-weight: 600;
+    }
+    form input {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 5px;
+      border: 1px solid var(--aegis-border);
+      font-size: 13px;
+      font-family: inherit;
+      background: var(--aegis-card);
+    }
+    form input:focus {
+      outline: none;
+      border-color: var(--aegis-purple);
+      box-shadow: 0 0 0 3px var(--aegis-purple-soft);
+    }
+    .submit-btn {
+      cursor: pointer;
+      background: var(--aegis-purple);
+      color: white;
+      border: none;
+      padding: 10px 20px;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 14px;
+      font-family: inherit;
+      transition: background 0.15s;
+    }
+    .submit-btn:hover { background: #4f46e5; }
+    .submit-btn:disabled { background: #9ca3af; cursor: not-allowed; }
+    .htmx-indicator {
+      opacity: 0;
+      transition: opacity 0.3s;
+      display: inline-block;
+      margin-left: 8px;
+      color: var(--aegis-muted);
+    }
+    .htmx-request .htmx-indicator { opacity: 1; }
+
+    /* ── Trace + step rendering ── */
+    .step {
+      display: grid;
+      grid-template-columns: 36px 1fr auto;
+      gap: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--aegis-border);
+      border-radius: 6px;
+      margin-bottom: 8px;
+      background: white;
+      align-items: center;
+      animation: fadeIn 200ms ease-out;
+    }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px);} to {opacity:1; transform:none;} }
+    .step .num {
+      width: 30px; height: 30px;
+      border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 700;
+      font-size: 12px;
+      color: white;
+      background: var(--aegis-purple);
+    }
+    .step.blocked .num { background: var(--status-block); }
+    .step.refer   .num { background: var(--status-warn); }
+    .step .body { min-width: 0; }
+    .step .tool {
+      font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+      font-size: 13px;
+      color: var(--aegis-dark);
+      font-weight: 600;
+    }
+    .step .result {
+      color: var(--aegis-muted);
+      font-size: 12px;
+      margin-top: 2px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .step .meta {
+      text-align: right;
+      font-size: 11px;
+      color: var(--aegis-muted);
+      white-space: nowrap;
+    }
+    .step .latency { font-family: ui-monospace, "SF Mono", monospace; }
+    .pii-flag {
+      display: inline-block;
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 8px;
+      background: rgba(220, 38, 38, 0.08);
+      color: var(--status-block);
+      border: 1px solid rgba(220, 38, 38, 0.3);
+      margin-left: 4px;
+      font-family: ui-monospace, monospace;
+      font-weight: 600;
+    }
+    .block-reason {
+      background: rgba(220, 38, 38, 0.05);
+      border-left: 3px solid var(--status-block);
+      padding: 6px 10px;
+      margin-top: 6px;
+      border-radius: 4px;
+      font-size: 12px;
+      color: var(--status-block);
+      font-family: ui-monospace, monospace;
+    }
+
+    /* ── Final decision card ── */
+    .decision {
+      padding: 16px 20px;
+      border-radius: 8px;
+      margin-top: 12px;
+      border: 1.5px solid;
+      animation: fadeIn 300ms ease-out;
+    }
+    .decision.approve { border-color: var(--status-pass); background: rgba(34, 197, 94, 0.04); }
+    .decision.decline { border-color: var(--status-block); background: rgba(220, 38, 38, 0.04); }
+    .decision.refer   { border-color: var(--status-warn); background: rgba(245, 158, 11, 0.04); }
+    .decision.blocked_kyc { border-color: var(--status-block); background: rgba(220, 38, 38, 0.04); }
+    .decision h3 { margin: 0 0 4px; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+    .decision .reason { color: var(--aegis-muted); font-size: 13px; }
+    .decision .payload {
+      margin-top: 10px;
+      padding: 8px 12px;
+      background: rgba(0,0,0,0.03);
+      border-radius: 4px;
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .hitl-banner {
+      margin-top: 10px;
+      padding: 10px 14px;
+      background: rgba(245, 158, 11, 0.08);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      border-radius: 6px;
+      font-size: 12px;
+      color: #92400e;
+    }
+
+    /* ── Sidebar ── */
+    .sidebar .card { margin-bottom: 12px; }
+    .sidebar h2 { font-size: 13px; }
+    .kv { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; font-size: 12px; }
+    .kv .k { color: var(--aegis-muted); }
+    .kv .v { font-family: ui-monospace, monospace; color: var(--aegis-dark); text-align: right; }
+    .controls-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+      gap: 4px;
+      margin-top: 8px;
+    }
+    .controls-grid .ctl {
+      text-align: center;
+      padding: 4px 0;
+      border-radius: 4px;
+      background: var(--aegis-purple-soft);
+      color: var(--aegis-purple);
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <h1>
+      <span class="brand-mark">ACP</span>
+      <span>× Copilot Studio · Loan Origination</span>
+    </h1>
+    <div class="badges">
+      <span class="badge tier">TIER_2 supervised</span>
+      <span class="badge bu">Lending BU</span>
+      <span class="badge">RBI FREE-AI</span>
+      <span class="badge">DPDPA</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <main>
+      {% block main %}{% endblock %}
+    </main>
+    <aside class="sidebar">
+      {% block sidebar %}{% endblock %}
+    </aside>
+  </div>
+</body>
+</html>

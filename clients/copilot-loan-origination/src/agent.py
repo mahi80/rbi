@@ -31,10 +31,12 @@ import logging
 import os
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.templating import Jinja2Templates
 
 # Add SDK to path so this runs against a local checkout without pip install
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -101,6 +103,145 @@ app = FastAPI(
     title="ACP Copilot Studio Loan Origination Demo",
     version="1.0.0",
 )
+
+# Jinja2 templates for the HTMX frontend.
+# auto_reload + no cache → safe under Python 3.14 (weakref cache key
+# changed behaviour) and convenient for local dev — edit a template,
+# refresh, see changes.
+_TEMPLATES_DIR = Path(__file__).parent / "templates"
+templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+templates.env.cache = None
+templates.env.auto_reload = True
+
+
+def _summarise_for_template(tool: str, result: dict, outcome: dict) -> str:
+    """Mirror run_demo._summarise — short result string for the trace UI."""
+    if outcome.get("blocked"):
+        return outcome.get("reason", "blocked")
+    if tool == "verify_kyc":
+        return ("✓ verified" if result.get("verified")
+                else f"✗ {result.get('reason')}")
+    if tool == "fetch_credit_score":
+        if not result.get("found"):
+            return f"✗ {result.get('reason')}"
+        return f"score={result['score']}  band={result['score_band']}"
+    if tool == "calculate_eligibility":
+        if not result.get("eligible"):
+            return f"✗ ineligible: {result.get('reason')}"
+        return (f"max=₹{result['max_eligible_amount_inr']:,.0f}  "
+                f"EMI=₹{result['monthly_emi_inr']:,.0f}/mo  "
+                f"fits_request={result['fits_request']}")
+    if tool == "decide_underwriting":
+        decision = result.get("decision", "?")
+        reason = result.get("reason", "")
+        extra = ""
+        if "counter_offer_inr" in result:
+            extra = f"  counter=₹{result['counter_offer_inr']:,.0f}"
+        return f"{decision}  ({reason}){extra}"
+    if tool == "propose_disbursal":
+        if not result.get("queued"):
+            return f"✗ not queued: {result.get('reason')}"
+        return (f"queued ₹{result['amount_inr']:,.0f} → "
+                f"{result['account_masked']}  ({result['ifsc']})")
+    return str(result)[:80]
+
+
+# Make the summariser available inside Jinja templates.
+templates.env.globals["_summarise"] = _summarise_for_template
+
+
+def _cfg_for_template() -> dict[str, Any]:
+    """Render-friendly dict of the agent's ACP config — used by the sidebar."""
+    return {
+        "name": _CONFIG.agent_name,
+        "tier": _CONFIG.autonomy.default_tier.value,
+        "bu": _CONFIG.tenant.business_unit,
+        "max_iter": _CONFIG.loop_guard.max_iterations,
+        "budget_usd": _CONFIG.cost.budget_per_task_usd,
+        "compliance": _CONFIG.compliance.frameworks,
+        # Q-controls the .acp.yaml asks for + what the agent layer
+        # actually exercises today. The first 7 are what fire in the
+        # demo run; the rest are configured but not all surfaced in
+        # this short scenario.
+        "controls": [
+            "Q1", "Q4", "Q5", "Q9", "Q11",
+            "Q14", "Q23", "Q25", "Q26", "Q29", "Q32", "Q36",
+        ],
+    }
+
+
+# ── HTMX frontend (no auth — local demo) ──────────────────────────────
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index(request: Request) -> HTMLResponse:
+    """Landing page — scenario picker + manual form + sidebar with agent config."""
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={
+            "scenarios": SAMPLE_APPLICATIONS,
+            "cfg": _cfg_for_template(),
+            "prefill": {},
+        },
+    )
+
+
+@app.get("/prefill/{scenario}", response_class=HTMLResponse)
+async def prefill_form(request: Request, scenario: str) -> HTMLResponse:
+    """Return the form pre-filled with one of the sample applications.
+
+    HTMX swaps the form in-place — no full page reload. The user then
+    clicks "Run loan-origination flow" to actually submit.
+    """
+    if scenario not in SAMPLE_APPLICATIONS:
+        # Render an empty form on bad input rather than 404 — keeps the
+        # demo UX from breaking on a typo'd URL.
+        prefill: dict[str, Any] = {}
+    else:
+        prefill = SAMPLE_APPLICATIONS[scenario]
+    return templates.TemplateResponse(
+        request=request,
+        name="_form.html",
+        context={"prefill": prefill},
+    )
+
+
+@app.post("/submit", response_class=HTMLResponse)
+async def submit_form(
+    request: Request,
+    applicant_name: str = Form(...),
+    pan: str = Form(...),
+    aadhaar_last4: str = Form(...),
+    phone: str = Form(""),
+    monthly_income_inr: float = Form(...),
+    requested_amount_inr: float = Form(...),
+    ifsc: str = Form(...),
+    account_number_masked: str = Form(""),
+) -> HTMLResponse:
+    """Run the 5-tool loan-origination flow on form input + return HTML trace.
+
+    This is the HTMX target — the form POSTs here and the response
+    fragment replaces ``#trace-target`` in the page.
+    """
+    application = {
+        "application_id": f"WEB-{int(time.time())}",
+        "applicant_name": applicant_name,
+        "pan": pan.strip().upper(),
+        "aadhaar_last4": aadhaar_last4.strip(),
+        "phone": phone.strip(),
+        "monthly_income_inr": monthly_income_inr,
+        "requested_amount_inr": requested_amount_inr,
+        "ifsc": ifsc.strip().upper(),
+        "account_number_masked": account_number_masked.strip() or "****0000",
+        "expected_outcome": "Driven by form input",
+    }
+    result = await _run_scenario(application)
+    return templates.TemplateResponse(
+        request=request,
+        name="_trace.html",
+        context={"result": result},
+    )
 
 
 @app.get("/health")
