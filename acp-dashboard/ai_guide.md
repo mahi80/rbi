@@ -880,3 +880,37 @@ A: EU pack is **per-agent** (one zip per high-risk agent — the EU AI Act confo
 
 **Q: "Why is Rec 21 BCP marked PARTIAL?"**
 A: The DR storage account (`acpdrbackups31845`) was provisioned + tested but is currently torn down to save ~$50/mo (per CLAUDE.md memory). Code is retained at `deploy/dr/`. To go COVERED for Rec 21, run `cd deploy/dr && terraform apply` to re-activate the DR storage + cron jobs. The PARTIAL status is honest about this in the gap-analysis PDF rather than claiming false coverage.
+
+### Post-FM-Sitharaman fixes (v60.26 + v60.27, May 2026)
+
+Two follow-up PRs landed after Day 3 — both small, both worth Q knowing about because they change operator-visible behaviour:
+
+#### PR #67 — BU active toggle persistence fix (v60.26)
+
+**Symptom (pre-fix)**: clicking the BU active toggle on `/organization` showed a green "Configuration saved" toast but the toggle visually flipped back to Active on refresh. Root cause: the `id="enterprise_config"` row of `notification_config` reuses the `slack_webhook_url` column to store the entire enterprise config JSON, and that column was created as `VARCHAR(512)` in alembic 001 — never widened. Default config (4 BUs × 2 processes ≈ 2 KB JSON) overflowed 512 chars, Postgres raised `StringDataRightTruncation`, the handler caught it and returned a **200 with `{"error": ...}`** in the body. Frontend saw 2xx and fired the success toast.
+
+**Fix**:
+- alembic **050** widens `notification_config.slack_webhook_url` to `TEXT`
+- `POST /api/enterprise/config` now returns `JSONResponse(status_code=500, ...)` on exception
+- `RegisterOrganization.tsx` shows a confirmation modal when deactivating a BU that has running agents — names the count + explains deactivation only hides the BU from the Onboard Agent wizard, does NOT pause running agents (existing agents keep heartbeating + incurring cost)
+
+**Bonus**: three other readers of the same column (`q_journey.py`, `cert_in_reporter.py`, `rbi_free_ai_pack/evidence.py`) were silently consuming truncated JSON pre-fix. After widening they all see the full enterprise config — Q journey state + CERT-In org name + RBI evidence pack all correct now.
+
+#### PR #69 — admin/users auto-add to login_allowlist (v60.27)
+
+**Symptom (pre-fix)**: admin adds a user on `/admin/users` (User roles tab), sets role + BU pin, hits save — user still gets "access denied" at OAuth sign-in. Reason: User roles + Login allowlist are **orthogonal gates** (the page header literally says so), and admins kept forgetting to add a row to the Login allowlist tab too.
+
+**Fix**: Add-user modal now has a **"Also add to login allowlist"** switch (default ON, create mode only). Save-on-create writes BOTH a `user_role_mapping` row AND a `login_allowlist` row. Switch defaults ON so the common case (admin really does want this person to sign in) becomes one click. Edit-mode is unchanged.
+
+If the allowlist write fails after the role write succeeded, the UI surfaces a warning pointing at the Login allowlist tab — operator can add the row manually without losing the role assignment.
+
+### Post-FM CISO Q&A
+
+**Q: "I toggled a BU off but it came back as Active. What's going on?"**
+A: Pre-v60.26 there was a column-width bug — the enterprise config JSON overflowed 512 chars, Postgres rejected the write, the handler returned 200 with the error in the body, the frontend showed a misleading "Configuration saved" toast. Fixed in PR #67 + alembic 050 (widened to TEXT). On v60.26+ the toggle persists. If you're on an older image, upgrade.
+
+**Q: "I added a user to the User roles tab but they can't sign in. Why?"**
+A: User roles + Login allowlist are orthogonal gates (the `/admin/users` header says so). Pre-v60.27 you had to add a row to each tab separately. On v60.27+ the Add user modal has an "Also add to login allowlist" switch defaulted ON — one save writes both rows. If the user is still denied, check the Login allowlist tab + the `ALLOWED_EMAILS` env fallback (set on the prod VM env file).
+
+**Q: "Does deactivating a BU pause its running agents?"**
+A: **No.** Deactivation only hides the BU from the Onboard Agent wizard so new agents can't be onboarded under it. Existing agents continue running, heartbeating, and incurring cost. The v60.26 confirmation modal makes this explicit at the moment of deactivation. To stop an existing agent, pause it from `/agents/{id}/monitor` (kill switch = Q24).
