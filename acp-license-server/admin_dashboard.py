@@ -80,36 +80,7 @@ class CustomerStore:
         self._seed()
 
     def _seed(self):
-        now = time.time()
-        demos = [
-            {"id": "cust_001", "name": "ABG - Treasury", "contact": "cdo@treasury.com", "tier": "PRO",
-             "license_id": "ACP-PRO-ABG--7df71ef7", "max_agents": 50, "agents_used": 42,
-             "allowed_bus": ["treasury", "manufacturing", "abcl"],
-             "status": "active", "onboarded_at": now - 86400*30, "expires_at": now + 86400*334,
-             "total_cost": 487.34, "last_heartbeat": now - 120, "notes": "Enterprise pilot, CDO Rajesh Kumar"},
-            {"id": "cust_002", "name": "Tata Steel", "contact": "ai@tatasteel.com", "tier": "ENTERPRISE",
-             "license_id": "ACP-ENT-TATA-unlim", "max_agents": 999999, "agents_used": 180,
-             "allowed_bus": ["tata_steel", "tata_motors", "tata_power"],
-             "status": "active", "onboarded_at": now - 86400*60, "expires_at": now + 86400*300,
-             "total_cost": 2340.56, "last_heartbeat": now - 45, "notes": "Full enterprise deal, annual contract"},
-            {"id": "cust_003", "name": "Reliance Digital", "contact": "tech@reliance.com", "tier": "PRO",
-             "license_id": "ACP-PRO-RELI-50A", "max_agents": 50, "agents_used": 48,
-             "allowed_bus": ["reliance_digital", "jio"],
-             "status": "warning", "onboarded_at": now - 86400*90, "expires_at": now + 86400*30,
-             "total_cost": 1890.23, "last_heartbeat": now - 300, "notes": "Near agent limit, expires in 30 days"},
-            {"id": "cust_004", "name": "Demo Corp", "contact": "demo@example.com", "tier": "FREE",
-             "license_id": "ACP-FRE-DEMO-5A", "max_agents": 5, "agents_used": 3,
-             "allowed_bus": ["default"],
-             "status": "active", "onboarded_at": now - 86400*7, "expires_at": now + 86400*358,
-             "total_cost": 12.50, "last_heartbeat": now - 600, "notes": "Trial customer"},
-            {"id": "cust_005", "name": "OldCo", "contact": "old@oldco.com", "tier": "PRO",
-             "license_id": "ACP-PRO-OLDC-expired", "max_agents": 50, "agents_used": 0,
-             "allowed_bus": ["oldco"],
-             "status": "churned", "onboarded_at": now - 86400*180, "expires_at": now - 86400*30,
-             "total_cost": 890.00, "last_heartbeat": now - 86400*35, "notes": "Churned — switched to competitor"},
-        ]
-        for c in demos:
-            self._customers[c["id"]] = c
+        pass  # demo seed data removed
 
     def get_all(self, status: str = "all") -> list[dict]:
         # Sync from license server DB first
@@ -133,6 +104,9 @@ class CustomerStore:
                 for sc in server_customers:
                     lid = sc.get("license_id", "")
                     if not lid:
+                        continue
+                    # Skip revoked licenses
+                    if sc.get("revoked", False):
                         continue
                     # Check if already in local store by license_id
                     existing = next((c for c in self._customers.values() if c.get("license_id") == lid), None)
