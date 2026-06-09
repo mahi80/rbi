@@ -125,11 +125,11 @@ _KNOWN_CVE_DB = {
     },
     "django": {
         "3.2.10": {
-            # Mid-range: CVSS 7.5, EPSS modest, KEV-listed -> bumps up
+            # Mid-range: CVSS 7.5, EPSS modest; NOT in CISA KEV (debug-mode XSS, ~1% EPSS)
             "cve": "CVE-2022-22818",
             "cvss": 7.5,
             "summary": "Possible XSS via {% debug %} template tag.",
-            "epss": 0.10, "kev": True, "poc_available": True,
+            "epss": 0.10, "kev": False, "poc_available": True,
         },
     },
 }
