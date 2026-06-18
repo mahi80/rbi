@@ -129,7 +129,7 @@ _KNOWN_CVE_DB = {
             "cve": "CVE-2022-22818",
             "cvss": 7.5,
             "summary": "Possible XSS via {% debug %} template tag.",
-            "epss": 0.10, "kev": True, "poc_available": True,
+            "epss": 0.10, "kev": False, "poc_available": True,
         },
     },
 }
