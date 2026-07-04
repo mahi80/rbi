@@ -26,6 +26,7 @@ decorator is the catch-all net beneath them.
 from __future__ import annotations
 
 import logging
+import traceback
 from functools import wraps
 from typing import Callable
 
@@ -72,7 +73,18 @@ def defensive_investigate(fn: Callable) -> Callable:
                 requires_hitl=True,
                 confidence=0.5,
             ))
-            chain.metadata["tool_error"] = {"type": type(e).__name__, "detail": str(e)[:300]}
+            # Record the failing tool's location (last aegis frame, excluding this
+            # wrapper) so the audit trail says *which* tool choked, not just that
+            # one did — useful for both HITL triage and follow-up hardening.
+            _frames = [
+                ln.strip() for ln in traceback.format_exc().splitlines()
+                if ln.strip().startswith("File") and "aegis" in ln and "tool_exec.py" not in ln
+            ]
+            chain.metadata["tool_error"] = {
+                "type": type(e).__name__,
+                "detail": str(e)[:300],
+                "location": _frames[-1] if _frames else "?",
+            }
             return chain.finalize()
 
     return wrapper
