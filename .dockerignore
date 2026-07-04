@@ -1,0 +1,43 @@
+# Keep the build context lean for `az acr build` / docker build.
+# The frontend is rebuilt fresh in the Dockerfile stage-1 (npm run build),
+# so committed dist/ + node_modules are not needed in the context.
+# Only exclude clearly-safe heavy items — the Dockerfile COPYs the SDK
+# (incl. its keys) and app source, so we leave those in.
+
+# Version control + agent worktrees (huge)
+.git
+.github
+.claude
+**/.claude
+
+# Node — rebuilt in the image
+**/node_modules
+acp-dashboard/frontend/dist
+
+# Python caches / venvs
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/.venv
+**/venv
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+
+# Heavy binary docs not needed at runtime
+docs/**/*.pdf
+docs/**/*.docx
+
+# Local env files — never bake into an image layer
+**/.env
+**/.env.*
+
+# Terraform state
+**/.terraform
+**/*.tfstate*
+
+# Editor / OS cruft
+.vscode
+.idea
+**/.DS_Store
+**/Thumbs.db
