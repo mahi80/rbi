@@ -7,9 +7,9 @@ the agent decide what it decided'.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Literal, Optional
+from typing import Literal, Optional, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 Verdict = Literal["benign", "suspicious", "malicious", "uncertain"]
@@ -40,6 +40,31 @@ ActionType = Literal[
     "snapshot_forensic",
 ]
 
+# Valid values derived from the Literals above so the defensive coercion
+# validators below stay in sync automatically if an enum ever changes.
+_VALID_VERDICTS = frozenset(get_args(Verdict))
+_VALID_WEIGHTS = frozenset(get_args(Weight))
+_VALID_ACTION_TYPES = frozenset(get_args(ActionType))
+
+
+def _coerce_enum(value: object, allowed: frozenset[str], fallback: str) -> str:
+    """Return ``value`` if it is one of ``allowed`` (case/space-insensitive),
+    else ``fallback``.
+
+    A live LLM routinely emits a label just outside a strict enum — a rationale
+    sentence in ``verdict`` ("Low-severity alert, consistent with baseline"), or
+    an action word not on the list ("alert"). Without this, constructing the
+    pydantic model raises a ValidationError and crashes the agent. The
+    deterministic stub hid this because it only ever emits valid enum values.
+    Fallbacks are chosen to *fail safe* (escalate to a human / mark uncertain),
+    never to silently downgrade a security response.
+    """
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in allowed:
+            return s
+    return fallback
+
 
 class EvidenceItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -49,6 +74,13 @@ class EvidenceItem(BaseModel):
     weight: Weight
     raw_data: dict = Field(default_factory=dict)
     observed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @field_validator("weight", mode="before")
+    @classmethod
+    def _coerce_weight(cls, v):
+        # Fail safe to the lowest weight if a live LLM emits something odd —
+        # don't let garbage inflate evidence weight.
+        return _coerce_enum(v, _VALID_WEIGHTS, "low")
 
 
 class ReasoningStep(BaseModel):
@@ -69,6 +101,13 @@ class RecommendedAction(BaseModel):
     requires_hitl: bool
     confidence: float = Field(ge=0.0, le=1.0)
 
+    @field_validator("action_type", mode="before")
+    @classmethod
+    def _coerce_action_type(cls, v):
+        # Fail safe to "escalate" (route to a human) when a live LLM emits an
+        # action outside the enum — never silently drop to a passive "monitor".
+        return _coerce_enum(v, _VALID_ACTION_TYPES, "escalate")
+
 
 class EvidenceChain(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -80,6 +119,13 @@ class EvidenceChain(BaseModel):
     verdict: Verdict
     confidence: float = Field(ge=0.0, le=1.0)
     evidence: list[EvidenceItem] = Field(default_factory=list)
+
+    @field_validator("verdict", mode="before")
+    @classmethod
+    def _coerce_verdict(cls, v):
+        # Fail safe to "uncertain" (escalate for review) when a live LLM returns
+        # a rationale sentence instead of one of the four verdict literals.
+        return _coerce_enum(v, _VALID_VERDICTS, "uncertain")
     reasoning: list[ReasoningStep] = Field(default_factory=list)
     recommended_actions: list[RecommendedAction] = Field(default_factory=list)
     specialist_invocations: list[str] = Field(default_factory=list)
