@@ -18,11 +18,18 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from aegis.agents.api_abuse.agent import APIAbuseAgent
 from aegis.agents.auth.agent import AuthAgent
+from aegis.agents.cloud_controlplane.agent import CloudControlPlaneAgent
 from aegis.agents.deception.honeytoken_monitor import HoneytokenMonitor
+from aegis.agents.dlp.agent import DLPAgent
 from aegis.agents.edr.agent import EDRAgent
+from aegis.agents.email.agent import EmailAgent
+from aegis.agents.mobile.agent import MobileAgent
 from aegis.agents.orchestrator.agent import SOCOrchestrator
 from aegis.agents.perimeter.agent import PerimeterAgent
+from aegis.agents.transaction.agent import TransactionAgent
+from aegis.agents.wireless.agent import WirelessAgent
 from aegis.agents.shared.audit import AuditLog
 from aegis.agents.shared.llm_client import get_client
 
@@ -73,6 +80,13 @@ def _build_orchestrator(audit_path: Path) -> SOCOrchestrator:
         perimeter=PerimeterAgent(llm=primary),
         auth=AuthAgent(llm=primary),
         edr=EDRAgent(llm=primary),
+        api_abuse=APIAbuseAgent(llm=primary),
+        transaction=TransactionAgent(llm=primary),
+        cloud_controlplane=CloudControlPlaneAgent(llm=primary),
+        dlp=DLPAgent(llm=primary),
+        email=EmailAgent(llm=primary),
+        mobile=MobileAgent(llm=primary),
+        wireless=WirelessAgent(llm=primary),
         honeytoken=HoneytokenMonitor(),
         audit=AuditLog(audit_path),
     )
