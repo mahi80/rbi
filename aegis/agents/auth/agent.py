@@ -13,6 +13,7 @@ from ..shared.evidence_chain import (
 from ..shared.injection_defense import SYSTEM_PROMPT_PREAMBLE, wrap_untrusted
 from ..shared.llm_client import LLMClient, parse_json
 from . import tools
+from ..shared.tool_exec import defensive_investigate
 
 
 _SYSTEM_PROMPT_FILE = Path(__file__).parent / "system_prompt.md"
@@ -51,6 +52,7 @@ class AuthAgent:
         self._llm = llm
         self._system = _build_system_prompt()
 
+    @defensive_investigate
     def investigate(self, alert: dict) -> EvidenceChain:
         chain = EvidenceChain(
             alert_id=alert.get("id", "unknown"),
