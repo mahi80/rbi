@@ -28,7 +28,16 @@ _CANONICAL = (
 
 
 def _file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    # Hash *content*, not raw bytes: normalize line endings first. The two
+    # copies are pure-Python text, but a Windows working tree can hold one
+    # copy as LF and the other as CRLF (core.autocrlf, or one copy checked
+    # out before .gitattributes' `*.py text eol=lf` took effect). git treats
+    # both as clean — eol=lf normalizes on read — and the Linux CI/Docker
+    # checkout gets LF for both, so a byte-for-byte hash flags a "drift" that
+    # exists only in the local working tree, never in tracked content. This
+    # still trips on any real code edit to one copy, which is the point.
+    raw = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _compare_dirs(left: Path, right: Path) -> tuple[set[Path], set[Path], dict[str, tuple[str, str]]]:
