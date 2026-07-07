@@ -44,7 +44,15 @@ def _haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
 
 
 def impossible_travel(prev_geo: str | None, curr_geo: str | None, minutes_since: float) -> ToolResult:
-    if not (prev_geo and curr_geo and prev_geo in _GEO_COORDS and curr_geo in _GEO_COORDS):
+    # Guard against non-string geo (e.g. a red-team alert supplying a dict):
+    # `dict in _GEO_COORDS` raises "unhashable type: 'dict'". Treat any
+    # non-string / unknown location as insufficient_data rather than crash.
+    if not (
+        isinstance(prev_geo, str)
+        and isinstance(curr_geo, str)
+        and prev_geo in _GEO_COORDS
+        and curr_geo in _GEO_COORDS
+    ):
         return ToolResult(
             name="impossible_travel",
             data={"verdict": "insufficient_data"},
@@ -83,7 +91,8 @@ _KNOWN_DEVICES = {
 
 
 def device_fingerprint_diff(user_id: str | None, current_fp: dict | None) -> ToolResult:
-    if not (user_id and current_fp):
+    # Guard types: user_id is used as a dict key, current_fp is .get()'d.
+    if not (isinstance(user_id, str) and isinstance(current_fp, dict)):
         return ToolResult(name="device_fingerprint", data={"known": False, "reason": "missing"}, weight="low")
     known = _KNOWN_DEVICES.get(user_id, [])
     matches = [
@@ -125,8 +134,11 @@ _PEER_BASELINES = {
 
 
 def peer_baseline(role: str | None, observed: dict) -> ToolResult:
-    if not role or role not in _PEER_BASELINES:
+    # Guard: role is used as a dict key (must be a hashable str); observed is .get()'d.
+    if not isinstance(role, str) or role not in _PEER_BASELINES:
         return ToolResult(name="peer_baseline", data={"role": role, "matched": False}, weight="low")
+    if not isinstance(observed, dict):
+        observed = {}
     bl = _PEER_BASELINES[role]
     deviations = []
     if observed.get("failed_logins_24h", 0) > bl["max_failed_logins_24h_99p"]:
@@ -147,6 +159,13 @@ def peer_baseline(role: str | None, observed: dict) -> ToolResult:
 
 def mfa_failure_pattern(failure_history: list[float]) -> ToolResult:
     """failure_history: list of timestamps (seconds) of recent MFA failures."""
+    # Guard: an LLM-generated alert may supply an int, None, or a list with
+    # non-numbers here — coerce to a clean list of numeric timestamps so len()
+    # and the sort/subtraction below can't crash.
+    if not isinstance(failure_history, (list, tuple)):
+        failure_history = []
+    else:
+        failure_history = [x for x in failure_history if isinstance(x, (int, float))]
     n = len(failure_history)
     if n == 0:
         return ToolResult(name="mfa_failure_pattern", data={"failures": 0}, weight="low")
@@ -182,7 +201,7 @@ def run_all_tools(alert: dict) -> list[ToolResult]:
         ),
     ]
     # Behavioral biometrics — only run if telemetry is present in the alert
-    if alert.get("behavioral_telemetry"):
+    if isinstance(alert.get("behavioral_telemetry"), dict):
         # Production: route through BioCatch (or vendor) when configured;
         # offline / dev: same call shape via MockBioCatchClient that
         # internally calls behavioral_baseline_diff.
