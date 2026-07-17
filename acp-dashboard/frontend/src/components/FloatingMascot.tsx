@@ -30,7 +30,10 @@ const AVATAR_SRC = '/mascot/aegis.png';
 
 const MASCOT_WIDTH = 110;
 const MASCOT_HEIGHT = 110;
-const POS_STORAGE_KEY = 'aegis_mascot_pos';
+// v2: bumped so stale saved positions that overlapped content (e.g. the agent
+// monitor's Agent Identity card) are discarded and the mascot resets to its safe
+// bottom-right default. Users can still drag it anywhere; that re-persists here.
+const POS_STORAGE_KEY = 'aegis_mascot_pos_v2';
 const CLICK_MAX_DIST = 6;  // px
 const CLICK_MAX_MS = 250;
 
