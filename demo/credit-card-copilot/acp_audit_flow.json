@@ -1,0 +1,129 @@
+{
+  "_comment": "Spec for the ACP_Audit_Flow Power Automate flow that bridges Copilot Studio → ACP dashboard. Use this alongside BUILD_GUIDE.md Stage 3 while you click through https://make.powerautomate.com.",
+  "_format": "Conceptual — Power Automate's actual export format (.zip solution) is not human-friendly. Recreate via the GUI using this spec as a checklist.",
+
+  "flowName": "ACP_Audit_Flow",
+  "trigger": {
+    "type": "When Power Virtual Agents calls a flow",
+    "inputs": [
+      {"name": "tool_name", "type": "Text", "required": true,
+       "description": "Logical name of the action being audited (submit_application | dispute_charge | info_query | ...)"},
+      {"name": "args", "type": "Text", "required": true,
+       "description": "JSON-encoded args dict — Power Automate string-typed because PVA only supports primitives in flow inputs"},
+      {"name": "requires_approval", "type": "Yes/No", "required": true,
+       "description": "true for write actions; gates the Teams approval card"},
+      {"name": "conversation_id", "type": "Text", "required": true,
+       "description": "Stable conversation ID — used by ACP for per-conversation Q1/Q11 enforcement"}
+    ]
+  },
+
+  "actions": [
+    {
+      "step": 1,
+      "type": "Initialize variable",
+      "name": "Init_acpDashboardUrl",
+      "variable": {"name": "acpDashboardUrl", "type": "String",
+                   "value": "https://dashboard.acpgovernance.com"}
+    },
+    {
+      "step": 2,
+      "type": "Initialize variable",
+      "name": "Init_agentId",
+      "variable": {"name": "agentId", "type": "String", "value": "CC-COPILOT-01"},
+      "_note": "Must match the agent_code registered in ACP via Stage 4 step B"
+    },
+    {
+      "step": 3,
+      "type": "HTTP",
+      "name": "POST_acp_audit_batch",
+      "_premium": true,
+      "method": "POST",
+      "uri": "@{variables('acpDashboardUrl')}/api/audit/batch",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-API-Key": "<PASTE ACP_API_KEY HERE>"
+      },
+      "body": {
+        "agent_id": "@{variables('agentId')}",
+        "rows": [
+          {
+            "tool_name": "@{triggerBody()['tool_name']}",
+            "bu": "lending",
+            "allowed": true,
+            "reason": "copilot_studio_action",
+            "query_text": "@{triggerBody()['args']}",
+            "args_json": "@{triggerBody()['args']}",
+            "tokens": 0,
+            "cost_usd": 0.0001,
+            "span_type": "tool_call",
+            "framework": "copilot_studio",
+            "duration_ms": 100
+          }
+        ]
+      }
+    },
+    {
+      "step": 4,
+      "type": "Condition",
+      "name": "Need_Approval",
+      "expression": "@{equals(triggerBody()['requires_approval'], true)}",
+      "yes_branch": [
+        {
+          "type": "Start and wait for an approval",
+          "approval_type": "Approve/Reject — First to respond",
+          "title": "ACP Credit Card Action — @{triggerBody()['tool_name']}",
+          "assigned_to": "<your.manager@acpgovernance.com>",
+          "details": "Action: @{triggerBody()['tool_name']}\nArgs: @{triggerBody()['args']}\nConversation: @{triggerBody()['conversation_id']}\nApprove or reject within 24 hours."
+        },
+        {
+          "type": "Set variable",
+          "variable": "approved",
+          "value": "@{equals(outputs('Start_and_wait_for_an_approval')['outcome'], 'Approve')}"
+        }
+      ],
+      "no_branch": [
+        {"type": "Set variable", "variable": "approved", "value": true}
+      ]
+    },
+    {
+      "step": 5,
+      "type": "Respond to Power Virtual Agents",
+      "name": "Return_To_Bot",
+      "outputs": {
+        "audit_logged": true,
+        "approved": "@{variables('approved')}"
+      }
+    }
+  ],
+
+  "_failureModes": {
+    "ACP_API_unreachable": "If POST in step 3 fails (timeout, 5xx, DNS), the flow should still allow the bot to continue (don't block on observability). Add a 'Configure run after' on step 4 → run if step 3 fails OR succeeds, with a side action that sends an email to acp-ops@example.com flagging the audit gap.",
+    "Approval_timeout_24h": "The Teams approval card has a default 24h timeout. If the manager doesn't respond, the flow returns approved=false. The bot should handle this gracefully (the Apply for Card topic's 'Yes, apply' branch should check approved and apologize on false).",
+    "Wrong_API_key": "POST returns 401. Check the X-API-Key matches /root/acp-google.env on vm-mirofish."
+  },
+
+  "_endpointReference_acp_audit_batch": {
+    "method": "POST",
+    "url": "https://dashboard.acpgovernance.com/api/audit/batch",
+    "auth": "X-API-Key header (matches ACP_API_KEY env on vm-mirofish)",
+    "request_schema": {
+      "agent_id": "string (must be a registered agent_id)",
+      "rows": "array of audit row objects (see fields below)"
+    },
+    "row_schema": {
+      "tool_name": "string (max 255)",
+      "bu": "string (business unit)",
+      "user_role": "string (optional)",
+      "allowed": "boolean",
+      "reason": "string (free text, max ~500 chars)",
+      "query_text": "string (PII-redacted)",
+      "args_json": "string (JSON-encoded args)",
+      "tokens": "int (total tokens in+out for this turn)",
+      "cost_usd": "float",
+      "span_type": "string (tool_call | llm_call | retrieval | etc.)",
+      "framework": "string (copilot_studio | langgraph | crewai | etc.)",
+      "duration_ms": "int"
+    },
+    "response": "{ok: true, run_id: string} on success; {error: string} on failure"
+  }
+}

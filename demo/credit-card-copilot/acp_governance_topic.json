@@ -1,0 +1,66 @@
+{
+  "_comment": "Conceptual spec for the ACP_Governance_Check system topic. This is what the CopilotStudioAdapter.generate_governance_topic() emits, adapted for the credit-card scenario. Copilot Studio's actual import format is YAML-based — use this spec as a reference while clicking through the topic editor (BUILD_GUIDE.md Stage 7).",
+  "_source": "acp-sdk/acp/adapters/copilot_studio.py:generate_governance_topic()",
+  "_appliesTo": "ACP Credit Card Copilot",
+
+  "topicName": "ACP_Governance_Check",
+  "description": "ACP governance gate — runs before any tool/action call. Enforces Q1 LoopGuard + Q6 autonomy tier check.",
+  "triggerType": "system",
+  "isSystemTopic": true,
+  "_triggerOn": "conversation_start AND on_each_action_call",
+
+  "nodes": [
+    {
+      "type": "Condition",
+      "name": "CheckAutonomyTier",
+      "_acpControl": "Q6",
+      "_intent": "Block users not in the right AAD group from triggering write actions on TIER_2 agents",
+      "condition": "user.aad_group IN ['Copilot_Managers', 'Copilot_ReadOnly', 'Copilot_Operators']",
+      "trueBranch": "CheckIterationLimit",
+      "falseBranch": "EscalateToHuman"
+    },
+    {
+      "type": "Condition",
+      "name": "CheckIterationLimit",
+      "_acpControl": "Q1",
+      "_intent": "If a conversation has gone past max_iterations (25), it's stuck — transfer to human",
+      "condition": "conversation.iteration_count < 25",
+      "trueBranch": "AllowAction",
+      "falseBranch": "LoopDetected"
+    },
+    {
+      "type": "Message",
+      "name": "LoopDetected",
+      "_acpControl": "Q1",
+      "text": "I've reached the maximum number of steps for this request. Let me connect you with a human agent for further assistance."
+    },
+    {
+      "type": "TransferToAgent",
+      "name": "EscalateToHuman",
+      "_acpControl": "Q6",
+      "message": "This action requires manager approval. Transferring to a human agent."
+    },
+    {
+      "type": "Action",
+      "name": "AllowAction",
+      "_intent": "Default path — let the calling topic continue. No-op.",
+      "actionType": "continue"
+    }
+  ],
+
+  "_implementationNotes": [
+    "Copilot Studio's GUI topic editor uses 'Question/Message/Action/Condition/Transfer to agent' nodes. Map each node above to the equivalent GUI element.",
+    "AAD group check (CheckAutonomyTier) requires the user property 'aad_group' to be available — set this via Authentication settings in the bot config (use 'Authenticate manually' with Microsoft Entra ID).",
+    "iteration_count is a built-in Power Virtual Agents conversation variable (verify via 'Variables' panel in topic editor).",
+    "The TransferToAgent node needs an Omnichannel for Customer Service or Teams handoff configured to actually route to a human. Without it, the message becomes 'a human agent will be in touch' but no real transfer happens — which is fine for demo."
+  ],
+
+  "_acpEnforcementMatrix": {
+    "Q1_LoopGuard": "Enforced by CheckIterationLimit node (in-bot, hard).",
+    "Q6_AutonomyTier": "Enforced by CheckAutonomyTier (AAD group check) + escalation path.",
+    "Q11_Cost": "NOT enforced in-bot (Copilot Studio doesn't expose token usage). Audited via ACP_Audit_Flow + dashboard alerts when cumulative tokens exceed budget.",
+    "Q4_Tracing": "Audited via ACP_Audit_Flow on every tool call.",
+    "Q8_Q25_PII": "Enforced by 'PII Detected' user-facing topic + redacted in audit_log query_text by ACP backend.",
+    "Q29_InjectionFirewall": "Not yet wired — would require an HTTP action to ACP /api/governance/check before processing user_utterance. Defer to v2."
+  }
+}
