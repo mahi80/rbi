@@ -6,7 +6,7 @@
 - **Public repo `mahi80/AgentControl`**: being deleted, will rebuild after credit card agent is done
 
 ## Architecture
-- `acp-sdk/` — 32 active governance controls (Q1-Q35 with 5 reserved slots: Q6, Q20, Q25, Q26, Q27), 9 protocol adapters (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI), Terraform scanner
+- `acp-sdk/` — 36 active governance controls (Q1-Q36, no reserved slots — see `acp-sdk/acp/controls/_meta.py::CONTROL_REGISTRY`), 9 protocol adapters (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI), Terraform scanner
 - `acp-dashboard/` — FastAPI backend + React 19 frontend (32 pages, 0 TS errors)
 - `acp-license-server/` — License generation (RSA-4096), NOT shared with clients
 - `acp-evolve/` — Genetic algorithm evolution (on feat/evolution-ui branch, not merged)
@@ -74,7 +74,7 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 - Disable auto-shutdown: `az vm auto-shutdown -g RG-ACP-DASHBOARD -n vm-mirofish --off`
 
 ## Key Facts
-- 33 active governance controls across Q1-Q36 (Q26/Q27 reserved; Q36 MCPServerTrust shipped 2026-04-23 in v45)
+- 36 active governance controls across Q1-Q36 (v59.6 wired Q20/Q25/Q26/Q27/Q36 into ACPGuard; Q26 = DataResidencyGuard, Q27 = IncidentManager)
 - **v59.0 Q onboarding advisor (2026-04-26)**: `POST /api/ai/q/onboarding-advice` — debounced rules engine that warns operators in real time during agent onboarding (10 rules, sacred-set guarded, audit row on BLOCK). Frontend right-rail in `OnboardAgent.tsx`. Smoke-tested live at 17:24 UTC.
 - **v59.1 RBI Rec 14 hard-prerequisite (2026-04-26 17:35)**: endpoint now BLOCKs onboarding if `AIPolicyModel.count() == 0` (CISO/board must create AI Policy at `/ai-policy` first). Plus clearer plain-English messages on R001/R002/R004/R006/R007/R008.
 - **v59.2 review-pass fixes (2026-04-26 17:49)**: dismissed BLOCK now audited (`reason='OPERATOR DISMISSED BLOCK ...'` — regulator sees the override); navigate-actions open in new tab (preserves form state); debounce cleanup on unmount; Q-offline indicator on panel header; 50 KB snapshot size cap (413 on overflow, verified live).
