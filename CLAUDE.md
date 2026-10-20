@@ -5,7 +5,7 @@
 - **Branch**: `main` — acp-sdk **0.8.3**, alembic head **052**, SDK 700 + dashboard 860 + AEGIS 77 pytest green (2026-10-21), 8 frameworks verified, Scope D complete
 - **Loan app**: `mahi80/loanapp` — LEN-LOA-01 LangGraph app, ACP-governed on `main` since loanapp PR #1 (2026-10-20, env-gated via `ACP_DASHBOARD_URL`)
 - **Public repo `mahi80/AgentControl`**: being deleted, will rebuild after credit card agent is done
-- **Latest handoff**: `NEXT_SESSION.md` (session 2026-10-20) — read it first; this file is the long-lived reference
+- **Latest handoff**: `NEXT_SESSION.md` (session 2026-10-20 → 21, §0 evening addendum) — read it first; this file is the long-lived reference
 
 ## Session 2026-10-20 — what changed on `main` (NOT yet in the live image)
 Six squash-merged PRs; prod still runs `v60.27-monolith` built before them → **`v60.28` rebuild + redeploy pending** (your registry/VM login).
