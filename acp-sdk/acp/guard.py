@@ -303,6 +303,12 @@ class ACPGuard:
         if self.config.mcp_server_trust.enabled:
             controls.append(_MCPServerTrustControl(self.config, self.state))
 
+        # Q37: Infrastructure Guard — metadata / link-local deny, destination
+        # allowlist, outbound attack filter. On by default (v0.8.0): the
+        # deny list is the one check no legitimate tool call should trip.
+        if self.config.infra_guard.enabled and self.config.infra_guard.mode != "off":
+            controls.append(_InfraGuardControl(self.config, self.state))
+
         # Cross-firing wire-up — IncidentManager attaches to the guard
         # so Q14/Q25/Q26/Q29 can call `guard._incident_manager.report()`
         # to auto-page on detected violations. Mirrors the convention
@@ -314,7 +320,7 @@ class ACPGuard:
                 # Link other controls' inner public-API instances to the
                 # guard so their audit-emission paths work too.
                 for other in controls:
-                    inner = getattr(other, "_scanner", None) or getattr(other, "_guard_cls", None) or getattr(other, "_trust", None)
+                    inner = getattr(other, "_scanner", None) or getattr(other, "_guard_cls", None) or getattr(other, "_trust", None) or getattr(other, "_infra", None)
                     if inner is not None and getattr(inner, "guard", None) is None:
                         inner.guard = self
                 break
@@ -341,6 +347,7 @@ class ACPGuard:
                 'Q33': '_RateLimiterControl', 'Q34': '_ConfidentialityControl',
                 'Q35': '_DataFlowControl',
                 'Q36': '_MCPServerTrustControl',
+                'Q37': '_InfraGuardControl',
             }
             disabled_classes = {q_to_class[q] for q in disabled if q in q_to_class}
             # Also match class names directly (for flexibility)
@@ -455,7 +462,31 @@ class ACPGuard:
                 continue  # Skip degraded controls
             try:
                 control.pre_check(tool_name=tool_name, args=args, user_role=user_role)
-            except ACPViolation:
+            except ACPViolation as v:
+                # v0.8.1 — record the block as a tool_call_end with
+                # success=False so the reporter ships an audit row with
+                # allowed=False and the control's code in `reason`. Until
+                # now every adapter re-raised here without post_tool_call,
+                # so a governance block left only the allowed=True
+                # tool_call_start row behind and the dashboard could not
+                # see which calls Q1/Q29/Q37 actually stopped.
+                self._emit(ACPEvent(
+                    event_type="tool_call_end",
+                    data={
+                        "tool": tool_name,
+                        "success": False,
+                        "tokens": 0,
+                        "cost_usd": 0.0,
+                        "error": str(v),
+                        "reason": None,
+                        "span_type": "governance_block",
+                        "control": v.control,
+                        "code": v.code,
+                        "severity": v.severity,
+                        "total_iterations": self.state.iteration_count,
+                        "total_cost": self.state.total_cost_usd,
+                    },
+                ))
                 raise  # Intentional governance block — propagate
             except Exception as e:
                 self._control_errors[ctrl_name] = self._control_errors.get(ctrl_name, 0) + 1
@@ -944,6 +975,7 @@ _CONTROL_PRIORITIES = {
     # CRITICAL: identity check + supply-chain trust (block-fast path)
     "_AgentAuthControl": PRIORITY_CRITICAL,
     "_MCPServerTrustControl": PRIORITY_CRITICAL,
+    "_InfraGuardControl": PRIORITY_CRITICAL,
     # HIGH: PII scan + residency egress check (regex / URL parse, fast)
     "_PIIScannerControl": PRIORITY_HIGH,
     "_DataResidencyControl": PRIORITY_HIGH,
@@ -3068,6 +3100,78 @@ class _DataResidencyControl(_Control):
 
     def get_status(self) -> str:
         if not self._guard_cls:
+            return "inactive"
+        return "warning" if self._violations > 0 else "active"
+
+
+class _InfraGuardControl(_Control):
+    """Q37: Agent Infrastructure Guard.
+
+    Scans every string in the tool-call arguments (nested, and shell
+    commands) for network destinations and outbound attack patterns:
+    cloud-metadata / link-local targets are blocked in ``strict`` mode,
+    the per-agent destination allowlist and the outbound attack filter
+    follow their own modes (``observe`` by default). A block raises
+    ``ACPViolation`` ``ACP-737`` and files an ``AGENT_INFRA_ATTACK``
+    incident through Q27 when it is wired.
+    """
+
+    Q = "Q37"
+
+    def __init__(self, config: ACPConfig, state: ACPState):
+        super().__init__(config, state)
+        self._infra = None
+        self._violations = 0
+        cfg = config.infra_guard
+        try:
+            from .controls.infra_guard import InfrastructureGuard
+            self._infra = InfrastructureGuard(
+                mode=cfg.mode,
+                allowed_destinations=cfg.allowed_destinations,
+                allowlist_mode=cfg.allowlist_mode,
+                attack_filter_mode=cfg.attack_filter_mode,
+                resolve_dns=cfg.resolve_dns,
+                scan_burst_threshold=cfg.scan_burst_threshold,
+                scan_burst_window_sec=cfg.scan_burst_window_sec,
+                extra_deny_hosts=cfg.extra_deny_hosts,
+            )
+            logger.info(
+                f"[ACP Q37] Infrastructure guard active (mode={cfg.mode}, "
+                f"allowlist={'on' if cfg.allowed_destinations else 'off'}/{cfg.allowlist_mode}, "
+                f"attack_filter={cfg.attack_filter_mode})",
+                extra=self._log_extra("control_initialized", acp_mode=cfg.mode,
+                                      acp_allowlist_mode=cfg.allowlist_mode,
+                                      acp_attack_filter_mode=cfg.attack_filter_mode),
+            )
+        except Exception as e:
+            logger.debug(
+                f"[ACP Q37] InfrastructureGuard not available: {e}",
+                extra=self._log_extra("control_unavailable", acp_error=str(e)[:200]),
+            )
+
+    def pre_check(self, **kwargs: Any) -> None:
+        if not self._infra:
+            return
+        args = kwargs.get("args")
+        if not args:
+            return
+        tool_name = kwargs.get("tool_name", "tool_call")
+        try:
+            self._infra.enforce(tool_name, args)
+        except Exception as e:
+            from .controls.infra_guard import InfraGuardException
+            if isinstance(e, InfraGuardException):
+                self._violations += 1
+                raise ACPViolation(
+                    "Q37_INFRA_GUARD",
+                    str(e),
+                    severity="CRITICAL",
+                    code="ACP-737",
+                ) from e
+            raise
+
+    def get_status(self) -> str:
+        if not self._infra:
             return "inactive"
         return "warning" if self._violations > 0 else "active"
 

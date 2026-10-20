@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "acp-sdk"
-version = "0.7.1"
+version = "0.8.1"
 description = "Agentic Control Plan — Enterprise AI Agent Governance Framework"
 readme = "README.md"
 license = "Apache-2.0"

@@ -109,7 +109,7 @@ class ControlMeta:
 # previously registry-only Q20/Q25/Q26/Q27/Q36 into `ACPGuard` via
 # `_AgentAuthControl`, `_PIIScannerControl`, `_DataResidencyControl`,
 # `_IncidentManagerControl`, and `_MCPServerTrustControl`, so the
-# enforcement count now matches the registry: 36 active controls.
+# enforcement count now matches the registry: 37 active controls (Q37 added in v0.8.0).
 
 CONTROL_REGISTRY: dict[str, ControlMeta] = {
     "Q1":  ControlMeta("Q1",  "LoopGuard",               "Loop Guard",            "Safety",
@@ -316,6 +316,13 @@ CONTROL_REGISTRY: dict[str, ControlMeta] = {
         uk_principle="Safety, security, robustness",
         aliases=("_MCPServerTrustControl",),
         signal_pattern=("raise", "emit_info")),
+    "Q37": ControlMeta("Q37", "InfrastructureGuard",      "Infrastructure Guard",  "Security",
+        "Cloud-metadata / link-local deny, per-agent destination allowlist, outbound attack filter.",
+        rbi_recommendation="Rec 22", eu_ai_act_article="Article 15",
+        owasp_llm="LLM06 Excessive Agency", nist_function="MANAGE",
+        uk_principle="Safety, security, robustness",
+        aliases=("_InfraGuardControl",),
+        signal_pattern=("raise", "emit_warn", "emit_info")),
 }
 
 

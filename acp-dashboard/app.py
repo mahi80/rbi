@@ -1695,7 +1695,29 @@ async def create_incident(request: Request):
         )
         s.add(inc)
         s.commit()
-        return {"status": "created", "id": inc.id}
+
+        # ── Day 2 of FM Sitharaman work stream: auto-dispatch to CERT-In ──
+        # Material incidents (P1/P2) auto-trigger a regulator dispatch.
+        # The reporter records an audit row for every attempt — success,
+        # failure, or skipped (no webhook configured / below threshold).
+        # Sync but with a 5s timeout — incident creation gets +0-5s.
+        report_result: dict | None = None
+        try:
+            import cert_in_reporter as _cir
+            report_result = _cir.report_incident(
+                s,
+                inc.id,
+                dispatched_by=body.get("submitted_by") or "system",
+            )
+        except Exception as exc:  # pragma: no cover — defensive
+            logger.warning(f"[CERT-In] auto-dispatch crashed: {exc}")
+            report_result = {"status": "internal_error", "error": str(exc)[:256]}
+
+        return {
+            "status": "created",
+            "id": inc.id,
+            "regulator_dispatch": report_result,
+        }
 
 
 # ── Customer Complaints (RBI Rec 18) ─────────────────────
@@ -2876,6 +2898,66 @@ async def eu_ai_act_pack_generate(agent_id: str, request: Request):
                 "X-EU-AI-Act-Pack-Articles": ",".join(metadata.get("articles_included") or []),
             },
         )
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── CERT-In Auto-Reporting (Day 2 of FM Sitharaman work stream) ────────
+#
+# Closes the "act" half of the FM's "identify and act" by giving
+# operators a manual retry endpoint + a history endpoint for every
+# regulator dispatch attempt. The auto-trigger is wired into POST
+# /api/incidents above (P1/P2 dispatch on creation by default).
+@app.post("/api/incidents/{incident_id}/report-cert-in",
+          dependencies=[Depends(require_api_key)])
+async def manual_cert_in_report(incident_id: str, request: Request):
+    """Manually dispatch (or retry) a CERT-In report for one incident.
+
+    Useful when the auto-trigger fired with status='failed' (webhook
+    timeout / 5xx) and the operator wants to retry, or when severity
+    was below threshold but the operator decides it's material after
+    review.
+
+    Body (optional)::
+
+        {"force": true, "exported_by": "ciso@bank.com"}
+
+    ``force=true`` over-rides the severity threshold check.
+    """
+    try:
+        body: dict = {}
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        actor = str(body.get("exported_by") or "operator")
+        force = bool(body.get("force"))
+
+        import cert_in_reporter as _cir
+        with _db_session() as s:
+            result = _cir.report_incident(
+                s, incident_id,
+                dispatched_by=actor,
+                force=force,
+            )
+        if result["status"] == "incident_not_found":
+            return JSONResponse(result, status_code=404)
+        return result
+    except Exception as e:
+        logger.warning(f"[CERT-In] manual dispatch crashed: {e}")
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/incidents/{incident_id}/reports",
+         dependencies=[Depends(require_api_key)])
+async def get_incident_report_history(incident_id: str):
+    """Return the dispatch history for one incident — RBI Rec 22 +
+    Rec 24 audit trail."""
+    try:
+        import cert_in_reporter as _cir
+        with _db_session() as s:
+            rows = _cir.report_history_for_incident(s, incident_id)
+        return {"incident_id": incident_id, "reports": rows, "total": len(rows)}
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 
@@ -8494,6 +8576,9 @@ async def update_enterprise_config(request: Request):
             s.commit()
         _log(request, "UPDATE", "enterprise_config", severity="WARNING")
         return {"status": "updated"}
+    # The enclosing except returns a 500 — the previous bare `return {"error": ...}`
+    # surfaced as 200 OK, so the FE showed a fake "Configuration saved" toast on real
+    # failures (e.g. column truncation pre-migration 050 — toggle never persisted).
     except Exception as e:
         return {"error": str(e)}
 
@@ -11213,6 +11298,31 @@ async def start_rogue_scanner():
                 with _db_session() as s:
                     alerts = scan_all(s)
                 inserted = _persist_rogue_alerts(alerts)
+                # v60.28 — auto-pause on CRITICAL rogue verdicts, behind
+                # ACP_ROGUE_AUTO_PAUSE=1 (default off: alerts stay advisory
+                # with their "Pause" button) — except Q37 `infra_attack`
+                # verdicts, which pause by default (ACP_ROGUE_AUTO_PAUSE_INFRA,
+                # Q37 plan Step 2). Runs on the full alert list,
+                # not only the newly inserted rows, so a flag flipped after
+                # an alert was first written still pauses on the next tick
+                # — same lesson as the v59.5.3 dedup-pause regression.
+                # Fail-quiet: a pause failure never breaks the scan.
+                try:
+                    import rogue_auto_pause
+                    if rogue_auto_pause.active_types():
+                        with _db_session() as pause_s:
+                            paused = rogue_auto_pause.apply_auto_pause(pause_s, alerts)
+                        if paused:
+                            app.state.rogue_last_auto_paused = [
+                                {"agent_id": p.get("agent_id"), "issue_type": p.get("issue_type")}
+                                for p in paused
+                            ]
+                            logger.warning(
+                                f"[ACP] rogue scanner auto-paused {len(paused)} agent(s): "
+                                + ", ".join(f"{p.get('agent_id')}[{p.get('issue_type')}]" for p in paused)
+                            )
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"[ACP] rogue auto-pause failed: {e}")
                 # v58.5 — embed any unembedded alerts so /ai/mascot/recall
                 # has a fresh corpus. Cheap when there's nothing to do
                 # (single COUNT). Fail-quiet — recall just degrades
@@ -11632,6 +11742,136 @@ async def get_risk_quantification(bu: str = "all"):
         return JSONResponse({"error": "database unavailable"}, status_code=503)
     except Exception as e:
         logger.error(f"[cyber_risk_quant] failed: {e}", exc_info=True)
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+# ── Cyber Risk: Per-vendor risk dashboard (Day 3 of FM Sitharaman) ─────
+#
+# Pivots existing data on agent.framework (the LLM provider — anthropic,
+# openai, bedrock, langgraph, etc.) so a bank board can see "how exposed
+# are we to Anthropic specifically?" on one screen. Direct response to
+# the FM's framing about Claude Mythos — banks need to see per-vendor
+# exposure, not just per-agent.
+@app.get("/api/cyber-risk/by-vendor", dependencies=[Depends(require_api_key)])
+async def cyber_risk_by_vendor(bu: str = "all"):
+    """Aggregate cyber-risk + threat exposure per LLM provider / framework.
+
+    Returns one row per ``agent.framework`` value with:
+      agent_count            non-deleted, non-test agents using this provider
+      avg_cyber_risk_score   mean Q34 score across the set (None if unscored)
+      max_cyber_risk_score   highest score in the set
+      agents_high_risk       count with score >= 70 (banking-grade ceiling)
+      agents_paused          count where paused_at is not null
+      open_threat_alerts     unack'd HIGH/CRITICAL MascotAlert rows tied to
+                              any agent in the set
+      eu_high_risk_count     subset with eu_ai_act_risk_tier='high_risk'
+
+    Plus a top-level aggregate roll-up so the page can render an org-wide
+    summary card alongside the per-vendor table.
+    """
+    try:
+        with _db_session() as s:
+            agent_q = s.query(AgentModel).filter(
+                AgentModel.status != "deleted",
+            ).filter(AgentModel.is_test_agent.is_(False))
+            if bu and bu != "all":
+                agent_q = agent_q.filter(AgentModel.bu == bu)
+            agents = agent_q.all()
+
+            # Group by framework (lower-cased to dedup "Anthropic" / "anthropic")
+            by_vendor: dict[str, dict] = {}
+            for a in agents:
+                vendor = (a.framework or "unknown").strip().lower() or "unknown"
+                bucket = by_vendor.setdefault(vendor, {
+                    "vendor": vendor,
+                    "agent_ids": [],
+                    "scores": [],
+                    "agents_paused": 0,
+                    "agents_high_risk": 0,
+                    "eu_high_risk_count": 0,
+                    "agents_by_tier": {},
+                })
+                bucket["agent_ids"].append(a.id)
+                if a.cyber_risk_score is not None:
+                    bucket["scores"].append(int(a.cyber_risk_score))
+                    if a.cyber_risk_score >= 70:
+                        bucket["agents_high_risk"] += 1
+                if a.paused_at:
+                    bucket["agents_paused"] += 1
+                if a.eu_ai_act_risk_tier == "high_risk":
+                    bucket["eu_high_risk_count"] += 1
+                tier = a.risk_tier or "MEDIUM"
+                bucket["agents_by_tier"][tier] = (
+                    bucket["agents_by_tier"].get(tier, 0) + 1
+                )
+
+            # Open threat alerts per vendor — one query, then group
+            try:
+                from db import MascotAlertModel
+                alerts = (
+                    s.query(MascotAlertModel)
+                    .filter(MascotAlertModel.severity.in_(["HIGH", "CRITICAL"]))
+                    .filter(MascotAlertModel.acknowledged_at.is_(None))
+                    .filter(MascotAlertModel.agent_id.isnot(None))
+                    .all()
+                )
+            except Exception:
+                alerts = []
+            agent_to_vendor: dict[str, str] = {}
+            for vendor, bucket in by_vendor.items():
+                for aid in bucket["agent_ids"]:
+                    agent_to_vendor[aid] = vendor
+            for alert in alerts:
+                vendor = agent_to_vendor.get(alert.agent_id)
+                if vendor and vendor in by_vendor:
+                    by_vendor[vendor].setdefault("open_threat_alerts", 0)
+                    by_vendor[vendor]["open_threat_alerts"] += 1
+
+            # Finalise — compute averages, drop the agent_ids list (chatty)
+            rows = []
+            for vendor, bucket in by_vendor.items():
+                scores = bucket["scores"]
+                avg = round(sum(scores) / len(scores), 1) if scores else None
+                rows.append({
+                    "vendor": vendor,
+                    "agent_count": len(bucket["agent_ids"]),
+                    "scored_count": len(scores),
+                    "avg_cyber_risk_score": avg,
+                    "max_cyber_risk_score": max(scores) if scores else None,
+                    "agents_high_risk": bucket["agents_high_risk"],
+                    "agents_paused": bucket["agents_paused"],
+                    "open_threat_alerts": bucket.get("open_threat_alerts", 0),
+                    "eu_high_risk_count": bucket["eu_high_risk_count"],
+                    "agents_by_tier": bucket["agents_by_tier"],
+                })
+            # Sort: most exposed first (high-risk count desc, then avg score desc)
+            rows.sort(
+                key=lambda r: (
+                    -(r.get("agents_high_risk") or 0),
+                    -(r.get("avg_cyber_risk_score") or 0),
+                    -(r.get("agent_count") or 0),
+                ),
+            )
+
+            # Aggregate
+            all_scores = [s for r in rows for s in [r["avg_cyber_risk_score"]] if s is not None]
+            aggregate = {
+                "total_vendors": len(rows),
+                "total_agents": sum(r["agent_count"] for r in rows),
+                "vendor_with_highest_risk": rows[0]["vendor"] if rows else None,
+                "any_high_risk_open_alerts": any(
+                    r["open_threat_alerts"] > 0 for r in rows
+                ),
+                "weighted_avg_score": (
+                    round(sum(all_scores) / len(all_scores), 1) if all_scores else None
+                ),
+            }
+
+            return {"vendors": rows, "aggregate": aggregate}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:
+        logger.error(f"[cyber_risk_by_vendor] failed: {e}", exc_info=True)
         return JSONResponse({"error": str(e)}, status_code=500)
 
 

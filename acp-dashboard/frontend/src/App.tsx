@@ -68,6 +68,7 @@ const ThreatDetections = lazy(() => import('./pages/cyber-risk/ThreatDetections'
 const IRPlaybooks = lazy(() => import('./pages/cyber-risk/IRPlaybooks'));
 const AIThreatIntel = lazy(() => import('./pages/cyber-risk/AIThreatIntel'));
 const RiskQuantification = lazy(() => import('./pages/cyber-risk/RiskQuantification'));
+const CyberRiskByVendor = lazy(() => import('./pages/cyber-risk/ByVendor'));
 const CyberRiskComingSoon = lazy(() => import('./pages/cyber-risk/ComingSoon'));
 
 const queryClient = new QueryClient({
@@ -160,6 +161,7 @@ export default function App() {
               <Route path="cyber-risk/playbooks" element={<Suspense fallback={<Loading />}><IRPlaybooks /></Suspense>} />
               <Route path="cyber-risk/threat-intel" element={<Suspense fallback={<Loading />}><AIThreatIntel /></Suspense>} />
               <Route path="cyber-risk/quantification" element={<Suspense fallback={<Loading />}><RiskQuantification /></Suspense>} />
+              <Route path="cyber-risk/by-vendor" element={<Suspense fallback={<Loading />}><CyberRiskByVendor /></Suspense>} />
 
               {/* Role-scoped onboarding views (PR B v60.15) */}
               <Route path="my-submissions" element={

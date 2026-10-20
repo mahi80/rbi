@@ -1,14 +1,14 @@
 /**
  * Governance control groups — shared between onboarding form and agent management.
  *
- * Inventory (matches `acp-sdk/acp/controls/_meta.py`: 36 contiguous Q1-Q36):
- *  - 35 user-configurable controls in CONTROL_GROUPS (toggleable in onboarding).
+ * Inventory (matches `acp-sdk/acp/controls/_meta.py`: 37 contiguous Q1-Q37):
+ *  - 36 user-configurable controls in CONTROL_GROUPS (toggleable in onboarding).
  *  - 1 always-on display row (ALWAYS_ON_CONTROLS) — Output Scan, an internal
  *    helper that runs unconditionally; rendered as a locked checkbox so the
  *    operator can SEE that it's forced.
  *  - RESERVED_CONTROLS now empty — Q20/Q25/Q26/Q27/Q36 ship in v59.6.
  *
- * Total = 36 active controls (Q1-Q36).
+ * Total = 37 active controls (Q1-Q37). Q37 Infrastructure Guard ships in acp-sdk 0.8.0.
  */
 
 export interface ControlDef {
@@ -35,6 +35,7 @@ export const CONTROL_GROUPS: ControlGroup[] = [
     { id: 'Q33', name: 'Rate Limiter', desc: 'Tool call rate limiting per minute' },
     { id: 'Q34', name: 'Confidentiality', desc: 'Data classification enforcement' },
     { id: 'Q36', name: 'MCP Server Trust', desc: 'Supply-chain pinning for MCP servers (TOFU manifest fingerprint, drift alerts)' },
+    { id: 'Q37', name: 'Infrastructure Guard', desc: 'Blocks cloud-metadata / link-local targets, per-agent destination allowlist, outbound attack filter' },
   ]},
   { title: 'Cost & Performance', color: '#52c41a', controls: [
     { id: 'Q11', name: 'Cost Control', desc: '3-tier budget enforcement (soft/approval/hard)' },
@@ -86,7 +87,7 @@ export const ALWAYS_ON_CONTROLS: ControlDef[] = [
 // future "real" reservations would live here.
 export const RESERVED_CONTROLS: ControlDef[] = [];
 
-// Single source of truth for every Q-slot, Q1 through Q36.
+// Single source of truth for every Q-slot, Q1 through Q37.
 // Used by the Onboarding Approvals modal, Runtime Monitor, and any UI that enumerates controls.
 export type ControlStatus = 'toggleable' | 'always_on' | 'reserved';
 
@@ -104,8 +105,8 @@ export const ALL_CONTROLS_BY_ID: Record<string, ControlRef> = (() => {
   return map;
 })();
 
-// Ordered list Q1..Q36 for display — falls back to a stub if a slot is unknown.
-export const ALL_Q_SLOTS: ControlRef[] = Array.from({ length: 36 }, (_, i) => {
+// Ordered list Q1..Q37 for display — falls back to a stub if a slot is unknown.
+export const ALL_Q_SLOTS: ControlRef[] = Array.from({ length: 37 }, (_, i) => {
   const id = `Q${i + 1}`;
   return ALL_CONTROLS_BY_ID[id] || { id, name: `Reserved (${id})`, desc: 'Reserved slot', status: 'reserved' };
 });
@@ -116,5 +117,5 @@ export const CONTROL_COUNTS = {
   always_on: ALWAYS_ON_CONTROLS.length,
   reserved: RESERVED_CONTROLS.length,
   active_total: ALL_CONTROL_IDS.length + ALWAYS_ON_CONTROLS.length,
-  slot_total: 36,
+  slot_total: 37,
 };

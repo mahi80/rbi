@@ -593,6 +593,26 @@ class ACPDashboardReporter:
                         logger.info("[Reporter] RESUME — governance controls re-activated")
                         self.guard._paused = False
                     return True
+                elif resp.status_code == 423 and self._is_pause_gate(resp):
+                    # v0.7.2 — honour the dashboard pause-gate. The dashboard
+                    # answers 423 Locked with {"status": "paused", ...} when Q
+                    # auto-paused this agent (threat-impact scan, v59.5) or an
+                    # operator set paused_at. Until this fix the SDK only logged
+                    # the 423 and kept calling tools, so the automatic kill
+                    # switch never reached the agent. Treat it exactly like the
+                    # 200 + {"action": "pause"} path: every governed tool call
+                    # raises ACP-150 and should_continue() returns False until
+                    # the dashboard unpauses and the next 200 (action=None)
+                    # resumes us through the branch above.
+                    self._last_heartbeat_at = time.time()
+                    if not getattr(self.guard, '_paused', False):
+                        reason = self._pause_reason(resp)
+                        logger.warning(
+                            f"[Reporter] PAUSED by governance dashboard (423 Locked)"
+                            f"{': ' + reason if reason else ''} — tool calls blocked until unpause"
+                        )
+                        self.guard._paused = True
+                    return True
                 else:
                     logger.warning(f"[Reporter] Heartbeat {resp.status_code}: {resp.text[:100]}")
                     return False
@@ -602,6 +622,29 @@ class ACPDashboardReporter:
         except Exception as e:
             logger.debug(f"[Reporter] Heartbeat error: {e}")
             return False
+
+    @staticmethod
+    def _is_pause_gate(resp: Any) -> bool:
+        """True when a 423 is the agent pause-gate (``{"status": "paused"}``).
+
+        The dashboard also answers 423 for the license gate
+        (``{"status": "license_gate_blocked"}``); that one keeps its previous
+        log-only behaviour so a license problem never silently stops an agent.
+        """
+        try:
+            return (resp.json() or {}).get("status") == "paused"
+        except Exception:
+            return False
+
+    @staticmethod
+    def _pause_reason(resp: Any) -> str:
+        try:
+            data = resp.json() or {}
+        except Exception:
+            return ""
+        reason = data.get("paused_reason") or data.get("reason") or ""
+        by = data.get("paused_by") or ""
+        return f"{reason} (by {by})" if reason and by else (reason or by)
 
     def _handle_stop_command(self, force: bool = False) -> None:
         """Handle stop/kill command from dashboard.

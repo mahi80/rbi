@@ -66,6 +66,7 @@ _FILE_FOR: dict[str, str] = {
     "Q34": "confidentiality.py",
     "Q35": "data_flow.py",
     "Q36": "mcp_trust.py",
+    "Q37": "infra_guard.py",
 }
 
 

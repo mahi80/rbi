@@ -2,12 +2,12 @@
 
 **Enterprise AI governance for banking and regulated industries.**
 
-33 active controls (Q1–Q36) | 6 compliance frameworks | 9 framework adapters | Q the autonomous SOC mascot | One line of code
+36 active controls (Q1–Q36) | 6 compliance frameworks | 9 framework adapters | Q the autonomous SOC mascot | One line of code
 
 ```python
 from acp import govern
 agent = govern(agent, "my-agent", bu="lending", budget=5.0)
-# All 33 governance controls now active (Q1-Q36; Q26/Q27 reserved for future controls)
+# All 36 governance controls active (Q1-Q36, no reserved slots)
 ```
 
 ---
@@ -224,7 +224,7 @@ cd AgentControl/deploy/one-click
 ./setup.sh
 ```
 
-Dashboard at `https://your-domain:3000` — 50 agents, 33 active controls, no license needed.
+Dashboard at `https://your-domain:3000` — 50 agents, 36 active controls, no license needed.
 
 ---
 
@@ -262,7 +262,7 @@ For the CISO-facing version of all this — recent attack patterns mapped to the
 
 ## What It Does
 
-ACP wraps any AI agent with runtime governance. The SDK intercepts every tool call and enforces 33 active controls (Q1–Q36) — budget limits, PII scanning, approval gates, bias detection, hallucination checks, MCP-server trust, and more.
+ACP wraps any AI agent with runtime governance. The SDK intercepts every tool call and enforces 36 active controls (Q1–Q36) — budget limits, PII scanning, approval gates, bias detection, hallucination checks, MCP-server trust, and more.
 
 **Supported frameworks:** LangGraph, CrewAI, Azure AI, AWS Bedrock, Databricks, MCP, A2A, OpenAI Agents, Copilot Studio
 
@@ -736,7 +736,7 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 ## Project Structure
 
 ```
-├── acp-sdk/              # Python SDK (33 active controls, scanner, apply)
+├── acp-sdk/              # Python SDK (36 active controls, scanner, apply)
 ├── acp-dashboard/        # FastAPI backend + React 19 frontend (32 pages)
 ├── acp-license-server/   # License generation (RSA-4096 + AES-256-GCM)
 ├── clients/niveshai/     # Sample app (LangGraph + Ollama)
@@ -756,7 +756,7 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 
 ## License
 
-**Embedded PRO** (default): 50 agents, 33 active controls, works offline — no key needed.
+**Embedded PRO** (default): 50 agents, 36 active controls, works offline — no key needed.
 
 **Enterprise**: Unlimited agents. Contact msb80@gmail.com.
 
@@ -765,7 +765,7 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 ## Roadmap
 
 ### Completed
-- [x] 33 active controls integrated into SDK runtime (Q1-Q36)
+- [x] 36 active controls integrated into SDK runtime (Q1-Q36)
 - [x] All 9 framework adapters with scanner auto-detection
 - [x] Multi-line function call handling in govern() injection
 - [x] Fernet encryption, RBAC middleware, rate limiting
