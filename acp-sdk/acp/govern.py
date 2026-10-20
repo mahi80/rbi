@@ -169,11 +169,21 @@ def govern(
     # Q30 Tool Permissions — honour dashboard config when present, fall back
     # to the ACP_TOOL_ALLOWLIST env var, and finally to _enable_all defaults.
     _tp = (governance_config or {}).get("tool_permissions", {}) or {}
-    _tp_default_deny = _tp["default_deny"] if "default_deny" in _tp else _enable_all
     _tp_allowlist = _tp.get("allowlist")
     if not _tp_allowlist:
         _allow_env = os.environ.get("ACP_TOOL_ALLOWLIST", "")
         _tp_allowlist = [t.strip() for t in _allow_env.split(",") if t.strip()] if _allow_env else None
+    # v0.8.2 — Q30 is closed (default-deny) when the operator supplied an
+    # allowlist, or asked for it explicitly (config key / ACP_TOOL_DEFAULT_DENY).
+    # Until 0.8.1 `default_deny=_enable_all` closed the matrix with an EMPTY
+    # allowlist, so every tool call under govern() defaults was denied
+    # (ACP-730 DEFAULT_DENY) — no agent could run with the 1-line integration.
+    if "default_deny" in _tp:
+        _tp_default_deny = bool(_tp["default_deny"])
+    elif os.environ.get("ACP_TOOL_DEFAULT_DENY", "").strip():
+        _tp_default_deny = os.environ["ACP_TOOL_DEFAULT_DENY"].strip().lower() in ("1", "true", "yes", "on")
+    else:
+        _tp_default_deny = bool(_tp_allowlist)
     _tp_denylist = _tp.get("denylist") or []
     _tp_auto_esc = _tp.get("auto_escalate_destructive", True)
 
@@ -311,6 +321,9 @@ def govern(
 
     # Auto-wrap the agent
     protected = acp_protect(agent, guard, framework=framework)
+    _attach_guard(protected, guard)
+    if protected is not agent:
+        _attach_guard(agent, guard)
 
     _proc_info = f" | Process: {_process_name}" if _process_name else ""
     _type_info = f" ({_process_type})" if _process_type else ""
@@ -374,6 +387,43 @@ def governed(
             return result
         return wrapper
     return decorator
+
+
+# ── Guard handle ──
+
+_GUARD_ATTR = "_acp_guard"
+
+
+def _attach_guard(agent: Any, guard: Any) -> None:
+    """Best-effort: remember the guard on the governed object (0.8.2+).
+
+    Frameworks whose objects forbid new attributes (slots, frozen pydantic
+    models, C extensions) simply don't get the handle; govern() never fails
+    over it.
+    """
+    try:
+        object.__setattr__(agent, _GUARD_ATTR, guard)
+    except Exception:  # noqa: BLE001 — attribute support is optional
+        try:
+            setattr(agent, _GUARD_ATTR, guard)
+        except Exception:  # noqa: BLE001
+            logger.debug("[ACP] could not attach guard handle to %r", type(agent).__name__)
+
+
+def get_guard(agent: Any) -> Any | None:
+    """Return the ACPGuard that govern() attached to ``agent``, or None.
+
+    For a custom (non-framework) agent, govern() wraps nothing automatically;
+    use this to call ``guard.pre_tool_call()`` / ``guard.post_tool_call()``
+    around your own tool and sub-agent invocations::
+
+        orch = govern(orch, name="soc", framework="generic")
+        guard = get_guard(orch)
+        guard.pre_tool_call("specialist.auth.investigate", {"alert_id": aid})
+        ...
+        guard.post_tool_call("specialist.auth.investigate", success=True)
+    """
+    return getattr(agent, _GUARD_ATTR, None)
 
 
 # ── Convenience aliases ──

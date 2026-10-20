@@ -20,7 +20,7 @@ Full control:
     guard.pre_tool_call("tool", args={...})
 """
 
-__version__ = "0.8.1"
+__version__ = "0.8.2"
 
 from .config import (
     ACPConfig,
@@ -58,7 +58,7 @@ from .guard import ACPDecision, ACPEvent, ACPGuard, ACPState, ACPViolation
 from .reporter import ACPDashboardReporter
 from .auto_wrap import acp_protect
 from .cost_tracker import cost_tracker, estimate_cost
-from .govern import govern, governed, protect
+from .govern import get_guard, govern, governed, protect
 from .request_context import (
     ACPSandboxMiddleware,
     enter_request_context,
@@ -73,6 +73,7 @@ __all__ = [
     "govern",
     "governed",
     "protect",
+    "get_guard",
     # Core
     "ACPConfig",
     "ACPGuard",

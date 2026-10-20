@@ -1,5 +1,16 @@
 # acp-sdk changelog
 
+## 0.8.2 — 2026-10-20
+
+### Fixed — `govern()` with defaults could not run a single tool call
+Found while governing the AEGIS SOC orchestrator; both are pre-existing on every 0.x release since Q20/Q30 were wired in (v59.6):
+- **Q20 `ACP-720` on every call.** `ACPGuard.pre_tool_call` signed an intent and then called the controls *without* it, so `_AgentAuthControl` always saw `intent=None` under `enable_intent_signing=True` (which `govern()` sets by default). The control also built its own `AgentAuthenticator` + identity, so even a passed intent could never verify. Now: the guard passes the signed intent to `pre_check`, and the Q20 control shares the guard's authenticator/identity (one identity per agent). A forged intent is still rejected.
+- **Q30 `ACP-730 DEFAULT_DENY` on every call.** `govern()` closed the tool-permission matrix (`default_deny=True`) with an **empty** allowlist whenever `ACP_ENABLE_ALL_CONTROLS=true` (the default). Now the matrix is closed only when an allowlist is supplied (`governance_config.tool_permissions.allowlist` / `ACP_TOOL_ALLOWLIST`) or the operator says so (`tool_permissions.default_deny` / `ACP_TOOL_DEFAULT_DENY=true`). `_ToolPermissionControl` is always instantiated, so denylists, BU policies and MCP `destructiveHint` escalation apply in open mode too.
+- Regression tests: `tests/test_govern_defaults_run.py` (5).
+
+### Added
+- `govern()` now attaches the `ACPGuard` it built to the returned agent (`agent._acp_guard`, best-effort) and the new `acp.get_guard(agent)` returns it. Custom / `framework="generic"` agents, where nothing is auto-wrapped, can call `guard.pre_tool_call()` / `post_tool_call()` around their own tool and sub-agent invocations while keeping govern()'s licence check, registry, provider auto-instrumentation and dashboard reporter. First consumer: the AEGIS SOC orchestrator.
+
 ## 0.8.1 — 2026-10-20
 
 Headline: **governance blocks are now visible to the dashboard; Q37 blocks are P1 incidents.**

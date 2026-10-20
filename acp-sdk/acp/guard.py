@@ -149,6 +149,14 @@ class ACPGuard:
             self._agent_identity = self._authenticator.register(
                 config.agent_name, config.tenant.business_unit,
             )
+            # v0.8.2 — the Q20 control used to build its *own* authenticator
+            # and identity, so an intent signed here could never verify
+            # there. One identity per agent: the control verifies against
+            # the same authenticator that signs.
+            for _ctrl in self._controls:
+                if getattr(_ctrl, "Q", None) == "Q20" and hasattr(_ctrl, "_auth"):
+                    _ctrl._auth = self._authenticator
+                    _ctrl._identity = self._agent_identity
             logger.info(
                 f"[ACP Q20] Agent identity: {self._agent_identity.fingerprint}",
                 extra={"event": "control_initialized", "acp_control_q": "Q20",
@@ -254,9 +262,12 @@ class ACPGuard:
         if self.config.injection_firewall.block_on_detection:
             controls.append(_InjectionFirewallControl(self.config, self.state))
 
-        # Q30: Tool Permissions — per-agent tool allowlist
-        if self.config.tool_permissions.default_deny:
-            controls.append(_ToolPermissionControl(self.config, self.state))
+        # Q30: Tool Permissions — per-agent tool allowlist / denylist.
+        # v0.8.2 — always active: with default_deny=False the matrix is
+        # *open* (unknown tools allowed, audited) but denylists, agent /
+        # BU policies and MCP destructiveHint escalation still apply.
+        # Until 0.8.1 the control only existed when default_deny was set.
+        controls.append(_ToolPermissionControl(self.config, self.state))
 
         # Q31: Memory Governance — GDPR Article 17, retention
         controls.append(_MemoryGovernanceControl(self.config, self.state))
@@ -428,6 +439,7 @@ class ACPGuard:
 
         # Q20: Sign intent before tool call (cryptographic proof of agent action)
         intent_sig = None
+        intent = None
         if self._authenticator and self._agent_identity:
             try:
                 intent = self._authenticator.sign_intent(
@@ -461,7 +473,12 @@ class ACPGuard:
             if ctrl_name in self._control_degraded:
                 continue  # Skip degraded controls
             try:
-                control.pre_check(tool_name=tool_name, args=args, user_role=user_role)
+                # v0.8.2 — pass the intent signed above. Q20 used to raise
+                # ACP-720 "missing signed intent" on *every* call under
+                # govern() because the guard signed it and then dropped it.
+                control.pre_check(
+                    tool_name=tool_name, args=args, user_role=user_role, intent=intent,
+                )
             except ACPViolation as v:
                 # v0.8.1 — record the block as a tool_call_end with
                 # success=False so the reporter ships an audit row with
