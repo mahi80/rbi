@@ -303,6 +303,32 @@ keeps the per-minute blast-radius cap, and enforces a **two-person rule**: `bloc
 `isolate` / `kill_process` / `rotate_credential` on a protected target
 (`AEGIS_PROTECTED_TARGETS="10.0.0.0/8,prod-*"`) needs a distinct second approver.
 
+## Vendor connectors + mock tenants (roadmap Phase 1.2)
+
+`aegis/agents/response/connectors/waf.py` — **Imperva Cloud WAF** (Rules API v2: block → `RULE_ACTION_BLOCK_IP`,
+challenge → `RULE_ACTION_CAPTCHA`, throttle → `RULE_ACTION_RATE`; rule id = rollback token) and **F5 BIG-IP AWAF**
+(token login + ASM policy IP-address exception with `blockRequests=always`; block only). `soar.py` — **Cortex XSOAR**
+(`POST /incident` with `playbookId`) and **Sentinel playbooks** (Logic App HTTP trigger URL, run id from
+`x-ms-workflow-run-id`): every action type in `AEGIS_SOAR_PLAYBOOKS` becomes one playbook run; `<action>.undo`
+names the reversing playbook, otherwise rollback fails on purpose and says a human must reverse it. All of them
+talk through an injectable `transport` with bounded retries (429 / 5xx / dropped connection) and map vendor
+refusals to `failed` receipts.
+
+```
+AEGIS_WAF_VENDOR=imperva  AEGIS_WAF_SITE_ID=… AEGIS_WAF_API_ID=… AEGIS_WAF_API_KEY=… [AEGIS_WAF_RATE_LIMIT=60]
+AEGIS_WAF_VENDOR=f5       AEGIS_WAF_URL=https://bigip AEGIS_WAF_POLICY_ID=… AEGIS_WAF_USER/PASS or AEGIS_WAF_TOKEN
+AEGIS_SOAR_VENDOR=xsoar   AEGIS_SOAR_URL=… AEGIS_SOAR_API_KEY=… [AEGIS_SOAR_AUTH_ID=…]  AEGIS_SOAR_PLAYBOOKS="isolate=Isolate-Host,isolate.undo=Release-Host,lock_account=Disable-User"
+AEGIS_SOAR_VENDOR=sentinel AEGIS_SOAR_PLAYBOOKS="revoke_sessions=https://prod-11.logic.azure.com/…/invoke?…sig=…"
+AEGIS_ENFORCEMENT_MODE=shadow|live   (shadow = every vendor connector dry-runs; default)
+```
+
+**No tenant yet?** `AEGIS_WAF_VENDOR=mock` / `AEGIS_SOAR_VENDOR=mock` run the *real* connector classes
+against stateful in-process fakes (`mock_vendor.py`: rules, exceptions, incidents, runs, auth errors, 429 with
+Retry-After, 5xx, dropped connections). That exercises the whole chain — ResponseAgent → connector → receipt →
+dashboard → `python -m aegis.shadow report` — before credentials exist; on the day the tenant arrives only the
+env block changes and one live smoke remains. The mocks implement the public API shapes as documented in
+mid-2026 and prove our plumbing, not vendor behaviour.
+
 ## Alert sources (roadmap Phase 0.5)
 
 `aegis/ingest/` turns bank telemetry into the alert dicts the orchestrator already
