@@ -11300,14 +11300,16 @@ async def start_rogue_scanner():
                 inserted = _persist_rogue_alerts(alerts)
                 # v60.28 — auto-pause on CRITICAL rogue verdicts, behind
                 # ACP_ROGUE_AUTO_PAUSE=1 (default off: alerts stay advisory
-                # with their "Pause" button). Runs on the full alert list,
+                # with their "Pause" button) — except Q37 `infra_attack`
+                # verdicts, which pause by default (ACP_ROGUE_AUTO_PAUSE_INFRA,
+                # Q37 plan Step 2). Runs on the full alert list,
                 # not only the newly inserted rows, so a flag flipped after
                 # an alert was first written still pauses on the next tick
                 # — same lesson as the v59.5.3 dedup-pause regression.
                 # Fail-quiet: a pause failure never breaks the scan.
                 try:
                     import rogue_auto_pause
-                    if rogue_auto_pause.is_enabled():
+                    if rogue_auto_pause.active_types():
                         with _db_session() as pause_s:
                             paused = rogue_auto_pause.apply_auto_pause(pause_s, alerts)
                         if paused:

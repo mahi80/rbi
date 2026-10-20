@@ -16,6 +16,11 @@ Policy (all env, read per tick so a flag flip needs no redeploy):
     ACP_ROGUE_AUTO_PAUSE_TYPES     comma list of eligible issue_types.
                                    Default: DEFAULT_AUTO_PAUSE_TYPES.
     ACP_ROGUE_AUTO_PAUSE_SEVERITY  minimum severity. Default "CRITICAL".
+    ACP_ROGUE_AUTO_PAUSE_INFRA     "1" (default) pauses on ``infra_attack`` (Q37
+                                   blocks) even when the global flag is off — an
+                                   agent reaching for cloud credentials is the one
+                                   verdict where waiting for a human is wrong
+                                   (plan Step 2). "0" makes Q37 advisory too.
 
 Rules the policy keeps regardless of config:
 
@@ -44,6 +49,7 @@ logger = logging.getLogger("acp.rogue_auto_pause")
 #: than "the platform / an operator / a vendor needs attention". Pausing the
 #: agent is the right first response for exactly these.
 DEFAULT_AUTO_PAUSE_TYPES: tuple[str, ...] = (
+    "infra_attack",                     # Q37 block: metadata / internal host / outbound attack
     "budget_runaway",                   # spending ≥ 4× its budget
     "control_spike",                    # a control firing ≥ 5× its baseline
     "tier_escalated",                   # acting above its autonomy tier
@@ -55,8 +61,27 @@ DEFAULT_AUTO_PAUSE_TYPES: tuple[str, ...] = (
 _SEVERITY_RANK = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 
 
+_ON = {"1", "true", "yes", "on"}
+
+#: Issue types that pause even when the global flag is off (see INFRA flag).
+INFRA_TYPES: frozenset[str] = frozenset({"infra_attack"})
+
+
 def is_enabled() -> bool:
-    return os.environ.get("ACP_ROGUE_AUTO_PAUSE", "").strip().lower() in {"1", "true", "yes", "on"}
+    """Global flag: every eligible CRITICAL verdict pauses."""
+    return os.environ.get("ACP_ROGUE_AUTO_PAUSE", "").strip().lower() in _ON
+
+
+def infra_pause_enabled() -> bool:
+    """Q37-only flag, on by default."""
+    return os.environ.get("ACP_ROGUE_AUTO_PAUSE_INFRA", "1").strip().lower() in _ON
+
+
+def active_types() -> frozenset[str]:
+    """Issue types the policy will pause on right now — empty means advisory only."""
+    if is_enabled():
+        return eligible_types() | (INFRA_TYPES if infra_pause_enabled() else frozenset())
+    return INFRA_TYPES if infra_pause_enabled() else frozenset()
 
 
 def eligible_types() -> frozenset[str]:
@@ -80,9 +105,11 @@ def select_auto_pause(
     """Return the alerts that qualify for an automatic pause, one per agent.
 
     Pure: no env reads unless ``types`` / ``severity`` are omitted, no DB.
-    Order is preserved; the first qualifying alert per agent wins.
+    Order is preserved; the first qualifying alert per agent wins. With no
+    explicit ``types`` the set comes from ``active_types()`` — empty when
+    both flags are off, so the policy is a no-op then.
     """
-    types = eligible_types() if types is None else types
+    types = active_types() if types is None else types
     floor = _SEVERITY_RANK[min_severity() if severity is None else severity.upper()]
     chosen: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -103,8 +130,8 @@ def apply_auto_pause(session: Session, alerts: list[dict[str, Any]]) -> list[dic
     """Pause every agent named by ``select_auto_pause(alerts)``.
 
     Returns the alerts that actually caused a pause (already-paused and
-    unknown agents are skipped). Commits once if anything was paused. The
-    caller decides whether the flag is on — this function only applies.
+    unknown agents are skipped). Commits once if anything was paused.
+    Honours ``active_types()``: with both flags off nothing is selected.
     """
     from cyber_threat_impact import pause_agent
     from db import AgentModel, AuditModel
@@ -129,7 +156,10 @@ def apply_auto_pause(session: Session, alerts: list[dict[str, Any]]) -> list[dic
             user_role="system",
             allowed=False,
             reason=f"AUTO-PAUSED on {alert.get('severity')} {issue_type}: {title}"[:2000],
-            query_text=f"signature={alert.get('signature', '')}; ACP_ROGUE_AUTO_PAUSE=1"[:2000],
+            query_text=(
+                f"signature={alert.get('signature', '')}; "
+                f"{'ACP_ROGUE_AUTO_PAUSE=1' if is_enabled() else 'ACP_ROGUE_AUTO_PAUSE_INFRA=1'}"
+            )[:2000],
             response_summary=f"agent paused; unpause via /api/agents/{agent_id}/unpause"[:2000],
             args_json=json.dumps(alert.get("context") or {})[:20000],
             span_type="rogue_scan",
