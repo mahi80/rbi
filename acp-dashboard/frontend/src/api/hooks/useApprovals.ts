@@ -13,7 +13,10 @@ export function useApprovals() {
 export function useApproveAction() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (approvalId: string) => api.post(`/api/approvals/${approvalId}/approve`),
+    // The rationale lands in the audit chain (HITL_APPROVAL_GRANTED row) — a
+    // regulator reads it next to the decision. Optional, but the page prompts for it.
+    mutationFn: ({ approvalId, rationale }: { approvalId: string; rationale?: string }) =>
+      api.post(`/api/approvals/${approvalId}/approve`, { rationale: rationale || '' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['approvals'] }),
   });
 }

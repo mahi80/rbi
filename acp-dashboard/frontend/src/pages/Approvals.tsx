@@ -88,6 +88,7 @@ export default function Approvals() {
   const approve = useApproveAction();
   const reject = useRejectAction();
   const [rejectReason, setRejectReason] = useState('');
+  const [approveRationale, setApproveRationale] = useState('');
   // v35: default to 'pending' (actionable queue). 'All' dropped so this page
   // mirrors Onboarding Approvals — pick the status you want to review.
   const [filter, setFilter] = useState<string>('pending');
@@ -101,7 +102,10 @@ export default function Approvals() {
   const filterAgent = agentIdFilter ? agentMap.get(agentIdFilter) : undefined;
 
   const handleApprove = (id: string) => {
-    approve.mutate(id, { onSuccess: () => message.success('Approval granted') });
+    approve.mutate(
+      { approvalId: id, rationale: approveRationale },
+      { onSuccess: () => { message.success('Approval granted'); setApproveRationale(''); } },
+    );
   };
 
   const handleReject = (id: string) => {
@@ -249,10 +253,16 @@ export default function Approvals() {
           {/* Approve / Reject buttons for pending */}
           {showActions && item.status === 'pending' && (
             <Space style={{ marginTop: 8 }}>
-              <Button type="primary" icon={<CheckOutlined />} size="small"
-                loading={approve.isPending} onClick={() => handleApprove(item.id)}>
-                Approve
-              </Button>
+              <Popconfirm title="Approve this action?"
+                description={<Input placeholder="Rationale (recorded in the audit chain)" value={approveRationale}
+                  onChange={e => setApproveRationale(e.target.value)} style={{ width: 280 }} />}
+                okText="Approve"
+                onConfirm={() => handleApprove(item.id)}
+                onCancel={() => setApproveRationale('')}>
+                <Button type="primary" icon={<CheckOutlined />} size="small" loading={approve.isPending}>
+                  Approve
+                </Button>
+              </Popconfirm>
               <Popconfirm title="Reject this action?"
                 description={<Input placeholder="Reason (optional)" value={rejectReason}
                   onChange={e => setRejectReason(e.target.value)} style={{ width: 250 }} />}
