@@ -27,6 +27,22 @@ live image (see §2).
 
 ---
 
+## 0. Evening addendum (2026-10-20 → 21): AEGIS Phase 0 built end to end, `aegis/` promoted to `main`
+
+Everything below §1 still holds; this is what came after it. Full per-step status: `docs/plans/aegis-production-roadmap.md`.
+
+| PR | Target | What |
+|---|---|---|
+| #98 sdk **0.8.2** | main | `govern()` with defaults could not run a single tool call: Q30 closed with an empty allowlist (ACP-730), Q20 intent signed but never passed (ACP-720), Q1/Q11 counted per process (blocked after 15 calls ≈ one loan application). Fixed; `get_guard()`, `begin_task()`; LangGraph opens a task per invoke/ainvoke/stream/astream. **loanapp pin must move to `9c7f667`.** |
+| #99 | AEGIS | **0.1** `aegis/governance.py` — SOC brain governed as `SOC-AGENTQ-01` (orchestrator, 10 specialists, response points under `ACPGuard`; pause-gate = kill switch) |
+| #100 / #101 | main / AEGIS | **0.2** HITL cards → dashboard approvals; decisions synced back (`sync_hitl`); approve/reject now audited (`HITL_APPROVAL_GRANTED/REJECTED` — they never were) |
+| #102 / #103 | main / AEGIS | **0.3** alembic **051** `soc_evidence_chains` + `soc_proposals`, `/api/soc/*`, `aegis/persist/DashboardSink` |
+| #104 | AEGIS | **0.5** `aegis/ingest/` Sentinel (KQL) + WAF (Imperva / F5 ASM) consumers, shared dedupe checkpoint |
+| #105 | main | **0.6** merge commit promoting `aegis/` to `main`; `aegis-ci.yml` runs on `main` |
+| loanapp #2 | loanapp main | CI `test` job fixed (secrets at import, intake split) |
+
+All verified live against a local dashboard (approvals, audit rows, 18 persisted chains). Prod is still `v60.27-monolith` — the `v60.28` deploy now also needs `alembic upgrade head` (051). Next build item: **Phase 1.1** connector interface (no inputs needed from Mahi); 1.2 needs a WAF test tenant + SOAR key.
+
 ## 1. What is on `main` now (merge order #92 → #93 → #91 → #94 → #95 → #96)
 
 ### PR #92 — SDK honours the pause-gate (v0.7.2) — `acp-sdk/acp/reporter.py`
@@ -230,4 +246,4 @@ for allowlist/attack filter, twin engine, first pilot endpoint, OpenShell scope.
 
 **Repos** — `mahi80/rbi` (`main` prod; `Agentic_Endpoint_AEGIS` SOC-agent branch), `mahi80/loanapp` (`main` governed as of PR #1)
 
-**Versions** — acp-sdk **0.8.1**, 37 controls (Q1–Q37), alembic head **050**, SDK 686 / dashboard 847 tests green on `main` @ `337c845`
+**Versions** — acp-sdk **0.8.2**, 37 controls (Q1–Q37), alembic head **051**, SDK 699 / dashboard 857 / AEGIS 29 tests green on `main` (2026-10-21)

@@ -52,12 +52,12 @@ that cannot enforce is a faster report); fine-tune last (it needs the data the l
 |---|---|---|---|
 | 0.1 | **Govern AEGIS with ACP.** `aegis/governance.py` (env-gated, import-guarded like `loanapp/src/graph/governance.py`): one `ACPGuard` per orchestrator, `pre_tool_call`/`post_tool_call` around every specialist `investigate()` (hook in `defensive_investigate`) and every `ResponseAgent` action; agent code `SOC-AGENTQ-01`, BU `Security`, TIER_2, budget per alert; reporter heartbeat + pause-gate = kill switch; Q37 stops a specialist from touching infra. Smoke test runs the historical eval under a guard with a fake dashboard. | `aegis/governance.py`, `aegis/tests/test_governance.py`, `aegis-ci.yml` job `governed` | `[x]` **PR #99 merged** 2026-10-20 (`aeee88d`, merge commit) after **#98** (sdk 0.8.2) landed on `main`. Governed eval 37/37 + 9/9, 46 ACP tasks, 0 blocks |
 | 0.2 | **HITL → dashboard.** `_print_hitl_card` → `aegis/hitl/dashboard.py::DashboardHITL`: card filed as a dashboard **approval** (`POST /api/approvals/create`, the queue/page the business agents use), decision polled back by `ResponseAgent.sync_hitl()` → `approve()` under the guard; rejections never execute. Dashboard side: approve/reject now write `HITL_APPROVAL_GRANTED/REJECTED` audit rows with decider email, role, rationale (they never did before — `agent_store.log_audit` did not exist) and accept `{rationale}` / `{reason}` bodies. Verified live end-to-end on a local dashboard. | `aegis/hitl/`, `aegis/agents/response/agent.py`, `aegis/main.py`, `acp-dashboard/hitl_audit.py`, `app.py` approve/reject | `[x]` **#100** (`e95c971` → main) + **#101** (`c9f4cc6` → AEGIS) merged 2026-10-21 |
-| 0.3 | **Persist.** Dashboard tables `soc_evidence_chains` + `soc_proposals` (alembic **051**), `/api/soc/*` endpoints, `soc_store.py` (idempotent on the agent-side `integrity_hash`, `prev_hash` kept, capped, proposal decisions audited as `SOC_PROPOSAL_ACCEPTED/REJECTED`). AEGIS `aegis/persist/DashboardSink` hooked into `AuditLog` + `ProposalQueue` (background queue, never blocks/raises; JSONL stays the local record). Verified live: 18 chains, all links resolve, proposal persisted. | `acp-dashboard/soc_store.py`, `alembic/versions/051_*.py`, `aegis/persist/`, `aegis/agents/shared/audit.py`, `aegis/meta_agent/queue.py` | `[~]` **PR #102** (dashboard → main) + **PR #103** (AEGIS, merge commit) open |
+| 0.3 | **Persist.** Dashboard tables `soc_evidence_chains` + `soc_proposals` (alembic **051**), `/api/soc/*` endpoints, `soc_store.py` (idempotent on the agent-side `integrity_hash`, `prev_hash` kept, capped, proposal decisions audited as `SOC_PROPOSAL_ACCEPTED/REJECTED`). AEGIS `aegis/persist/DashboardSink` hooked into `AuditLog` + `ProposalQueue` (background queue, never blocks/raises; JSONL stays the local record). Verified live: 18 chains, all links resolve, proposal persisted. | `acp-dashboard/soc_store.py`, `alembic/versions/051_*.py`, `aegis/persist/`, `aegis/agents/shared/audit.py`, `aegis/meta_agent/queue.py` | `[x]` **#102** (`d19009a` → main) + **#103** (`8245ba6` → AEGIS) merged 2026-10-21 |
 | 0.4 | **Eval as CI gate.** `aegis-ci.yml` jobs `evals` + `governed` (merged in #99). **Baseline (stub mode, 2026-10-20): historical 37/37, injection 9/9** — the README's 9/9 + 5/5 is older. | `.github/workflows/aegis-ci.yml` | `[x]` |
-| 0.5 | **Missing consumers:** Microsoft Sentinel (KQL pull) + WAF event export (Imperva / F5). MISP / RF / Tenable / Splunk exist. | `aegis/agents/threat_intel/`, new `aegis/ingest/` | `[ ]` |
-| 0.6 | **Promote `aegis/` to `main`** as its own package once 0.1–0.4 are green; `aegis-ci.yml` keeps gating it. | — | `[ ]` |
+| 0.5 | **Consumers:** `aegis/ingest/` — `SentinelConsumer` (Log Analytics KQL over `SecurityAlert`, entity graph folded into specialist keys, OAuth + retry/re-auth) and `WafConsumer` (Imperva / F5 ASM: CEF, F5 key=value, JSON lines), shared `AlertCheckpoint` dedupe, `AEGIS_SOURCES=sample,splunk,sentinel,waf`. Fixtures + 9 tests incl. every alert through the orchestrator. | `aegis/ingest/`, `aegis/main.py` | `[x]` **#104** (`b834f03` → AEGIS) merged 2026-10-21 |
+| 0.6 | **Promote `aegis/` to `main`.** Merge commit of `Agentic_Endpoint_AEGIS` into `main` (204 files, additions only; outside `aegis/` just the AEGIS workflow + summary-docx script); `aegis-ci.yml` now also runs on pushes to `main`. From here AEGIS work branches from `main`; `Agentic_Endpoint_AEGIS` is retired once this lands. | `.github/workflows/aegis-ci.yml` | `[~]` **PR #105** → main (merge commit) |
 
-**Exit criterion:** one governed SOC agent (`SOC-AGENTQ-01`) visible in the dashboard with heartbeats, its HITL cards arriving as dashboard approvals, its evidence chains persisted, eval gate green. (0.1–0.3 done → remaining: 0.5 consumers, 0.6 promotion.)
+**Exit criterion — met 2026-10-21:** one governed SOC agent (`SOC-AGENTQ-01`) visible in the dashboard with heartbeats, its HITL cards arriving as dashboard approvals, its evidence chains persisted, Sentinel + WAF feeding it, eval gate green on `main`.
 
 ## Phase 1 — vendor enforcement connectors ("detect → neutralize")
 
@@ -96,14 +96,14 @@ that cannot enforce is a faster report); fine-tune last (it needs the data the l
 
 ## How we work it
 
-- One PR per step, **base branch `Agentic_Endpoint_AEGIS`**, gated by `aegis-ci.yml`; squash-merge; this file's status column updated in the same PR.
+- One PR per step, **base branch `main`** (since 0.6; before that `Agentic_Endpoint_AEGIS`), gated by `aegis-ci.yml` + the Scope D verifier; squash-merge for code on `main`; this file's status column updated in the same PR.
 - Governance code is env-gated (`ACP_DASHBOARD_URL`) and import-guarded so `aegis-ci.yml` keeps passing without the SDK; a separate CI step installs `./acp-sdk` for the governed smoke.
 - Commit trailer + PR footer conventions: see repo `CLAUDE.md` / session reminder.
 - Mahi owns: vendor credentials / sandboxes, pilot endpoint choice (loan portal — already governed end to end), HITL approvals, merges, deploys.
 
 ## Resume checklist for a new session
 
-1. `git fetch origin Agentic_Endpoint_AEGIS && git log --oneline -5 origin/Agentic_Endpoint_AEGIS`
+1. `git fetch origin main && git log --oneline -5 origin/main -- aegis/` (AEGIS lives on `main` since 0.6)
 2. Read this file's status column; find the first `[~]` or `[ ]`.
 3. `gh api repos/mahi80/rbi/pulls?state=open` — an open PR for that step means continue it, not restart.
 4. Run `python -m aegis.eval.run` in stub mode (no API key) before and after any change — it must stay 9/9 + 5/5.
@@ -141,3 +141,4 @@ the 0.8.2 commit.**
 - 2026-10-20 — one guard per orchestrator with per-alert `begin_task`; the async/swarm path (Phase 2) gets one guard per worker via the SDK swarm API (`govern(..., swarm=)`).
 - 2026-10-21 — HITL cards ride the dashboard **approvals** queue, not incidents: `POST /api/incidents` auto-dispatches P1/P2 to CERT-In, which a triage decision must never trigger. Incidents get created in Phase 1 when an enforcement action actually executes.
 - 2026-10-21 — UI follow-up (not blocking): the Approvals page's Approve button sends no rationale; add a rationale prompt so `HITL_APPROVAL_GRANTED` rows stop reading "(none provided)".
+- 2026-10-21 — Phase 0 complete; `aegis/` promoted to `main` (PR #105). Next: **Phase 1.1** (connector interface + receipts) — needs nothing from Mahi; **1.2** needs a WAF test tenant / SOAR key.
