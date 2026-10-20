@@ -66,7 +66,17 @@ def _section(title: str) -> None:
 
 
 def _alert_source():
-    """Pick the alert source based on env. SPLUNK_URL set -> Splunk; else in-memory."""
+    """Alert sources from env (roadmap 0.5).
+
+    AEGIS_SOURCES=sample,splunk,sentinel,waf picks the consumers
+    (aegis.ingest.sources_from_env); the legacy SPLUNK_URL switch still
+    selects Splunk alone. Default: the in-memory sample stream.
+    """
+    if os.environ.get("AEGIS_SOURCES"):
+        from aegis.ingest import sources_from_env
+        sources = sources_from_env()
+        print("  sources=" + ", ".join(name for name, _ in sources))
+        return (alert for _, it in sources for alert in it)
     if os.environ.get("SPLUNK_URL"):
         from aegis.infra.splunk_source import SplunkConfig, SplunkConsumer
         cfg = SplunkConfig.from_env()
@@ -77,7 +87,7 @@ def _alert_source():
         )
         print(f"  source=splunk url={cfg.base_url} search={search!r}")
         return consumer.iter_alerts(search=search)
-    print("  source=in-memory (set SPLUNK_URL to switch to Splunk REST)")
+    print("  source=in-memory (set AEGIS_SOURCES=sample,sentinel,waf or SPLUNK_URL)")
     return iter_sample_alerts()
 
 
