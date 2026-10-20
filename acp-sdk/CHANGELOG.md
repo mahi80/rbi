@@ -1,5 +1,35 @@
 # acp-sdk changelog
 
+## 0.7.2 — 2026-10-20
+
+Headline: **the dashboard's automatic pause now actually stops the agent.**
+
+The dashboard answers the heartbeat with `423 Locked` +
+`{"status": "paused", "paused_reason": ..., "paused_by": ...}` once Q has
+auto-paused an agent (threat-impact scan, dashboard v59.5,
+`ACP_THREAT_AUTO_PAUSE=1`) or an operator has set `paused_at`. The reporter
+only handled commands carried on a `200` body (`action: pause|stop`), so a
+423 was logged as `Heartbeat 423` and the agent kept calling tools — the
+automatic kill switch never reached the SDK. Only the manual Pause/Kill
+path (agent `status` = paused/killed → `200` + `action`) worked.
+
+1. `ACPDashboardReporter._send_heartbeat()` treats a 423 pause-gate reply
+   exactly like `200 + {"action": "pause"}`: `guard._paused = True`, so
+   every governed tool call raises `ACP-150` and `should_continue()` is
+   False. The next `200` without an `action` resumes the agent (existing
+   branch), i.e. the dashboard's unpause flows through unchanged.
+2. The license gate's 423 (`{"status": "license_gate_blocked"}`) keeps the
+   previous log-only behaviour — a licensing problem never silently stops
+   an agent. Unparseable 423 bodies are ignored the same way.
+3. The pause reason/actor from the body is logged once per pause.
+
+### New tests
+
+- `tests/test_reporter_pause_gate.py` — 6 cases: pause on 423 blocks tool
+  calls (ACP-150) and `should_continue()`; 423 → 200 resumes; repeated 423
+  is idempotent; license-gate 423 does not pause; unparseable 423 does not
+  pause; reason formatting.
+
 ## 0.4.3 — 2026-04-28
 
 Headline: **control signal-pattern convention documented + contract-tested.**
