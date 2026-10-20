@@ -2,18 +2,32 @@
 
 ## Primary Repository
 - **Repo**: `mahi80/rbi` (private) — the **only** repo for all ACP work
-- **Branch**: `main` — 187 pytest, 8 frameworks verified, Scope D complete
+- **Branch**: `main` — acp-sdk **0.8.1**, SDK 686 + dashboard 847 pytest green @ `337c845` (2026-10-20), 8 frameworks verified, Scope D complete
+- **Loan app**: `mahi80/loanapp` — LEN-LOA-01 LangGraph app, ACP-governed on `main` since loanapp PR #1 (2026-10-20, env-gated via `ACP_DASHBOARD_URL`)
 - **Public repo `mahi80/AgentControl`**: being deleted, will rebuild after credit card agent is done
+- **Latest handoff**: `NEXT_SESSION.md` (session 2026-10-20) — read it first; this file is the long-lived reference
+
+## Session 2026-10-20 — what changed on `main` (NOT yet in the live image)
+Six squash-merged PRs; prod still runs `v60.27-monolith` built before them → **`v60.28` rebuild + redeploy pending** (your registry/VM login).
+- **#92** sdk 0.7.2 — `reporter.py` honours the heartbeat **423 pause-gate** (`status == "paused"` → `guard._paused = True`). Before this, dashboard auto-pause never stopped an agent.
+- **#93** — `sqlalchemy>=2.0,<2.1` in `acp-dashboard/` + `acp-license-server/` requirements (2.1 defaults `postgresql://` to psycopg v3; we ship psycopg2 only).
+- **#91** — Q26 host-based residency matching + `UNKNOWN_JURISDICTION`.
+- **#94** — `acp-dashboard/rogue_auto_pause.py`: CRITICAL rogue verdicts pause the agent via `cyber_threat_impact.pause_agent()`. Flags: `ACP_ROGUE_AUTO_PAUSE` (default **0**), `ACP_ROGUE_AUTO_PAUSE_TYPES`, `ACP_ROGUE_AUTO_PAUSE_SEVERITY` (CRITICAL), `ACP_ROGUE_AUTO_PAUSE_INFRA` (default **1**).
+- **#95** sdk 0.8.0 — **Q37 Agent Infrastructure Guard** (`acp-sdk/acp/controls/infra_guard.py`, code `ACP-737`, violation `Q37_INFRA_GUARD`): cloud-metadata/link-local deny (strict), destination allowlist + outbound attack filter + scan-burst (observe by default), DNS-resolved; `InfraGuardConfig` on `ACPConfig.infra_guard`; incident `AGENT_INFRA_ATTACK` = **P1**. Plan: `docs/plans/q37-agent-infrastructure-guard.md`.
+- **#96** sdk 0.8.1 — every control block now writes an `allowed=False` audit row (`span_type="governance_block"`); dashboard `detect_infra_attack` rogue detector (CRITICAL `infra_attack` alert); `infra_attack` auto-pauses by default. Chain: SDK block → audit row → alert → pause → 423 → SDK stops.
+- No new alembic migration — head still **050**.
 
 ## Architecture
-- `acp-sdk/` — 36 active governance controls (Q1-Q36, no reserved slots — see `acp-sdk/acp/controls/_meta.py::CONTROL_REGISTRY`), 9 protocol adapters (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI), Terraform scanner
+- `acp-sdk/` — **37** active governance controls (Q1-Q37, no reserved slots — see `acp-sdk/acp/controls/_meta.py::CONTROL_REGISTRY`), 9 protocol adapters (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI), Terraform scanner
 - `acp-dashboard/` — FastAPI backend + React 19 frontend (32 pages, 0 TS errors)
 - `acp-license-server/` — License generation (RSA-4096), NOT shared with clients
 - `acp-evolve/` — Genetic algorithm evolution (on feat/evolution-ui branch, not merged)
 - `scripts/verify_acp_integration.py` — Scope D verifier (8 frameworks end-to-end)
 - `.github/workflows/acp-verifier.yml` — CI gate (pytest + 8-framework matrix)
 
-## Live Deployments (current as of May 1, 2026)
+## Live Deployments (image state as of 2026-10-20 — `main` is ahead of prod, see "Session 2026-10-20")
+- **Loan agent**: `https://loan.acpgovernance.com` — LEN-LOA-01, still runs from the old upstream ACP-Apply branch `acp/govern-len-loa-01` on its VM; `mahi80/loanapp` main (governed, acp-sdk 0.8.1 pinned in `requirements-governance.txt`, BuildKit secret `github_token` for the private SDK) is **not deployed there yet**.
+- **Demo**: `https://vajra.ink` — Azure `vm-acp-demo` (`20.219.132.132`, RG `AEGIS`, auto-shutdown 20:00 IST), `v60.27-monolith`. Details in `NEXT_SESSION.md` §6.
 - **ACP Dashboard**: `https://dashboard.acpgovernance.com` (vm-mirofish, 20.219.134.205, **Standard_B4ms** [4 vCPU / 16 GB], image `acpgovernance/acp:v60.27-monolith` — current live. PR #69 (v60.27): `/admin/users` Add-user modal now writes a `login_allowlist` row by default on create via a new "Also add to login allowlist" switch (default ON, create mode only). Closes the orthogonal-gates UX trap where admins kept setting user roles but forgetting the allowlist tab, leaving the user "access denied" at OAuth sign-in. Previous live image was `v60.26-monolith` — PR #67 BU active toggle persistence fix: alembic **050** widens `notification_config.slack_webhook_url` to `TEXT` (was `varchar(512)` silently truncating the enterprise config JSON for the `id="enterprise_config"` row → POST `/api/enterprise/config` was rejected by Postgres but the handler returned 200 with `{"error": ...}` so the FE showed a fake "Configuration saved" toast and the toggle never persisted; q_journey, cert_in_reporter, and rbi_free_ai_pack/evidence were also silently consuming truncated JSON). POST handler now returns proper 5xx on exception. FE shows a confirmation modal when deactivating a BU that has running agents (LEN-LOA-01 under Lending triggers it). Before v60.26: v60.25 = Day 3 of FM Sitharaman work stream (per-vendor risk dashboard). CLAUDE.md was stale through `v60.15`–`v60.25` — those minor versions aren't documented here individually; check git log on main if you need the history. alembic head still `050`.
 - **Monitoring**: `https://monitor.acpgovernance.com` (acp-monitoring, 168.62.160.14, B2s — Grafana + Langfuse + Prometheus)
 - **License Server**: `https://license.acpgovernance.com` (AWS EC2, 34.233.166.175)
@@ -74,7 +88,8 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 - Disable auto-shutdown: `az vm auto-shutdown -g RG-ACP-DASHBOARD -n vm-mirofish --off`
 
 ## Key Facts
-- 36 active governance controls across Q1-Q36 (v59.6 wired Q20/Q25/Q26/Q27/Q36 into ACPGuard; Q26 = DataResidencyGuard, Q27 = IncidentManager)
+- 37 active governance controls across Q1-Q37 (v59.6 wired Q20/Q25/Q26/Q27/Q36 into ACPGuard; Q26 = DataResidencyGuard, Q27 = IncidentManager; **Q37 = InfrastructureGuard**, sdk 0.8.0, 2026-10-20)
+- **Auto-pause flags** (all read from `/root/acp-google.env`; `docker restart` does NOT reload env — redeploy): `ACP_THREAT_AUTO_PAUSE` (threat-intel match, default off), `ACP_ROGUE_AUTO_PAUSE` (rogue verdicts, default off), `ACP_ROGUE_AUTO_PAUSE_INFRA` (Q37 `infra_attack`, default **on**). An agent on sdk ≥ 0.7.2 stops on the heartbeat 423; older SDKs only log it.
 - **v59.0 Q onboarding advisor (2026-04-26)**: `POST /api/ai/q/onboarding-advice` — debounced rules engine that warns operators in real time during agent onboarding (10 rules, sacred-set guarded, audit row on BLOCK). Frontend right-rail in `OnboardAgent.tsx`. Smoke-tested live at 17:24 UTC.
 - **v59.1 RBI Rec 14 hard-prerequisite (2026-04-26 17:35)**: endpoint now BLOCKs onboarding if `AIPolicyModel.count() == 0` (CISO/board must create AI Policy at `/ai-policy` first). Plus clearer plain-English messages on R001/R002/R004/R006/R007/R008.
 - **v59.2 review-pass fixes (2026-04-26 17:49)**: dismissed BLOCK now audited (`reason='OPERATOR DISMISSED BLOCK ...'` — regulator sees the override); navigate-actions open in new tab (preserves form state); debounce cleanup on unmount; Q-offline indicator on panel header; 50 KB snapshot size cap (413 on overflow, verified live).
@@ -93,7 +108,12 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 - Scope D audit: `docs/scope-d-audit.md`
 - Owner: Mahendra (kmsb80@gmail.com)
 
-## Next: Credit Card Agent
-- User will build in a separate new repo (LangGraph Supervisor pattern)
-- ACP governance via `govern()` or onboarding portal at dashboard.acpgovernance.com
-- License validated, dashboard deployed with Scope D code, ready to receive heartbeats
+## Next (as of 2026-10-20 — full list in `NEXT_SESSION.md`)
+1. Build + deploy `acpgovernance/acp:v60.28-monolith` from `main` (needs user login) — until then nothing from the 2026-10-20 session is live.
+2. Merge loanapp PR #2 (CI `test` fixes), add loanapp secret `GH_READ_TOKEN`, deploy the governed loan app with `ACP_DASHBOARD_URL` + `ACP_API_KEY`.
+3. Q37: move allowlist / attack filter from observe to strict per agent once `allowed_destinations` is known.
+4. Agent Q / AEGIS autonomous-SOC direction — design in the Claude Doc "Agent Q — Autonomous SOC Architecture"; `aegis/` lives on `Agentic_Endpoint_AEGIS`, nothing merged to `main`.
+5. Credit Card Agent — separate new repo (LangGraph Supervisor pattern), governed via `govern()` or the onboarding portal; license validated, dashboard ready for heartbeats.
+
+## Local dev
+- WSL: `run-wsl.sh` / `wsl-setup.cmd` in the user's folder are **local-only** (`.git/info/exclude`), see Claude Doc "ACP Local Setup on WSL Ubuntu". Gotchas: `sqlalchemy<2.1`; `TZ=Asia/Calcutta` breaks APScheduler (use `Asia/Kolkata`); SPA needs `/login` first with `ACP_AUTH_MODE=none` + `ACP_API_KEY`; fresh container PG needs `ALTER ROLE acpadmin SUPERUSER` before alembic (migration 025 creates a role).

@@ -1,8 +1,10 @@
-# NEXT_SESSION — Handoff (session 2026-07-04 → 2026-07-06)
+# NEXT_SESSION — Handoff (session 2026-10-20)
 
-Big session across three major threads + cleanup. Everything below is either
-**merged to main**, **live infra**, or an **open PR sealed in a feature branch**.
-Nothing broke production; the ACP SDK is verified untouched (597/597 green).
+One long session: WSL local run, the "Agent Q" autonomous-SOC direction, then a
+rogue-agent audit of the loan originator that turned into **six merged PRs on
+`main`** (SDK 0.7.2 → 0.8.1, Q37, rogue auto-pause) plus the first ACP-governed
+commit on `mahi80/loanapp`. Prod was **not** redeployed — `main` is ahead of the
+live image (see §2).
 
 ---
 
@@ -10,89 +12,220 @@ Nothing broke production; the ACP SDK is verified untouched (597/597 green).
 
 | Thread | State |
 |---|---|
-| **Azure bank demo → https://vajra.ink** | ✅ LIVE (new) |
-| **License admin dashboard** (admin.acpgovernance.com) | ✅ fixed + cleaned (PR #78 merged) |
-| **Docker monolith image bug** | ✅ fixed (PR #82 merged to main) |
-| **AEGIS meta-agent live-LLM hardening** | 🟡 2 open PRs (#83, #84) on `Agentic_Endpoint_AEGIS` — review/merge is your call |
-| **Branch cleanup** | ✅ 10 → 6 branches |
-| **SDK integrity** | ✅ verified: acp-sdk 597/597 pass, AEGIS work fully isolated |
+| **SDK honours the dashboard pause-gate** (423 Locked) — PR #92, sdk 0.7.2 | ✅ merged |
+| **SQLAlchemy `<2.1` pin** (2.1 made psycopg v3 the default driver) — PR #93 | ✅ merged — CI alembic job green again |
+| **Q26 host-based residency fix** (yours) — PR #91 | ✅ merged (main merged in, no history rewrite) |
+| **Rogue-detector auto-pause** — PR #94 | ✅ merged, global flag OFF by default |
+| **Q37 Agent Infrastructure Guard, step 1** (SDK control) — PR #95, sdk 0.8.0 | ✅ merged |
+| **Q37 step 2** (blocks audited, `infra_attack` detector, infra auto-pause ON) — PR #96, sdk 0.8.1 | ✅ merged |
+| **`mahi80/loanapp` governed as LEN-LOA-01** — loanapp PR #1 | ✅ merged (env-gated; prod loan VM not redeployed) |
+| **loanapp CI `test` job green** — loanapp PR #2 | 🟡 open, your merge |
+| **Monolith image `v60.28`** carrying all of the above | ⏳ not built — prod still `v60.27-monolith` |
+| **WSL local run** (`run-wsl.sh`, local-only) | ✅ working end-to-end on your Ubuntu-24.04 WSL |
+| **Claude Docs**: "Agent Q — Autonomous SOC Architecture", "ACP Local Setup on WSL Ubuntu" | ✅ written |
+| Tests on `main` @ `337c845` | SDK **686/686**, dashboard **847/847**, verifier gate green |
 
 ---
 
-## 1. Azure bank demo — https://vajra.ink  (LIVE, new)
+## 1. What is on `main` now (merge order #92 → #93 → #91 → #94 → #95 → #96)
 
-A fully-working, branded, secured demo of the ACP Governance dashboard, built from scratch this session.
+### PR #92 — SDK honours the pause-gate (v0.7.2) — `acp-sdk/acp/reporter.py`
+The dashboard already returned **423 Locked** from `POST /api/agents/{id}/heartbeat`
+for a paused agent, but the SDK logged it and carried on — **automatic pause never
+reached the agent**. `_send_heartbeat` now sets `guard._paused = True` on a 423 whose
+body says `status == "paused"` (`_is_pause_gate`), so every governed call blocks until
+the heartbeat returns 200 again. The license-gate 423 (`status: license_gate_blocked`)
+stays log-only. Tests: `tests/test_reporter_pause_gate.py` (6).
 
-- **VM**: `vm-acp-demo` — `Standard_D2as_v4` (2 vCPU / 8 GB), Ubuntu 22.04, **centralindia**, RG `AEGIS`, public IP **`20.219.132.132`** (Standard SKU = static).
-  - *(B2ms/Basv2 were capacity/quota-blocked in centralindia; DASv4 family had quota.)*
-- **Stack** (docker-compose on the VM, `/opt/acp/`): `acp:v60.27-monolith` (built from repo via `az acr build`) + `postgres:16` + `redis:7` + `caddy`.
-- **Image registry**: ACR **`acpdemof1736d.azurecr.io`** (Basic, admin-enabled), image `acp:v60.27-monolith`.
-- **Domain**: **vajra.ink** bought at GoDaddy; DNS `@`+`www` A → `20.219.132.132`; Caddy auto-TLS (Let's Encrypt, valid). HTTP→HTTPS 308.
-- **Auth**: Google OAuth ON. Reused prod client `977267690160-h1t2fg7j2isb2jneba1p35icg147dqje`; redirect `https://vajra.ink/auth/google/callback`. **Allowlist** (`ALLOWED_EMAILS` in compose): kmsb80@gmail.com, sskuvempu@gmail.com, aj.abhi.scala@gmail.com, varunanand.xpert@gmail.com, hemantrawat246@gmail.com. **Login confirmed working.**
-- **Data**: bank scenario seeded via `seed_sample_data.py` (5 agents incl. loan-originator + KYC/credit/fraud sub-agents, fraud-detector escalated; 12 PII/DLP violations; 6 incidents P1–P4; 38 controls).
-- **Q chat**: Groq key in `/opt/acp/.env` (user provided fresh key) — verified answering.
-- **Cost**: **auto-shutdown daily 20:00 IST** (DevTest schedule). SSH key: `C:\Users\msb80\.ssh\acp-demo-vm`. Secrets: `C:\Users\msb80\AppData\Local\Temp\acp-demo-secrets.env`.
+### PR #93 — `sqlalchemy>=2.0,<2.1` in both `requirements.txt`
+SQLAlchemy 2.1 (2026-09-24) made psycopg v3 the default for `postgresql://`; we ship
+psycopg2 only → fresh installs / Docker rebuilds / the CI alembic job died with
+`ModuleNotFoundError: psycopg`. Pinned in `acp-dashboard/` and `acp-license-server/`.
 
-**Resume for a demo:** `az vm start -g AEGIS -n vm-acp-demo` → ~30–60 s, containers auto-restart (`restart: always`), IP static so vajra.ink stays valid.
+### PR #94 — rogue auto-pause — `acp-dashboard/rogue_auto_pause.py`
+Hooked into `app.py::start_rogue_scanner._tick` after `_persist_rogue_alerts`.
+Pauses via the existing `cyber_threat_impact.pause_agent()` (alembic 035 columns),
+`paused_by="system:rogue_detector"`, audit row `ROGUE_AUTO_PAUSE`. One pause per agent
+per tick, fail-quiet. Flags:
 
-⚠️ **Azure billing note**: the `AEGIS` subscription was **Disabled** (overdue ₹281.14 invoice) at session start; user paid it → reactivated. It's Pay-As-You-Go. The **`acpgovernance.com` DNS zone lives in this subscription and is prod-authoritative** — if it ever goes Disabled again, all `*.acpgovernance.com` goes dark.
+| Env | Default | Meaning |
+|---|---|---|
+| `ACP_ROGUE_AUTO_PAUSE` | `0` | master switch for the rogue-type list |
+| `ACP_ROGUE_AUTO_PAUSE_TYPES` | `infra_attack,budget_runaway,control_spike,tier_escalated,undeclared_subagent,memory_retention_breach,supply_chain_compromise_suspect` | eligible issue types |
+| `ACP_ROGUE_AUTO_PAUSE_SEVERITY` | `CRITICAL` | minimum alert severity |
+| `ACP_ROGUE_AUTO_PAUSE_INFRA` | **`1`** | Q37 `infra_attack` pauses even with the master switch off |
+| `ACP_THREAT_AUTO_PAUSE` (pre-existing) | off | threat-intel match auto-pause, unchanged |
+
+Tests: `tests/test_rogue_auto_pause.py` (10).
+
+### PR #95 — Q37 Agent Infrastructure Guard (v0.8.0) — `acp-sdk/acp/controls/infra_guard.py`
+Control **Q37 / `ACP-737` / violation `Q37_INFRA_GUARD`**, priority CRITICAL, wired into
+`ACPGuard` as `_InfraGuardControl` when `config.infra_guard.enabled` and `mode != "off"`.
+Inspects every tool call's arguments (`iter_strings` → `extract_destinations`):
+- **deny list** (always, strict mode blocks): cloud metadata / link-local —
+  `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `100.100.100.200`, `192.0.0.192`,
+  hosts `metadata.google.internal`, `metadata`, `instance-data`, `instance-data.ec2.internal`;
+  DNS-resolved too (`resolve_dns=True`) so a CNAME to metadata is caught;
+- **destination allowlist** (`allowed_destinations`, `allowlist_mode` strict/observe/off);
+- **outbound attack filter** (`ATTACK_PATTERNS`: sql_injection, command_injection,
+  path_traversal, dangerous_scheme; `attack_filter_mode`);
+- **scan burst** (`scan_burst_threshold=20` distinct destinations / `60 s`).
+`InfraGuardConfig` on `ACPConfig.infra_guard` (defaults: strict deny, allowlist +
+attack filter in **observe**). Raises `InfraGuardException` → incident
+`AGENT_INFRA_ATTACK` (**P1**, SLA 5 min). Registered in `_meta.py` (Rec 22 / EU AI Act
+Art. 15 / OWASP LLM06 / NIST MANAGE); PRO license embeds `controls_enabled=37`.
+Plan + status: `docs/plans/q37-agent-infrastructure-guard.md`. Tests:
+`tests/test_q37_infra_guard.py` (35).
+
+### PR #96 — Q37 step 2 (v0.8.1)
+- **Governance blocks are now audited**: adapters re-raise `ACPViolation` from
+  `pre_tool_call` without `post_tool_call`, so the dashboard only ever saw the
+  allowed=True start row. `ACPGuard.pre_tool_call` now emits a `tool_call_end` with
+  `success=False, span_type="governance_block", control, code, severity` before
+  re-raising → an `allowed=False` audit row for **every** control block (Q1, Q29, Q37…).
+  Tests: `tests/test_governance_block_audit.py` (4).
+- **`infra_attack` rogue detector** (`ai_rogue_detector.detect_infra_attack`): one
+  CRITICAL `MascotAlert` per agent per hour-bucket from `Q37_INFRA_GUARD` audit rows in
+  the last 15 min (genome key `infra_attack_window_minutes`), CTAs Pause / Open
+  monitor / Audit log. Registered in `scan_all`. Tests: `tests/test_infra_attack_detector.py` (4).
+- `rogue_auto_pause.active_types()` makes `infra_attack` pause by default
+  (`ACP_ROGUE_AUTO_PAUSE_INFRA=1`) — the full chain is **SDK block → audit row →
+  `infra_attack` alert → pause → heartbeat 423 → SDK stops** with zero config.
+- Dashboard `control_names.py` (Q36 + Q37), `frontend/src/constants/controls.ts` (37
+  slots), `docs/acp-35-controls.md` Q37 section, `docs/controls/matrix-auto.md`
+  regenerated, `acp-sdk/CHANGELOG.md` 0.7.2 / 0.8.0 / 0.8.1.
+
+No new alembic migration this session — head is still **050**.
 
 ---
 
-## 2. License admin dashboard — admin.acpgovernance.com (fixed + cleaned)
+## 2. Prod gap — `main` vs live `v60.27-monolith`
 
-Runs on **AWS EC2 `34.233.166.175`**, `/opt/acp-license-server/admin_dashboard.py` (port 4001), license API `app.py` (port 4000), backed by **AWS RDS Postgres** (`acp-license-db...us-east-1.rds.amazonaws.com/acp_licenses`).
+`dashboard.acpgovernance.com` (vm-mirofish) still runs **`acpgovernance/acp:v60.27-monolith`**,
+built before all six PRs. Nothing on `main` is live yet (the SDK fixes reach agents only
+when they install 0.8.1; the dashboard-side detector/auto-pause need the image).
 
-- **Fixed the OAuth 500**: added stable `ADMIN_DASHBOARD_SECRET` + corrected `GOOGLE_CLIENT_SECRET` in `/opt/acp-env.sh`.
-- **Removed all fake/demo license customers** (PR #78, merged): emptied `_seed()`, skip `revoked` in sync. Cleaned RDS to a single real license (`ACP-ENT-SBI-939cc34f`, renamed "ACP Governance Platform (dashboard.acpgovernance.com)"); deleted 12 test licenses.
-
----
-
-## 3. AEGIS meta-agent live-LLM hardening — branch `Agentic_Endpoint_AEGIS`
-
-**Context:** the daily AEGIS meta-agent routine (`aegis/`, a separate SOC-agent system, NOT the ACP SDK) was a **silent no-op** — without an API key it ran on a deterministic stub (0 proposals, never crashed); with a live key it **crashed** all over, because the whole agent pipeline had only ever been exercised against the stub.
-
-**Two open PRs (review/merge order #83 → #84 → `Agentic_Endpoint_AEGIS`; neither merged):**
-- **PR #83** (`claude/aegis-enum-coercion-hardening`): pydantic `field_validator(mode="before")` enum coercion in `aegis/agents/shared/evidence_chain.py` (fail-safe: bad verdict→uncertain, bad action→escalate) — hardens all ~11 agents; + input type-guards in `aegis/agents/auth/tools.py`.
-- **PR #84** (`claude/aegis-defensive-tool-exec`, stacked on #83): `@defensive_investigate` decorator (`aegis/agents/shared/tool_exec.py`) on every specialist's `investigate()` → any tool crash becomes a safe auditable escalate chain (+ records crashing tool's file:line in `metadata["tool_error"]`); **+** registered all 10 specialists in `observer.py::_build_orchestrator` (was only 3 → most `uncertain/0.50` verdicts came from unregistered specialists hitting the unsupported path).
-
-**Verified:** meta-agent now runs clean end-to-end with a live LLM (0 crashes over multiple passes); classification improved (failures **36 → 26**, confidences graded 0.60–0.91 instead of flat 0.50); proposer machinery works (generates PROP-SQLI-001 on a SQLi failure). Daily run still emits **0 proposals** — the residual 26 are genuinely-hard classification misses, so it correctly opens no HITL issue.
-
-**Not needed / not done:** per-agent input-hardening of the other 7 specialists — a crash-location harvest over 2 full eval passes found **0 crashes**, so the residual uncertain is genuine classifier behavior, not caught crashes.
+**Build + deploy `v60.28`** (needs your registry/VM login — not done from the session):
+1. Build from `main` @ `337c845` (root `Dockerfile`, PR #82 layout) → tag
+   `acpgovernance/acp:v60.28-monolith`, push.
+2. Decide the env in `/root/acp-google.env` before deploying — all are opt-in except the
+   infra one: `ACP_ROGUE_AUTO_PAUSE` (0), `ACP_ROGUE_AUTO_PAUSE_INFRA` (1 = Q37 blocks pause
+   the agent), `ACP_THREAT_AUTO_PAUSE` (off).
+3. `sudo /usr/local/bin/acp-deploy.sh v60.28-monolith` — **`docker restart` does not
+   reload env files**, always redeploy.
+4. Smoke: `/health` 200, `/api/agents` lists LEN-LOA-01, `/metrics` has
+   `acp_agents_paused`, `POST /api/ai/q/onboarding-advice` still answers.
 
 ---
 
-## 4. Docker monolith image fix — PR #82 (merged to main)
+## 3. `mahi80/loanapp` — the loan originator is governed on `main` now
 
-Root `Dockerfile` cherry-picked ~20 dashboard files → missing 26 of 46 modules (v60.27's eu_ai_act etc.) → `app.py` crashed at import on any rebuild. Replaced with `COPY acp-dashboard/*.py` + subpackages; dropped the disabled `:8080` from HEALTHCHECK; fixed `:4001` license-admin (supervisord `admin_dashboard:admin_app` → `:app`); added `.dockerignore`.
+Finding that started this: `loanapp` `main` had **no ACP wiring at all**; the live
+LEN-LOA-01 at `loan.acpgovernance.com` runs from the **old upstream ACP-Apply branch
+`acp/govern-len-loa-01` on the VM**, not from this repo.
+
+**loanapp PR #1 (merged, `a82b6d7`)** — `src/graph/governance.py` + one line in
+`src/graph/graph.py` after `builder.compile()`: `compiled = govern_graph(compiled)`.
+- Opt-in: `ACP_DASHBOARD_URL` set (and `ACP_GOVERN != 0`) → `acp.govern(compiled,
+  name, agent_code=LEN-LOA-01, bu=Lending, process_name=loan-underwriting,
+  process_type=customer-facing, budget=5.0, tier=TIER_2, framework=langgraph)`.
+  Unset → byte-identical old behaviour. SDK missing / `govern()` raising → logged at
+  ERROR, graph runs ungoverned (dashboard then shows the agent silent).
+- SDK pinned in `requirements-governance.txt`:
+  `acp-sdk @ git+https://github.com/mahi80/rbi.git@337c845…#subdirectory=acp-sdk`.
+- Dockerfile installs it only when a **BuildKit secret `github_token`** is present
+  (`echo ghp_xxx > .github_token && DOCKER_BUILDKIT=1 docker compose build app`);
+  `ACP_GOVERNANCE=required` build-arg fails the build without it (use for prod).
+  `.github_token` is git-ignored; the token never lands in a layer.
+- Verified with the real SDK: **14/14 nodes wrapped**, registration retries gracefully.
+- CI: add repo secret **`GH_READ_TOKEN`** (PAT, read on `mahi80/rbi`) → `test` installs the
+  SDK and `docker` builds the governed image. Without it both run ungoverned by design.
+
+**loanapp PR #2 (open)** — `tests/` only: `conftest.py` setdefaults test-only
+`JWT_SECRET_KEY` / `API_SECRET_KEY` (`Settings()` refuses empty secrets at import and CI
+has no `.env`) and the intake split (`intake_collect_info` / `intake_loan_details`) in
+`test_nodes_intake.py` + `test_graph_has_all_nodes`. 147 passed CI-style. `lint` and
+`security` stay red on `main` — repo-wide ruff (316 findings) and Bandit — separate cleanups.
+
+**To put the governed app live**: build with the token, set `ACP_DASHBOARD_URL`
+(`https://dashboard.acpgovernance.com`) + `ACP_API_KEY` in the loan VM `.env`
+(`.env.example` has the block), restart; then the Q37 chain in §1 applies to LEN-LOA-01.
 
 ---
 
-## 5. Branch cleanup + SDK verification
+## 4. Agent Q / AEGIS direction (design only, nothing merged)
 
-- Branches: 10 → **6**. Deleted merged `claude/fix-docker-monolith-copy-manifest`; closed stale auto/threat-intel-refresh PRs #79/#80/#81 + branches. Kept (your call): `claude/copilot-loan-origination-demo`, `demo/credit-card-copilot` (PR #29).
-- **SDK integrity (workflow-verified):** `acp-sdk` **597/597 pass**; `acp-dashboard` 832/833 (the 1 "fail" is a Windows CRLF checkout artifact in the `acp_evolve` vendor-drift sentinel — byte-identical content, not a regression). AEGIS branches touch **0** SDK/dashboard files, no imports either direction, no shared CI/deps; `aegis/` doesn't even exist on `main`. **Verdict: fully isolated.**
+Written up in the Claude Doc **"Agent Q — Autonomous SOC Architecture"** (layers, a live
+attack minute by minute, the MiroFish-style swarm, self-evolving "antivirus" loop, how it
+sits beside Sophos / Zscaler / CrowdStrike / Sentinel / XSOAR / Imperva-F5, what exists
+vs. what to build). Existing pieces: `aegis/` on `Agentic_Endpoint_AEGIS` (10 specialists,
+`ResponseAgent` with `_AUTO_SAFE_ACTIONS` / `_ALWAYS_HITL_ACTIONS`, Splunk ES / MISP /
+Recorded Future consumers, **no vendor enforcement connectors**). The rogue-agent audit of
+the loan originator found and fixed the three gaps above (pause-gate ignored, blocks
+invisible, no infra control). Open decisions in the doc: naming, Q37 strict-by-default
+for allowlist/attack filter, twin engine, first pilot endpoint, OpenShell scope.
 
 ---
 
-## Open items / next steps (nothing is blocking)
+## 5. Local dev notes
 
-1. **Review + merge PRs #83 → #84** (AEGIS hardening) when ready. Independent of the SDK/dashboard/prod.
-2. **CRLF sentinel fix** — spawned chip `task_498bdef9`: make `acp-dashboard/tests/test_acp_evolve_vendor_unchanged.py` line-ending-agnostic (or add `.gitattributes`). Pre-existing, minor.
-3. **(Optional, separate project)** AEGIS classification-accuracy tuning — the residual `uncertain` is a prompt/model-quality question (LLM sometimes returns verdict *sentences*), distinct from the robustness now fixed. Best as its own focused session with accuracy targets.
-4. **(Optional)** vajra.ink demo polish / the "Credit Card Agent" (flagged as next product work; `demo/credit-card-copilot` PR #29 relates).
+- **WSL**: `C:\Users\msb80\Music\rbi\run-wsl.sh` (+ `wsl-setup.cmd`) — **local-only**,
+  listed in `.git/info/exclude`, not in the repo. `./run-wsl.sh deps|setup|dashboard|license|all|test|status`;
+  venv `~/.venvs/acp`; Docker engine inside the Ubuntu distro runs `acp-local-postgres` /
+  `acp-local-redis` (`ACP_DB=native` falls back to native PG/Redis); dashboard :3000,
+  license :4000. Gotchas it already handles: `sqlalchemy<2.1`; `TZ=Asia/Calcutta` breaks
+  APScheduler → exports `Asia/Kolkata`; SPA needs `/login` first with `ACP_AUTH_MODE=none`
+  + `ACP_API_KEY`. Full write-up: Claude Doc "ACP Local Setup on WSL Ubuntu".
+- Local alembic against a fresh container PG needs `ALTER ROLE acpadmin SUPERUSER`
+  (migration 025 creates a role).
+- Session-created branches are left on GitHub (deletion is blocked from the session) —
+  safe to delete: `fix/sdk-reporter-pause-on-423`, `fix/ci-pin-sqlalchemy-2.0`,
+  `fix/q26-residency-host-matching`, `feat/rogue-auto-pause`, `feat/q37-infra-guard`,
+  `feat/q37-step2-detector`, `fix/agent-monitor-hooks-order` (July); loanapp
+  `feat/acp-governance-len-loa-01`.
+
+---
+
+## 6. Standing facts carried from the 2026-07 handoff
+
+- **vajra.ink demo**: Azure `vm-acp-demo` (`Standard_D2as_v4`, centralindia, RG `AEGIS`,
+  static IP `20.219.132.132`), docker-compose in `/opt/acp/` (`acp:v60.27-monolith` from
+  ACR `acpdemof1736d.azurecr.io` + postgres:16 + redis:7 + caddy auto-TLS). Google OAuth
+  with `ALLOWED_EMAILS` allowlist; Groq key in `/opt/acp/.env`. **Auto-shutdown 20:00 IST**;
+  `az vm start -g AEGIS -n vm-acp-demo` to resume. The `acpgovernance.com` DNS zone lives in
+  the `AEGIS` Pay-As-You-Go subscription — if it goes Disabled, all `*.acpgovernance.com`
+  goes dark.
+- **License admin** `admin.acpgovernance.com` (:4001) + API `license.acpgovernance.com`
+  (:4000) on AWS EC2 `34.233.166.175`, `/opt/acp-license-server/`, AWS RDS Postgres
+  `acp_licenses`; single real license `ACP-ENT-SBI-939cc34f`. Env in `/opt/acp-env.sh`.
+- **AEGIS hardening** PRs #83 / #87 merged into `Agentic_Endpoint_AEGIS` (2026-07-07);
+  `aegis/` does not exist on `main`, zero SDK/dashboard coupling.
+- Root `Dockerfile` monolith layout fixed in PR #82 (`COPY acp-dashboard/*.py` + subpackages).
+- Open PR **#29** `demo/credit-card-copilot` (kept, your call).
+
+---
+
+## Open items / next steps
+
+1. **Build + deploy `v60.28-monolith`** (§2) — the only way the detector / auto-pause / audit
+   fixes reach prod. Your login.
+2. **Merge loanapp PR #2**, add `GH_READ_TOKEN`, deploy the governed loan app (§3).
+3. **Q37 defaults** — allowlist + attack filter ship in *observe*; flip to strict per agent
+   once `allowed_destinations` is known for LEN-LOA-01 (bureau/KYC/CBS hosts).
+4. **Agent Q pilot** — pick the first public endpoint and the twin engine (doc "Open decisions").
+5. Loanapp repo-wide `lint` / `security` cleanup (pre-existing on `main`).
+6. Delete the merged branches listed in §5.
 
 ---
 
 ## Key facts
 
 **Live deployments**
-- `dashboard.acpgovernance.com` → prod, Azure vm-mirofish (`20.219.134.205`), image v60.27-monolith
+- `dashboard.acpgovernance.com` → Azure vm-mirofish `20.219.134.205`, **`v60.27-monolith`** (main is ahead)
+- `loan.acpgovernance.com` → LEN-LOA-01, runs from the old upstream branch on its VM (not `mahi80/loanapp` main yet)
 - `admin.acpgovernance.com` + `license.acpgovernance.com` → AWS EC2 `34.233.166.175`
-- **`vajra.ink` → NEW demo, Azure `vm-acp-demo` `20.219.132.132`**
+- `vajra.ink` → demo, Azure `vm-acp-demo` `20.219.132.132` (auto-shutdown 20:00 IST)
 
-**Repos/branches** — everything in `mahi80/rbi`
-- `main` (prod), `Agentic_Endpoint_AEGIS` (SOC-agent dev branch — the `aegis/` subsystem)
-- Open PRs: **#83, #84** (AEGIS, on the AEGIS branch), **#29** (credit-card demo → main, kept)
+**Repos** — `mahi80/rbi` (`main` prod; `Agentic_Endpoint_AEGIS` SOC-agent branch), `mahi80/loanapp` (`main` governed as of PR #1)
 
-**Memory files** (auto-load next session): `project_azure_demo_env.md`, `project_aegis_meta_agent_routine.md`, `reference_credentials.md`, plus this doc's summary in `project_session_handoff_2026_07.md`.
+**Versions** — acp-sdk **0.8.1**, 37 controls (Q1–Q37), alembic head **050**, SDK 686 / dashboard 847 tests green on `main` @ `337c845`
