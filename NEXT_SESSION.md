@@ -155,6 +155,8 @@ has no `.env`) and the intake split (`intake_collect_info` / `intake_loan_detail
 
 ## 4. Agent Q / AEGIS direction (design only, nothing merged)
 
+**Build plan (resume-safe, status per step): `docs/plans/aegis-production-roadmap.md`** —
+phases brain → hands → swarm → learning; work happens on `Agentic_Endpoint_AEGIS`, one PR per step.
 Written up in the Claude Doc **"Agent Q — Autonomous SOC Architecture"** (layers, a live
 attack minute by minute, the MiroFish-style swarm, self-evolving "antivirus" loop, how it
 sits beside Sophos / Zscaler / CrowdStrike / Sentinel / XSOAR / Imperva-F5, what exists

@@ -112,7 +112,7 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 1. Build + deploy `acpgovernance/acp:v60.28-monolith` from `main` (needs user login) — until then nothing from the 2026-10-20 session is live.
 2. Merge loanapp PR #2 (CI `test` fixes), add loanapp secret `GH_READ_TOKEN`, deploy the governed loan app with `ACP_DASHBOARD_URL` + `ACP_API_KEY`.
 3. Q37: move allowlist / attack filter from observe to strict per agent once `allowed_destinations` is known.
-4. Agent Q / AEGIS autonomous-SOC direction — design in the Claude Doc "Agent Q — Autonomous SOC Architecture"; `aegis/` lives on `Agentic_Endpoint_AEGIS`, nothing merged to `main`.
+4. Agent Q / AEGIS autonomous-SOC build — **step-by-step plan with status: `docs/plans/aegis-production-roadmap.md`** (read it to resume); design narrative in the Claude Doc "Agent Q — Autonomous SOC Architecture"; `aegis/` lives on `Agentic_Endpoint_AEGIS`, nothing merged to `main`.
 5. Credit Card Agent — separate new repo (LangGraph Supervisor pattern), governed via `govern()` or the onboarding portal; license validated, dashboard ready for heartbeats.
 
 ## Local dev
