@@ -216,6 +216,17 @@ Opt-in: `ACP_GOVERN=1` (local guard, no dashboard) or `ACP_DASHBOARD_URL=…` (+
 Needs acp-sdk >= 0.8.2. CI job `governed` runs the historical + injection evals under
 governance and fails on any verdict drift or governance block.
 
+## Self-evolving loop (roadmap Phase 3.1)
+
+Accepted meta-agent proposals are the "antivirus definitions": the dashboard serves them
+as a versioned feed (`GET /api/soc/rules`) and `aegis/evolve/` pulls it at startup
+(`sync_from_env()`, `AEGIS_RULE_FEED=0` disables) and applies each rule in-process — no
+code change, no redeploy. A rule may only touch symbols listed in
+`aegis/evolve/registry.PATCHABLE` (detection primitives and regexes, with value caps, a
+ReDoS guard and recompile hooks); anything else is rejected and reported. Application is
+idempotent per feed version and fully revertible (`RuleApplier.revert_all()`); a feed
+outage keeps the last good rules in force.
+
 ## Enforcement connectors (roadmap Phase 1.1)
 
 `aegis/agents/response/connectors/` is the contract that turns a ResponseAgent decision
