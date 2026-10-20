@@ -64,7 +64,8 @@ def main() -> int:
                    help="Path to the proposals JSONL queue")
     args = p.parse_args()
 
-    queue = ProposalQueue(Path(args.queue))
+    from aegis.persist import sink_from_env
+    queue = ProposalQueue(Path(args.queue), sink=sink_from_env(sync=True))  # Phase 0.3
 
     seeds = _seed_patches() if args.seed_failure else []
     if seeds:

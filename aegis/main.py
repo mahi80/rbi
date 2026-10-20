@@ -48,6 +48,7 @@ from aegis.agents.perimeter.agent import PerimeterAgent
 from aegis.agents.response.agent import ResponseAgent
 from aegis.governance import govern_soc
 from aegis.hitl import hitl_from_env
+from aegis.persist import sink_from_env
 from aegis.agents.shared.audit import AuditLog
 from aegis.agents.shared.llm_client import get_client, get_voter_client
 from aegis.agents.threat_intel.agent import ThreatIntelAgent
@@ -204,7 +205,9 @@ def main() -> int:
     mobile = MobileAgent(llm=primary)
     wireless = WirelessAgent(llm=primary)
     honeytoken = HoneytokenMonitor()
-    audit = AuditLog(audit_path)
+    # Phase 0.3 — chains are also persisted in the dashboard when configured.
+    persist_sink = sink_from_env()
+    audit = AuditLog(audit_path, sink=persist_sink)
     self_healing = SelfHealingPipeline()
     # Phase 0.2 — HITL cards go to the ACP dashboard approvals queue when
     # ACP_DASHBOARD_URL is set; otherwise the stdout card as before.
@@ -243,6 +246,10 @@ def main() -> int:
     _phase_mtd()
     _phase_intel(chains)
     _phase_audit(audit, audit_path)
+    if persist_sink is not None:
+        persist_sink.flush()
+        print(f"  Persisted to dashboard: {persist_sink.shipped} chains "
+              f"({persist_sink.failed} failed, {persist_sink.dropped} dropped)")
     return 0
 
 
