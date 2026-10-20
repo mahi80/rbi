@@ -2,5 +2,5 @@ fastapi>=0.115,<1.0
 uvicorn[standard]>=0.30,<1.0
 cryptography>=46.0.7,<47
 pydantic>=2.0,<3.0
-sqlalchemy>=2.0,<3.0
+sqlalchemy>=2.0,<2.1  # 2.1 made psycopg (v3) the default postgresql:// driver; we ship psycopg2 only
 psycopg2-binary>=2.9,<3.0
