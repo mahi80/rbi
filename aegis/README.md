@@ -216,6 +216,25 @@ Opt-in: `ACP_GOVERN=1` (local guard, no dashboard) or `ACP_DASHBOARD_URL=…` (+
 Needs acp-sdk >= 0.8.2. CI job `governed` runs the historical + injection evals under
 governance and fails on any verdict drift or governance block.
 
+## Alert sources (roadmap Phase 0.5)
+
+`aegis/ingest/` turns bank telemetry into the alert dicts the orchestrator already
+reads; set `AEGIS_SOURCES` to pick them (default `sample`):
+
+| Source | Consumer | Config |
+|---|---|---|
+| `sample` | `aegis.infra.siem_source` | — |
+| `splunk` | `aegis.infra.splunk_source.SplunkConsumer` | `SPLUNK_URL`, `SPLUNK_TOKEN`, `AEGIS_SPLUNK_SEARCH` |
+| `sentinel` | `aegis.ingest.SentinelConsumer` — Log Analytics query API, KQL over `SecurityAlert`, entity graph folded into `user_id` / `host` / `source_ip` / `url` / `parent_process` / `cmdline` / `file_hash` | `SENTINEL_WORKSPACE_ID`, `SENTINEL_TENANT_ID`, `SENTINEL_CLIENT_ID`, `SENTINEL_CLIENT_SECRET`, optional `SENTINEL_KQL`, `SENTINEL_TIMESPAN` |
+| `waf` | `aegis.ingest.WafConsumer` — Imperva / F5 ASM exports: CEF, F5 `key="value"` remote logging, JSON lines | `WAF_EVENT_FILE` |
+
+All consumers de-duplicate through a shared checkpoint (`AEGIS_CHECKPOINT`, default
+`./.aegis-ingest.json`), survive restarts, retry throttling (Sentinel 429/5xx, re-auth
+on 401) and never raise on one bad record. Fixtures under `aegis/ingest/fixtures/`
+(a real-shape Log Analytics response, a mixed CEF / F5 / JSON WAF log) drive
+`aegis/tests/test_ingest.py`, which also pushes every normalised alert through the
+orchestrator.
+
 ## Scheduled remote routines
 
 | Routine | When | What it does |
