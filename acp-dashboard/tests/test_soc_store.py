@@ -160,3 +160,63 @@ def test_accepted_rules_feed_is_versioned_and_only_accepted(session):
     session.commit()
     assert soc_store.accepted_rules(session)["version"] == v1  # rejected proposals never enter the feed
 
+
+
+# ------------------------------------------------------------ dataset feed --
+
+def _approval(session, approval_id, alert_id, integrity_hash, status, action="block", reject_reason=""):
+    from datetime import datetime
+    from db import ApprovalModel
+    row = ApprovalModel(
+        id=approval_id, agent_id="ag-soc", agent_name="aegis-soc-orchestrator", bu="Security", action=action,
+        args_json=json.dumps({"source": "aegis", "alert_id": alert_id, "action_type": action, "target": "1.2.3.4",
+                              "integrity_hash": integrity_hash}),
+        tier="TIER_2", status=status, decided_by="ciso@bank.test",
+        decided_at=datetime(2026, 10, 21, 1, 0, 0) if status != "pending" else None, reject_reason=reject_reason,
+    )
+    session.add(row)
+    return row
+
+
+def test_dataset_records_join_decisions_and_paginate(session):
+    import hitl_audit
+    from datetime import datetime, timedelta
+    t0 = datetime(2026, 10, 21, 0, 0, 0)
+    rows = []
+    for i in range(5):
+        row, _ = soc_store.ingest_chain(session, _chain_body(alert_id=f"AL-{i}", seed=f"s{i}"), agent_id="ag-soc")
+        row.created_at = t0 + timedelta(seconds=i)
+        rows.append(row)
+    # AL-0: approved with rationale (audit row carries role + rationale); AL-1: rejected; AL-2: pending
+    a0 = _approval(session, "aegis_al0", "AL-0", rows[0].integrity_hash, "approved")
+    hitl_audit.record_decision(session, a0, decision="approved", decided_by="ciso@bank.test", role="admin",
+                               rationale="confirmed by SOC lead")
+    _approval(session, "aegis_al1", "AL-1", rows[1].integrity_hash, "rejected", action="lock_account",
+              reject_reason="known pentest")
+    _approval(session, "aegis_al2", "AL-2", rows[2].integrity_hash, "pending")
+    # an approval for AL-3 filed against a *different* chain hash (older row) must not attach
+    _approval(session, "aegis_al3", "AL-3", "f" * 64, "approved")
+    session.commit()
+
+    page1 = soc_store.dataset_records(session, limit=2)
+    assert page1["count"] == 2 and page1["next_cursor"] and [r["chain"]["alert_id"] for r in page1["records"]] == ["AL-0", "AL-1"]
+    assert "chain" in page1["records"][0]["chain"] and page1["records"][0]["chain"]["chain"]["verdict"] == "malicious"
+    h0 = page1["records"][0]["human"]
+    assert len(h0) == 1 and h0[0]["decision"] == "approved" and h0[0]["decided_by_role"] == "admin"
+    assert h0[0]["rationale"] == "confirmed by SOC lead" and h0[0]["action_type"] == "block"
+    h1 = page1["records"][1]["human"]
+    assert h1[0]["decision"] == "rejected" and h1[0]["rationale"] == "known pentest"
+
+    page2 = soc_store.dataset_records(session, limit=2, cursor=page1["next_cursor"])
+    assert [r["chain"]["alert_id"] for r in page2["records"]] == ["AL-2", "AL-3"] and page2["next_cursor"]
+    assert page2["records"][0]["human"][0]["decision"] == "pending"
+    assert page2["records"][1]["human"] == []                                   # hash mismatch → not joined
+    page3 = soc_store.dataset_records(session, limit=2, cursor=page2["next_cursor"])
+    assert [r["chain"]["alert_id"] for r in page3["records"]] == ["AL-4"] and page3["next_cursor"] is None
+
+    # incremental: only rows created after `since`
+    inc = soc_store.dataset_records(session, since=(t0 + timedelta(seconds=2)).isoformat(), limit=10)
+    assert [r["chain"]["alert_id"] for r in inc["records"]] == ["AL-3", "AL-4"]
+    # malformed cursor → start from the beginning; include_chain=False drops the payload
+    lite = soc_store.dataset_records(session, cursor="garbage", limit=1, include_chain=False)
+    assert lite["records"][0]["chain"]["alert_id"] == "AL-0" and "chain" not in lite["records"][0]["chain"]

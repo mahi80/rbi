@@ -25,7 +25,9 @@ import logging
 from datetime import datetime
 from typing import Any, Optional
 
-from db import AuditModel, SocEvidenceChainModel, SocProposalModel
+from sqlalchemy import and_, or_
+
+from db import ApprovalModel, AuditModel, SocEvidenceChainModel, SocProposalModel
 
 logger = logging.getLogger(__name__)
 
@@ -292,3 +294,107 @@ def accepted_rules(session, *, limit: int = 500) -> dict:
         digest.update(f"{r.id}:{r.status}:{r.integrity_hash}".encode())
     return {"version": digest.hexdigest()[:16] if rules else "empty", "count": len(rules), "rules": rules}
 
+
+
+# ------------------------------------------------------------------ dataset --
+
+DATASET_PAGE_MAX = 500
+_HITL_SPAN_TYPE = "hitl_approval"
+
+
+def _parse_cursor(cursor: Optional[str]) -> tuple[Optional[datetime], str]:
+    """``"<created_at iso>|<row id>"`` → keyset tuple; malformed → start from the beginning."""
+    if not cursor:
+        return None, ""
+    ts, _, rid = str(cursor).partition("|")
+    dt = _dt(ts)
+    if dt is None:
+        return None, ""
+    return dt, rid
+
+
+def _cursor_for(row: SocEvidenceChainModel) -> str:
+    return f"{(row.created_at or datetime.min).isoformat()}|{row.id}"
+
+
+def _hitl_decisions_for(session, chains: list[SocEvidenceChainModel]) -> dict[str, list[dict]]:
+    """Analyst approve/reject decisions per alert id, joined to their audit rows (role + rationale)."""
+    alert_ids = {r.alert_id for r in chains if r.alert_id}
+    if not alert_ids:
+        return {}
+    approvals = (session.query(ApprovalModel)
+                 .filter(ApprovalModel.args_json.like('%"source": "aegis"%'))
+                 .order_by(ApprovalModel.created_at.asc()).all())
+    by_alert: dict[str, list[dict]] = {}
+    wanted: dict[str, dict] = {}
+    for a in approvals:
+        try:
+            args = json.loads(a.args_json or "{}")
+        except Exception:  # noqa: BLE001
+            continue
+        aid = str(args.get("alert_id") or "")
+        if aid not in alert_ids:
+            continue
+        entry = {
+            "approval_id": a.id,
+            "action_type": str(args.get("action_type") or a.action or ""),
+            "target": str(args.get("target") or "")[:256],
+            "decision": {"approved": "approved", "rejected": "rejected"}.get(str(a.status or ""), "pending"),
+            "decided_by": a.decided_by or "",
+            "decided_by_role": "",
+            "rationale": (a.reject_reason or "") if a.status == "rejected" else "",
+            "decided_at": a.decided_at.isoformat() if a.decided_at else None,
+            "integrity_hash": str(args.get("integrity_hash") or ""),
+        }
+        by_alert.setdefault(aid, []).append(entry)
+        wanted[a.id] = entry
+    if wanted:
+        rows = (session.query(AuditModel)
+                .filter(AuditModel.span_type == _HITL_SPAN_TYPE)
+                .order_by(AuditModel.created_at.asc()).all())
+        for row in rows:
+            try:
+                args = json.loads(row.args_json or "{}")
+            except Exception:  # noqa: BLE001
+                continue
+            entry = wanted.get(str(args.get("approval_id") or ""))
+            if entry is None:
+                continue
+            entry["decided_by_role"] = str(args.get("role") or row.user_role or "")
+            if args.get("rationale"):
+                entry["rationale"] = str(args.get("rationale"))[:500]
+    return by_alert
+
+
+def dataset_records(session, *, since: Optional[str] = None, cursor: Optional[str] = None,
+                    limit: int = 200, include_chain: bool = True) -> dict:
+    """Chains + analyst decisions for the training-set exporter (roadmap 3.2).
+
+    Keyset-paginated on ``(created_at, id)`` ascending so an exporter can
+    walk the whole table without offsets drifting under inserts; ``since``
+    restricts to rows created after an ISO timestamp (incremental exports).
+    """
+    limit = max(1, min(int(limit), DATASET_PAGE_MAX))
+    q = session.query(SocEvidenceChainModel)
+    since_dt = _dt(since) if since else None
+    if since_dt is not None:
+        q = q.filter(SocEvidenceChainModel.created_at > since_dt)
+    c_dt, c_id = _parse_cursor(cursor)
+    if c_dt is not None:
+        q = q.filter(or_(SocEvidenceChainModel.created_at > c_dt,
+                         and_(SocEvidenceChainModel.created_at == c_dt, SocEvidenceChainModel.id > c_id)))
+    rows = (q.order_by(SocEvidenceChainModel.created_at.asc(), SocEvidenceChainModel.id.asc())
+            .limit(limit + 1).all())
+    more = len(rows) > limit
+    rows = rows[:limit]
+    human = _hitl_decisions_for(session, rows)
+    records = []
+    for r in rows:
+        decisions = [h for h in human.get(r.alert_id or "", [])
+                     if not h.get("integrity_hash") or h["integrity_hash"] == r.integrity_hash]
+        records.append({"chain": r.to_dict(include_chain=include_chain), "human": decisions})
+    return {
+        "records": records,
+        "count": len(records),
+        "next_cursor": _cursor_for(rows[-1]) if more and rows else None,
+    }

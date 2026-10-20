@@ -249,6 +249,25 @@ ReDoS guard and recompile hooks); anything else is rejected and reported. Applic
 idempotent per feed version and fully revertible (`RuleApplier.revert_all()`); a feed
 outage keeps the last good rules in force.
 
+## Training dataset from the loop (roadmap Phase 3.2)
+
+Every chain the orchestrator seals now carries a **scrubbed snapshot of the alert it
+judged** (`chain.metadata["alert"]`, `aegis/dataset/capture.py`; `AEGIS_DATASET_CAPTURE=0`
+turns it off, `AEGIS_DATASET_SALT` keys the pseudonyms) — so the local audit JSONL and the
+dashboard's `soc_evidence_chains` rows hold input *and* outcome, and the swarm re-seals the
+enriched chain so the persisted record is the one the `ResponseAgent` acted on.
+`python -m aegis.dataset export --out datasets/aegis-triage-v1 [--dashboard]` assembles a
+versioned directory: `records.jsonl` (schema `aegis.triage/1`: alert, chain, label with
+provenance `ground_truth > human_confirmed > human_disputed > model`, heuristic ATT&CK /
+ATLAS tags), `sft/triage.jsonl` + `sft/proposals.jsonl` (chat-format rows), `attack_profiles.jsonl`
+(CVE / advisory / scenario / technique text) and `manifest.json` (counts, file hashes, git
+sha). Sources: the eval corpora (**held out as the test split**), the local audit log, the
+dashboard feed `GET /api/soc/dataset` (chains joined with the analysts' approve/reject
+decisions and their rationale), meta-agent proposals with their decisions.
+`python -m aegis.dataset verify <dir>` re-hashes the files and re-checks that no train/val
+row shares a fingerprint with the test split. Identities are pseudonymised at capture on the
+agent host (consistent per salt; e-mail domains, payloads and IPs kept as detection signal).
+
 ## Enforcement connectors (roadmap Phase 1.1)
 
 `aegis/agents/response/connectors/` is the contract that turns a ResponseAgent decision

@@ -1674,6 +1674,23 @@ async def soc_get_chain(chain_id: str):
         return JSONResponse({"error": "database unavailable"}, status_code=503)
 
 
+@app.get("/api/soc/dataset", dependencies=[Depends(require_api_key)])
+async def soc_dataset(limit: int = 200, cursor: str | None = None, since: str | None = None,
+                      include_chain: bool = True):
+    """Chains + the analysts' approve/reject decisions, keyset-paginated — the
+    training-set exporter's feed (roadmap 3.2, ``python -m aegis.dataset export --dashboard``)."""
+    import soc_store
+    try:
+        with _db_session() as s:
+            return soc_store.dataset_records(s, since=since, cursor=cursor, limit=limit,
+                                             include_chain=include_chain)
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[soc] dataset page failed: {e}", exc_info=True)
+        return JSONResponse({"error": "dataset page failed"}, status_code=500)
+
+
 @app.post("/api/soc/proposals", dependencies=[Depends(require_api_key)])
 async def soc_ingest_proposal(request: Request):
     """AEGIS meta-agent ships every queued proposal here (idempotent on integrity_hash)."""

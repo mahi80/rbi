@@ -26,6 +26,7 @@ from ..shared.evidence_chain import (
 from ..shared.injection_defense import SYSTEM_PROMPT_PREAMBLE, wrap_untrusted
 from ..shared.llm_client import LLMClient, parse_json
 from .voting import vote
+from ...dataset import capture as dataset_capture
 
 
 _SYSTEM_PROMPT_FILE = Path(__file__).parent / "system_prompt.md"
@@ -82,8 +83,17 @@ class SOCOrchestrator:
                 obs.record_verdict(chain.verdict, "deception")
                 sp.attributes["specialist"] = "deception"
                 sp.attributes["verdict"] = chain.verdict
-                return self._audit.append(chain)
-            return self._handle_inner(alert, sp)
+            else:
+                chain = self._handle_inner(alert, sp)
+            return self.record(alert, chain)
+
+    def record(self, alert: dict, chain: EvidenceChain) -> EvidenceChain:
+        """Seal a chain: attach the scrubbed alert snapshot (dataset capture,
+        roadmap 3.2) and append it to the hash-chained audit log. The swarm
+        calls this again after enrichment, so the persisted chain is the one
+        the ResponseAgent acted on."""
+        dataset_capture.attach(chain, alert)
+        return self._audit.append(chain)
 
     def _handle_inner(self, alert: dict, span_record) -> EvidenceChain:
         from ..shared import observability as obs
@@ -97,7 +107,7 @@ class SOCOrchestrator:
             obs.record_verdict(chain.verdict, "orchestrator")
             span_record.attributes["specialist"] = "orchestrator"
             span_record.attributes["verdict"] = chain.verdict
-            return self._audit.append(chain)
+            return chain
 
         specialist = self._select_specialist(triage["next"])
         if specialist is not None:
@@ -128,15 +138,14 @@ class SOCOrchestrator:
                 for a in chain.recommended_actions:
                     if a.action_type not in ("allow", "monitor"):
                         a.requires_hitl = True
-            return self._audit.append(chain)
+            return chain
 
         if triage["next"] == "respond":
             chain = self._build_direct_response_chain(alert, triage)
-            return self._audit.append(chain)
+            return chain
 
         # Fallback: unsupported next step (specialist not registered)
-        chain = self._build_unsupported_chain(alert, triage)
-        return self._audit.append(chain)
+        return self._build_unsupported_chain(alert, triage)
 
     def _select_specialist(self, next_step: str):
         if next_step == "dispatch_perimeter" and self._perimeter is not None:
