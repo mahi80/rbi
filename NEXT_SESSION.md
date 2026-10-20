@@ -27,9 +27,11 @@ live image (see §2).
 
 ---
 
-## 0. Evening addendum (2026-10-20 → 21): AEGIS Phase 0 built end to end, `aegis/` promoted to `main`
+## 0. Evening addendum (2026-10-20 → 21): AEGIS Phase 0 built end to end, `aegis/` promoted to `main`; then 1.1, 3.1, 2.1, 3.2, 1.5 the same day
 
 Everything below §1 still holds; this is what came after it. Full per-step status: `docs/plans/aegis-production-roadmap.md`.
+
+**Where AEGIS stands at the end of 2026-10-21 (all on `main`, nothing deployed):** Phase 0 complete; 1.1 connector contract (shadow mode); 1.5 shadow comparison tooling (window not started); 2.1–2.3 swarm; 3.1 live rule feed; 3.2 dataset capture + export. **Every remaining item needs an input:** a WAF test tenant + SOAR key (1.2/1.3, which also starts the 1.5 window), an LLM API key (2.4 live-LLM swarm timing), or the `v60.28` deploy (3.3 fine-tune data accumulates only in prod). Resume: `docs/plans/aegis-production-roadmap.md` → "Resume checklist".
 
 | PR | Target | What |
 |---|---|---|
@@ -43,6 +45,7 @@ Everything below §1 still holds; this is what came after it. Full per-step stat
 | #106 | main | **1.1** `aegis/agents/response/connectors/` — `Connector.apply/rollback/renew → Receipt`, idempotent + TTL'd, shadow mode default (`AEGIS_ENFORCEMENT_MODE`), `ConnectorRegistry`; two-person rule for block/isolate/kill_process/rotate_credential on `AEGIS_PROTECTED_TARGETS` |
 | #107 | main | **3.1** self-evolving loop closed: accepted proposals → `GET /api/soc/rules` → `aegis/evolve/` applies at runtime against the `PATCHABLE` allowlist (revertible, ReDoS-guarded) |
 | #108 sdk **0.8.3** | main | **2.1** `SwarmOrchestrator` — 7 governed short-lived workers per suspected alert, merged evidence, re-vote, never lowers a verdict; Q33 rate limiter now configurable (`ACP_RATE_LIMIT`, AEGIS 3000/min — the fixed 100/min blocked the SOC agent after 11 alerts) |
+| #111 | main | Approvals page: rationale prompt on Approve (audit rows + dataset `human_confirmed` rows now carry the reason) |
 | #110 | main | **1.5** receipts logged + shipped (`soc_action_receipts`, alembic **052**), `python -m aegis.shadow report` — receipts ⋈ chains ⋈ analyst decisions → what is ready to flip live |
 | #109 | main | **3.2** `aegis/dataset/` — scrubbed alert snapshot captured into every sealed chain (`metadata.alert`), dashboard `GET /api/soc/dataset` (chains ⋈ analyst decisions), `python -m aegis.dataset export/verify` → `records.jsonl` + SFT views + manifest; eval corpora held out as the test split |
 
