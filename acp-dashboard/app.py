@@ -4002,10 +4002,39 @@ async def get_api_access_log(
 
 # ── New Routes: Processes, Approvals, Review, Feedback ──
 
+async def _approval_rationale(request: Request, fallback: str = "") -> str:
+    """Optional JSON body ``{"rationale": "..."}`` (or ``{"reason": "..."}``,
+    which is what the Approvals page has always sent on reject — until now it
+    was dropped because the endpoint only read a ``reason`` query param)."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if isinstance(body, dict):
+        for key in ("rationale", "reason"):
+            if body.get(key) is not None:
+                return str(body.get(key))
+    return fallback
+
+
+def _hitl_decider(request: Request, user: dict | None) -> tuple[str, str]:
+    """(decided_by, role) for the audit row — email when known, else display name."""
+    role = ""
+    try:
+        _u, role = _get_user_role(request)
+    except Exception:  # noqa: BLE001 — role lookup is best-effort for the audit row
+        role = ""
+    if user:
+        return str(user.get("email") or user.get("name") or "System"), str(role or "")
+    return "System", str(role or "")
+
+
 @app.post("/api/approvals/{approval_id}/approve")
 async def approve_action(approval_id: str, request: Request):
     user = require_auth(request)
     decided_by = user.get("name", "System") if user else "System"
+    rationale = await _approval_rationale(request)
+    audit_by, audit_role = _hitl_decider(request, user)
     try:
         with _db_session() as s:
             a = s.get(ApprovalModel, approval_id)
@@ -4014,22 +4043,22 @@ async def approve_action(approval_id: str, request: Request):
             a.status = "approved"
             a.decided_by = decided_by
             a.decided_at = datetime.utcnow()
+            # AEGIS 0.2 — the decision itself goes into the audit chain
+            # (the previous agent_store.log_audit call was a no-op: that
+            # function does not exist).
+            try:
+                import hitl_audit
+                hitl_audit.record_decision(
+                    s, a, decision="approved", decided_by=audit_by,
+                    role=audit_role, rationale=rationale,
+                )
+            except Exception as _ae:  # noqa: BLE001
+                logger.warning(f"[hitl] audit row for {approval_id} approve failed: {_ae}")
             s.commit()
             a_dict = a.to_dict()
     except Exception:
         return {"error": "not found"}
 
-    # Log to audit via agent_store
-    try:
-        if hasattr(agent_store, "log_audit"):
-            agent_store.log_audit({
-                "id": f"aud_{approval_id}", "tool": a_dict.get("action", ""),
-                "bu": a_dict.get("bu", ""), "role": "manager",
-                "allowed": True, "reason": f"Approved by {decided_by}",
-                "cost_usd": 0.005, "tokens": 300,
-            })
-    except Exception:
-        pass
     webhook_url = os.environ.get("ACP_WEBHOOK_URL")
     if webhook_url:
         try:
@@ -4049,6 +4078,8 @@ async def approve_action(approval_id: str, request: Request):
 async def reject_action(approval_id: str, request: Request, reason: str = ""):
     user = require_auth(request)
     decided_by = user.get("name", "System") if user else "System"
+    reason = await _approval_rationale(request, fallback=reason)
+    audit_by, audit_role = _hitl_decider(request, user)
     try:
         with _db_session() as s:
             a = s.get(ApprovalModel, approval_id)
@@ -4058,22 +4089,19 @@ async def reject_action(approval_id: str, request: Request, reason: str = ""):
             a.decided_by = decided_by
             a.decided_at = datetime.utcnow()
             a.reject_reason = reason
+            try:
+                import hitl_audit
+                hitl_audit.record_decision(
+                    s, a, decision="rejected", decided_by=audit_by,
+                    role=audit_role, rationale=reason,
+                )
+            except Exception as _ae:  # noqa: BLE001
+                logger.warning(f"[hitl] audit row for {approval_id} reject failed: {_ae}")
             s.commit()
             a_dict = a.to_dict()
     except Exception:
         return {"error": "not found"}
 
-    # Log to audit via agent_store
-    try:
-        if hasattr(agent_store, "log_audit"):
-            agent_store.log_audit({
-                "id": f"aud_{approval_id}", "tool": a_dict.get("action", ""),
-                "bu": a_dict.get("bu", ""), "role": "manager",
-                "allowed": False, "reason": f"Rejected: {reason}",
-                "cost_usd": 0, "tokens": 0,
-            })
-    except Exception:
-        pass
     webhook_url = os.environ.get("ACP_WEBHOOK_URL")
     if webhook_url:
         try:
