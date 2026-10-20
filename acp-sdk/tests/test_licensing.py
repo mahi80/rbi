@@ -28,7 +28,7 @@ class TestEmbeddedPRO:
 
     def test_controls_36(self):
         client = LicenseClient(license_key="", server_url="")
-        assert client.get_info().get("controls") == 36
+        assert client.get_info().get("controls") == 37
 
     def test_is_valid(self):
         client = LicenseClient(license_key="", server_url="")

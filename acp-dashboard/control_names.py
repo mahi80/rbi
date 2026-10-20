@@ -132,6 +132,12 @@ _CONTROLS = [
     ("Q35", "DataFlowController",      "Data Flow",
      "enforces consent for cross-BU data reads (lending agent can't pull wealth-team data without a flag)",
      ("_DataFlowControl",)),
+    ("Q36", "MCPServerTrust",          "MCP Server Trust",
+     "pins each MCP server's manifest on first use and blocks drift or unlisted servers (supply chain)",
+     ("_MCPServerTrustControl",)),
+    ("Q37", "InfrastructureGuard",     "Infrastructure Guard",
+     "blocks cloud-metadata / link-local targets, enforces a per-agent destination allowlist, filters outbound attacks",
+     ("_InfraGuardControl",)),
 ]
 
 

@@ -1,5 +1,56 @@
 # acp-sdk changelog
 
+## 0.8.0 — 2026-10-20
+
+Headline: **Q37 Agent Infrastructure Guard — on by default.**
+
+New control slot (Q1–Q37, no reserved slots). Background in
+`docs/plans/q37-agent-infrastructure-guard.md` (2026-10-19): ACP checked
+what an agent *decides* but nothing reliably stopped it from reaching the
+cloud metadata endpoint, internal hosts or third-party systems — Q26 is
+off by default, reads four argument names, and let the AWS IPv6 IMDS
+address through even in strict mode.
+
+1. **`acp/controls/infra_guard.py` — `InfrastructureGuard`**, three checks
+   on every governed tool call, every string argument scanned (nested
+   structures, shell commands):
+   - infrastructure deny list (`mode`, default `strict`): `169.254.0.0/16`,
+     `fe80::/10`, `fd00:ec2::254`, `100.100.100.200`, `192.0.0.192`,
+     `metadata.google.internal` / `metadata` / `instance-data`, and DNS
+     names resolving to any of them (`resolve_dns`, default on);
+   - per-agent destination allowlist (`allowed_destinations` +
+     `allowlist_mode`, default `observe`; private networks denied unless
+     listed);
+   - outbound attack filter (`attack_filter_mode`, default `observe`):
+     SQL / command injection, path traversal, `file://`-class schemes,
+     scanning bursts (`scan_burst_threshold` distinct host:port targets
+     within `scan_burst_window_sec`).
+2. **`ACPGuard` wiring** — `_InfraGuardControl` (priority CRITICAL), raises
+   `ACPViolation` `ACP-737` / `Q37_INFRA_GUARD`, files an
+   `AGENT_INFRA_ATTACK` incident through Q27 when wired, `disabled_controls=["Q37"]`
+   and `InfraGuardConfig(mode="off")` remove it.
+3. **`InfraGuardConfig`** on `ACPConfig.infra_guard`; registry entry Q37
+   (`signal_pattern` raise + emit_warn + emit_info; RBI Rec 22, EU AI Act
+   Art. 15, OWASP LLM06, NIST MANAGE); embedded PRO license reports 37
+   controls.
+
+Upgrade note: the deny list ships `strict`, so a tool call that targets a
+cloud metadata address now raises. No legitimate agent tool call should;
+set `infra_guard.mode="observe"` for one release if you want to confirm
+that on your own fleet first. The allowlist and the attack filter never
+block until you opt in.
+
+### New tests
+
+- `tests/test_q37_infra_guard.py` — 35 cases: every metadata target of the
+  plan (IPv4 / IPv6 IMDS, GCP, Alibaba, Oracle, ECS, link-local, legacy
+  names), DNS-to-metadata, nested arguments, `curl` / `nc` / `wget` shell
+  targets, prose words never resolved, observe / off modes, extra deny
+  hosts, allowlist strict / observe with suffix + CIDR matching, attack
+  patterns, scanning burst with a fake clock, incident cross-firing,
+  `ACPGuard` integration (`ACP-737`, mode off, `disabled_controls`),
+  registry metadata. SDK suite 682 passed.
+
 ## 0.7.2 — 2026-10-20
 
 Headline: **the dashboard's automatic pause now actually stops the agent.**

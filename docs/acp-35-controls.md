@@ -1,10 +1,11 @@
-# ACP Governance Controls Reference (Q1-Q36)
+# ACP Governance Controls Reference (Q1-Q37)
 
 Complete reference for all governance controls in the ACP framework. Each control includes its purpose, configuration, usage, and which framework adapters support it.
 
-> **Note on count (current as of v59.6)**: the ACP framework
-> implements **36 active `_Control` classes** across the Q1-Q36 numbering
-> space, with no reserved slots. v59.6 wired the previously registry-only
+> **Note on count (current as of acp-sdk 0.8.0)**: the ACP framework
+> implements **37 active `_Control` classes** across the Q1-Q37 numbering
+> space, with no reserved slots. Q37 (`InfrastructureGuard`) shipped in
+> acp-sdk 0.8.0 and is on by default. v59.6 wired the previously registry-only
 > Q20/Q25/Q26/Q27/Q36 into `ACPGuard`; Q26 is `DataResidencyGuard`
 > (`_DataResidencyControl`) and its audit rows are tagged
 > `acp_control_q="Q26"`. Q36 (`MCPServerTrust`) is the most recent addition,
@@ -664,3 +665,51 @@ order = orch.get_execution_order()
 # Execute
 result = orch.execute(context={"pr_id": "PR-1234"})
 ```
+
+## Q37: Agent Infrastructure Guard
+
+**Purpose**: Stop an agent from reaching the infrastructure it runs on, or attacking the systems it can reach. Q26 only inspects destinations when data residency is enabled, reads four argument names, and let the AWS IPv6 metadata address through even in strict mode (`docs/plans/q37-agent-infrastructure-guard.md`, 2026-10-19). Q37 is independent of Q26 and **on by default** since acp-sdk 0.8.0.
+
+**Three checks on every governed tool call** (every string in the arguments is scanned — nested structures and shell commands included):
+
+| Check | Default mode | What it catches |
+|---|---|---|
+| Infrastructure deny list | `strict` | `169.254.0.0/16` (IMDS on AWS / Azure / GCP / OpenStack), `fe80::/10`, `fd00:ec2::254` (AWS IPv6 IMDS), `100.100.100.200` (Alibaba), `192.0.0.192` (Oracle), `metadata.google.internal`, `metadata`, `instance-data`, plus DNS names resolving to any of these |
+| Destination allowlist | `observe` (no list = not enforced) | hosts / CIDRs outside `allowed_destinations`; private networks (RFC 1918, ULA, loopback) unless listed |
+| Outbound attack filter | `observe` | SQL injection, command injection, path traversal and `file://` / `gopher://` / `dict://` schemes in what the agent sends; bursts of distinct host:port targets (scanning) |
+
+**Configuration**:
+
+```python
+from acp import ACPConfig, InfraGuardConfig
+
+config = ACPConfig(
+    infra_guard=InfraGuardConfig(
+        mode="strict",                      # strict | observe | off  — metadata / link-local deny list
+        allowed_destinations=["api.bank.in", "203.0.113.0/24"],   # empty = no allowlist enforcement
+        allowlist_mode="strict",            # strict | observe | off
+        attack_filter_mode="observe",       # strict | observe | off
+        resolve_dns=True,                   # resolve hostnames before the deny-list check
+        scan_burst_threshold=20,            # distinct host:port targets ...
+        scan_burst_window_sec=60,           # ... within this window = scanning
+        extra_deny_hosts=["vault.corp.internal"],
+    ),
+)
+```
+
+**Usage** (standalone, outside `ACPGuard`):
+
+```python
+from acp.controls.infra_guard import InfrastructureGuard, InfraGuardException
+
+guard = InfrastructureGuard()
+guard.enforce("http_get", {"target": "http://169.254.169.254/latest/meta-data/"})
+# InfraGuardException: [ACP-Q37] AGENT_INFRA_ATTACK: http_get blocked. metadata -> 169.254.169.254: ...
+```
+
+**Signals**: a block raises `ACPViolation` with code `ACP-737` (control `Q37_INFRA_GUARD`, severity CRITICAL) and files an `AGENT_INFRA_ATTACK` incident through Q27 when it is wired. Observed findings log `control_fired` (warning) and `control_action` (info) with `acp_control_q="Q37"`, `acp_kind`, `acp_target`, `acp_blocking`.
+
+**Compliance mapping**: RBI FREE-AI Rec 22, EU AI Act Article 15, OWASP LLM06 Excessive Agency, NIST AI RMF MANAGE, UK principle "Safety, security, robustness".
+
+**What it cannot do**: the SDK only sees wrapped tool calls. An agent that opens a raw socket or calls an HTTP client directly bypasses every SDK control; that layer is network-level enforcement (sandbox egress policy, IMDSv2 with hop limit 1, one IAM role per agent) — Step 3 of the Q37 plan.
+
