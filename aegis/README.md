@@ -216,6 +216,28 @@ Opt-in: `ACP_GOVERN=1` (local guard, no dashboard) or `ACP_DASHBOARD_URL=…` (+
 Needs acp-sdk >= 0.8.2. CI job `governed` runs the historical + injection evals under
 governance and fails on any verdict drift or governance block.
 
+## Swarm fan-out (roadmap Phase 2.1)
+
+`aegis/agents/orchestrator/swarm.py` — on a `suspicious` / `malicious` / `uncertain` first
+pass, `SwarmOrchestrator` fans the alert out to short-lived parallel **workers**, each
+with one narrow job and no memory of the others: `ioc_extract`, `intel_enrich`,
+`blast_radius`, `log_hunt` (KQL/SPL queries written for the analyst, not executed),
+`deception_check`, `patch_proposal`, `analyst_brief` (LLM, mock-safe). Their evidence is
+merged into the chain, the independent voter re-scores it, and
+`chain.metadata["swarm"]` records what ran, what it found, how long it took. The swarm
+never lowers a verdict. Every worker is a governed tool call (`swarm.<name>`) under the SOC
+agent's ACPGuard — per-alert budget, Q30 allowlist, and the dashboard pause-gate (pausing
+`SOC-AGENTQ-01` stops the swarm mid-flight). Caps: `AEGIS_SWARM_MAX_WORKERS` in flight
+(8), `AEGIS_SWARM_MAX_SECONDS` wall-clock (20); a worker that crashes or times out is
+recorded, never fatal. Enable with `AEGIS_SWARM=1`.
+
+Measured on the eval set (stub LLM, this machine): baseline 37/37 + 9/9 in 147 ms;
+swarm on 37/37 + 9/9 in 214 ms with 35 fan-outs and +131 evidence items (median
+fan-out 1 ms); swarm + governed 37/37 + 9/9 in 481 ms, 335 governed calls, 0 blocks.
+That last run needed sdk 0.8.3: the Q33 rate limiter is now configurable
+(`ACP_RATE_LIMIT`, AEGIS default 3000/min) — at the old fixed 100/min the SOC agent
+blocked itself after the 11th alert.
+
 ## Self-evolving loop (roadmap Phase 3.1)
 
 Accepted meta-agent proposals are the "antivirus definitions": the dashboard serves them

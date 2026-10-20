@@ -1,5 +1,10 @@
 # acp-sdk changelog
 
+## 0.8.3 — 2026-10-21
+
+### Added
+- Q33 rate limiter is configurable through `govern()`: `governance_config["rate_limiter"] = {"global_limit", "window_seconds", "burst_threshold"}` or `ACP_RATE_LIMIT` / `ACP_RATE_WINDOW_SEC` / `ACP_RATE_BURST`. The default stays 100 calls / 60 s. Found by the AEGIS swarm: ~9 governed calls per alert meant the SOC agent blocked itself after the 11th alert in a minute (`ACP-733`).
+
 ## 0.8.2 — 2026-10-20
 
 ### Fixed — `govern()` with defaults could not run a single tool call

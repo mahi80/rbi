@@ -76,12 +76,12 @@ that cannot enforce is a faster report); fine-tune last (it needs the data the l
 
 | # | Step | Status |
 |---|---|---|
-| 2.1 | `aegis/agents/orchestrator/swarm.py` on `AsyncSOCOrchestrator`: on verdict ≥ suspected, spawn N ephemeral **workers**, each one narrow job + tool set + budget: triage, IOC extraction, enrichment (MISP/RF), blast radius (accounts/sessions), log hunting (Splunk/KQL query gen), deception steering (`deception/honeytoken_monitor.py`), patch proposal (`patch/agent.py`), comms draft. | `[ ]` |
-| 2.2 | Workers return `Evidence` → chain → `vote()` merges → `ResponseAgent`. Workers stateless, die after one task. | `[ ]` |
-| 2.3 | Governed by ACP: per-incident budget cap (start $2), TIER_1/2, Q37; pause-gate = kill switch for the whole swarm. | `[ ]` |
-| 2.4 | Start 8–16 workers; measure time-to-verdict + accuracy on `eval/historical_alerts/cases.json` swarm on/off; scale only if numbers move. MiroFish-scale thousands = attacker-simulation twin, separate item. | `[ ]` |
+| 2.1 | `aegis/agents/orchestrator/swarm.py::SwarmOrchestrator` wraps the orchestrator: on `suspicious`/`malicious`/`uncertain`, 7 short-lived parallel workers (ioc_extract, intel_enrich, blast_radius, log_hunt query-gen, deception_check, patch_proposal, analyst_brief) in a bounded pool with wall-clock cap; evidence merged, re-vote, `metadata.swarm`; never lowers a verdict. | `[x]` **PR #108** → main |
+| 2.2 | Workers return `EvidenceItem`s (+ rare actions, e.g. deception → escalate) → chain → `vote()` re-scores → `ResponseAgent`. Workers stateless, one task each. | `[x]` in #108 |
+| 2.3 | Governed: each worker is a `swarm.<name>` tool call under the SOC guard (per-alert task budget, Q30 allowlist, Q37); pause-gate skips every worker (tested). Found + fixed: Q33 rate limiter was a fixed 100/min → sdk **0.8.3** makes it configurable, AEGIS default 3000/min. | `[x]` in #108 |
+| 2.4 | Measured (stub LLM): baseline 147 ms; swarm 214 ms, 35 fan-outs, +131 evidence; swarm+governed 481 ms, 335 governed calls, 0 blocks — accuracy 37/37 + 9/9 in all three. Next measurement with a live LLM (time-to-verdict per alert). MiroFish-scale = attacker-simulation twin, separate item. | `[x]` baseline recorded; live-LLM run pending |
 
-**Exit criterion:** verdict < 60 s on the historical cases, accuracy ≥ baseline.
+**Exit criterion:** verdict < 60 s on the historical cases, accuracy ≥ baseline — met in stub mode (median fan-out 1 ms, accuracy unchanged); confirm with a live LLM.
 
 ## Phase 3 — self-evolving loop, then fine-tune
 
