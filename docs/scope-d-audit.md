@@ -39,7 +39,7 @@ done
 Each PASS cell means:
 - **Scanner**: `UniversalScanner` detects the framework from imports, finds the correct integration point(s), generates valid `code_to_add` for each one, and does not raise false positives for other frameworks on the same file.
 - **Apply**: `apply_report` inserts `govern()` calls at the correct line numbers, produces syntactically valid Python (`ast.parse` succeeds on the output), writes `.env.acp`, patches `requirements.txt`, patches the Dockerfile, and generates the 4 K8s manifests (namespace, configmap, deployment, service). No dead code is left inside function bodies.
-- **Runtime**: after apply, calling `govern()` with `ACP_ENABLE_ALL_CONTROLS=true` activates **32 `_Control` classes** (the total across Q1–Q35; Q6, Q20, Q25, Q26, Q27 are reserved empty Q slots with no class implementation yet).
+- **Runtime**: after apply, calling `govern()` with `ACP_ENABLE_ALL_CONTROLS=true` activates **32 `_Control` classes** (the total across Q1–Q35; Q6, Q20, Q25, Q26, Q27 were reserved empty Q slots at the time of this audit). *Superseded:* v59.6 wired Q20/Q25/Q26/Q27/Q36 into `ACPGuard` — all 36 slots are active; Q26 = `DataResidencyGuard`.
 
 ### Pytest count
 
@@ -126,7 +126,7 @@ This is the full list of bugs the three Scope D sessions fixed.
 |---|---|---|
 | `_Control` subclasses defined in `guard.py` | **32** | Canonical source of truth. |
 | Active under `govern()` + `ACP_ENABLE_ALL_CONTROLS=true` | **32** | `_init_controls()` instantiates every class when enable flags are on. Q30 (`_ToolPermissionControl`) was added in Session 8. |
-| Q-slots in the architecture doc | **35** | Q1 through Q35. Five slots (Q6, Q20, Q25, Q26, Q27) are reserved and currently have no `_Control` implementation. |
+| Q-slots in the architecture doc | **35** | Q1 through Q35. Five slots (Q6, Q20, Q25, Q26, Q27) were reserved at the time of this audit. *Superseded by v59.6 — all Q1–Q36 active.* |
 | Controls reported by `get_controls_status()` keys | **~55** | 32 control-class entries plus ~23 aggregate data fields (`tracing`, `quality`, `drift`, `compliance`, `sla`, …). |
 
 The "35 controls" marketing number has been reconciled across 42

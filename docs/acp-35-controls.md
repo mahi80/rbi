@@ -2,10 +2,12 @@
 
 Complete reference for all governance controls in the ACP framework. Each control includes its purpose, configuration, usage, and which framework adapters support it.
 
-> **Note on count (current as of v58.4, 2026-04-26)**: the ACP framework
-> implements **33 active `_Control` classes** across the Q1-Q36 numbering
-> space. Q26 and Q27 are reserved for future controls with no `_Control`
-> subclass yet. Q36 (`MCPServerTrust`) is the most recent addition,
+> **Note on count (current as of v59.6)**: the ACP framework
+> implements **36 active `_Control` classes** across the Q1-Q36 numbering
+> space, with no reserved slots. v59.6 wired the previously registry-only
+> Q20/Q25/Q26/Q27/Q36 into `ACPGuard`; Q26 is `DataResidencyGuard`
+> (`_DataResidencyControl`) and its audit rows are tagged
+> `acp_control_q="Q26"`. Q36 (`MCPServerTrust`) is the most recent addition,
 > shipped 2026-04-23 in the v45 RBI FREE-AI batch. The filename
 > `acp-35-controls.md` is kept as-is so external bookmarks don't 404 —
 > the "35" was a historical Q-slot count guess, not the active class
