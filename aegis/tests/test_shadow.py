@@ -5,12 +5,11 @@ from __future__ import annotations
 import json
 import tempfile
 import time
-from pathlib import Path
 
 import pytest
 
 from aegis.agents.response.agent import ResponseAgent
-from aegis.agents.response.connectors import Connector, ConnectorRegistry, Receipt
+from aegis.agents.response.connectors import Connector, ConnectorRegistry
 from aegis.agents.response.receipts import ReceiptLog, receipt_log_from_env, receipt_mode
 from aegis.agents.shared.evidence_chain import EvidenceChain, RecommendedAction
 from aegis.shadow import Thresholds, build_report, render_text, to_json
