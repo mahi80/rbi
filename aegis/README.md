@@ -216,6 +216,25 @@ Opt-in: `ACP_GOVERN=1` (local guard, no dashboard) or `ACP_DASHBOARD_URL=…` (+
 Needs acp-sdk >= 0.8.2. CI job `governed` runs the historical + injection evals under
 governance and fails on any verdict drift or governance block.
 
+## Enforcement connectors (roadmap Phase 1.1)
+
+`aegis/agents/response/connectors/` is the contract that turns a ResponseAgent decision
+into a vendor action. A connector implements only `_do_apply` / `_do_rollback`; the base
+class gives it idempotency (one receipt per connector × action × target, re-apply renews),
+TTL (default 60 min, `ttl_sec=0` = permanent, `sweep_expired()` rolls back), shadow mode
+(`AEGIS_ENFORCEMENT_MODE=shadow`, the default — receipts say what *would* have happened;
+`live` makes real calls) and failure-as-receipt (a vendor refusal is a `failed` receipt the
+agent parks for a human, never a crash, never a silent success). `ConnectorRegistry`
+routes `action_type → connector` with the `LoggingConnector` as fallback, so today every
+action still only logs — but through the same path the WAF / SOAR / Zscaler / CrowdStrike
+connectors (1.2–1.3) will use.
+
+The ResponseAgent now dispatches `_execute_auto` and `approve()` through the registry,
+attaches the `Receipt` to each `ExecutedAction` (and to the ACP audit row via the guard),
+keeps the per-minute blast-radius cap, and enforces a **two-person rule**: `block` /
+`isolate` / `kill_process` / `rotate_credential` on a protected target
+(`AEGIS_PROTECTED_TARGETS="10.0.0.0/8,prod-*"`) needs a distinct second approver.
+
 ## Alert sources (roadmap Phase 0.5)
 
 `aegis/ingest/` turns bank telemetry into the alert dicts the orchestrator already

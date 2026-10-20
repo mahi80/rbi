@@ -16,7 +16,11 @@ import sys
 from dataclasses import dataclass, field
 from typing import Optional
 
+import ipaddress
+import os
+
 from ..shared.evidence_chain import EvidenceChain, RecommendedAction
+from .connectors import ConnectorRegistry, Receipt, registry_from_env
 
 
 _AUTO_SAFE_ACTIONS = {
@@ -42,6 +46,7 @@ class ExecutedAction:
     action: RecommendedAction
     status: str   # "executed" | "queued_for_hitl" | "skipped"
     note: str = ""
+    receipt: Optional[Receipt] = None   # Phase 1.1 — the connector's receipt when one was produced
 
 
 @dataclass
@@ -50,14 +55,60 @@ class ResponseSummary:
     executed: list[ExecutedAction] = field(default_factory=list)
     hitl_queue: list[ExecutedAction] = field(default_factory=list)
 
+    @property
+    def receipts(self) -> list[Receipt]:
+        return [a.receipt for a in self.executed if a.receipt is not None]
+
+
+# Phase 1.1 — actions that need a second human when they hit a protected target.
+_TWO_PERSON_ACTIONS = {"block", "isolate", "kill_process", "rotate_credential"}
+
+
+def _protected_targets_from_env() -> list[str]:
+    raw = os.environ.get("AEGIS_PROTECTED_TARGETS", "")
+    return [t.strip() for t in raw.split(",") if t.strip()]
+
+
+def _target_matches(target: str, patterns: list[str]) -> bool:
+    """CIDR match for IP targets, case-insensitive glob (``prod-*``) otherwise."""
+    import fnmatch
+    t = str(target).strip()
+    ip = None
+    try:
+        ip = ipaddress.ip_address(t)
+    except ValueError:
+        pass
+    for pat in patterns:
+        if ip is not None and "/" in pat:
+            try:
+                if ip in ipaddress.ip_network(pat, strict=False):
+                    return True
+                continue
+            except ValueError:
+                pass
+        if fnmatch.fnmatch(t.lower(), pat.lower()):
+            return True
+    return False
+
 
 class ResponseAgent:
     name = "response"
 
-    def __init__(self, *, mtd=None, self_healing=None, hitl_stream=sys.stdout, hitl=None):
+    def __init__(self, *, mtd=None, self_healing=None, hitl_stream=sys.stdout, hitl=None,
+                 connectors: Optional[ConnectorRegistry] = None,
+                 protected_targets: Optional[list[str]] = None,
+                 two_person_actions: Optional[set[str]] = None):
         self._mtd = mtd
         self._self_healing = self_healing
         self._hitl_stream = hitl_stream
+        # Phase 1.1 — enforcement goes through connectors (vendor APIs in
+        # 1.2/1.3; today the logging fallback). Shadow mode is the default:
+        # AEGIS_ENFORCEMENT_MODE=live flips vendor connectors to real calls.
+        self._connectors = connectors if connectors is not None else registry_from_env()
+        # Two-person rule: block/isolate/... on a protected target needs a
+        # second approver. AEGIS_PROTECTED_TARGETS="10.0.0.0/8,prod-*".
+        self._protected_targets = protected_targets if protected_targets is not None else _protected_targets_from_env()
+        self._two_person_actions = two_person_actions if two_person_actions is not None else set(_TWO_PERSON_ACTIONS)
         # Phase 0.2 — optional HITL transport (aegis.hitl.DashboardHITL): the
         # card is filed as an ACP dashboard approval and the decision comes
         # back through sync_hitl(). None → the stdout card, as before.
@@ -124,20 +175,43 @@ class ResponseAgent:
                                   note="Action explicitly flagged HITL by upstream agent")
 
         if action.action_type in _AUTO_SAFE_ACTIONS:
-            return self._execute_auto(action)
+            return self._execute_auto(action, alert_id=chain.alert_id)
 
         # Unknown action class → safe-by-default
         return ExecutedAction(action=action, status="queued_for_hitl",
                               note=f"Unknown action class {action.action_type}; routing to HITL")
 
-    def _execute_auto(self, action: RecommendedAction) -> ExecutedAction:
-        # Walking-skeleton mock: log only. Production: call firewall / IAM /
-        # EDR APIs with workload-identity creds + audit log.
+    def _execute_auto(self, action: RecommendedAction, *, alert_id: str = "") -> ExecutedAction:
+        """Auto-safe actions run through the connector registry (Phase 1.1).
+        A failed or unsupported receipt is parked for a human, never
+        reported as done."""
+        receipt = self._connectors.apply(action, alert_id=alert_id)
+        return self._from_receipt(action, receipt, prefix="auto")
+
+    @staticmethod
+    def _from_receipt(action: RecommendedAction, receipt: Receipt, *, prefix: str) -> ExecutedAction:
+        if receipt.active:
+            return ExecutedAction(
+                action=action, status="executed", receipt=receipt,
+                note=f"[{prefix}:{receipt.connector}:{receipt.status}] {receipt.detail or action.action_type}",
+            )
         return ExecutedAction(
-            action=action,
-            status="executed",
-            note=f"[mock-auto] {action.action_type} on {action.target}",
+            action=action, status="queued_for_hitl", receipt=receipt,
+            note=f"[{prefix}:{receipt.connector}:{receipt.status}] {receipt.error or receipt.detail}; human needed",
         )
+
+    def two_person_required(self, action: RecommendedAction) -> bool:
+        return (action.action_type in self._two_person_actions
+                and bool(self._protected_targets)
+                and _target_matches(action.target, self._protected_targets))
+
+    def sweep_expired(self) -> list[Receipt]:
+        """Roll back TTL-expired enforcement (call from the scheduler loop)."""
+        return self._connectors.sweep_expired()
+
+    @property
+    def connectors(self) -> ConnectorRegistry:
+        return self._connectors
 
     # ---- HITL card -----------------------------------------------------
 
@@ -155,13 +229,22 @@ class ResponseAgent:
     # ---- approval path (when human approves through ticket) ----------
 
     def approve(self, action: RecommendedAction, approver: str,
-                source_alert_id: Optional[str] = None) -> ExecutedAction:
+                source_alert_id: Optional[str] = None,
+                second_approver: Optional[str] = None) -> ExecutedAction:
         if self._high_impact_counter >= self._high_impact_max:
             return ExecutedAction(
                 action=action, status="skipped",
                 note=f"Rate-limit reached ({self._high_impact_max} high-impact actions in window); "
                      "blast-radius cap activated",
             )
+        # Phase 1.1 — two-person rule on protected targets
+        if self.two_person_required(action):
+            if not second_approver or second_approver == approver:
+                return ExecutedAction(
+                    action=action, status="queued_for_hitl",
+                    note=f"{action.action_type} on protected target {action.target} needs a second "
+                         f"approver (first: {approver})",
+                )
         self._high_impact_counter += 1
         # Route to the right back-end
         if action.action_type == "trigger_self_heal" and self._self_healing:
@@ -173,6 +256,10 @@ class ResponseAgent:
             self._self_healing.snapshot_and_sever(action.target, source_alert=source_alert_id)
             return ExecutedAction(action=action, status="executed",
                                   note=f"Host isolated (approved by {approver})")
-        # Generic high-impact: log it (prod: real API call)
-        return ExecutedAction(action=action, status="executed",
-                              note=f"[mock] {action.action_type} on {action.target} approved by {approver}")
+        # Everything else: the connector registry (vendor APIs in 1.2/1.3;
+        # the logging fallback until then). The receipt carries the approver.
+        approved_by = approver if not second_approver else f"{approver}+{second_approver}"
+        receipt = self._connectors.apply(action, alert_id=source_alert_id or "", approver=approved_by)
+        executed = self._from_receipt(action, receipt, prefix="approved")
+        executed.note = f"{executed.note} approved by {approved_by}"
+        return executed
