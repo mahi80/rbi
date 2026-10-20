@@ -50,10 +50,10 @@ that cannot enforce is a faster report); fine-tune last (it needs the data the l
 
 | # | Step | Where | Status |
 |---|---|---|---|
-| 0.1 | **Govern AEGIS with ACP.** `aegis/governance.py` (env-gated, import-guarded like `loanapp/src/graph/governance.py`): one `ACPGuard` per orchestrator, `pre_tool_call`/`post_tool_call` around every specialist `investigate()` (hook in `defensive_investigate`) and every `ResponseAgent` action; agent code `SOC-AGENTQ-01`, BU `Security`, TIER_2, budget per alert; reporter heartbeat + pause-gate = kill switch; Q37 stops a specialist from touching infra. Smoke test runs the historical eval under a guard with a fake dashboard. | `aegis/governance.py`, `aegis/agents/shared/tool_exec.py`, `aegis/agents/response/agent.py`, `aegis/tests/` | `[~]` branch `feat/aegis-govern-with-acp` |
+| 0.1 | **Govern AEGIS with ACP.** `aegis/governance.py` (env-gated, import-guarded like `loanapp/src/graph/governance.py`): one `ACPGuard` per orchestrator, `pre_tool_call`/`post_tool_call` around every specialist `investigate()` (hook in `defensive_investigate`) and every `ResponseAgent` action; agent code `SOC-AGENTQ-01`, BU `Security`, TIER_2, budget per alert; reporter heartbeat + pause-gate = kill switch; Q37 stops a specialist from touching infra. Smoke test runs the historical eval under a guard with a fake dashboard. | `aegis/governance.py`, `aegis/tests/test_governance.py`, `aegis-ci.yml` job `governed` | `[~]` **PR #99** open → `Agentic_Endpoint_AEGIS` (merge-commit, not squash). Blocked on **PR #98** (sdk 0.8.2) merging to `main` first, then one more `main` sync on #99. Governed eval 37/37 + 9/9, 46 ACP tasks, 0 blocks |
 | 0.2 | **HITL → dashboard.** Replace `_print_hitl_card` with: evidence chain → `POST /api/incidents` (P1–P4 from verdict/severity), approval via the dashboard with mandatory rationale (same pattern as unpause), decision polled/pushed back to `ResponseAgent.approve()`. | `aegis/agents/response/agent.py`, `acp-dashboard/` incident routes | `[ ]` |
 | 0.3 | **Persist.** `EvidenceChain` + `ProposalQueue` to `acp-postgres` (new tables, alembic 051+), keep the jsonl writer as an export. | `aegis/agents/shared/evidence_chain.py`, `aegis/meta_agent/queue.py`, `acp-dashboard/alembic/` | `[ ]` |
-| 0.4 | **Eval as CI gate.** Exists (`aegis-ci.yml`). Add: governed-run smoke (after 0.1), record baseline numbers in this file, fail on regression. | `.github/workflows/aegis-ci.yml` | `[x]` gate exists · `[ ]` governed smoke |
+| 0.4 | **Eval as CI gate.** Exists (`aegis-ci.yml`). Governed-run smoke added in #99 (job `governed`). **Baseline (stub mode, 2026-10-20): historical 37/37, injection 9/9** — the README's 9/9 + 5/5 is older. | `.github/workflows/aegis-ci.yml` | `[x]` gate exists · `[~]` governed smoke in #99 |
 | 0.5 | **Missing consumers:** Microsoft Sentinel (KQL pull) + WAF event export (Imperva / F5). MISP / RF / Tenable / Splunk exist. | `aegis/agents/threat_intel/`, new `aegis/ingest/` | `[ ]` |
 | 0.6 | **Promote `aegis/` to `main`** as its own package once 0.1–0.4 are green; `aegis-ci.yml` keeps gating it. | — | `[ ]` |
 
@@ -109,8 +109,28 @@ that cannot enforce is a faster report); fine-tune last (it needs the data the l
 4. Run `python -m aegis.eval.run` in stub mode (no API key) before and after any change — it must stay 9/9 + 5/5.
 5. Update the status column in the same PR.
 
+## Blockers found on the way (fixed in rbi PR #98, sdk 0.8.2)
+
+Doing 0.1 showed that `govern()` with defaults could not run a single tool call on
+**any** agent — three pre-existing SDK bugs, none caught by CI because the Scope D
+verifier counts controls and never executes a call:
+
+1. Q30 closed (`default_deny`) with an empty allowlist → `ACP-730` on every call.
+2. Q20 demanded a signed intent that the guard signed but never passed to the control
+   (and the control verified against a *different* authenticator) → `ACP-720`.
+3. Q1 / Q11 counted per **process**, not per request → a governed server was blocked
+   after `max_iterations` (15) calls in total ≈ one loan application. Fixed with
+   `ACPGuard.begin_task()`; the LangGraph wrapper opens a task per invoke/ainvoke/stream/astream.
+
+The live LEN-LOA-01 runs an older SDK (unaffected); loanapp `main` (PR #1, not deployed)
+would have hit 1–2 on its first node and 3 on its second application. **Deploying the
+governed loan app needs the SDK pin in `loanapp/requirements-governance.txt` bumped to
+the 0.8.2 commit.**
+
 ## Decision log
 
 - 2026-10-20 — order fixed as brain → hands → swarm → learning; connectors before swarm.
 - 2026-10-20 — Phase 0.4 recognised as already built (`aegis-ci.yml`); only the governed smoke is new.
 - 2026-10-20 — SOC agent identity: `SOC-AGENTQ-01`, BU `Security`, TIER_2 (proposed; change here if Mahi decides otherwise).
+- 2026-10-20 — governance scope = the agent's actions (which specialist, which response target), never alert payloads; alert content stays with `aegis.injection_defense`.
+- 2026-10-20 — one guard per orchestrator with per-alert `begin_task`; the async/swarm path (Phase 2) gets one guard per worker via the SDK swarm API (`govern(..., swarm=)`).
