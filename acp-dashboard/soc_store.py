@@ -249,3 +249,46 @@ def decide_proposal(session, proposal_row_id: str, *, decision: str, decided_by:
     ))
     session.flush()
     return row, None
+
+
+# ------------------------------------------------------------ rule feed --
+
+def accepted_rules(session, *, limit: int = 500) -> dict:
+    """The self-evolving loop's "definitions" feed (roadmap 3.1).
+
+    Every proposal a human accepted (``SOC_PROPOSAL_ACCEPTED`` audit row
+    behind it) becomes one rule the agents pull and apply at runtime.
+    ``version`` changes whenever the accepted set changes, so agents can
+    poll cheaply.
+    """
+    import hashlib
+    rows = (session.query(SocProposalModel)
+            .filter(SocProposalModel.status.in_(("accepted", "applied")))
+            .order_by(SocProposalModel.decided_at.asc(), SocProposalModel.created_at.asc())
+            .limit(max(1, min(int(limit), 2000))).all())
+    rules = []
+    digest = hashlib.sha256()
+    for r in rows:
+        try:
+            proposal = json.loads(r.proposal_json or "{}")
+        except Exception:  # noqa: BLE001
+            proposal = {}
+        rule = {
+            "id": r.id,
+            "proposal_id": r.proposal_id,
+            "integrity_hash": r.integrity_hash,
+            "change_type": str(proposal.get("change_type", "")),
+            "target_module": str(proposal.get("target_module", "")),
+            "change": proposal.get("change") if isinstance(proposal.get("change"), dict) else {},
+            "title": r.title,
+            "rationale": str(proposal.get("rationale", ""))[:500],
+            "evidence_case_ids": proposal.get("evidence_case_ids") or [],
+            "status": r.status,
+            "decided_by": r.decided_by,
+            "decided_at": r.decided_at.isoformat() if r.decided_at else None,
+            "decision_rationale": r.rationale,
+        }
+        rules.append(rule)
+        digest.update(f"{r.id}:{r.status}:{r.integrity_hash}".encode())
+    return {"version": digest.hexdigest()[:16] if rules else "empty", "count": len(rules), "rules": rules}
+

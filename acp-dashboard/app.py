@@ -1710,6 +1710,17 @@ async def soc_list_proposals(status: str | None = None, limit: int = 100, includ
         return JSONResponse({"error": "database unavailable"}, status_code=503)
 
 
+@app.get("/api/soc/rules", dependencies=[Depends(require_api_key)])
+async def soc_rule_feed():
+    """Accepted meta-agent proposals as the live rule feed the SOC agents apply (roadmap 3.1)."""
+    import soc_store
+    try:
+        with _db_session() as s:
+            return soc_store.accepted_rules(s)
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+
+
 @app.post("/api/soc/proposals/{proposal_id}/decide",
           dependencies=[require_role("admin", "cio", "bu_head", human_only=True)])
 async def soc_decide_proposal(proposal_id: str, request: Request):

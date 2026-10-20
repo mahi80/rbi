@@ -49,6 +49,7 @@ from aegis.agents.response.agent import ResponseAgent
 from aegis.governance import govern_soc
 from aegis.hitl import hitl_from_env
 from aegis.persist import sink_from_env
+from aegis.evolve import sync_from_env as sync_rules_from_env
 from aegis.agents.shared.audit import AuditLog
 from aegis.agents.shared.llm_client import get_client, get_voter_client
 from aegis.agents.threat_intel.agent import ThreatIntelAgent
@@ -239,6 +240,15 @@ def main() -> int:
         dlp=dlp, email=email_agent, mobile=mobile, wireless=wireless,
         honeytoken=honeytoken, audit=audit,
     )
+
+    # Phase 3.1 — pull the accepted-rule feed before the first alert: human-
+    # accepted meta-agent proposals become live detection primitives here.
+    rules_report = sync_rules_from_env()
+    if rules_report is not None:
+        print(f"  Rule feed {rules_report.version}: {len(rules_report.applied)} applied, "
+              f"{len(rules_report.already)} already, {len(rules_report.rejected)} rejected")
+        for rid, why in rules_report.rejected:
+            print(f"    rejected {rid}: {why}")
 
     # Phase 0.1 — the SOC brain itself is a governed ACP agent (opt-in:
     # ACP_GOVERN=1 or ACP_DASHBOARD_URL); None when governance is off.
