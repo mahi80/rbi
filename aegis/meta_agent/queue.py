@@ -26,10 +26,14 @@ _LOCK = threading.Lock()
 
 
 class ProposalQueue:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, sink=None):
+        """``sink``: optional ``aegis.persist.DashboardSink`` — every queued
+        entry is also shipped to the dashboard (roadmap 0.3) where the HITL
+        decision is taken and audited. The JSONL file stays the local record."""
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._tail_hash = self._compute_tail_hash()
+        self._sink = sink
 
     def _compute_tail_hash(self) -> str:
         if not self.path.exists():
@@ -53,8 +57,14 @@ class ProposalQueue:
             entry["integrity_hash"] = h
             with self.path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry) + "\n")
+            prev = self._tail_hash
             self._tail_hash = h
-            return h
+        if self._sink is not None:
+            try:
+                self._sink.ship_proposal(proposal, validation, h, prev_hash=prev, status="pending_hitl")
+            except Exception:  # noqa: BLE001 — persistence must never break the meta-agent run
+                pass
+        return h
 
     def verify(self) -> bool:
         prev = "0" * 64

@@ -19,10 +19,14 @@ _LOCK = threading.Lock()
 
 
 class AuditLog:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, sink=None):
+        """``sink``: optional ``aegis.persist.DashboardSink`` — every appended
+        chain is also shipped to the dashboard (roadmap 0.3). The JSONL file
+        stays the local source of truth; the sink never blocks or raises."""
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._tail_hash = self._compute_tail_hash()
+        self._sink = sink
 
     def _compute_tail_hash(self) -> str:
         if not self.path.exists():
@@ -43,8 +47,14 @@ class AuditLog:
             chain.integrity_hash = h
             with self.path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(chain.model_dump(mode="json")) + "\n")
+            prev = self._tail_hash
             self._tail_hash = h
-            return chain
+        if self._sink is not None:
+            try:
+                self._sink.ship_chain(chain, prev_hash=prev)
+            except Exception:  # noqa: BLE001 — persistence must never break the investigation
+                pass
+        return chain
 
     def verify(self) -> bool:
         prev = "0" * 64
