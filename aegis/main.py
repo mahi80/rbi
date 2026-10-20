@@ -46,6 +46,8 @@ from aegis.agents.wireless.agent import WirelessAgent
 from aegis.agents.patch.agent import PatchAgent
 from aegis.agents.perimeter.agent import PerimeterAgent
 from aegis.agents.response.agent import ResponseAgent
+from aegis.governance import govern_soc
+from aegis.hitl import hitl_from_env
 from aegis.agents.shared.audit import AuditLog
 from aegis.agents.shared.llm_client import get_client, get_voter_client
 from aegis.agents.threat_intel.agent import ThreatIntelAgent
@@ -204,7 +206,9 @@ def main() -> int:
     honeytoken = HoneytokenMonitor()
     audit = AuditLog(audit_path)
     self_healing = SelfHealingPipeline()
-    response = ResponseAgent(self_healing=self_healing)
+    # Phase 0.2 — HITL cards go to the ACP dashboard approvals queue when
+    # ACP_DASHBOARD_URL is set; otherwise the stdout card as before.
+    response = ResponseAgent(self_healing=self_healing, hitl=hitl_from_env())
 
     # Threat-intel agent: refresh IOC store from feeds and distribute
     # into perimeter/edr matchers BEFORE the alert stream runs, so
@@ -223,9 +227,18 @@ def main() -> int:
         honeytoken=honeytoken, audit=audit,
     )
 
-    print(f"AEGIS walking skeleton (full) — LLM backend: {primary.name} ({primary.model})")
+    # Phase 0.1 — the SOC brain itself is a governed ACP agent (opt-in:
+    # ACP_GOVERN=1 or ACP_DASHBOARD_URL); None when governance is off.
+    governed = govern_soc(orch, response=response)
+
+    print(f"AEGIS walking skeleton (full) — LLM backend: {primary.name} ({primary.model})"
+          + (f" — governed by ACP as {governed.agent_code}" if governed else ""))
 
     chains = _phase_alerts(orch, response)
+    decisions = response.sync_hitl()
+    if decisions:
+        print(f"  HITL decisions from dashboard: {len(decisions)} "
+              f"({sum(1 for d in decisions if d.status == 'approved')} approved)")
     _phase_vuln_patch()
     _phase_mtd()
     _phase_intel(chains)

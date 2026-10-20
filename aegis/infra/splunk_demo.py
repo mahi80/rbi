@@ -52,7 +52,8 @@ def _build_orchestrator(audit_path: Path) -> tuple[SOCOrchestrator, ResponseAgen
     honeytoken = HoneytokenMonitor()
     audit = AuditLog(audit_path)
     self_healing = SelfHealingPipeline()
-    response = ResponseAgent(self_healing=self_healing)
+    from aegis.hitl import hitl_from_env
+    response = ResponseAgent(self_healing=self_healing, hitl=hitl_from_env())
     orch = SOCOrchestrator(
         primary_llm=primary, voter_llm=voter,
         perimeter=perimeter, auth=auth, edr=edr,

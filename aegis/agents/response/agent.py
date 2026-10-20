@@ -54,10 +54,14 @@ class ResponseSummary:
 class ResponseAgent:
     name = "response"
 
-    def __init__(self, *, mtd=None, self_healing=None, hitl_stream=sys.stdout):
+    def __init__(self, *, mtd=None, self_healing=None, hitl_stream=sys.stdout, hitl=None):
         self._mtd = mtd
         self._self_healing = self_healing
         self._hitl_stream = hitl_stream
+        # Phase 0.2 — optional HITL transport (aegis.hitl.DashboardHITL): the
+        # card is filed as an ACP dashboard approval and the decision comes
+        # back through sync_hitl(). None → the stdout card, as before.
+        self._hitl = hitl
         # Per-minute rate limit for high-impact actions; bounds blast radius
         # if the agent is itself compromised. Counters reset by external scheduler in prod.
         self._high_impact_counter = 0
@@ -79,8 +83,33 @@ class ResponseAgent:
                 elif decision.status == "queued_for_hitl":
                     summary.hitl_queue.append(decision)
                     obs.record_action_hitl_queued()
-                    self._print_hitl_card(action, chain)
+                    self._file_hitl(action, chain, decision)
         return summary
+
+    def _file_hitl(self, action: RecommendedAction, chain: EvidenceChain,
+                   decision: ExecutedAction) -> None:
+        """Dashboard approval when a transport is configured and reachable,
+        else the stdout card. Never raises — HITL routing must not lose the
+        decision record already in ``summary.hitl_queue``."""
+        approval_id = None
+        if self._hitl is not None:
+            try:
+                approval_id = self._hitl.request(action, chain)
+            except Exception as e:  # noqa: BLE001
+                approval_id = None
+                print(f"[HITL] dashboard transport failed ({type(e).__name__}); using stdout card",
+                      file=self._hitl_stream)
+        if approval_id:
+            decision.note = f"{decision.note} | dashboard approval {approval_id}"
+            return
+        self._print_hitl_card(action, chain)
+
+    def sync_hitl(self, **kwargs) -> list:
+        """Pull decisions from the dashboard: approved actions run through
+        ``approve()``, rejections are recorded. Returns the decisions made."""
+        if self._hitl is None:
+            return []
+        return self._hitl.sync(self, **kwargs)
 
     # ---- decision logic ------------------------------------------------
 
