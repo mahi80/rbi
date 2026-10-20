@@ -138,3 +138,25 @@ def test_rejected_proposal_audit_row_is_denied(session):
     assert audit.tool_name == "SOC_PROPOSAL_REJECTED" and audit.allowed is False
     assert "(none provided)" in audit.reason
     assert session.get(SocProposalModel, row.id).status == "rejected"
+
+
+def test_accepted_rules_feed_is_versioned_and_only_accepted(session):
+    assert soc_store.accepted_rules(session) == {"version": "empty", "count": 0, "rules": []}
+    a, _ = soc_store.ingest_proposal(session, _proposal_body(seed="r1", proposal={
+        "id": "PROP-SQLI-PRIMITIVE-RESTORE-version", "target_module": "aegis.agents.perimeter.tools._SQLI_PRIMITIVES",
+        "change_type": "heuristic_primitive", "change": {"add": "@@version"}, "rationale": "3 misses",
+        "evidence_case_ids": ["EVAL-014"], "metadata": {}}))
+    b, _ = soc_store.ingest_proposal(session, _proposal_body(seed="r2"))
+    soc_store.decide_proposal(session, a.id, decision="accepted", decided_by="ciso@bank.in", role="ciso", rationale="ok")
+    session.commit()
+    feed = soc_store.accepted_rules(session)
+    assert feed["count"] == 1 and feed["version"] not in ("empty", "")
+    rule = feed["rules"][0]
+    assert rule["change_type"] == "heuristic_primitive" and rule["change"] == {"add": "@@version"}
+    assert rule["target_module"] == "aegis.agents.perimeter.tools._SQLI_PRIMITIVES"
+    assert rule["decided_by"] == "ciso@bank.in" and rule["decision_rationale"] == "ok"
+    v1 = feed["version"]
+    soc_store.decide_proposal(session, b.id, decision="rejected", decided_by="x")
+    session.commit()
+    assert soc_store.accepted_rules(session)["version"] == v1  # rejected proposals never enter the feed
+
