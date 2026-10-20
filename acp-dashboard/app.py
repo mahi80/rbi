@@ -11298,6 +11298,29 @@ async def start_rogue_scanner():
                 with _db_session() as s:
                     alerts = scan_all(s)
                 inserted = _persist_rogue_alerts(alerts)
+                # v60.28 — auto-pause on CRITICAL rogue verdicts, behind
+                # ACP_ROGUE_AUTO_PAUSE=1 (default off: alerts stay advisory
+                # with their "Pause" button). Runs on the full alert list,
+                # not only the newly inserted rows, so a flag flipped after
+                # an alert was first written still pauses on the next tick
+                # — same lesson as the v59.5.3 dedup-pause regression.
+                # Fail-quiet: a pause failure never breaks the scan.
+                try:
+                    import rogue_auto_pause
+                    if rogue_auto_pause.is_enabled():
+                        with _db_session() as pause_s:
+                            paused = rogue_auto_pause.apply_auto_pause(pause_s, alerts)
+                        if paused:
+                            app.state.rogue_last_auto_paused = [
+                                {"agent_id": p.get("agent_id"), "issue_type": p.get("issue_type")}
+                                for p in paused
+                            ]
+                            logger.warning(
+                                f"[ACP] rogue scanner auto-paused {len(paused)} agent(s): "
+                                + ", ".join(f"{p.get('agent_id')}[{p.get('issue_type')}]" for p in paused)
+                            )
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"[ACP] rogue auto-pause failed: {e}")
                 # v58.5 — embed any unembedded alerts so /ai/mascot/recall
                 # has a fresh corpus. Cheap when there's nothing to do
                 # (single COUNT). Fail-quiet — recall just degrades
