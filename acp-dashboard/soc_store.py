@@ -27,7 +27,7 @@ from typing import Any, Optional
 
 from sqlalchemy import and_, or_
 
-from db import ApprovalModel, AuditModel, SocEvidenceChainModel, SocProposalModel
+from db import ApprovalModel, AuditModel, SocActionReceiptModel, SocEvidenceChainModel, SocProposalModel
 
 logger = logging.getLogger(__name__)
 
@@ -398,3 +398,121 @@ def dataset_records(session, *, since: Optional[str] = None, cursor: Optional[st
         "count": len(records),
         "next_cursor": _cursor_for(rows[-1]) if more and rows else None,
     }
+
+
+# ----------------------------------------------------------------- receipts --
+
+RECEIPT_STATUSES = ("applied", "dry_run", "renewed", "rolled_back", "expired", "failed", "unsupported")
+RECEIPT_MODES = ("shadow", "live", "log")
+RECEIPT_EVENTS = ("apply", "rollback", "expired", "renew")
+RECEIPT_JSON_CAP = 32 * 1024
+
+
+def _ts(v: Any) -> Optional[datetime]:
+    """Epoch seconds (the agent's receipts) or ISO text → naive UTC datetime."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)):
+        try:
+            return datetime.utcfromtimestamp(float(v))
+        except (OverflowError, OSError, ValueError):
+            return None
+    return _dt(v)
+
+
+def ingest_receipt(session, body: dict, *, agent_id: str | None = None) -> tuple[Optional[SocActionReceiptModel], Any]:
+    """Upsert one receipt event. Returns ``(row, created)`` or ``(None, error)``."""
+    if not isinstance(body, dict):
+        return None, "body must be a JSON object"
+    receipt = body.get("receipt")
+    if not isinstance(receipt, dict):
+        return None, "receipt (object) is required"
+    receipt_id = _s(receipt.get("receipt_id"), 64)
+    if not receipt_id:
+        return None, "receipt.receipt_id is required"
+    status = _s(receipt.get("status"), 32).lower()
+    if status not in RECEIPT_STATUSES:
+        return None, f"receipt.status must be one of {RECEIPT_STATUSES}"
+    event = _s(body.get("event"), 32).lower() or "apply"
+    if event not in RECEIPT_EVENTS:
+        return None, f"event must be one of {RECEIPT_EVENTS}"
+    connector = _s(receipt.get("connector"), 64)
+    dry_run = bool(receipt.get("dry_run"))
+    mode = _s(body.get("mode") or receipt.get("mode"), 16).lower()
+    if mode not in RECEIPT_MODES:
+        mode = "log" if connector == "log" else ("shadow" if dry_run else "live")
+    receipt_text, _ = _json_text(receipt, RECEIPT_JSON_CAP)
+
+    row = session.query(SocActionReceiptModel).filter(SocActionReceiptModel.receipt_id == receipt_id).first()
+    created = row is None
+    if created:
+        row = SocActionReceiptModel(
+            receipt_id=receipt_id, agent_id=agent_id, agent_name=_s(body.get("agent_name"), 255),
+            bu=_s(body.get("bu"), 64), connector=connector, action_type=_s(receipt.get("action_type"), 64),
+            target=_s(receipt.get("target"), 512), idempotency_key=_s(receipt.get("idempotency_key"), 64),
+            dry_run=dry_run, mode=mode, alert_id=_s(receipt.get("alert_id"), 128),
+            applied_at=_ts(receipt.get("applied_at")), source=_s(body.get("source"), 32) or "aegis", events=0,
+        )
+        session.add(row)
+    row.status = status
+    row.approver = _s(receipt.get("approver"), 255) or row.approver or ""
+    row.expires_at = _ts(receipt.get("expires_at"))
+    row.rolled_back_at = _ts(receipt.get("rolled_back_at"))
+    row.renewals = int(receipt.get("renewals") or 0)
+    row.vendor_ref = _s(receipt.get("vendor_ref"), 255)
+    row.detail = _s(receipt.get("detail"), 2000)
+    row.error = _s(receipt.get("error"), 2000)
+    row.events = int(row.events or 0) + 1
+    row.last_event = event
+    row.receipt_json = receipt_text
+    row.updated_at = datetime.utcnow()
+    session.flush()
+    return row, created
+
+
+def list_receipts(session, *, since: Optional[str] = None, cursor: Optional[str] = None, limit: int = 200,
+                  connector: str | None = None, action_type: str | None = None, mode: str | None = None,
+                  status: str | None = None, alert_id: str | None = None) -> dict:
+    """Receipts, keyset-paginated on ``(created_at, id)`` ascending (same shape as ``dataset_records``)."""
+    limit = max(1, min(int(limit), DATASET_PAGE_MAX))
+    q = session.query(SocActionReceiptModel)
+    since_dt = _dt(since) if since else None
+    if since_dt is not None:
+        q = q.filter(SocActionReceiptModel.created_at > since_dt)
+    if connector:
+        q = q.filter(SocActionReceiptModel.connector == connector)
+    if action_type:
+        q = q.filter(SocActionReceiptModel.action_type == action_type)
+    if mode:
+        q = q.filter(SocActionReceiptModel.mode == mode.lower())
+    if status:
+        q = q.filter(SocActionReceiptModel.status == status.lower())
+    if alert_id:
+        q = q.filter(SocActionReceiptModel.alert_id == alert_id)
+    c_dt, c_id = _parse_cursor(cursor)
+    if c_dt is not None:
+        q = q.filter(or_(SocActionReceiptModel.created_at > c_dt,
+                         and_(SocActionReceiptModel.created_at == c_dt, SocActionReceiptModel.id > c_id)))
+    rows = (q.order_by(SocActionReceiptModel.created_at.asc(), SocActionReceiptModel.id.asc())
+            .limit(limit + 1).all())
+    more = len(rows) > limit
+    rows = rows[:limit]
+    last = rows[-1] if rows else None
+    return {
+        "receipts": [r.to_dict() for r in rows],
+        "count": len(rows),
+        "next_cursor": f"{(last.created_at or datetime.min).isoformat()}|{last.id}" if more and last else None,
+    }
+
+
+def receipt_stats(session) -> dict:
+    rows = session.query(SocActionReceiptModel.mode, SocActionReceiptModel.action_type,
+                         SocActionReceiptModel.status).all()
+    by_mode: dict[str, int] = {}
+    by_action: dict[str, int] = {}
+    by_status: dict[str, int] = {}
+    for mode, action, status in rows:
+        by_mode[mode or ""] = by_mode.get(mode or "", 0) + 1
+        by_action[action or ""] = by_action.get(action or "", 0) + 1
+        by_status[status or ""] = by_status.get(status or "", 0) + 1
+    return {"total": len(rows), "by_mode": by_mode, "by_action_type": by_action, "by_status": by_status}

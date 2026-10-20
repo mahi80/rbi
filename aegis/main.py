@@ -46,6 +46,8 @@ from aegis.agents.wireless.agent import WirelessAgent
 from aegis.agents.patch.agent import PatchAgent
 from aegis.agents.perimeter.agent import PerimeterAgent
 from aegis.agents.response.agent import ResponseAgent
+from aegis.agents.response.connectors import registry_from_env
+from aegis.agents.response.receipts import receipt_log_from_env
 from aegis.governance import govern_soc
 from aegis.hitl import hitl_from_env
 from aegis.persist import sink_from_env
@@ -221,9 +223,14 @@ def main() -> int:
     persist_sink = sink_from_env()
     audit = AuditLog(audit_path, sink=persist_sink)
     self_healing = SelfHealingPipeline()
+    # Phase 1.5 — every enforcement receipt ("would have done" in shadow mode)
+    # is logged next to the audit log and shipped to the dashboard, so the
+    # shadow comparison (python -m aegis.shadow) has something to compare.
+    receipt_log = receipt_log_from_env(audit_path.parent, sink=persist_sink)
+    connectors = registry_from_env(on_receipt=[receipt_log] if receipt_log else [])
     # Phase 0.2 — HITL cards go to the ACP dashboard approvals queue when
     # ACP_DASHBOARD_URL is set; otherwise the stdout card as before.
-    response = ResponseAgent(self_healing=self_healing, hitl=hitl_from_env())
+    response = ResponseAgent(self_healing=self_healing, hitl=hitl_from_env(), connectors=connectors)
 
     # Threat-intel agent: refresh IOC store from feeds and distribute
     # into perimeter/edr matchers BEFORE the alert stream runs, so
@@ -277,9 +284,13 @@ def main() -> int:
     _phase_mtd()
     _phase_intel(chains)
     _phase_audit(audit, audit_path)
+    if receipt_log is not None:
+        print(f"  Receipts:  {receipt_log.path} ({receipt_log.events} events, connectors in "
+              f"{connectors.mode} mode) — compare with analyst decisions: python -m aegis.shadow report "
+              + ("--dashboard" if persist_sink is not None else f"--receipts {receipt_log.path} --audit {audit_path}"))
     if persist_sink is not None:
         persist_sink.flush()
-        print(f"  Persisted to dashboard: {persist_sink.shipped} chains "
+        print(f"  Persisted to dashboard: {persist_sink.shipped} items (chains + receipts) "
               f"({persist_sink.failed} failed, {persist_sink.dropped} dropped)")
     return 0
 

@@ -2,7 +2,7 @@
 
 ## Primary Repository
 - **Repo**: `mahi80/rbi` (private) — the **only** repo for all ACP work
-- **Branch**: `main` — acp-sdk **0.8.3**, alembic head **051**, SDK 700 + dashboard 859 + AEGIS 71 pytest green (2026-10-21), 8 frameworks verified, Scope D complete
+- **Branch**: `main` — acp-sdk **0.8.3**, alembic head **052**, SDK 700 + dashboard 860 + AEGIS 77 pytest green (2026-10-21), 8 frameworks verified, Scope D complete
 - **Loan app**: `mahi80/loanapp` — LEN-LOA-01 LangGraph app, ACP-governed on `main` since loanapp PR #1 (2026-10-20, env-gated via `ACP_DASHBOARD_URL`)
 - **Public repo `mahi80/AgentControl`**: being deleted, will rebuild after credit card agent is done
 - **Latest handoff**: `NEXT_SESSION.md` (session 2026-10-20) — read it first; this file is the long-lived reference
@@ -22,7 +22,7 @@ Six squash-merged PRs; prod still runs `v60.27-monolith` built before them → *
 - `acp-dashboard/` — FastAPI backend + React 19 frontend (32 pages, 0 TS errors)
 - `acp-license-server/` — License generation (RSA-4096), NOT shared with clients
 - `acp-evolve/` — Genetic algorithm evolution (on feat/evolution-ui branch, not merged)
-- `aegis/` — Agent Q autonomous-SOC subsystem (on `main` since 2026-10-21): orchestrator + 10 specialists + `agents/orchestrator/swarm.py` (fan-out), `governance.py` (ACP-governed), `hitl/` (dashboard approvals), `persist/` (chains → dashboard), `ingest/` (Sentinel, WAF, Splunk consumers), `agents/response/connectors/` (enforcement contract, shadow mode), `evolve/` (accepted proposals applied at runtime), `meta_agent/` (self-evolving proposals), `dataset/` (training-set capture + export), `eval/` (CI gate). Roadmap: `docs/plans/aegis-production-roadmap.md`
+- `aegis/` — Agent Q autonomous-SOC subsystem (on `main` since 2026-10-21): orchestrator + 10 specialists + `agents/orchestrator/swarm.py` (fan-out), `governance.py` (ACP-governed), `hitl/` (dashboard approvals), `persist/` (chains → dashboard), `ingest/` (Sentinel, WAF, Splunk consumers), `agents/response/connectors/` (enforcement contract, shadow mode), `evolve/` (accepted proposals applied at runtime), `meta_agent/` (self-evolving proposals), `dataset/` (training-set capture + export), `shadow/` (receipts vs. analyst decisions), `eval/` (CI gate). Roadmap: `docs/plans/aegis-production-roadmap.md`
 - `scripts/verify_acp_integration.py` — Scope D verifier (8 frameworks end-to-end)
 - `.github/workflows/acp-verifier.yml` — CI gate (pytest + 8-framework matrix)
 
@@ -90,7 +90,7 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 
 ## Key Facts
 - 37 active governance controls across Q1-Q37 (v59.6 wired Q20/Q25/Q26/Q27/Q36 into ACPGuard; Q26 = DataResidencyGuard, Q27 = IncidentManager; **Q37 = InfrastructureGuard**, sdk 0.8.0, 2026-10-20)
-- **Deploy checklist for the next image (`v60.28`)**: build from `main`; `alembic upgrade head` → **051**; env flags below; loanapp SDK pin → 0.8.3 (`e9c3956`). AEGIS env on the SOC host: `ACP_DASHBOARD_URL`, `ACP_API_KEY`, `ACP_GOVERN=1`, `AEGIS_SWARM=1`, `AEGIS_DATASET_SALT=<secret>` (dataset capture is on by default).
+- **Deploy checklist for the next image (`v60.28`)**: build from `main`; `alembic upgrade head` → **052**; env flags below; loanapp SDK pin → 0.8.3 (`e9c3956`). AEGIS env on the SOC host: `ACP_DASHBOARD_URL`, `ACP_API_KEY`, `ACP_GOVERN=1`, `AEGIS_SWARM=1`, `AEGIS_DATASET_SALT=<secret>` (dataset capture is on by default).
 - **Auto-pause flags** (all read from `/root/acp-google.env`; `docker restart` does NOT reload env — redeploy): `ACP_THREAT_AUTO_PAUSE` (threat-intel match, default off), `ACP_ROGUE_AUTO_PAUSE` (rogue verdicts, default off), `ACP_ROGUE_AUTO_PAUSE_INFRA` (Q37 `infra_attack`, default **on**). An agent on sdk ≥ 0.7.2 stops on the heartbeat 423; older SDKs only log it.
 - **v59.0 Q onboarding advisor (2026-04-26)**: `POST /api/ai/q/onboarding-advice` — debounced rules engine that warns operators in real time during agent onboarding (10 rules, sacred-set guarded, audit row on BLOCK). Frontend right-rail in `OnboardAgent.tsx`. Smoke-tested live at 17:24 UTC.
 - **v59.1 RBI Rec 14 hard-prerequisite (2026-04-26 17:35)**: endpoint now BLOCKs onboarding if `AIPolicyModel.count() == 0` (CISO/board must create AI Policy at `/ai-policy` first). Plus clearer plain-English messages on R001/R002/R004/R006/R007/R008.

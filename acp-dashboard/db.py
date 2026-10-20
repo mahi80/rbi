@@ -2203,6 +2203,79 @@ class SocProposalModel(Base):
         return d
 
 
+class SocActionReceiptModel(Base):
+    """AEGIS enforcement receipt, persisted (alembic 052 — roadmap Phase 1.5).
+
+    One row per ``Receipt`` the SOC agent's connector registry produced
+    (``aegis/agents/response/connectors/base.py``): what it *would* have done
+    in shadow mode (``dry_run``), what it did live, and what the logging
+    fallback merely recorded (``mode`` = shadow / live / log). Upserted on
+    ``receipt_id`` as the receipt moves through apply → renew → rollback /
+    expired. The shadow-mode comparison (``python -m aegis.shadow``) joins
+    these with the chains and the analysts' approvals to decide which action
+    types are safe to flip live.
+    """
+    __tablename__ = "soc_action_receipts"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"AR-{uuid.uuid4().hex[:12]}")
+    receipt_id = Column(String(64), nullable=False, unique=True, index=True)
+    agent_id = Column(String(128), nullable=True, index=True)
+    agent_name = Column(String(255), default="")
+    bu = Column(String(64), default="", index=True)
+    connector = Column(String(64), default="", index=True)
+    action_type = Column(String(64), default="", index=True)
+    target = Column(String(512), default="")
+    idempotency_key = Column(String(64), default="")
+    status = Column(String(32), default="", index=True)
+    mode = Column(String(16), default="", index=True)         # shadow | live | log
+    dry_run = Column(Boolean, default=False)
+    alert_id = Column(String(128), default="", index=True)
+    approver = Column(String(255), default="")
+    applied_at = Column(DateTime, nullable=True, index=True)
+    expires_at = Column(DateTime, nullable=True)
+    rolled_back_at = Column(DateTime, nullable=True)
+    renewals = Column(Integer, default=0)
+    vendor_ref = Column(String(255), default="")
+    detail = Column(Text, default="")
+    error = Column(Text, default="")
+    events = Column(Integer, default=1)
+    last_event = Column(String(32), default="apply")
+    source = Column(String(32), default="aegis", index=True)
+    receipt_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "receipt_id": self.receipt_id,
+            "agent_id": self.agent_id,
+            "agent_name": self.agent_name,
+            "bu": self.bu,
+            "connector": self.connector,
+            "action_type": self.action_type,
+            "target": self.target,
+            "idempotency_key": self.idempotency_key,
+            "status": self.status,
+            "mode": self.mode,
+            "dry_run": bool(self.dry_run),
+            "alert_id": self.alert_id,
+            "approver": self.approver,
+            "applied_at": self.applied_at.isoformat() if self.applied_at else None,
+            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
+            "rolled_back_at": self.rolled_back_at.isoformat() if self.rolled_back_at else None,
+            "renewals": self.renewals,
+            "vendor_ref": self.vendor_ref,
+            "detail": self.detail,
+            "error": self.error,
+            "events": self.events,
+            "last_event": self.last_event,
+            "source": self.source,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
 def _loads(raw: str | None) -> dict | list:
     """Defensive json.loads for Text columns holding JSON — used by v46 models."""
     if not raw:

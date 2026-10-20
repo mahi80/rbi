@@ -43,9 +43,10 @@ Everything below §1 still holds; this is what came after it. Full per-step stat
 | #106 | main | **1.1** `aegis/agents/response/connectors/` — `Connector.apply/rollback/renew → Receipt`, idempotent + TTL'd, shadow mode default (`AEGIS_ENFORCEMENT_MODE`), `ConnectorRegistry`; two-person rule for block/isolate/kill_process/rotate_credential on `AEGIS_PROTECTED_TARGETS` |
 | #107 | main | **3.1** self-evolving loop closed: accepted proposals → `GET /api/soc/rules` → `aegis/evolve/` applies at runtime against the `PATCHABLE` allowlist (revertible, ReDoS-guarded) |
 | #108 sdk **0.8.3** | main | **2.1** `SwarmOrchestrator` — 7 governed short-lived workers per suspected alert, merged evidence, re-vote, never lowers a verdict; Q33 rate limiter now configurable (`ACP_RATE_LIMIT`, AEGIS 3000/min — the fixed 100/min blocked the SOC agent after 11 alerts) |
+| #110 | main | **1.5** receipts logged + shipped (`soc_action_receipts`, alembic **052**), `python -m aegis.shadow report` — receipts ⋈ chains ⋈ analyst decisions → what is ready to flip live |
 | #109 | main | **3.2** `aegis/dataset/` — scrubbed alert snapshot captured into every sealed chain (`metadata.alert`), dashboard `GET /api/soc/dataset` (chains ⋈ analyst decisions), `python -m aegis.dataset export/verify` → `records.jsonl` + SFT views + manifest; eval corpora held out as the test split |
 
-All verified live against a local dashboard (approvals, audit rows, persisted chains, dataset export with analyst decisions). Prod is still `v60.27-monolith` — the `v60.28` deploy now also needs `alembic upgrade head` (051) and the **loanapp pin on the sdk 0.8.3 commit (`e9c3956`)**. Remaining AEGIS items: 1.2/1.3 vendor connectors (need a WAF test tenant + SOAR key from Mahi), 1.5 shadow comparison, 2.4 live-LLM swarm timing (needs an API key), 3.3 fine-tune (needs the data 3.2 now collects — starts accumulating once `v60.28` is live).
+All verified live against a local dashboard (approvals, audit rows, persisted chains, dataset export with analyst decisions). Prod is still `v60.27-monolith` — the `v60.28` deploy now also needs `alembic upgrade head` (052) and the **loanapp pin on the sdk 0.8.3 commit (`e9c3956`)**. Remaining AEGIS items: 1.2/1.3 vendor connectors (need a WAF test tenant + SOAR key from Mahi — the 1.5 shadow window starts with the first one), 2.4 live-LLM swarm timing (needs an API key), 3.3 fine-tune (needs the data 3.2 now collects — starts accumulating once `v60.28` is live).
 
 ## 1. What is on `main` now (merge order #92 → #93 → #91 → #94 → #95 → #96)
 
@@ -250,4 +251,4 @@ for allowlist/attack filter, twin engine, first pilot endpoint, OpenShell scope.
 
 **Repos** — `mahi80/rbi` (`main` prod; `Agentic_Endpoint_AEGIS` SOC-agent branch), `mahi80/loanapp` (`main` governed as of PR #1)
 
-**Versions** — acp-sdk **0.8.3**, 37 controls (Q1–Q37), alembic head **051**, SDK 700 / dashboard 859 / AEGIS 71 tests green on `main` (2026-10-21)
+**Versions** — acp-sdk **0.8.3**, 37 controls (Q1–Q37), alembic head **052**, SDK 700 / dashboard 860 / AEGIS 77 tests green on `main` (2026-10-21)
