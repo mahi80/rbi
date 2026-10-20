@@ -20,7 +20,7 @@ Full control:
     guard.pre_tool_call("tool", args={...})
 """
 
-__version__ = "0.7.2"
+__version__ = "0.8.0"
 
 from .config import (
     ACPConfig,
@@ -40,6 +40,7 @@ from .config import (
     ExplainabilityConfig,
     FairnessConfig,
     FeedbackConfig,
+    InfraGuardConfig,
     LoopGuardConfig,
     OrchestrationConfig,
     PolicyEngineConfig,
