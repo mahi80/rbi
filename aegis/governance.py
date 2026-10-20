@@ -39,6 +39,7 @@ Opt-in by environment (same contract as the loan app):
     ACP_BU               default Security
     ACP_BUDGET           USD per alert, default 0.50
     ACP_TIER             default TIER_2
+    ACP_RATE_LIMIT       governed calls per minute, default 3000 (Q33)
 
 Requires acp-sdk >= 0.8.2 (``get_guard``, ``begin_task``).
 
@@ -71,6 +72,7 @@ BU_DEFAULT = "Security"
 PROCESS_NAME = "soc-triage"
 PROCESS_TYPE = "internal"
 BUDGET_DEFAULT = 0.50
+RATE_LIMIT_DEFAULT = 3000   # governed calls per minute (ACP_RATE_LIMIT overrides)
 TIER_DEFAULT = "TIER_2"
 
 #: SOCOrchestrator attributes holding specialists (None when not registered).
@@ -294,9 +296,17 @@ def _response_tools() -> list[str]:
     return sorted(f"response.{a}" for a in (_AUTO_SAFE_ACTIONS | _ALWAYS_HITL_ACTIONS | {"escalate"}))
 
 
+def _swarm_tools() -> list[str]:
+    try:
+        from aegis.agents.orchestrator.swarm import DEFAULT_WORKERS
+    except Exception:  # noqa: BLE001
+        return []
+    return [f"swarm.{name}" for name in DEFAULT_WORKERS]
+
+
 def tool_allowlist(orch: Any, response: Any | None = None) -> list[str]:
     """Every governed call site, by name — Q30 closes the matrix to exactly these."""
-    tools = [TOOL_ORCHESTRATOR, TOOL_DECEPTION]
+    tools = [TOOL_ORCHESTRATOR, TOOL_DECEPTION] + _swarm_tools()
     for attr in SPECIALIST_ATTRS:
         spec = getattr(orch, attr, None)
         if spec is not None and hasattr(spec, "investigate"):
@@ -327,10 +337,16 @@ def govern_soc(orch: Any, response: Any | None = None) -> GovernedSOC | None:
 
     settings = governance_settings()
     allowlist = tool_allowlist(orch, response)
+    # Q33: a SOC brain makes ~2 governed calls per alert, ~9 with the swarm;
+    # the SDK default (100/min) would block it after a dozen alerts.
+    rate_limit = int(os.environ.get("ACP_RATE_LIMIT", str(RATE_LIMIT_DEFAULT)))
     try:
         governed_obj = govern(
             orch,
-            governance_config={"tool_permissions": {"allowlist": allowlist}},
+            governance_config={
+                "tool_permissions": {"allowlist": allowlist},
+                "rate_limiter": {"global_limit": rate_limit, "window_seconds": 60},
+            },
             **settings,
         )
         guard = get_guard(governed_obj)

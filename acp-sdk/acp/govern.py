@@ -88,7 +88,7 @@ def govern(
             "redteam": {"enable_pre_deploy": True, "cvss_block_threshold": 5.0},
         })
     """
-    from .config import ACPConfig, LoopGuardConfig, CostConfig, AutonomyConfig, TenantConfig
+    from .config import ACPConfig, LoopGuardConfig, CostConfig, AutonomyConfig, TenantConfig, RateLimiterConfig
     from .guard import ACPGuard
     from .auto_wrap import acp_protect
 
@@ -169,6 +169,16 @@ def govern(
     # Q30 Tool Permissions — honour dashboard config when present, fall back
     # to the ACP_TOOL_ALLOWLIST env var, and finally to _enable_all defaults.
     _tp = (governance_config or {}).get("tool_permissions", {}) or {}
+    # v0.8.3 — Q33 rate limiter is configurable. Default 100 calls / 60 s was
+    # hard-wired; a SOC or batch agent legitimately makes thousands of
+    # governed calls a minute (the AEGIS swarm: ~9 per alert) and was
+    # being blocked by its own governance. governance_config.rate_limiter
+    # {global_limit, window_seconds, burst_threshold} or ACP_RATE_LIMIT /
+    # ACP_RATE_WINDOW_SEC.
+    _rl = (governance_config or {}).get("rate_limiter", {}) or {}
+    _rl_limit = int(_rl.get("global_limit") or os.environ.get("ACP_RATE_LIMIT", "100"))
+    _rl_window = int(_rl.get("window_seconds") or os.environ.get("ACP_RATE_WINDOW_SEC", "60"))
+    _rl_burst = float(_rl.get("burst_threshold") or os.environ.get("ACP_RATE_BURST", "3.0"))
     _tp_allowlist = _tp.get("allowlist")
     if not _tp_allowlist:
         _allow_env = os.environ.get("ACP_TOOL_ALLOWLIST", "")
@@ -223,6 +233,8 @@ def govern(
         # env var (ACP_TOOL_ALLOWLIST) which wins over the local enable-all
         # default — so operators can relax default_deny for specific agents
         # from the wizard without redeploying code.
+        rate_limiter=RateLimiterConfig(global_limit=max(1, _rl_limit), window_seconds=max(1, _rl_window),
+                                       burst_threshold=max(0.1, _rl_burst)),
         tool_permissions=ToolPermissionConfig(
             default_deny=_tp_default_deny,
             auto_escalate_destructive=_tp_auto_esc,

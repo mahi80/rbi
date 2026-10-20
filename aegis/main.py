@@ -50,6 +50,7 @@ from aegis.governance import govern_soc
 from aegis.hitl import hitl_from_env
 from aegis.persist import sink_from_env
 from aegis.evolve import sync_from_env as sync_rules_from_env
+from aegis.agents.orchestrator.swarm import swarm_from_env
 from aegis.agents.shared.audit import AuditLog
 from aegis.agents.shared.llm_client import get_client, get_voter_client
 from aegis.agents.threat_intel.agent import ThreatIntelAgent
@@ -254,10 +255,20 @@ def main() -> int:
     # ACP_GOVERN=1 or ACP_DASHBOARD_URL); None when governance is off.
     governed = govern_soc(orch, response=response)
 
+    # Phase 2.1 — swarm fan-out on suspected/confirmed alerts (AEGIS_SWARM=1);
+    # workers run as governed tool calls under the same per-alert task.
+    orch = swarm_from_env(orch, guard=governed.guard if governed else None, ioc_store=threat_intel.store)
+    swarm_on = orch.__class__.__name__ == "SwarmOrchestrator"
+
     print(f"AEGIS walking skeleton (full) — LLM backend: {primary.name} ({primary.model})"
-          + (f" — governed by ACP as {governed.agent_code}" if governed else ""))
+          + (f" — governed by ACP as {governed.agent_code}" if governed else "")
+          + (f" — swarm on ({orch.max_workers} workers, {orch.max_seconds:.0f}s cap)" if swarm_on else ""))
 
     chains = _phase_alerts(orch, response)
+    if swarm_on and orch.runs:
+        ms = [r["elapsed_ms"] for r in orch.runs]
+        print(f"  Swarm: {len(orch.runs)} fan-outs, +{sum(r['evidence_added'] for r in orch.runs)} evidence, "
+              f"median {sorted(ms)[len(ms) // 2]} ms, max {max(ms)} ms")
     decisions = response.sync_hitl()
     if decisions:
         print(f"  HITL decisions from dashboard: {len(decisions)} "

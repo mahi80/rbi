@@ -91,3 +91,19 @@ def test_q20_still_rejects_a_forged_intent():
     with pytest.raises(ACPViolation) as exc:
         q20.pre_check(tool_name="lookup", args={}, user_role=None, intent=forged)
     assert exc.value.code == "ACP-720"
+
+
+def test_rate_limiter_is_configurable_via_governance_config_and_env(monkeypatch):
+    a = govern(_Agent(), name="rl-config", framework="generic",
+               governance_config={"rate_limiter": {"global_limit": 5000, "window_seconds": 30}})
+    rl = get_guard(a).config.rate_limiter
+    assert (rl.global_limit, rl.window_seconds) == (5000, 30)
+    monkeypatch.setenv("ACP_RATE_LIMIT", "2500")
+    monkeypatch.setenv("ACP_RATE_WINDOW_SEC", "10")
+    b = govern(_Agent(), name="rl-env", framework="generic")
+    rl = get_guard(b).config.rate_limiter
+    assert (rl.global_limit, rl.window_seconds) == (2500, 10)
+    monkeypatch.delenv("ACP_RATE_LIMIT"); monkeypatch.delenv("ACP_RATE_WINDOW_SEC")
+    c = govern(_Agent(), name="rl-default", framework="generic")
+    assert get_guard(c).config.rate_limiter.global_limit == 100  # default unchanged
+
