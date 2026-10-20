@@ -46,6 +46,8 @@ class ACPDecision:
 class ACPState:
     """Runtime state tracked by ACPGuard during agent execution."""
 
+    task_id: str = ""
+    task_count: int = 0
     iteration_count: int = 0
     total_tokens_used: int = 0
     total_cost_usd: float = 0.0
@@ -149,6 +151,14 @@ class ACPGuard:
             self._agent_identity = self._authenticator.register(
                 config.agent_name, config.tenant.business_unit,
             )
+            # v0.8.2 — the Q20 control used to build its *own* authenticator
+            # and identity, so an intent signed here could never verify
+            # there. One identity per agent: the control verifies against
+            # the same authenticator that signs.
+            for _ctrl in self._controls:
+                if getattr(_ctrl, "Q", None) == "Q20" and hasattr(_ctrl, "_auth"):
+                    _ctrl._auth = self._authenticator
+                    _ctrl._identity = self._agent_identity
             logger.info(
                 f"[ACP Q20] Agent identity: {self._agent_identity.fingerprint}",
                 extra={"event": "control_initialized", "acp_control_q": "Q20",
@@ -254,9 +264,12 @@ class ACPGuard:
         if self.config.injection_firewall.block_on_detection:
             controls.append(_InjectionFirewallControl(self.config, self.state))
 
-        # Q30: Tool Permissions — per-agent tool allowlist
-        if self.config.tool_permissions.default_deny:
-            controls.append(_ToolPermissionControl(self.config, self.state))
+        # Q30: Tool Permissions — per-agent tool allowlist / denylist.
+        # v0.8.2 — always active: with default_deny=False the matrix is
+        # *open* (unknown tools allowed, audited) but denylists, agent /
+        # BU policies and MCP destructiveHint escalation still apply.
+        # Until 0.8.1 the control only existed when default_deny was set.
+        controls.append(_ToolPermissionControl(self.config, self.state))
 
         # Q31: Memory Governance — GDPR Article 17, retention
         controls.append(_MemoryGovernanceControl(self.config, self.state))
@@ -428,6 +441,7 @@ class ACPGuard:
 
         # Q20: Sign intent before tool call (cryptographic proof of agent action)
         intent_sig = None
+        intent = None
         if self._authenticator and self._agent_identity:
             try:
                 intent = self._authenticator.sign_intent(
@@ -461,7 +475,12 @@ class ACPGuard:
             if ctrl_name in self._control_degraded:
                 continue  # Skip degraded controls
             try:
-                control.pre_check(tool_name=tool_name, args=args, user_role=user_role)
+                # v0.8.2 — pass the intent signed above. Q20 used to raise
+                # ACP-720 "missing signed intent" on *every* call under
+                # govern() because the guard signed it and then dropped it.
+                control.pre_check(
+                    tool_name=tool_name, args=args, user_role=user_role, intent=intent,
+                )
             except ACPViolation as v:
                 # v0.8.1 — record the block as a tool_call_end with
                 # success=False so the reporter ships an audit row with
@@ -900,6 +919,61 @@ class ACPGuard:
             raise
         except Exception as e:
             logger.debug(f"[ACP Gateway] Unreachable, falling back to local checks: {e}")
+
+    def begin_task(self, task_id: str | None = None) -> str:
+        """Open a new task (one request / alert / graph invocation).
+
+        v0.8.2 — the per-task controls (Q1 iteration cap, dead-man switch,
+        Q11 budget_per_task_usd, retry counters, circuit breaker) used to count
+        for the *lifetime of the guard*, so a long-running server governed with
+        govern() was blocked by Q1 after ``max_iterations`` calls in total —
+        about one loan application, or fifteen SOC alerts. The LangGraph
+        wrapper calls this on every invoke/ainvoke/stream/astream; custom
+        agents call it themselves (``get_guard(agent).begin_task(alert_id)``).
+
+        Session-wide facts are kept: the pause flag, the audit/event stream,
+        ``total_*`` running totals are moved into ``task_*`` snapshots on the
+        emitted ``task_start`` event so nothing is lost.
+
+        Returns the task id (generated when not given).
+        """
+        import uuid as _uuid
+
+        st = self.state
+        previous = {
+            "task_id": st.task_id,
+            "iterations": st.iteration_count,
+            "tool_calls": st.tool_call_count,
+            "tokens": st.total_tokens_used,
+            "cost_usd": st.total_cost_usd,
+            "failures": st.failure_count,
+        } if st.task_count else None
+        st.task_count += 1
+        st.task_id = task_id or _uuid.uuid4().hex[:12]
+        st.iteration_count = 0
+        st.tool_call_count = 0
+        st.total_tokens_used = 0
+        st.total_cost_usd = 0.0
+        st.tool_retry_counts = {}
+        st.failure_count = 0
+        st.circuit_breaker_open = False
+        st.budget_soft_limit_fired = False
+        st.budget_approval_pending = False
+        st.budget_approval_id = ""
+        st.budget_approval_status = ""
+        st.budget_hard_blocked = False
+        if st.status in ("completed", "failed", "partial", "escalated"):
+            st.status = "running"
+        self._emit(ACPEvent(
+            event_type="task_start",
+            data={"task_id": st.task_id, "task_number": st.task_count, "previous_task": previous},
+        ))
+        logger.info(
+            f"[ACP] task_start: agent={self.config.agent_name} task={st.task_id} n={st.task_count}",
+            extra={"event": "task_start", "acp_agent": self.config.agent_name,
+                   "acp_task_id": st.task_id, "acp_task_number": st.task_count},
+        )
+        return st.task_id
 
     def finalize(self, status: str = "completed") -> dict[str, Any]:
         """Finalize the guard session and return final metrics."""
