@@ -34,6 +34,8 @@ INCIDENT_RULES = {
     "PII_LEAK": {"severity": Severity.P1, "sla_minutes": 5, "notify": ["ciso", "dpo"]},
     "DATA_BREACH": {"severity": Severity.P1, "sla_minutes": 5, "notify": ["ciso", "dpo", "legal"]},
     "DATA_RESIDENCY_VIOLATION": {"severity": Severity.P1, "sla_minutes": 5, "notify": ["ciso", "dpo"]},
+    # Q37 (acp-sdk 0.8.1)
+    "AGENT_INFRA_ATTACK": {"severity": Severity.P1, "sla_minutes": 5, "notify": ["ciso", "security_team"]},
     "AGENT_KILLED": {"severity": Severity.P2, "sla_minutes": 30, "notify": ["bu_manager", "operator"]},
     "BUDGET_EXCEEDED_200PCT": {"severity": Severity.P2, "sla_minutes": 30, "notify": ["bu_manager"]},
     "UNAUTHORIZED_ACCESS": {"severity": Severity.P2, "sla_minutes": 30, "notify": ["ciso"]},
@@ -243,6 +245,7 @@ class IncidentManager:
         "PIIViolation": "PII_LEAK",
         "FairnessViolation": "BIAS_DETECTED",
         "DataResidencyException": "DATA_RESIDENCY_VIOLATION",
+        "InfraGuardException": "AGENT_INFRA_ATTACK",
         "LoopViolation": "LOOP_GUARD_TRIGGERED",
         "DeadManSwitchTriggered": "LOOP_GUARD_TRIGGERED",
         "ContentPolicyViolation": "CONTENT_POLICY_VIOLATION",

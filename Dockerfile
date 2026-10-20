@@ -62,39 +62,25 @@ RUN cd /app/acp-sdk && \
 # Evolution engine
 COPY acp-evolve/ /app/acp-evolve/
 
-# Dashboard
-COPY acp-dashboard/app.py /app/acp-dashboard/app.py
-COPY acp-dashboard/db.py /app/acp-dashboard/db.py
-COPY acp-dashboard/default_policies.py /app/acp-dashboard/default_policies.py
-COPY acp-dashboard/report_generator.py /app/acp-dashboard/report_generator.py
-COPY acp-dashboard/seed_sample_data.py /app/acp-dashboard/seed_sample_data.py
-COPY acp-dashboard/activity_logger.py /app/acp-dashboard/activity_logger.py
-COPY acp-dashboard/metrics.py /app/acp-dashboard/metrics.py
-COPY acp-dashboard/vuln_ops.py /app/acp-dashboard/vuln_ops.py
-COPY acp-dashboard/vuln_scanner/ /app/acp-dashboard/vuln_scanner/
-
-# Lazy-imported dashboard modules — app.py pulls these in function-scope on
-# demand (reports, sandbox probes, control-toggle normalisation, compliance
-# PDF generators). Missing any of them leaves the corresponding endpoint
-# returning 500 "No module named 'X'".
-COPY acp-dashboard/report_signer.py /app/acp-dashboard/report_signer.py
-COPY acp-dashboard/control_names.py /app/acp-dashboard/control_names.py
-COPY acp-dashboard/sandbox_runner.py /app/acp-dashboard/sandbox_runner.py
-COPY acp-dashboard/dpia_generator.py /app/acp-dashboard/dpia_generator.py
-COPY acp-dashboard/kfs_generator.py /app/acp-dashboard/kfs_generator.py
-COPY acp-dashboard/rbi_policy_generator.py /app/acp-dashboard/rbi_policy_generator.py
-
-# AEGIS mascot — conversational assistant + push-alert generator (v52)
-COPY acp-dashboard/ai_monitor.py /app/acp-dashboard/ai_monitor.py
-COPY acp-dashboard/ai_assistant.py /app/acp-dashboard/ai_assistant.py
+# Dashboard — copy ALL Python modules + subpackages + data files.
+# NOTE: this used to cherry-pick ~20 individual files, which silently broke
+# every time a new module was added. v60.27 added eu_ai_act, audit_chain,
+# cert_in_reporter, q_journey, etc. — none were in the manifest, so app.py
+# crashed at import with ModuleNotFoundError. Copy the whole module set instead.
+# Frontend source is excluded via .dockerignore; the built SPA comes from stage 1.
+COPY acp-dashboard/*.py /app/acp-dashboard/
 COPY acp-dashboard/ai_schema.yaml /app/acp-dashboard/ai_schema.yaml
 COPY acp-dashboard/ai_guide.md /app/acp-dashboard/ai_guide.md
-# Static files for endpoints that serve raw HTML (e.g. /guide serves
-# static/guide.html when the user is logged in). These are NOT part of the
-# React SPA — the SPA is served from frontend/dist/.
-COPY acp-dashboard/static/ /app/acp-dashboard/static/
 COPY acp-dashboard/alembic.ini /app/acp-dashboard/alembic.ini
 COPY acp-dashboard/alembic/ /app/acp-dashboard/alembic/
+COPY acp-dashboard/eu_ai_act_pack/ /app/acp-dashboard/eu_ai_act_pack/
+COPY acp-dashboard/rbi_free_ai_pack/ /app/acp-dashboard/rbi_free_ai_pack/
+COPY acp-dashboard/vuln_scanner/ /app/acp-dashboard/vuln_scanner/
+COPY acp-dashboard/acp_evolve/ /app/acp-dashboard/acp_evolve/
+COPY acp-dashboard/seed/ /app/acp-dashboard/seed/
+# Static files for endpoints that serve raw HTML (e.g. /guide serves
+# static/guide.html). NOT part of the React SPA (served from frontend/dist/).
+COPY acp-dashboard/static/ /app/acp-dashboard/static/
 
 # React SPA (built in stage 1)
 COPY --from=frontend-builder /app/acp-dashboard/frontend/dist /app/acp-dashboard/frontend/dist
@@ -120,10 +106,12 @@ ENV ACP_WORKERS=2
 # ── Ports ──
 EXPOSE 3000 4000 4001 8080
 
-# ── Health check (all 3 services) ──
-HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+# ── Health check (dashboard + license server) ──
+# Gateway :8080 is intentionally disabled in supervisord.conf ("not yet built"),
+# so it must NOT be probed here — otherwise the container is permanently
+# "unhealthy" even when the dashboard + license server are fine.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=5 \
     CMD curl -sf http://localhost:3000/health && \
-        curl -sf http://localhost:8080/health && \
         curl -sf http://localhost:4000/health || exit 1
 
 # ── Volume for license keys ──

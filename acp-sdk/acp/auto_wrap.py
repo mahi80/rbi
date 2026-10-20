@@ -210,19 +210,11 @@ def _wrap_langgraph(graph: Any, guard: Any) -> Any:
                         tool._acp_wrapped = True
                         wrapped_count += 1
 
-    # Strategy 2: Wrap invoke/ainvoke to inject ACP config
-    if hasattr(graph, "invoke") and not getattr(graph, "_acp_invoke_wrapped", False):
-        original_invoke = graph.invoke
-
-        @functools.wraps(original_invoke)
-        def guarded_invoke(input_data: Any, config: dict | None = None, **kwargs: Any) -> Any:
-            cfg = config or {}
-            # Inject ACP recursion limit
-            if "recursion_limit" not in cfg:
-                cfg["recursion_limit"] = guard.config.loop_guard.max_iterations + 5
-            return original_invoke(input_data, config=cfg, **kwargs)
-
-        graph.invoke = guarded_invoke
+    # Strategy 2: Wrap the graph entry points — inject the ACP recursion
+    # limit and (v0.8.2) open a new ACP task per invocation so Q1 / Q11
+    # count per request, not per process lifetime.
+    if not getattr(graph, "_acp_invoke_wrapped", False):
+        _wrap_graph_entry_points(graph, guard)
         graph._acp_invoke_wrapped = True
 
     # Strategy 3: If no tools found in nodes, try wrapping via the graph's tool list
@@ -435,6 +427,60 @@ def _wrap_generic(agent: Any, guard: Any) -> Any:
     )
     _auto_start_reporter(guard, framework="generic")
     return agent
+
+
+# ── Graph entry points (LangGraph) ──
+
+def _acp_cfg(guard: Any, config: dict | None) -> dict:
+    cfg = dict(config or {})
+    if "recursion_limit" not in cfg:
+        cfg["recursion_limit"] = guard.config.loop_guard.max_iterations + 5
+    return cfg
+
+
+def _wrap_graph_entry_points(graph: Any, guard: Any) -> None:
+    """Wrap invoke / ainvoke / stream / astream: one ACP task per call."""
+    import inspect
+
+    if hasattr(graph, "invoke"):
+        _orig_invoke = graph.invoke
+
+        @functools.wraps(_orig_invoke)
+        def guarded_invoke(input_data: Any, config: dict | None = None, **kwargs: Any) -> Any:
+            guard.begin_task()
+            return _orig_invoke(input_data, config=_acp_cfg(guard, config), **kwargs)
+
+        graph.invoke = guarded_invoke
+
+    if hasattr(graph, "ainvoke") and inspect.iscoroutinefunction(graph.ainvoke):
+        _orig_ainvoke = graph.ainvoke
+
+        @functools.wraps(_orig_ainvoke)
+        async def guarded_ainvoke(input_data: Any, config: dict | None = None, **kwargs: Any) -> Any:
+            guard.begin_task()
+            return await _orig_ainvoke(input_data, config=_acp_cfg(guard, config), **kwargs)
+
+        graph.ainvoke = guarded_ainvoke
+
+    if hasattr(graph, "stream") and callable(graph.stream):
+        _orig_stream = graph.stream
+
+        @functools.wraps(_orig_stream)
+        def guarded_stream(input_data: Any, config: dict | None = None, **kwargs: Any) -> Any:
+            guard.begin_task()
+            return _orig_stream(input_data, config=_acp_cfg(guard, config), **kwargs)
+
+        graph.stream = guarded_stream
+
+    if hasattr(graph, "astream") and callable(graph.astream):
+        _orig_astream = graph.astream
+
+        @functools.wraps(_orig_astream)
+        def guarded_astream(input_data: Any, config: dict | None = None, **kwargs: Any) -> Any:
+            guard.begin_task()
+            return _orig_astream(input_data, config=_acp_cfg(guard, config), **kwargs)
+
+        graph.astream = guarded_astream
 
 
 # ── Core Wrapper Factory ──

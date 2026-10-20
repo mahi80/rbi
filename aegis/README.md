@@ -200,6 +200,22 @@ python -m aegis.rl.onnx_export --from sklearn --out aegis/rl/policy.onnx
 | Meta-agent closed loop (seeded failure → proposal → ACCEPT) | **PASS** |
 | Audit chain integrity | **PASS** |
 
+## Governance (ACP) — roadmap Phase 0.1
+
+The SOC brain is itself a governed ACP agent (`SOC-AGENTQ-01`, BU `Security`).
+`aegis/governance.py::govern_soc(orchestrator, response)` wraps every specialist
+`investigate()`, the honeytoken fast path, `orchestrator.handle` and both places a
+response action executes with `ACPGuard.pre_tool_call` / `post_tool_call`: loop
+guard + budget **per alert** (`begin_task`), Q30 closed to exactly the declared call
+sites, Q37 infrastructure guard on action targets, and the dashboard pause-gate —
+pausing `SOC-AGENTQ-01` in the dashboard makes every alert escalate to a human until
+it is unpaused. The guard sees identifiers and action targets, never alert payloads.
+
+Opt-in: `ACP_GOVERN=1` (local guard, no dashboard) or `ACP_DASHBOARD_URL=…` (+
+`ACP_API_KEY`) for heartbeats and audit shipping; `ACP_GOVERN=0` always disables.
+Needs acp-sdk >= 0.8.2. CI job `governed` runs the historical + injection evals under
+governance and fails on any verdict drift or governance block.
+
 ## Scheduled remote routines
 
 | Routine | When | What it does |

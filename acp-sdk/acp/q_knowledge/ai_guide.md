@@ -631,3 +631,150 @@ A: Q evolves. Every operator pause/kill/dismiss feeds the RewardSignal table; th
 
 **Q: "Can I get a free trial?"**
 A: The Embedded PRO mode IS the free trial: 50 agents, all 36 active controls active, indefinite. Spin up via `git clone … && ./setup.sh` or onboard against the hosted demo at `dashboard.acpgovernance.com`.
+
+
+## FM Sitharaman / Claude Mythos work stream — May 2026 (the bank-security press cycle)
+
+**Context for any operator question that touches "RBI pack", "CERT-In", "vendor risk", "Anthropic exposure", or the FM's April 24, 2026 high-level meeting with bank heads about Anthropic Claude Mythos**:
+
+The FM's framing was *"identify and act on cyberattacks on the financial sector"* with *"better coordination across financial institutions and banks"*. ACP's existing detection layer (25 Mythos detectors + AEGIS scanner + AI threat intel + threat-impact scanner + 11 runtime Q-controls) already covers "identify". The "act" half (auto-pause + quarantine + TIER_2 gating + kill switch + Q27 escalation) was already shipped. May 2026 added three deliverables to package what was already there for the regulator's reading level:
+
+### Day 1 — RBI FREE-AI quarterly conformance pack (shipped v60.23, May 1 2026)
+
+Org-wide quarterly evidence pack covering the 13 RE-facing recommendations (Recs 10, 14-25). One-click export from the bank CISO's dashboard.
+
+**How to generate**:
+```bash
+curl -X POST -H "X-API-Key: $K" -H "Content-Type: application/json" \
+  -d '{"quarter":"2026Q2","exported_by":"ciso@bank.com"}' \
+  -o rbi_pack.zip \
+  https://dashboard.acpgovernance.com/api/rbi-free-ai/pack
+```
+
+Default quarter is current calendar quarter. The zip contains:
+- `README.html` — auditor cover sheet
+- `00_executive_summary.pdf` — board-level rollup with conformance scoreboard (12 of 13 fully covered, 1 partial)
+- `rec_10_capacity_building.pdf` through `rec_25_disclosures.pdf` — one PDF per RE-facing rec with verbatim RBI text + ACP coverage map + live evidence counts
+- `99_gap_analysis.pdf` — honest about partial coverage + live posture concerns
+- `evidence/audit_log.csv` — org-wide audit log for the quarter window
+- `evidence/incidents.csv` — every incident with severity + reporting status
+- `evidence/ai_registry.csv` — full fleet snapshot
+
+**Audit trail**: every export is logged in `rbi_pack_exports` (alembic 048). `GET /api/rbi-free-ai/pack/history` returns the dispatch trail — Rec 24 audit framework requires this.
+
+**Conformance score**: weighted sum where COVERED=1.0 and PARTIAL=0.5. Default state (12 COVERED + 1 PARTIAL on Rec 21) = 0.962. Score is logged in the audit row and embedded in the executive summary.
+
+### Day 2 — CERT-In auto-reporting (shipped v60.24, May 1 2026)
+
+Closes the "act" half of the FM's "identify and act" with the regulator on the receiving end. P1/P2 incidents auto-dispatch to a configurable webhook within seconds of creation. No retries on failure (audit row records the attempt; operator decides whether to retry via the manual endpoint).
+
+**Configuration** (set on the bank's deployment, not centralised):
+```bash
+# bank's CERT-In submission gateway URL
+ACP_CERT_IN_WEBHOOK_URL="https://siem.bank.com/cert-in-gateway"
+# severity threshold — defaults to "P2" (P1+P2 dispatch; P3+P4 skipped)
+ACP_CERT_IN_SEVERITY_THRESHOLD="P2"
+```
+
+When `ACP_CERT_IN_WEBHOOK_URL` is empty, dispatch is logged as `skipped_no_webhook` and the operator knows manual reporting is still required for that incident.
+
+**Payload shape** sent to the webhook (regulator-agnostic JSON):
+```json
+{
+  "schema_version": "1.0",
+  "submitted_by": "ACP Governance Platform",
+  "organization_name": "Acme Bank Ltd",
+  "incident_id": "INC-abc123",
+  "incident_type": "PII_LEAK",
+  "severity": "P1",
+  "regulatory_context": {
+    "rbi_free_ai_rec": "19",
+    "rbi_incident_reporting_rec": "22",
+    "cert_in_directive": "2022-04-28-CERT-In-Directions",
+    "expected_dispatch_within_hours": 6
+  }
+}
+```
+
+**Manual retry / over-ride**:
+```bash
+# Retry on a failed dispatch
+curl -X POST -H "X-API-Key: $K" \
+  https://dashboard.acpgovernance.com/api/incidents/INC-abc/report-cert-in
+
+# Force dispatch on a P3/P4 (over-ride threshold)
+curl -X POST -H "X-API-Key: $K" -H "Content-Type: application/json" \
+  -d '{"force": true}' \
+  https://dashboard.acpgovernance.com/api/incidents/INC-abc/report-cert-in
+```
+
+**History query**: `GET /api/incidents/INC-abc/reports`. Returns dispatch history with status (success / failed / skipped_no_webhook / skipped_below_threshold), HTTP status, response excerpt, and `webhook_hash` (SHA-256 truncated — the URL itself isn't logged because operators may bake secret tokens into it).
+
+**Schema**: `incident_reports` (alembic 049) — one row per dispatch attempt.
+
+### Day 3 — Per-vendor risk dashboard (shipped v60.25, May 1 2026)
+
+Pivots existing fleet data on `agent.framework` (the LLM provider — anthropic, openai, bedrock, langgraph, etc.) so a bank board can see *"how exposed are we to Anthropic specifically?"* on one screen.
+
+**Endpoint**: `GET /api/cyber-risk/by-vendor?bu=<filter|all>` returns per-vendor stats (agent_count, avg/max cyber risk score, agents_high_risk, agents_paused, open_threat_alerts, eu_high_risk_count, agents_by_tier) + an aggregate roll-up (total_vendors, total_agents, weighted_avg_score, vendor_with_highest_risk, any_high_risk_open_alerts).
+
+Sort: most exposed first. Open threat alerts are unack'd HIGH/CRITICAL MascotAlert rows tied to agents on that vendor — direct answer to *"if Anthropic discloses tomorrow, which subset of our fleet is hit?"*
+
+**Frontend**: `/cyber-risk/by-vendor` tab. Aggregate cards + per-vendor table with score band tags + "any open alerts" banner.
+
+### CISO Q&A for the FM-stream press cycle
+
+**Q: "FM raised alarm about Claude Mythos. What does ACP do about it specifically?"**
+A: The FM's actual ask was "mechanisms that identify and act on cyberattacks". ACP's "identify" verb is covered by 25 Mythos detectors firing every 30s + AEGIS vulnerability scanner + AI threat intel feed (16+ advisories including OWASP LLM Top 10 + MCP supply chain) + hourly threat-impact scanner cross-referencing every agent against the feed + 11 runtime Q-controls (Q23 RedTeam, Q29 InjectionFirewall, Q36 MCPServerTrust, Q34 CyberRiskScore, etc.). The "act" verb is covered by auto-pause (HIGH/CRITICAL threat-impact match → SDK heartbeats return 423 Locked), AEGIS quarantine (writes blocked on critical CVE), TIER_2 approval gating, kill switch, Q27 IncidentEscalation, and Day 2's CERT-In auto-reporting. Day 1 RBI pack packages all of this for the regulator.
+
+**Q: "How do I export the quarterly RBI pack for an inspection?"**
+A: One curl: `curl -X POST -H "X-API-Key: $K" -d '{"quarter":"2026Q2","exported_by":"<your email>"}' -o rbi_pack.zip https://dashboard.acpgovernance.com/api/rbi-free-ai/pack`. The zip has 13 rec PDFs + executive summary + gap analysis + audit/incidents/registry CSVs. Audit trail in `rbi_pack_exports` so RBI can verify dispatch history.
+
+**Q: "Was incident INC-xyz reported to CERT-In?"**
+A: `GET /api/incidents/INC-xyz/reports` returns the dispatch history. status field is one of: success / failed / skipped_no_webhook / skipped_below_threshold. http_status + response_excerpt for success/failed; error_excerpt explains skip reasons.
+
+**Q: "What's our exposure to Anthropic specifically?"**
+A: Day 3 deliverable surfaces this explicitly. Until that ships, query `/api/agents` + filter on `framework='anthropic'`. Each agent carries a `cyber_risk_score` (0-100) — average that subset for "Anthropic exposure".
+
+**Q: "What if Anthropic discloses a Mythos-grade vulnerability tomorrow?"**
+A: Three layers fire automatically. (1) The threat-intel feed gets updated. (2) The hourly threat-impact scanner cross-references every non-test agent against the new advisory and writes HIGH/CRITICAL MascotAlert rows for matches. (3) If `ACP_THREAT_AUTO_PAUSE=1`, matched agents are auto-paused; SDK heartbeats return 423 Locked and the LLM call doesn't go out.
+
+**Q: "Did we hit the 6-hour CERT-In reporting window for incident X?"**
+A: Compare incident `created_at` vs the dispatch row's `dispatched_at` from `/api/incidents/X/reports`. P1/P2 auto-dispatch fires within seconds of incident creation when `ACP_CERT_IN_WEBHOOK_URL` is configured.
+
+**Q: "What's the difference between EU AI Act conformity pack and RBI FREE-AI pack?"**
+A: EU pack is **per-agent** (one zip per high-risk agent). RBI pack is **org-wide** (one zip per quarter). EU pack ships with `eu_ai_act_pack/`, audit table `eu_ai_act_pack_exports`. RBI pack ships with `rbi_free_ai_pack/`, audit table `rbi_pack_exports`.
+
+### Post-FM-Sitharaman fixes (v60.26 + v60.27, May 2026)
+
+Two follow-up PRs landed after Day 3 — both small, both worth Q knowing about because they change operator-visible behaviour:
+
+#### PR #67 — BU active toggle persistence fix (v60.26)
+
+**Symptom (pre-fix)**: clicking the BU active toggle on `/organization` showed a green "Configuration saved" toast but the toggle visually flipped back to Active on refresh. Root cause: the `id="enterprise_config"` row of `notification_config` reuses the `slack_webhook_url` column to store the entire enterprise config JSON, and that column was created as `VARCHAR(512)` in alembic 001 — never widened. Default config (4 BUs × 2 processes ≈ 2 KB JSON) overflowed 512 chars, Postgres raised `StringDataRightTruncation`, the handler caught it and returned a **200 with `{"error": ...}`** in the body. Frontend saw 2xx and fired the success toast.
+
+**Fix**:
+- alembic **050** widens `notification_config.slack_webhook_url` to `TEXT`
+- `POST /api/enterprise/config` now returns `JSONResponse(status_code=500, ...)` on exception
+- `RegisterOrganization.tsx` shows a confirmation modal when deactivating a BU that has running agents — names the count + explains deactivation only hides the BU from the Onboard Agent wizard, does NOT pause running agents (existing agents keep heartbeating + incurring cost)
+
+**Bonus**: three other readers of the same column (`q_journey.py`, `cert_in_reporter.py`, `rbi_free_ai_pack/evidence.py`) were silently consuming truncated JSON pre-fix. After widening they all see the full enterprise config — Q journey state + CERT-In org name + RBI evidence pack all correct now.
+
+#### PR #69 — admin/users auto-add to login_allowlist (v60.27)
+
+**Symptom (pre-fix)**: admin adds a user on `/admin/users` (User roles tab), sets role + BU pin, hits save — user still gets "access denied" at OAuth sign-in. Reason: User roles + Login allowlist are **orthogonal gates** (the page header literally says so), and admins kept forgetting to add a row to the Login allowlist tab too.
+
+**Fix**: Add-user modal now has a **"Also add to login allowlist"** switch (default ON, create mode only). Save-on-create writes BOTH a `user_role_mapping` row AND a `login_allowlist` row. Switch defaults ON so the common case (admin really does want this person to sign in) becomes one click. Edit-mode is unchanged.
+
+If the allowlist write fails after the role write succeeded, the UI surfaces a warning pointing at the Login allowlist tab — operator can add the row manually without losing the role assignment.
+
+### Post-FM CISO Q&A
+
+**Q: "I toggled a BU off but it came back as Active. What's going on?"**
+A: Pre-v60.26 there was a column-width bug — the enterprise config JSON overflowed 512 chars, Postgres rejected the write, the handler returned 200 with the error in the body, the frontend showed a misleading "Configuration saved" toast. Fixed in PR #67 + alembic 050 (widened to TEXT). On v60.26+ the toggle persists. If you're on an older image, upgrade.
+
+**Q: "I added a user to the User roles tab but they can't sign in. Why?"**
+A: User roles + Login allowlist are orthogonal gates (the `/admin/users` header says so). Pre-v60.27 you had to add a row to each tab separately. On v60.27+ the Add user modal has an "Also add to login allowlist" switch defaulted ON — one save writes both rows. If the user is still denied, check the Login allowlist tab + the `ALLOWED_EMAILS` env fallback (set on the prod VM env file).
+
+**Q: "Does deactivating a BU pause its running agents?"**
+A: **No.** Deactivation only hides the BU from the Onboard Agent wizard so new agents can't be onboarded under it. Existing agents continue running, heartbeating, and incurring cost. The v60.26 confirmation modal makes this explicit at the moment of deactivation. To stop an existing agent, pause it from `/agents/{id}/monitor` (kill switch = Q24).

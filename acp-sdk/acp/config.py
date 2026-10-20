@@ -419,11 +419,51 @@ class MCPServerTrustConfig(BaseModel):
     )
 
 
+class InfraGuardConfig(BaseModel):
+    """Q37: Agent Infrastructure Guard — cloud-metadata / internal-host deny,
+    per-agent destination allowlist, outbound attack filter.
+
+    On by default: the metadata / link-local deny list is the one check no
+    legitimate agent tool call should ever trip, so it ships ``strict``.
+    The allowlist and the outbound attack filter start in ``observe`` so an
+    upgrade never blocks a working agent until the operator has read the
+    findings and opted in.
+    """
+
+    enabled: bool = Field(default=True, description="Enable Q37 on every governed tool call")
+    mode: str = Field(
+        default="strict",
+        description="Metadata / link-local deny list: strict (block) | observe (log + incident, allow) | off",
+    )
+    allowed_destinations: list[str] = Field(
+        default_factory=list,
+        description="Hosts (suffix match, e.g. 'api.bank.in') and CIDRs this agent may reach. Empty = no allowlist enforcement.",
+    )
+    allowlist_mode: str = Field(
+        default="observe",
+        description="When allowed_destinations is set: strict (block anything else, incl. private networks) | observe | off",
+    )
+    attack_filter_mode: str = Field(
+        default="observe",
+        description="Outbound SQLi / command-injection / traversal / dangerous-scheme patterns and scanning bursts: strict | observe | off",
+    )
+    resolve_dns: bool = Field(
+        default=True,
+        description="Resolve hostnames before the deny-list check so a DNS name pointing at a metadata address is caught",
+    )
+    scan_burst_threshold: int = Field(default=20, description="Distinct host:port targets within the window that count as scanning")
+    scan_burst_window_sec: int = Field(default=60, description="Window for the scanning-burst counter, seconds")
+    extra_deny_hosts: list[str] = Field(
+        default_factory=list,
+        description="Additional hostnames to treat as infrastructure (e.g. an internal secrets endpoint)",
+    )
+
+
 # --- Main ACPConfig ---
 
 
 class ACPConfig(BaseModel):
-    """Central configuration for all 36 active ACP governance controls (Q1-Q36).
+    """Central configuration for all 37 active ACP governance controls (Q1-Q37).
 
     Usage:
         config = ACPConfig(
@@ -480,6 +520,8 @@ class ACPConfig(BaseModel):
     data_residency: DataResidencyConfig = Field(default_factory=DataResidencyConfig)
     incident_manager: IncidentManagerConfig = Field(default_factory=IncidentManagerConfig)
     mcp_server_trust: MCPServerTrustConfig = Field(default_factory=MCPServerTrustConfig)
+    # Q37 (v0.8.0) — on by default; see InfraGuardConfig for the per-check modes.
+    infra_guard: InfraGuardConfig = Field(default_factory=InfraGuardConfig)
 
     # Metadata
     agent_name: str = Field(default="unnamed-agent")

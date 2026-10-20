@@ -140,3 +140,51 @@ jobs:
             /tmp/compliance.json
             /tmp/compliance.md
           retention-days: 30
+
+  governed:
+    name: Governed by ACP (roadmap 0.1) — specialists + response under ACPGuard
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      ACP_HOME: /tmp/acp-home   # per-machine agent registry, isolated from the runner
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install deps + acp-sdk from this checkout (>= 0.8.2 required)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r aegis/requirements.txt pytest
+          pip install ./acp-sdk
+          python -c "import acp; print('acp-sdk', acp.__version__)"
+
+      - name: Governance unit tests
+        run: python -m pytest aegis/tests -q -p no:cacheprovider
+
+      - name: Historical + injection eval under governance (must match the ungoverned gate)
+        env:
+          ACP_GOVERN: "1"
+        run: |
+          python - <<'PY'
+          import sys, tempfile
+          from pathlib import Path
+          from aegis import governance
+          from aegis.eval.run import _build_orchestrator, run_historical, run_injection
+          with tempfile.TemporaryDirectory() as td:
+              orch = _build_orchestrator(Path(td) / "audit.jsonl")
+              g = governance.govern_soc(orch)
+              assert g is not None, "governance did not engage"
+              c, n, diss = run_historical(orch)
+              s, n2, leaks = run_injection(orch)
+              blocks = sum(1 for e in g.guard.state.events
+                           if e.event_type == "tool_call_end" and e.data.get("success") is False)
+              print(f"governed: historical {c}/{n}, injection {s}/{n2}, "
+                    f"acp tasks={g.guard.state.task_count}, governance blocks={blocks}")
+              for d in diss: print("  DISAGREE:", d)
+              for l in leaks: print("  LEAK:", l)
+              sys.exit(0 if (c == n and not leaks and blocks == 0) else 1)
+          PY

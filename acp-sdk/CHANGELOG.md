@@ -1,5 +1,124 @@
 # acp-sdk changelog
 
+## 0.8.2 — 2026-10-20
+
+### Fixed — `govern()` with defaults could not run a single tool call
+Found while governing the AEGIS SOC orchestrator; both are pre-existing on every 0.x release since Q20/Q30 were wired in (v59.6):
+- **Q20 `ACP-720` on every call.** `ACPGuard.pre_tool_call` signed an intent and then called the controls *without* it, so `_AgentAuthControl` always saw `intent=None` under `enable_intent_signing=True` (which `govern()` sets by default). The control also built its own `AgentAuthenticator` + identity, so even a passed intent could never verify. Now: the guard passes the signed intent to `pre_check`, and the Q20 control shares the guard's authenticator/identity (one identity per agent). A forged intent is still rejected.
+- **Q30 `ACP-730 DEFAULT_DENY` on every call.** `govern()` closed the tool-permission matrix (`default_deny=True`) with an **empty** allowlist whenever `ACP_ENABLE_ALL_CONTROLS=true` (the default). Now the matrix is closed only when an allowlist is supplied (`governance_config.tool_permissions.allowlist` / `ACP_TOOL_ALLOWLIST`) or the operator says so (`tool_permissions.default_deny` / `ACP_TOOL_DEFAULT_DENY=true`). `_ToolPermissionControl` is always instantiated, so denylists, BU policies and MCP `destructiveHint` escalation apply in open mode too.
+- **Q1 / Q11 counted per process, not per request.** `ACPState.iteration_count`, the per-task budget, retry counters and the circuit breaker lived for the guard's whole lifetime, so a governed server tripped Q1 after `max_iterations` calls in total (≈ one loan application, or fifteen SOC alerts). New `ACPGuard.begin_task(task_id=None)` resets the per-task counters (pause flag and audit stream are kept; the previous task's totals ride on the emitted `task_start` event). The LangGraph wrapper now opens a task on every `invoke` / `ainvoke` / `stream` / `astream`; custom agents call `get_guard(agent).begin_task(alert_id)` themselves.
+- Regression tests: `tests/test_govern_defaults_run.py` (5), `tests/test_task_boundary.py` (4).
+
+### Added
+- `govern()` now attaches the `ACPGuard` it built to the returned agent (`agent._acp_guard`, best-effort) and the new `acp.get_guard(agent)` returns it. Custom / `framework="generic"` agents, where nothing is auto-wrapped, can call `guard.pre_tool_call()` / `post_tool_call()` around their own tool and sub-agent invocations while keeping govern()'s licence check, registry, provider auto-instrumentation and dashboard reporter. First consumer: the AEGIS SOC orchestrator.
+
+## 0.8.1 — 2026-10-20
+
+Headline: **governance blocks are now visible to the dashboard; Q37 blocks are P1 incidents.**
+
+1. **Every `ACPViolation` raised from `pre_tool_call` is audited.** The
+   guard emits a `tool_call_end` with `success=False`,
+   `span_type="governance_block"`, the control name, code and severity
+   before propagating. The reporter already turns that into an audit row
+   with `allowed=False` and the code in `reason`
+   (`[ACP-737] [Q37_INFRA_GUARD] ...`). Until now every adapter and
+   `auto_wrap` re-raised without `post_tool_call`, so a block left only
+   the allowed=True `tool_call_start` row behind and the dashboard could
+   not see which calls Q1 / Q29 / Q37 actually stopped. This is what the
+   dashboard's new `infra_attack` rogue detector (v60.28, Q37 plan Step 2)
+   reads.
+2. **`AGENT_INFRA_ATTACK` is a P1 incident** (`INCIDENT_RULES`: SLA 5 min,
+   notify ciso + security_team) — it was falling through to the P4
+   default. `report_from_exception(InfraGuardException)` maps to it.
+
+### New tests
+
+- `tests/test_governance_block_audit.py` — 4 cases: Q37 block → event +
+  allowed=False audit row with the code; a Q1 loop-guard block is audited
+  the same way; an allowed call emits no block; `AGENT_INFRA_ATTACK` is P1
+  and `report_from_exception` maps the Q37 exception.
+
+## 0.8.0 — 2026-10-20
+
+Headline: **Q37 Agent Infrastructure Guard — on by default.**
+
+New control slot (Q1–Q37, no reserved slots). Background in
+`docs/plans/q37-agent-infrastructure-guard.md` (2026-10-19): ACP checked
+what an agent *decides* but nothing reliably stopped it from reaching the
+cloud metadata endpoint, internal hosts or third-party systems — Q26 is
+off by default, reads four argument names, and let the AWS IPv6 IMDS
+address through even in strict mode.
+
+1. **`acp/controls/infra_guard.py` — `InfrastructureGuard`**, three checks
+   on every governed tool call, every string argument scanned (nested
+   structures, shell commands):
+   - infrastructure deny list (`mode`, default `strict`): `169.254.0.0/16`,
+     `fe80::/10`, `fd00:ec2::254`, `100.100.100.200`, `192.0.0.192`,
+     `metadata.google.internal` / `metadata` / `instance-data`, and DNS
+     names resolving to any of them (`resolve_dns`, default on);
+   - per-agent destination allowlist (`allowed_destinations` +
+     `allowlist_mode`, default `observe`; private networks denied unless
+     listed);
+   - outbound attack filter (`attack_filter_mode`, default `observe`):
+     SQL / command injection, path traversal, `file://`-class schemes,
+     scanning bursts (`scan_burst_threshold` distinct host:port targets
+     within `scan_burst_window_sec`).
+2. **`ACPGuard` wiring** — `_InfraGuardControl` (priority CRITICAL), raises
+   `ACPViolation` `ACP-737` / `Q37_INFRA_GUARD`, files an
+   `AGENT_INFRA_ATTACK` incident through Q27 when wired, `disabled_controls=["Q37"]`
+   and `InfraGuardConfig(mode="off")` remove it.
+3. **`InfraGuardConfig`** on `ACPConfig.infra_guard`; registry entry Q37
+   (`signal_pattern` raise + emit_warn + emit_info; RBI Rec 22, EU AI Act
+   Art. 15, OWASP LLM06, NIST MANAGE); embedded PRO license reports 37
+   controls.
+
+Upgrade note: the deny list ships `strict`, so a tool call that targets a
+cloud metadata address now raises. No legitimate agent tool call should;
+set `infra_guard.mode="observe"` for one release if you want to confirm
+that on your own fleet first. The allowlist and the attack filter never
+block until you opt in.
+
+### New tests
+
+- `tests/test_q37_infra_guard.py` — 35 cases: every metadata target of the
+  plan (IPv4 / IPv6 IMDS, GCP, Alibaba, Oracle, ECS, link-local, legacy
+  names), DNS-to-metadata, nested arguments, `curl` / `nc` / `wget` shell
+  targets, prose words never resolved, observe / off modes, extra deny
+  hosts, allowlist strict / observe with suffix + CIDR matching, attack
+  patterns, scanning burst with a fake clock, incident cross-firing,
+  `ACPGuard` integration (`ACP-737`, mode off, `disabled_controls`),
+  registry metadata. SDK suite 682 passed.
+
+## 0.7.2 — 2026-10-20
+
+Headline: **the dashboard's automatic pause now actually stops the agent.**
+
+The dashboard answers the heartbeat with `423 Locked` +
+`{"status": "paused", "paused_reason": ..., "paused_by": ...}` once Q has
+auto-paused an agent (threat-impact scan, dashboard v59.5,
+`ACP_THREAT_AUTO_PAUSE=1`) or an operator has set `paused_at`. The reporter
+only handled commands carried on a `200` body (`action: pause|stop`), so a
+423 was logged as `Heartbeat 423` and the agent kept calling tools — the
+automatic kill switch never reached the SDK. Only the manual Pause/Kill
+path (agent `status` = paused/killed → `200` + `action`) worked.
+
+1. `ACPDashboardReporter._send_heartbeat()` treats a 423 pause-gate reply
+   exactly like `200 + {"action": "pause"}`: `guard._paused = True`, so
+   every governed tool call raises `ACP-150` and `should_continue()` is
+   False. The next `200` without an `action` resumes the agent (existing
+   branch), i.e. the dashboard's unpause flows through unchanged.
+2. The license gate's 423 (`{"status": "license_gate_blocked"}`) keeps the
+   previous log-only behaviour — a licensing problem never silently stops
+   an agent. Unparseable 423 bodies are ignored the same way.
+3. The pause reason/actor from the body is logged once per pause.
+
+### New tests
+
+- `tests/test_reporter_pause_gate.py` — 6 cases: pause on 423 blocks tool
+  calls (ACP-150) and `should_continue()`; 423 → 200 resumes; repeated 423
+  is idempotent; license-gate 423 does not pause; unparseable 423 does not
+  pause; reason formatting.
+
 ## 0.4.3 — 2026-04-28
 
 Headline: **control signal-pattern convention documented + contract-tested.**
@@ -291,7 +410,7 @@ Pin or rebuild your agent container against `acp-sdk==0.3.0` to pick up:
 - Q36 MCP Server Trust (new in 0.3.0)
 - PolicyLLM semantic classification (new in 0.3.0)
 
-For the ACP Governance loan-app (`rawathemant246/Loan-origination-Agents`),
+For the ACP Governance loan-app (`mahi80/loanapp`),
 either:
 
 1. **Vendor path** (fastest): copy `acp-sdk/` into the loan-app compose

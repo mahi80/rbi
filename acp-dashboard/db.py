@@ -1067,7 +1067,9 @@ class NotificationConfigModel(Base):
     __tablename__ = "notification_config"
 
     id = Column(String(32), primary_key=True, default="default")
-    slack_webhook_url = Column(String(512), default="")
+    # Reused for the id="enterprise_config" row to store the full enterprise
+    # config JSON — must be TEXT, was String(512) and truncated silently. See migration 050.
+    slack_webhook_url = Column(Text, default="")
     teams_webhook_url = Column(String(512), default="")
     telegram_bot_token = Column(String(256), default="")
     telegram_chat_id = Column(String(128), default="")
@@ -1889,6 +1891,54 @@ class EuAiActPackExportModel(Base):
             "incident_rows_included": self.incident_rows_included,
             "exported_at": self.exported_at.isoformat() if self.exported_at else None,
             "exported_by": self.exported_by,
+        }
+
+
+class IncidentReportModel(Base):
+    """CERT-In / regulator dispatch audit trail (alembic 049).
+
+    One row per dispatch attempt to a regulator endpoint. Day 2 of the
+    FM Sitharaman work stream — closes the "act" half of "identify and
+    act" by giving the bank a tamper-evident log that *every* material
+    incident's regulator dispatch was attempted (success or failure).
+
+    Webhook URL is hashed (not stored raw) because operators may bake
+    secret tokens into the URL — we audit the destination identity
+    without leaking the credential.
+
+    ``status`` vocabulary:
+      success                 — webhook returned 2xx
+      failed                  — webhook returned non-2xx OR network err
+      skipped_no_webhook      — ACP_CERT_IN_WEBHOOK_URL not configured
+      skipped_below_threshold — incident severity below dispatch threshold
+    """
+
+    __tablename__ = "incident_reports"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"IR-{uuid.uuid4().hex[:8]}")
+    incident_id = Column(String(64), nullable=False, index=True)
+    regulator = Column(String(32), nullable=False, index=True)
+    webhook_hash = Column(String(64), nullable=True)
+    status = Column(String(16), nullable=False)
+    http_status = Column(Integer, nullable=True)
+    response_excerpt = Column(Text, nullable=True)
+    payload_json = Column(Text, nullable=True)
+    error_excerpt = Column(Text, nullable=True)
+    dispatched_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    dispatched_by = Column(String(128), nullable=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "incident_id": self.incident_id,
+            "regulator": self.regulator,
+            "webhook_hash": self.webhook_hash,
+            "status": self.status,
+            "http_status": self.http_status,
+            "response_excerpt": self.response_excerpt,
+            "error_excerpt": self.error_excerpt,
+            "dispatched_at": self.dispatched_at.isoformat() if self.dispatched_at else None,
+            "dispatched_by": self.dispatched_by,
         }
 
 

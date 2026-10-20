@@ -116,6 +116,23 @@ export default function AgentRuntimeMonitor() {
   const navigate = useNavigate();
   const { data, isLoading, error } = useRuntimeMonitor(agentId || '', subAgentName);
 
+  // v59.5: pause-state banner (polls every 15 s). These hooks MUST be called
+  // before the isLoading/error early-returns below — otherwise a render that
+  // takes the error branch calls fewer hooks than a prior successful render,
+  // which React rejects with error #310 ("rendered fewer hooks than expected").
+  // Rules of Hooks: hooks run unconditionally, before any conditional return.
+  const queryClient = useQueryClient();
+  const { data: pauseState } = useQuery<{
+    agent_id: string; paused: boolean;
+    paused_at: string | null; paused_reason: string; paused_by: string;
+  }>({
+    queryKey: ['pause-state', agentId],
+    queryFn: () => api.get(`/api/agents/${agentId}/pause-state`).then(r => r.data),
+    enabled: !!agentId,
+    refetchInterval: 15000,
+    retry: false,
+  });
+
   if (isLoading) {
     return <div style={{ textAlign: 'center', padding: 80 }}><Spin size="large" /><br /><Text type="secondary">Loading runtime monitor...</Text></div>;
   }
@@ -132,21 +149,6 @@ export default function AgentRuntimeMonitor() {
 
   const { agent, controls, recent_audit, recent_traces, metrics } = data;
   const displayName = subAgentName || agent?.name || 'Agent';
-
-  // v59.5: pause-state banner. Polls every 15 s so a Q-driven auto-pause
-  // (hourly tick + Watch-tab alert) shows up here within seconds of the
-  // operator landing on this page.
-  const queryClient = useQueryClient();
-  const { data: pauseState } = useQuery<{
-    agent_id: string; paused: boolean;
-    paused_at: string | null; paused_reason: string; paused_by: string;
-  }>({
-    queryKey: ['pause-state', agentId],
-    queryFn: () => api.get(`/api/agents/${agentId}/pause-state`).then(r => r.data),
-    enabled: !!agentId,
-    refetchInterval: 15000,
-    retry: false,
-  });
 
   const handleUnpause = () => {
     let rationale = '';

@@ -41,6 +41,8 @@ Rows are the 35 ACP controls (Q1-Q35). Columns are the four compliance framework
 | **Q33** | Rate Limiter | `SemanticRateLimiter` | Operations | Rec 21 | — | LLM04 Model DoS | — | — |
 | **Q34** | Confidentiality | `ConfidentialityClassifier` | Security | Rec 16 | — | LLM06 Sensitive Info | GOVERN | Accountability & governance |
 | **Q35** | Data Flow | `DataFlowController` | Compliance | Rec 20 | Article 10 | — | — | — |
+| **Q36** | MCP Server Trust | `MCPServerTrust` | Security | Rec 21 | Article 15 | LLM05 Supply Chain | GOVERN | Safety, security, robustness |
+| **Q37** | Infrastructure Guard | `InfrastructureGuard` | Security | Rec 22 | Article 15 | LLM06 Excessive Agency | MANAGE | Safety, security, robustness |
 
 ---
 
@@ -529,6 +531,38 @@ Cross-BU / cross-border data flow tracking + consent enforcement.
 | EU AI Act | Article 10 |
 
 **Aliases**: `_DataFlowControl`
+
+### Q36 — MCP Server Trust (`MCPServerTrust`)
+
+**Category**: Security
+
+MCP server TOFU pinning, manifest-drift detection, allowlist enforcement.
+
+| Framework | Mapping |
+|---|---|
+| RBI FREE-AI | Rec 21 |
+| EU AI Act | Article 15 |
+| OWASP LLM Top 10 | LLM05 Supply Chain |
+| NIST AI RMF | GOVERN |
+| UK AI Framework | Safety, security, robustness |
+
+**Aliases**: `_MCPServerTrustControl`
+
+### Q37 — Infrastructure Guard (`InfrastructureGuard`)
+
+**Category**: Security
+
+Cloud-metadata / link-local deny, per-agent destination allowlist, outbound attack filter.
+
+| Framework | Mapping |
+|---|---|
+| RBI FREE-AI | Rec 22 |
+| EU AI Act | Article 15 |
+| OWASP LLM Top 10 | LLM06 Excessive Agency |
+| NIST AI RMF | MANAGE |
+| UK AI Framework | Safety, security, robustness |
+
+**Aliases**: `_InfraGuardControl`
 
 
 _Generated with scripts/build_control_matrix.py from `acp.controls.CONTROL_REGISTRY` (single source of truth)._

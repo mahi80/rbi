@@ -6,7 +6,7 @@
 - **Public repo `mahi80/AgentControl`**: being deleted, will rebuild after credit card agent is done
 
 ## Architecture
-- `acp-sdk/` — 32 active governance controls (Q1-Q35 with 5 reserved slots: Q6, Q20, Q25, Q26, Q27), 9 protocol adapters (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI), Terraform scanner
+- `acp-sdk/` — 36 active governance controls (Q1-Q36, no reserved slots — see `acp-sdk/acp/controls/_meta.py::CONTROL_REGISTRY`), 9 protocol adapters (LangGraph, CrewAI, MCP, A2A, Azure, Bedrock, Databricks, Copilot, OpenAI), Terraform scanner
 - `acp-dashboard/` — FastAPI backend + React 19 frontend (32 pages, 0 TS errors)
 - `acp-license-server/` — License generation (RSA-4096), NOT shared with clients
 - `acp-evolve/` — Genetic algorithm evolution (on feat/evolution-ui branch, not merged)
@@ -14,14 +14,14 @@
 - `.github/workflows/acp-verifier.yml` — CI gate (pytest + 8-framework matrix)
 
 ## Live Deployments (current as of May 1, 2026)
-- **ACP Dashboard**: `https://dashboard.acpgovernance.com` (vm-mirofish, 20.219.134.205, **Standard_B4ms** [4 vCPU / 16 GB], image `acpgovernance/acp:v60.14-monolith` since 2026-04-30 23:45 UTC — Q Smart Interview shipped (PR #55): conversational configurator that interviews the operator in 3-5 questions and pre-fills the OnboardAgent or RegisterOrganization form. Two chapter dispatches (`onboard` + `organization-setup`); 3 onboarding profiles (smooth/standard/strict) layered with money / public-facing / swarm / Annex III signal-driven adjustments; Article 5 prohibited match → hard refuse; self-review loop runs proposed config back through `analyze_form()` and auto-fixes BLOCKs before showing the recommendation. New endpoint `POST /api/ai/q/smart-interview`. Previous live image was `v60.13-monolith`; before that `v60.2-monolith` was the EU AI Act Compliance Pack release. alembic head still `044`.
+- **ACP Dashboard**: `https://dashboard.acpgovernance.com` (vm-mirofish, 20.219.134.205, **Standard_B4ms** [4 vCPU / 16 GB], image `acpgovernance/acp:v60.27-monolith` — current live. PR #69 (v60.27): `/admin/users` Add-user modal now writes a `login_allowlist` row by default on create via a new "Also add to login allowlist" switch (default ON, create mode only). Closes the orthogonal-gates UX trap where admins kept setting user roles but forgetting the allowlist tab, leaving the user "access denied" at OAuth sign-in. Previous live image was `v60.26-monolith` — PR #67 BU active toggle persistence fix: alembic **050** widens `notification_config.slack_webhook_url` to `TEXT` (was `varchar(512)` silently truncating the enterprise config JSON for the `id="enterprise_config"` row → POST `/api/enterprise/config` was rejected by Postgres but the handler returned 200 with `{"error": ...}` so the FE showed a fake "Configuration saved" toast and the toggle never persisted; q_journey, cert_in_reporter, and rbi_free_ai_pack/evidence were also silently consuming truncated JSON). POST handler now returns proper 5xx on exception. FE shows a confirmation modal when deactivating a BU that has running agents (LEN-LOA-01 under Lending triggers it). Before v60.26: v60.25 = Day 3 of FM Sitharaman work stream (per-vendor risk dashboard). CLAUDE.md was stale through `v60.15`–`v60.25` — those minor versions aren't documented here individually; check git log on main if you need the history. alembic head still `050`.
 - **Monitoring**: `https://monitor.acpgovernance.com` (acp-monitoring, 168.62.160.14, B2s — Grafana + Langfuse + Prometheus)
 - **License Server**: `https://license.acpgovernance.com` (AWS EC2, 34.233.166.175)
 - **Database**: `acp-postgres` container on vm-mirofish (Postgres 16-alpine; cutover from Azure Managed Flexible Server completed 2026-04-26 16:18 UTC). Azure Managed PG `acp-postgres-db` retained 24–48 h as rollback safety net, then **DELETED 2026-04-29** (3 days post-cutover, zero issues).
 - **Redis**: still on Azure Cache for Redis (`acp-redis-cache.redis.cache.windows.net`). Migration to local container deferred — out of scope for the 2026-04-26 PG cutover.
 
 ## Deleted (April 16, 2026)
-- Loan AKS cluster + all loan infrastructure (rg-loan-underwriting-dev) — code preserved at `rawathemant246/Loan-origination-Agents:acp/govern-`
+- Loan AKS cluster + all loan infrastructure (rg-loan-underwriting-dev) — loan-app code now lives at `mahi80/loanapp` (migrated 2026-05-06 from the upstream private repo `rawathemant246/Loan-origination-Agents:acp/govern-`; history was squashed at import to scrub committed Google OAuth secrets)
 - NiveshAI standalone VM (20.116.221.81) — NiveshAI API still runs as Docker container on vm-mirofish:5001
 - FacilitationServer, cvbuilder-vm-prod, acp-platform-vm, JobCrawler, devbhoomi, soemticsearch, tf-ds-win11
 - Old duplicate PostgreSQL (acp-dashboard-db in cv_builder RG)
@@ -74,7 +74,7 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 - Disable auto-shutdown: `az vm auto-shutdown -g RG-ACP-DASHBOARD -n vm-mirofish --off`
 
 ## Key Facts
-- 33 active governance controls across Q1-Q36 (Q26/Q27 reserved; Q36 MCPServerTrust shipped 2026-04-23 in v45)
+- 36 active governance controls across Q1-Q36 (v59.6 wired Q20/Q25/Q26/Q27/Q36 into ACPGuard; Q26 = DataResidencyGuard, Q27 = IncidentManager)
 - **v59.0 Q onboarding advisor (2026-04-26)**: `POST /api/ai/q/onboarding-advice` — debounced rules engine that warns operators in real time during agent onboarding (10 rules, sacred-set guarded, audit row on BLOCK). Frontend right-rail in `OnboardAgent.tsx`. Smoke-tested live at 17:24 UTC.
 - **v59.1 RBI Rec 14 hard-prerequisite (2026-04-26 17:35)**: endpoint now BLOCKs onboarding if `AIPolicyModel.count() == 0` (CISO/board must create AI Policy at `/ai-policy` first). Plus clearer plain-English messages on R001/R002/R004/R006/R007/R008.
 - **v59.2 review-pass fixes (2026-04-26 17:49)**: dismissed BLOCK now audited (`reason='OPERATOR DISMISSED BLOCK ...'` — regulator sees the override); navigate-actions open in new tab (preserves form state); debounce cleanup on unmount; Q-offline indicator on panel header; 50 KB snapshot size cap (413 on overflow, verified live).
