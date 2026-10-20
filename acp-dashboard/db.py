@@ -2086,6 +2086,123 @@ class LoginAllowlistModel(Base):
         }
 
 
+class SocEvidenceChainModel(Base):
+    """AEGIS evidence chain, persisted (alembic 051 — roadmap Phase 0.3).
+
+    One row per ``EvidenceChain`` the SOC orchestrator finalised. The
+    walking skeleton kept these only in a hash-chained JSONL file on the
+    agent host (``aegis/agents/shared/audit.py``); the agent now ships
+    each chain here too, so investigations survive restarts, are
+    queryable by alert / verdict / agent, and become the dataset for the
+    self-evolving loop (Phase 3). ``integrity_hash`` is the agent-side
+    chain hash (unique → ingestion is idempotent); ``prev_hash`` lets the
+    dashboard verify the agent's chain end to end. ``chain_json`` is the
+    full chain, capped at ingestion.
+    """
+    __tablename__ = "soc_evidence_chains"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"EC-{uuid.uuid4().hex[:12]}")
+    integrity_hash = Column(String(64), nullable=False, unique=True, index=True)
+    prev_hash = Column(String(64), nullable=True)
+    agent_id = Column(String(128), nullable=True, index=True)
+    agent_name = Column(String(255), default="")
+    bu = Column(String(64), default="", index=True)
+    alert_id = Column(String(128), default="", index=True)
+    investigated_by = Column(String(128), default="", index=True)
+    verdict = Column(String(32), default="", index=True)
+    confidence = Column(Float, default=0.0)
+    specialists_json = Column(Text, default="[]")
+    action_types = Column(String(512), default="")
+    evidence_count = Column(Integer, default=0)
+    governance_blocked = Column(Boolean, default=False, index=True)
+    source = Column(String(32), default="aegis", index=True)
+    chain_json = Column(Text, default="{}")
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+    def to_dict(self, include_chain: bool = False) -> dict:
+        d = {
+            "id": self.id,
+            "integrity_hash": self.integrity_hash,
+            "prev_hash": self.prev_hash,
+            "agent_id": self.agent_id,
+            "agent_name": self.agent_name,
+            "bu": self.bu,
+            "alert_id": self.alert_id,
+            "investigated_by": self.investigated_by,
+            "verdict": self.verdict,
+            "confidence": self.confidence,
+            "specialists": _loads(self.specialists_json),
+            "action_types": [a for a in (self.action_types or "").split(",") if a],
+            "evidence_count": self.evidence_count,
+            "governance_blocked": bool(self.governance_blocked),
+            "source": self.source,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+        if include_chain:
+            d["chain"] = _loads(self.chain_json)
+        return d
+
+
+class SocProposalModel(Base):
+    """AEGIS meta-agent proposal, persisted (alembic 051 — roadmap Phase 0.3).
+
+    The meta-agent's ``ProposalQueue`` (hash-chained JSONL) is the only
+    artifact it writes; humans accept or reject entries there. Rows here
+    mirror each queued entry so the HITL decision can be taken in the
+    dashboard and audited (``SOC_PROPOSAL_ACCEPTED`` / ``_REJECTED`` audit
+    rows), and so the accepted set becomes the "antivirus definitions"
+    history. ``integrity_hash`` is the queue's chain hash (unique).
+    """
+    __tablename__ = "soc_proposals"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"SP-{uuid.uuid4().hex[:12]}")
+    integrity_hash = Column(String(64), nullable=False, unique=True, index=True)
+    prev_hash = Column(String(64), nullable=True)
+    agent_id = Column(String(128), nullable=True, index=True)
+    agent_name = Column(String(255), default="")
+    bu = Column(String(64), default="", index=True)
+    proposal_id = Column(String(128), default="", index=True)
+    title = Column(String(512), default="")
+    target = Column(String(255), default="")
+    status = Column(String(32), default="pending_hitl", index=True)
+    validation_passed = Column(Boolean, nullable=True)
+    proposal_json = Column(Text, default="{}")
+    validation_json = Column(Text, default="{}")
+    decided_by = Column(String(255), default="")
+    decided_at = Column(DateTime, nullable=True)
+    rationale = Column(Text, default="")
+    source = Column(String(32), default="aegis", index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+    def to_dict(self, include_payload: bool = False) -> dict:
+        d = {
+            "id": self.id,
+            "integrity_hash": self.integrity_hash,
+            "prev_hash": self.prev_hash,
+            "agent_id": self.agent_id,
+            "agent_name": self.agent_name,
+            "bu": self.bu,
+            "proposal_id": self.proposal_id,
+            "title": self.title,
+            "target": self.target,
+            "status": self.status,
+            "validation_passed": self.validation_passed,
+            "decided_by": self.decided_by,
+            "decided_at": self.decided_at.isoformat() if self.decided_at else None,
+            "rationale": self.rationale,
+            "source": self.source,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+        if include_payload:
+            d["proposal"] = _loads(self.proposal_json)
+            d["validation"] = _loads(self.validation_json)
+        return d
+
+
 def _loads(raw: str | None) -> dict | list:
     """Defensive json.loads for Text columns holding JSON — used by v46 models."""
     if not raw:

@@ -51,13 +51,13 @@ that cannot enforce is a faster report); fine-tune last (it needs the data the l
 | # | Step | Where | Status |
 |---|---|---|---|
 | 0.1 | **Govern AEGIS with ACP.** `aegis/governance.py` (env-gated, import-guarded like `loanapp/src/graph/governance.py`): one `ACPGuard` per orchestrator, `pre_tool_call`/`post_tool_call` around every specialist `investigate()` (hook in `defensive_investigate`) and every `ResponseAgent` action; agent code `SOC-AGENTQ-01`, BU `Security`, TIER_2, budget per alert; reporter heartbeat + pause-gate = kill switch; Q37 stops a specialist from touching infra. Smoke test runs the historical eval under a guard with a fake dashboard. | `aegis/governance.py`, `aegis/tests/test_governance.py`, `aegis-ci.yml` job `governed` | `[x]` **PR #99 merged** 2026-10-20 (`aeee88d`, merge commit) after **#98** (sdk 0.8.2) landed on `main`. Governed eval 37/37 + 9/9, 46 ACP tasks, 0 blocks |
-| 0.2 | **HITL → dashboard.** `_print_hitl_card` → `aegis/hitl/dashboard.py::DashboardHITL`: card filed as a dashboard **approval** (`POST /api/approvals/create`, the queue/page the business agents use), decision polled back by `ResponseAgent.sync_hitl()` → `approve()` under the guard; rejections never execute. Dashboard side: approve/reject now write `HITL_APPROVAL_GRANTED/REJECTED` audit rows with decider email, role, rationale (they never did before — `agent_store.log_audit` did not exist) and accept `{rationale}` / `{reason}` bodies. Verified live end-to-end on a local dashboard. | `aegis/hitl/`, `aegis/agents/response/agent.py`, `aegis/main.py`, `acp-dashboard/hitl_audit.py`, `app.py` approve/reject | `[~]` **PR #100** (dashboard → `main`) + **PR #101** (AEGIS → `Agentic_Endpoint_AEGIS`, merge commit) open |
-| 0.3 | **Persist.** `EvidenceChain` + `ProposalQueue` to `acp-postgres` (new tables, alembic 051+), keep the jsonl writer as an export. | `aegis/agents/shared/evidence_chain.py`, `aegis/meta_agent/queue.py`, `acp-dashboard/alembic/` | `[ ]` |
+| 0.2 | **HITL → dashboard.** `_print_hitl_card` → `aegis/hitl/dashboard.py::DashboardHITL`: card filed as a dashboard **approval** (`POST /api/approvals/create`, the queue/page the business agents use), decision polled back by `ResponseAgent.sync_hitl()` → `approve()` under the guard; rejections never execute. Dashboard side: approve/reject now write `HITL_APPROVAL_GRANTED/REJECTED` audit rows with decider email, role, rationale (they never did before — `agent_store.log_audit` did not exist) and accept `{rationale}` / `{reason}` bodies. Verified live end-to-end on a local dashboard. | `aegis/hitl/`, `aegis/agents/response/agent.py`, `aegis/main.py`, `acp-dashboard/hitl_audit.py`, `app.py` approve/reject | `[x]` **#100** (`e95c971` → main) + **#101** (`c9f4cc6` → AEGIS) merged 2026-10-21 |
+| 0.3 | **Persist.** Dashboard tables `soc_evidence_chains` + `soc_proposals` (alembic **051**), `/api/soc/*` endpoints, `soc_store.py` (idempotent on the agent-side `integrity_hash`, `prev_hash` kept, capped, proposal decisions audited as `SOC_PROPOSAL_ACCEPTED/REJECTED`). AEGIS `aegis/persist/DashboardSink` hooked into `AuditLog` + `ProposalQueue` (background queue, never blocks/raises; JSONL stays the local record). Verified live: 18 chains, all links resolve, proposal persisted. | `acp-dashboard/soc_store.py`, `alembic/versions/051_*.py`, `aegis/persist/`, `aegis/agents/shared/audit.py`, `aegis/meta_agent/queue.py` | `[~]` **PR #102** (dashboard → main) + **PR #103** (AEGIS, merge commit) open |
 | 0.4 | **Eval as CI gate.** `aegis-ci.yml` jobs `evals` + `governed` (merged in #99). **Baseline (stub mode, 2026-10-20): historical 37/37, injection 9/9** — the README's 9/9 + 5/5 is older. | `.github/workflows/aegis-ci.yml` | `[x]` |
 | 0.5 | **Missing consumers:** Microsoft Sentinel (KQL pull) + WAF event export (Imperva / F5). MISP / RF / Tenable / Splunk exist. | `aegis/agents/threat_intel/`, new `aegis/ingest/` | `[ ]` |
 | 0.6 | **Promote `aegis/` to `main`** as its own package once 0.1–0.4 are green; `aegis-ci.yml` keeps gating it. | — | `[ ]` |
 
-**Exit criterion:** one governed SOC agent (`SOC-AGENTQ-01`) visible in the dashboard with heartbeats, its HITL cards arriving as incidents, eval gate green.
+**Exit criterion:** one governed SOC agent (`SOC-AGENTQ-01`) visible in the dashboard with heartbeats, its HITL cards arriving as dashboard approvals, its evidence chains persisted, eval gate green. (0.1–0.3 done → remaining: 0.5 consumers, 0.6 promotion.)
 
 ## Phase 1 — vendor enforcement connectors ("detect → neutralize")
 
@@ -126,6 +126,11 @@ The live LEN-LOA-01 runs an older SDK (unaffected); loanapp `main` (PR #1, not d
 would have hit 1–2 on its first node and 3 on its second application. **Deploying the
 governed loan app needs the SDK pin in `loanapp/requirements-governance.txt` bumped to
 the 0.8.2 commit.**
+
+## Phase 0.3 facts for the next session
+- First `v60.28` deploy must run `alembic upgrade head` → **051** (two new tables, no data migration).
+- Proposal decisions are **human-only** (`require_role(..., human_only=True)`, same as unpause): an API key cannot accept a proposal, so the local auth-off dashboard answers 401 on `/api/soc/proposals/{id}/decide` — expected; the logic is unit-tested in `test_soc_store.py`.
+- Idempotency is per queue entry hash: re-running the meta-agent appends a new queue entry (new hash) → new row; a retried POST of the same entry → `exists`.
 
 ## Decision log
 

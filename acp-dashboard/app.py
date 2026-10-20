@@ -1596,6 +1596,147 @@ async def dlp_stats():
         }
 
 
+# ── SOC persistence (AEGIS roadmap 0.3): evidence chains + proposals ──
+
+def _soc_agent_id(body: dict) -> str | None:
+    """Resolve the shipping agent's dashboard id from the body (agent_id, or
+    agent_name/agent_code lookup) so chains join to the governed SOC agent."""
+    aid = str(body.get("agent_id") or "").strip()
+    if aid:
+        return aid[:128]
+    name = str(body.get("agent_name") or "").strip()
+    code = str(body.get("agent_code") or "").strip().upper()
+    if not (name or code):
+        return None
+    try:
+        with _db_session() as s:
+            q = s.query(AgentModel)
+            row = q.filter(AgentModel.agent_code == code).first() if code and hasattr(AgentModel, "agent_code") else None
+            if row is None and name:
+                row = q.filter(AgentModel.name == name).order_by(AgentModel.created_at.desc()).first()
+            return row.id if row else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@app.post("/api/soc/chains", dependencies=[Depends(require_api_key)])
+async def soc_ingest_chain(request: Request):
+    """AEGIS ships every finalised EvidenceChain here (idempotent on integrity_hash)."""
+    import soc_store
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+    try:
+        with _db_session() as s:
+            row, result = soc_store.ingest_chain(s, body, agent_id=_soc_agent_id(body))
+            if row is None:
+                return JSONResponse({"error": str(result)}, status_code=400)
+            s.commit()
+            return {"status": "created" if result else "exists", "id": row.id,
+                    "integrity_hash": row.integrity_hash}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[soc] chain ingest failed: {e}", exc_info=True)
+        return JSONResponse({"error": "ingest failed"}, status_code=500)
+
+
+@app.get("/api/soc/chains", dependencies=[Depends(require_api_key)])
+async def soc_list_chains(limit: int = 100, alert_id: str | None = None,
+                          verdict: str | None = None, agent_id: str | None = None,
+                          governance_blocked: bool | None = None):
+    import soc_store
+    try:
+        with _db_session() as s:
+            rows = soc_store.list_chains(s, limit=limit, alert_id=alert_id, verdict=verdict,
+                                         agent_id=agent_id, governance_blocked=governance_blocked)
+            return {"chains": [r.to_dict() for r in rows], "stats": soc_store.chain_stats(s)}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+
+
+@app.get("/api/soc/chains/{chain_id}", dependencies=[Depends(require_api_key)])
+async def soc_get_chain(chain_id: str):
+    from db import SocEvidenceChainModel
+    try:
+        with _db_session() as s:
+            row = s.get(SocEvidenceChainModel, chain_id)
+            if row is None:
+                row = s.query(SocEvidenceChainModel).filter(
+                    SocEvidenceChainModel.integrity_hash == chain_id.lower()).first()
+            if row is None:
+                return JSONResponse({"error": "not found"}, status_code=404)
+            return row.to_dict(include_chain=True)
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+
+
+@app.post("/api/soc/proposals", dependencies=[Depends(require_api_key)])
+async def soc_ingest_proposal(request: Request):
+    """AEGIS meta-agent ships every queued proposal here (idempotent on integrity_hash)."""
+    import soc_store
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+    try:
+        with _db_session() as s:
+            row, result = soc_store.ingest_proposal(s, body, agent_id=_soc_agent_id(body))
+            if row is None:
+                return JSONResponse({"error": str(result)}, status_code=400)
+            s.commit()
+            return {"status": "created" if result else "exists", "id": row.id,
+                    "proposal_status": row.status}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[soc] proposal ingest failed: {e}", exc_info=True)
+        return JSONResponse({"error": "ingest failed"}, status_code=500)
+
+
+@app.get("/api/soc/proposals", dependencies=[Depends(require_api_key)])
+async def soc_list_proposals(status: str | None = None, limit: int = 100, include_payload: bool = False):
+    import soc_store
+    try:
+        with _db_session() as s:
+            rows = soc_store.list_proposals(s, status=status, limit=limit)
+            return {"proposals": [r.to_dict(include_payload=include_payload) for r in rows]}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+
+
+@app.post("/api/soc/proposals/{proposal_id}/decide",
+          dependencies=[require_role("admin", "cio", "bu_head", human_only=True)])
+async def soc_decide_proposal(proposal_id: str, request: Request):
+    """Human accepts/rejects a meta-agent proposal; the decision is audited."""
+    import soc_store
+    user, role = _get_user_role(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    decision = str(body.get("decision", "")).lower()
+    rationale = str(body.get("rationale", ""))[:500]
+    try:
+        with _db_session() as s:
+            row, err = soc_store.decide_proposal(
+                s, proposal_id, decision=decision,
+                decided_by=str(user.get("email") or user.get("name") or "anonymous")[:255],
+                role=str(role)[:32], rationale=rationale,
+            )
+            if row is None:
+                return JSONResponse({"error": err}, status_code=404 if err == "not found" else 400)
+            s.commit()
+            return {"ok": True, "proposal": row.to_dict()}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+
+
 # ── Incidents ───────────────────────────────────────────────
 
 @app.get("/api/incidents", dependencies=[Depends(require_api_key)])

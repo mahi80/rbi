@@ -1,0 +1,251 @@
+"""SOC persistence — evidence chains + meta-agent proposals (roadmap 0.3).
+
+The AEGIS agent ships every finalised ``EvidenceChain`` and every queued
+meta-agent proposal to the dashboard (``POST /api/soc/chains`` and
+``/api/soc/proposals``). This module is the storage/decision logic those
+endpoints call; it is unit-tested against in-memory SQLite like the rest
+of the dashboard modules.
+
+Rules
+- Ingestion is **idempotent on the agent-side ``integrity_hash``**: a
+  retried POST returns the existing row and ``created=False``.
+- Bodies are **validated and capped**: a hostile or buggy agent cannot
+  write a megabyte chain or an arbitrary verdict string.
+- A proposal decision writes an ``AuditModel`` row
+  (``SOC_PROPOSAL_ACCEPTED`` / ``SOC_PROPOSAL_REJECTED``) with decider,
+  role and rationale — same shape as HITL approval rows (``hitl_audit``).
+- Nothing here raises for a malformed body; it returns ``(None, error)``
+  so the endpoint can answer 400.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime
+from typing import Any, Optional
+
+from db import AuditModel, SocEvidenceChainModel, SocProposalModel
+
+logger = logging.getLogger(__name__)
+
+VERDICTS = ("benign", "suspicious", "malicious", "uncertain")
+PROPOSAL_STATUSES = ("pending_hitl", "accepted", "rejected", "applied", "archived")
+CHAIN_JSON_CAP = 256 * 1024        # 256 KB per chain
+PROPOSAL_JSON_CAP = 128 * 1024
+_HASH_LEN = 64
+
+TOOL_PROPOSAL_ACCEPTED = "SOC_PROPOSAL_ACCEPTED"
+TOOL_PROPOSAL_REJECTED = "SOC_PROPOSAL_REJECTED"
+SPAN_TYPE = "soc_proposal"
+
+
+# ----------------------------------------------------------------- helpers --
+
+def _s(v: Any, cap: int) -> str:
+    return str(v if v is not None else "")[:cap]
+
+
+def _hash_ok(h: Any) -> bool:
+    return isinstance(h, str) and len(h) == _HASH_LEN and all(c in "0123456789abcdef" for c in h.lower())
+
+
+def _dt(v: Any) -> Optional[datetime]:
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).replace(tzinfo=None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _json_text(obj: Any, cap: int) -> tuple[str, bool]:
+    """Serialise ``obj``; returns (text, truncated)."""
+    text = json.dumps(obj, default=str, separators=(",", ":"))
+    if len(text) <= cap:
+        return text, False
+    return json.dumps({"_truncated": True, "_original_bytes": len(text)}), True
+
+
+# ------------------------------------------------------------------ chains --
+
+def ingest_chain(session, body: dict, *, agent_id: str | None = None) -> tuple[Optional[SocEvidenceChainModel], Any]:
+    """Store one evidence chain. Returns ``(row, created)`` or ``(None, error)``."""
+    if not isinstance(body, dict):
+        return None, "body must be a JSON object"
+    chain = body.get("chain")
+    if not isinstance(chain, dict):
+        return None, "chain (object) is required"
+    integrity_hash = str(chain.get("integrity_hash") or body.get("integrity_hash") or "").lower()
+    if not _hash_ok(integrity_hash):
+        return None, "integrity_hash must be a 64-hex sha256"
+    prev_hash = str(body.get("prev_hash") or "").lower() or None
+    if prev_hash is not None and not _hash_ok(prev_hash):
+        return None, "prev_hash must be a 64-hex sha256"
+    verdict = _s(chain.get("verdict"), 32).lower()
+    if verdict not in VERDICTS:
+        return None, f"verdict must be one of {VERDICTS}"
+    try:
+        confidence = float(chain.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        return None, "confidence must be a number"
+    confidence = max(0.0, min(1.0, confidence))
+
+    existing = session.query(SocEvidenceChainModel).filter(
+        SocEvidenceChainModel.integrity_hash == integrity_hash
+    ).first()
+    if existing is not None:
+        return existing, False
+
+    specialists = chain.get("specialist_invocations") or []
+    if not isinstance(specialists, list):
+        specialists = []
+    actions = chain.get("recommended_actions") or []
+    action_types = [str(a.get("action_type", ""))[:32] for a in actions if isinstance(a, dict)]
+    evidence = chain.get("evidence") or []
+    metadata = chain.get("metadata") if isinstance(chain.get("metadata"), dict) else {}
+    chain_text, truncated = _json_text(chain, CHAIN_JSON_CAP)
+    if truncated:
+        logger.warning("[soc] chain %s for alert %s exceeded %d bytes; stored truncated marker",
+                       integrity_hash[:12], chain.get("alert_id"), CHAIN_JSON_CAP)
+
+    row = SocEvidenceChainModel(
+        integrity_hash=integrity_hash,
+        prev_hash=prev_hash,
+        agent_id=_s(agent_id or body.get("agent_id"), 128) or None,
+        agent_name=_s(body.get("agent_name"), 255),
+        bu=_s(body.get("bu"), 64),
+        alert_id=_s(chain.get("alert_id"), 128),
+        investigated_by=_s(chain.get("investigated_by"), 128),
+        verdict=verdict,
+        confidence=confidence,
+        specialists_json=json.dumps([str(x)[:64] for x in specialists][:32]),
+        action_types=",".join(action_types)[:512],
+        evidence_count=len(evidence) if isinstance(evidence, list) else 0,
+        governance_blocked=bool(metadata.get("governance_block")),
+        source=_s(body.get("source") or "aegis", 32),
+        chain_json=chain_text,
+        started_at=_dt(chain.get("started_at")),
+        completed_at=_dt(chain.get("completed_at")),
+    )
+    session.add(row)
+    session.flush()
+    return row, True
+
+
+def list_chains(session, *, limit: int = 100, alert_id: str | None = None,
+                verdict: str | None = None, agent_id: str | None = None,
+                governance_blocked: bool | None = None) -> list[SocEvidenceChainModel]:
+    q = session.query(SocEvidenceChainModel)
+    if alert_id:
+        q = q.filter(SocEvidenceChainModel.alert_id == alert_id)
+    if verdict:
+        q = q.filter(SocEvidenceChainModel.verdict == verdict.lower())
+    if agent_id:
+        q = q.filter(SocEvidenceChainModel.agent_id == agent_id)
+    if governance_blocked is not None:
+        q = q.filter(SocEvidenceChainModel.governance_blocked.is_(governance_blocked))
+    return q.order_by(SocEvidenceChainModel.created_at.desc()).limit(max(1, min(int(limit), 500))).all()
+
+
+def chain_stats(session) -> dict:
+    rows = session.query(SocEvidenceChainModel.verdict, SocEvidenceChainModel.governance_blocked).all()
+    by_verdict: dict[str, int] = {}
+    blocked = 0
+    for verdict, gb in rows:
+        by_verdict[verdict or ""] = by_verdict.get(verdict or "", 0) + 1
+        blocked += 1 if gb else 0
+    return {"total": len(rows), "by_verdict": by_verdict, "governance_blocked": blocked}
+
+
+# --------------------------------------------------------------- proposals --
+
+def ingest_proposal(session, body: dict, *, agent_id: str | None = None) -> tuple[Optional[SocProposalModel], Any]:
+    """Store one queued proposal entry. Returns ``(row, created)`` or ``(None, error)``."""
+    if not isinstance(body, dict):
+        return None, "body must be a JSON object"
+    proposal = body.get("proposal")
+    if not isinstance(proposal, dict):
+        return None, "proposal (object) is required"
+    validation = body.get("validation") if isinstance(body.get("validation"), dict) else {}
+    integrity_hash = str(body.get("integrity_hash") or "").lower()
+    if not _hash_ok(integrity_hash):
+        return None, "integrity_hash must be a 64-hex sha256"
+    prev_hash = str(body.get("prev_hash") or "").lower() or None
+    if prev_hash is not None and not _hash_ok(prev_hash):
+        return None, "prev_hash must be a 64-hex sha256"
+    status = _s(body.get("status") or "pending_hitl", 32).lower()
+    if status not in PROPOSAL_STATUSES:
+        return None, f"status must be one of {PROPOSAL_STATUSES}"
+
+    existing = session.query(SocProposalModel).filter(
+        SocProposalModel.integrity_hash == integrity_hash
+    ).first()
+    if existing is not None:
+        return existing, False
+
+    passed = validation.get("passed", validation.get("ok"))
+    proposal_text, _ = _json_text(proposal, PROPOSAL_JSON_CAP)
+    validation_text, _ = _json_text(validation, PROPOSAL_JSON_CAP)
+    row = SocProposalModel(
+        integrity_hash=integrity_hash,
+        prev_hash=prev_hash,
+        agent_id=_s(agent_id or body.get("agent_id"), 128) or None,
+        agent_name=_s(body.get("agent_name"), 255),
+        bu=_s(body.get("bu"), 64),
+        proposal_id=_s(proposal.get("id") or proposal.get("proposal_id"), 128),
+        title=_s(proposal.get("title") or proposal.get("summary") or proposal.get("description"), 512),
+        target=_s(proposal.get("target") or proposal.get("component") or proposal.get("file"), 255),
+        status=status,
+        validation_passed=None if passed is None else bool(passed),
+        proposal_json=proposal_text,
+        validation_json=validation_text,
+        source=_s(body.get("source") or "aegis", 32),
+    )
+    session.add(row)
+    session.flush()
+    return row, True
+
+
+def list_proposals(session, *, status: str | None = None, limit: int = 100) -> list[SocProposalModel]:
+    q = session.query(SocProposalModel)
+    if status:
+        q = q.filter(SocProposalModel.status == status.lower())
+    return q.order_by(SocProposalModel.created_at.desc()).limit(max(1, min(int(limit), 500))).all()
+
+
+def decide_proposal(session, proposal_row_id: str, *, decision: str, decided_by: str,
+                    role: str = "", rationale: str = "") -> tuple[Optional[SocProposalModel], Any]:
+    """Accept or reject a proposal; writes the audit row. Returns ``(row, None)`` or ``(None, error)``."""
+    decision = (decision or "").lower()
+    if decision not in ("accepted", "rejected"):
+        return None, "decision must be accepted|rejected"
+    row = session.get(SocProposalModel, proposal_row_id)
+    if row is None:
+        return None, "not found"
+    if row.status not in ("pending_hitl",):
+        return None, f"proposal already {row.status}"
+    rationale = _s(rationale, 500).strip()
+    row.status = decision
+    row.decided_by = _s(decided_by, 255)
+    row.decided_at = datetime.utcnow()
+    row.rationale = rationale
+    session.add(AuditModel(
+        agent_id=row.agent_id,
+        tool_name=TOOL_PROPOSAL_ACCEPTED if decision == "accepted" else TOOL_PROPOSAL_REJECTED,
+        bu=row.bu or "",
+        user_role=_s(role, 32),
+        allowed=decision == "accepted",
+        reason=(f"Meta-agent proposal {row.proposal_id or row.id} {decision} by {decided_by}; "
+                f"rationale: {rationale or '(none provided)'}")[:2000],
+        query_text=_s(decided_by, 2000),
+        response_summary=_s(f"{row.title} | target={row.target} | validation_passed={row.validation_passed}", 2000),
+        args_json=json.dumps({
+            "proposal_row_id": row.id, "proposal_id": row.proposal_id, "decision": decision,
+            "decided_by": decided_by, "role": role, "rationale": rationale,
+            "integrity_hash": row.integrity_hash,
+        }, default=str),
+        span_type=SPAN_TYPE,
+    ))
+    session.flush()
+    return row, None
