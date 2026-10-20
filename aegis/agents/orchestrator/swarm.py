@@ -357,6 +357,15 @@ class SwarmOrchestrator:
                 f.cancel()
                 results.append(WorkerResult(futures[f], error=f"timed out after {self.max_seconds:.0f}s"))
         self._merge(chain, results, started)
+        # Re-seal: the enriched chain (new evidence, re-vote, metadata.swarm) is
+        # what the ResponseAgent acts on, so it gets its own audit entry and its
+        # own persisted row — the pre-swarm entry stays as the first-pass record.
+        record = getattr(self._orch, "record", None)
+        if callable(record):
+            try:
+                record(alert, chain)
+            except Exception as e:  # noqa: BLE001 — never lose a verdict over bookkeeping
+                logger.warning("[swarm] re-seal of %s failed: %s", chain.alert_id, str(e)[:120])
         return chain
 
     # ------------------------------------------------------------ internals --

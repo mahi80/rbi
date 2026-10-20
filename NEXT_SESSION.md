@@ -33,15 +33,19 @@ Everything below §1 still holds; this is what came after it. Full per-step stat
 
 | PR | Target | What |
 |---|---|---|
-| #98 sdk **0.8.2** | main | `govern()` with defaults could not run a single tool call: Q30 closed with an empty allowlist (ACP-730), Q20 intent signed but never passed (ACP-720), Q1/Q11 counted per process (blocked after 15 calls ≈ one loan application). Fixed; `get_guard()`, `begin_task()`; LangGraph opens a task per invoke/ainvoke/stream/astream. **loanapp pin must move to `9c7f667`.** |
+| #98 sdk **0.8.2** | main | `govern()` with defaults could not run a single tool call: Q30 closed with an empty allowlist (ACP-730), Q20 intent signed but never passed (ACP-720), Q1/Q11 counted per process (blocked after 15 calls ≈ one loan application). Fixed; `get_guard()`, `begin_task()`; LangGraph opens a task per invoke/ainvoke/stream/astream. **loanapp pin must move to the 0.8.3 commit `e9c3956` (was `9c7f667` for 0.8.2).** |
 | #99 | AEGIS | **0.1** `aegis/governance.py` — SOC brain governed as `SOC-AGENTQ-01` (orchestrator, 10 specialists, response points under `ACPGuard`; pause-gate = kill switch) |
 | #100 / #101 | main / AEGIS | **0.2** HITL cards → dashboard approvals; decisions synced back (`sync_hitl`); approve/reject now audited (`HITL_APPROVAL_GRANTED/REJECTED` — they never were) |
 | #102 / #103 | main / AEGIS | **0.3** alembic **051** `soc_evidence_chains` + `soc_proposals`, `/api/soc/*`, `aegis/persist/DashboardSink` |
 | #104 | AEGIS | **0.5** `aegis/ingest/` Sentinel (KQL) + WAF (Imperva / F5 ASM) consumers, shared dedupe checkpoint |
 | #105 | main | **0.6** merge commit promoting `aegis/` to `main`; `aegis-ci.yml` runs on `main` |
 | loanapp #2 | loanapp main | CI `test` job fixed (secrets at import, intake split) |
+| #106 | main | **1.1** `aegis/agents/response/connectors/` — `Connector.apply/rollback/renew → Receipt`, idempotent + TTL'd, shadow mode default (`AEGIS_ENFORCEMENT_MODE`), `ConnectorRegistry`; two-person rule for block/isolate/kill_process/rotate_credential on `AEGIS_PROTECTED_TARGETS` |
+| #107 | main | **3.1** self-evolving loop closed: accepted proposals → `GET /api/soc/rules` → `aegis/evolve/` applies at runtime against the `PATCHABLE` allowlist (revertible, ReDoS-guarded) |
+| #108 sdk **0.8.3** | main | **2.1** `SwarmOrchestrator` — 7 governed short-lived workers per suspected alert, merged evidence, re-vote, never lowers a verdict; Q33 rate limiter now configurable (`ACP_RATE_LIMIT`, AEGIS 3000/min — the fixed 100/min blocked the SOC agent after 11 alerts) |
+| #109 | main | **3.2** `aegis/dataset/` — scrubbed alert snapshot captured into every sealed chain (`metadata.alert`), dashboard `GET /api/soc/dataset` (chains ⋈ analyst decisions), `python -m aegis.dataset export/verify` → `records.jsonl` + SFT views + manifest; eval corpora held out as the test split |
 
-All verified live against a local dashboard (approvals, audit rows, 18 persisted chains). Prod is still `v60.27-monolith` — the `v60.28` deploy now also needs `alembic upgrade head` (051). Next build item: **Phase 1.1** connector interface (no inputs needed from Mahi); 1.2 needs a WAF test tenant + SOAR key.
+All verified live against a local dashboard (approvals, audit rows, persisted chains, dataset export with analyst decisions). Prod is still `v60.27-monolith` — the `v60.28` deploy now also needs `alembic upgrade head` (051) and the **loanapp pin on the sdk 0.8.3 commit (`e9c3956`)**. Remaining AEGIS items: 1.2/1.3 vendor connectors (need a WAF test tenant + SOAR key from Mahi), 1.5 shadow comparison, 2.4 live-LLM swarm timing (needs an API key), 3.3 fine-tune (needs the data 3.2 now collects — starts accumulating once `v60.28` is live).
 
 ## 1. What is on `main` now (merge order #92 → #93 → #91 → #94 → #95 → #96)
 
@@ -246,4 +250,4 @@ for allowlist/attack filter, twin engine, first pilot endpoint, OpenShell scope.
 
 **Repos** — `mahi80/rbi` (`main` prod; `Agentic_Endpoint_AEGIS` SOC-agent branch), `mahi80/loanapp` (`main` governed as of PR #1)
 
-**Versions** — acp-sdk **0.8.2**, 37 controls (Q1–Q37), alembic head **051**, SDK 699 / dashboard 857 / AEGIS 29 tests green on `main` (2026-10-21)
+**Versions** — acp-sdk **0.8.3**, 37 controls (Q1–Q37), alembic head **051**, SDK 700 / dashboard 859 / AEGIS 71 tests green on `main` (2026-10-21)
