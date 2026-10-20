@@ -46,6 +46,8 @@ class ACPDecision:
 class ACPState:
     """Runtime state tracked by ACPGuard during agent execution."""
 
+    task_id: str = ""
+    task_count: int = 0
     iteration_count: int = 0
     total_tokens_used: int = 0
     total_cost_usd: float = 0.0
@@ -917,6 +919,61 @@ class ACPGuard:
             raise
         except Exception as e:
             logger.debug(f"[ACP Gateway] Unreachable, falling back to local checks: {e}")
+
+    def begin_task(self, task_id: str | None = None) -> str:
+        """Open a new task (one request / alert / graph invocation).
+
+        v0.8.2 — the per-task controls (Q1 iteration cap, dead-man switch,
+        Q11 budget_per_task_usd, retry counters, circuit breaker) used to count
+        for the *lifetime of the guard*, so a long-running server governed with
+        govern() was blocked by Q1 after ``max_iterations`` calls in total —
+        about one loan application, or fifteen SOC alerts. The LangGraph
+        wrapper calls this on every invoke/ainvoke/stream/astream; custom
+        agents call it themselves (``get_guard(agent).begin_task(alert_id)``).
+
+        Session-wide facts are kept: the pause flag, the audit/event stream,
+        ``total_*`` running totals are moved into ``task_*`` snapshots on the
+        emitted ``task_start`` event so nothing is lost.
+
+        Returns the task id (generated when not given).
+        """
+        import uuid as _uuid
+
+        st = self.state
+        previous = {
+            "task_id": st.task_id,
+            "iterations": st.iteration_count,
+            "tool_calls": st.tool_call_count,
+            "tokens": st.total_tokens_used,
+            "cost_usd": st.total_cost_usd,
+            "failures": st.failure_count,
+        } if st.task_count else None
+        st.task_count += 1
+        st.task_id = task_id or _uuid.uuid4().hex[:12]
+        st.iteration_count = 0
+        st.tool_call_count = 0
+        st.total_tokens_used = 0
+        st.total_cost_usd = 0.0
+        st.tool_retry_counts = {}
+        st.failure_count = 0
+        st.circuit_breaker_open = False
+        st.budget_soft_limit_fired = False
+        st.budget_approval_pending = False
+        st.budget_approval_id = ""
+        st.budget_approval_status = ""
+        st.budget_hard_blocked = False
+        if st.status in ("completed", "failed", "partial", "escalated"):
+            st.status = "running"
+        self._emit(ACPEvent(
+            event_type="task_start",
+            data={"task_id": st.task_id, "task_number": st.task_count, "previous_task": previous},
+        ))
+        logger.info(
+            f"[ACP] task_start: agent={self.config.agent_name} task={st.task_id} n={st.task_count}",
+            extra={"event": "task_start", "acp_agent": self.config.agent_name,
+                   "acp_task_id": st.task_id, "acp_task_number": st.task_count},
+        )
+        return st.task_id
 
     def finalize(self, status: str = "completed") -> dict[str, Any]:
         """Finalize the guard session and return final metrics."""
