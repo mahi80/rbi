@@ -1,0 +1,136 @@
+# AEGIS / Agent Q — production roadmap (resume-safe)
+
+**Purpose of this file:** the single place a new session reads to continue the
+AEGIS build without the old conversation. Every step has a status line; update
+it in the same PR that does the work. If you are a fresh session: read this
+file, then `NEXT_SESSION.md`, then the step's "Where" files — nothing else is
+needed to resume.
+
+Owner: Mahi. Code: `mahi80/rbi`, branch **`Agentic_Endpoint_AEGIS`** (the
+`aegis/` package; it does not exist on `main`). The internal plane (ACP SDK +
+dashboard) is on `main` and is what AEGIS plugs into.
+
+Status legend: `[ ]` not started · `[~]` in progress (branch named) · `[x]` merged · `[-]` dropped
+
+---
+
+## The two planes in one line each
+
+- **Internal (built, live):** `acp-sdk` inside every AI agent → 37 controls in-process
+  → heartbeat every 10 s → dashboard scanners → pause-gate (423) stops a rogue agent.
+- **External (prototype):** bank telemetry (WAF/SASE/EDR/SIEM/intel) → Agent Q
+  orchestrator + specialists → evidence chain → `ResponseAgent` → *today a mock* →
+  must become vendor enforcement.
+
+Order of work: **brain → hands → swarm → learning.** Connectors before swarm (a swarm
+that cannot enforce is a faster report); fine-tune last (it needs the data the loop makes).
+
+---
+
+## Ground truth on `Agentic_Endpoint_AEGIS` (verified 2026-10-20, head `de827c3`)
+
+| Piece | Where | State |
+|---|---|---|
+| Orchestrator (sync) | `aegis/agents/orchestrator/agent.py::SOCOrchestrator.handle()` → `_triage` → `_select_specialist` | works, 10 specialists registered |
+| Orchestrator (async) | `aegis/agents/orchestrator/async_agent.py::AsyncSOCOrchestrator` (`max_concurrency=16`, `handle_many`, `stream`) | works — the base for the swarm |
+| Voting / merge | `aegis/agents/orchestrator/voting.py::vote()` | works |
+| Specialists | `aegis/agents/{auth,api_abuse,cloud_controlplane,dlp,edr,email,mobile,perimeter,patch,threat_intel}/agent.py`, every `investigate()` wrapped by `aegis/agents/shared/tool_exec.py::defensive_investigate` | crash-proof (PR #87) |
+| Evidence chain | `aegis/agents/shared/evidence_chain.py` (pydantic, enum coercion PR #83) | in-memory only |
+| Response | `aegis/agents/response/agent.py::ResponseAgent` — `_AUTO_SAFE_ACTIONS` {allow, monitor, challenge, throttle, notify_user, redact, force_logout, quarantine_message}; `_ALWAYS_HITL_ACTIONS` {block, isolate, lock_account, revoke_sessions, trigger_self_heal, kill_process, quarantine_file, escalate_to_fraud_team, hold, block_export, recall_message, rotate_credential, escalate_to_hr, snapshot_forensic}; `_high_impact_max=10`/min | **`_execute_auto` is a mock (log only)**; HITL card is `print()` to stdout |
+| Ingestion | `aegis/agents/threat_intel/` — MISP, Recorded Future, Tenable clients, multi-region IOC sync (gRPC); Splunk ES consumer | works (demo-verified) |
+| Meta-agent loop | `aegis/meta_agent/` — `observer.py` → `proposer.py` → `validator.py` → `queue.py::ProposalQueue` (hash-chained jsonl `_proposals.jsonl`) | works; 0 proposals on live runs = residual misses are hard cases |
+| RL | `aegis/rl/train.py`, `aegis/meta_agent/rl_generator/{reward_spec,validator}.py` | optional, untested at scale |
+| Eval | `aegis/eval/run.py` (historical 9/9 + injection 5/5, exit 1 on any miss), `ai_red_team/run.py`, `property_tests.py`, `benchmarks.py` | **already a CI gate**: `.github/workflows/aegis-ci.yml` on every PR touching `aegis/` — green at `de827c3` |
+| Infra | `aegis/k8s/` chart + HPA, `aegis/healing/` self-heal chart + pipeline, `aegis/deploy/aws/` (EKS, Bedrock endpoint, secrets, audit storage), `aegis/edge/tier0.go` | not deployed anywhere |
+| Governance by ACP | — | **none**: the SOC agents are not governed agents |
+
+---
+
+## Phase 0 — prototype → production brain
+
+| # | Step | Where | Status |
+|---|---|---|---|
+| 0.1 | **Govern AEGIS with ACP.** `aegis/governance.py` (env-gated, import-guarded like `loanapp/src/graph/governance.py`): one `ACPGuard` per orchestrator, `pre_tool_call`/`post_tool_call` around every specialist `investigate()` (hook in `defensive_investigate`) and every `ResponseAgent` action; agent code `SOC-AGENTQ-01`, BU `Security`, TIER_2, budget per alert; reporter heartbeat + pause-gate = kill switch; Q37 stops a specialist from touching infra. Smoke test runs the historical eval under a guard with a fake dashboard. | `aegis/governance.py`, `aegis/tests/test_governance.py`, `aegis-ci.yml` job `governed` | `[~]` **PR #99** open → `Agentic_Endpoint_AEGIS` (merge-commit, not squash). Blocked on **PR #98** (sdk 0.8.2) merging to `main` first, then one more `main` sync on #99. Governed eval 37/37 + 9/9, 46 ACP tasks, 0 blocks |
+| 0.2 | **HITL → dashboard.** Replace `_print_hitl_card` with: evidence chain → `POST /api/incidents` (P1–P4 from verdict/severity), approval via the dashboard with mandatory rationale (same pattern as unpause), decision polled/pushed back to `ResponseAgent.approve()`. | `aegis/agents/response/agent.py`, `acp-dashboard/` incident routes | `[ ]` |
+| 0.3 | **Persist.** `EvidenceChain` + `ProposalQueue` to `acp-postgres` (new tables, alembic 051+), keep the jsonl writer as an export. | `aegis/agents/shared/evidence_chain.py`, `aegis/meta_agent/queue.py`, `acp-dashboard/alembic/` | `[ ]` |
+| 0.4 | **Eval as CI gate.** Exists (`aegis-ci.yml`). Governed-run smoke added in #99 (job `governed`). **Baseline (stub mode, 2026-10-20): historical 37/37, injection 9/9** — the README's 9/9 + 5/5 is older. | `.github/workflows/aegis-ci.yml` | `[x]` gate exists · `[~]` governed smoke in #99 |
+| 0.5 | **Missing consumers:** Microsoft Sentinel (KQL pull) + WAF event export (Imperva / F5). MISP / RF / Tenable / Splunk exist. | `aegis/agents/threat_intel/`, new `aegis/ingest/` | `[ ]` |
+| 0.6 | **Promote `aegis/` to `main`** as its own package once 0.1–0.4 are green; `aegis-ci.yml` keeps gating it. | — | `[ ]` |
+
+**Exit criterion:** one governed SOC agent (`SOC-AGENTQ-01`) visible in the dashboard with heartbeats, its HITL cards arriving as incidents, eval gate green.
+
+## Phase 1 — vendor enforcement connectors ("detect → neutralize")
+
+| # | Step | Status |
+|---|---|---|
+| 1.1 | `aegis/agents/response/connectors/base.py`: `Connector.apply(action) -> Receipt`, `rollback(receipt)`, `dry_run: bool`; every action **idempotent + TTL'd** (default 60 min, renewable); receipt → ACP audit row. `ResponseAgent._execute_auto` dispatches to connectors instead of the mock. | `[ ]` |
+| 1.2 | **WAF connector** (Imperva / F5): block IP/ASN, rate-limit, virtual-patch rule. **SOAR connector** (XSOAR / Sentinel playbook trigger): one connector reaches EDR/IAM/email through the bank's existing playbooks. | `[ ]` |
+| 1.3 | **Zscaler ZIA** (URL/IP block) and **CrowdStrike** (contain host) — back `isolate` / `kill_process`, which stay HITL. | `[ ]` |
+| 1.4 | Rails: action sets unchanged; keep `_high_impact_max`; two-person approval for `block`/`isolate` on prod ranges; workload-identity creds via `aegis/deploy/aws/modules/secrets`. | `[ ]` |
+| 1.5 | **Shadow mode 2 weeks**: all connectors `dry_run`, "would have done" receipts compared with what the SOC did → flip `throttle` / `challenge` / WAF-rule live first. | `[ ]` |
+
+**Needs from Mahi:** a WAF test tenant (or vendor sandbox) + SOAR API key before 1.2.
+**Exit criterion:** throttle/challenge/WAF-rule with no human in the loop; blocks in one click.
+
+## Phase 2 — swarm fan-out
+
+| # | Step | Status |
+|---|---|---|
+| 2.1 | `aegis/agents/orchestrator/swarm.py` on `AsyncSOCOrchestrator`: on verdict ≥ suspected, spawn N ephemeral **workers**, each one narrow job + tool set + budget: triage, IOC extraction, enrichment (MISP/RF), blast radius (accounts/sessions), log hunting (Splunk/KQL query gen), deception steering (`deception/honeytoken_monitor.py`), patch proposal (`patch/agent.py`), comms draft. | `[ ]` |
+| 2.2 | Workers return `Evidence` → chain → `vote()` merges → `ResponseAgent`. Workers stateless, die after one task. | `[ ]` |
+| 2.3 | Governed by ACP: per-incident budget cap (start $2), TIER_1/2, Q37; pause-gate = kill switch for the whole swarm. | `[ ]` |
+| 2.4 | Start 8–16 workers; measure time-to-verdict + accuracy on `eval/historical_alerts/cases.json` swarm on/off; scale only if numbers move. MiroFish-scale thousands = attacker-simulation twin, separate item. | `[ ]` |
+
+**Exit criterion:** verdict < 60 s on the historical cases, accuracy ≥ baseline.
+
+## Phase 3 — self-evolving loop, then fine-tune
+
+| # | Step | Status |
+|---|---|---|
+| 3.1 | **Loop first** (70% exists): daily `meta_agent` run → `proposer` → `validator` → `ProposalQueue` → HITL approve in dashboard → rule promoted to the detection / threat-intel library → agents sync. The "antivirus definitions" update. Scheduled routine "AEGIS meta-agent run" already exists (Mon 10:00 IST). | `[ ]` |
+| 3.2 | **Dataset** from the loop: evidence chains + human verdicts (0.2/0.3), `eval/` cases + red-team corpus, CVE / ATT&CK / MITRE ATLAS text. | `[ ]` |
+| 3.3 | **Fine-tune** a 7–8B open model (LoRA) as fast first-pass triage/classifier; frontier model stays voter/judge. Gate: fewer misses than baseline on the live-LLM eval (July baseline: 26 residual misses / 36 → 26 after hardening), no property-test regression. | `[ ]` |
+| 3.4 | RL (`aegis/rl/train.py`, `reward_spec.py`) only after SFT plateaus. | `[ ]` |
+
+---
+
+## How we work it
+
+- One PR per step, **base branch `Agentic_Endpoint_AEGIS`**, gated by `aegis-ci.yml`; squash-merge; this file's status column updated in the same PR.
+- Governance code is env-gated (`ACP_DASHBOARD_URL`) and import-guarded so `aegis-ci.yml` keeps passing without the SDK; a separate CI step installs `./acp-sdk` for the governed smoke.
+- Commit trailer + PR footer conventions: see repo `CLAUDE.md` / session reminder.
+- Mahi owns: vendor credentials / sandboxes, pilot endpoint choice (loan portal — already governed end to end), HITL approvals, merges, deploys.
+
+## Resume checklist for a new session
+
+1. `git fetch origin Agentic_Endpoint_AEGIS && git log --oneline -5 origin/Agentic_Endpoint_AEGIS`
+2. Read this file's status column; find the first `[~]` or `[ ]`.
+3. `gh api repos/mahi80/rbi/pulls?state=open` — an open PR for that step means continue it, not restart.
+4. Run `python -m aegis.eval.run` in stub mode (no API key) before and after any change — it must stay 9/9 + 5/5.
+5. Update the status column in the same PR.
+
+## Blockers found on the way (fixed in rbi PR #98, sdk 0.8.2)
+
+Doing 0.1 showed that `govern()` with defaults could not run a single tool call on
+**any** agent — three pre-existing SDK bugs, none caught by CI because the Scope D
+verifier counts controls and never executes a call:
+
+1. Q30 closed (`default_deny`) with an empty allowlist → `ACP-730` on every call.
+2. Q20 demanded a signed intent that the guard signed but never passed to the control
+   (and the control verified against a *different* authenticator) → `ACP-720`.
+3. Q1 / Q11 counted per **process**, not per request → a governed server was blocked
+   after `max_iterations` (15) calls in total ≈ one loan application. Fixed with
+   `ACPGuard.begin_task()`; the LangGraph wrapper opens a task per invoke/ainvoke/stream/astream.
+
+The live LEN-LOA-01 runs an older SDK (unaffected); loanapp `main` (PR #1, not deployed)
+would have hit 1–2 on its first node and 3 on its second application. **Deploying the
+governed loan app needs the SDK pin in `loanapp/requirements-governance.txt` bumped to
+the 0.8.2 commit.**
+
+## Decision log
+
+- 2026-10-20 — order fixed as brain → hands → swarm → learning; connectors before swarm.
+- 2026-10-20 — Phase 0.4 recognised as already built (`aegis-ci.yml`); only the governed smoke is new.
+- 2026-10-20 — SOC agent identity: `SOC-AGENTQ-01`, BU `Security`, TIER_2 (proposed; change here if Mahi decides otherwise).
+- 2026-10-20 — governance scope = the agent's actions (which specialist, which response target), never alert payloads; alert content stays with `aegis.injection_defense`.
+- 2026-10-20 — one guard per orchestrator with per-alert `begin_task`; the async/swarm path (Phase 2) gets one guard per worker via the SDK swarm API (`govern(..., swarm=)`).
