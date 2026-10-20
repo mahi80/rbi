@@ -1,0 +1,55 @@
+"""Build the configured alert sources from the environment.
+
+    AEGIS_SOURCES   comma list of: sample | splunk | sentinel | waf   (default: sample)
+    AEGIS_CHECKPOINT  path of the JSON checkpoint file (default: ./.aegis-ingest.json)
+    WAF_EVENT_FILE  path of the WAF syslog/JSON export to read (for source "waf")
+
+Each entry is ``(name, iterator_of_alerts)``; a misconfigured source is
+reported and skipped, never fatal — the demo stream is always available.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+from typing import Iterator
+
+from .base import AlertCheckpoint
+
+logger = logging.getLogger("aegis.ingest")
+
+
+def sources_from_env() -> list[tuple[str, Iterator[dict]]]:
+    wanted = [s.strip().lower() for s in os.environ.get("AEGIS_SOURCES", "sample").split(",") if s.strip()]
+    checkpoint = AlertCheckpoint(Path(os.environ.get("AEGIS_CHECKPOINT", ".aegis-ingest.json")))
+    out: list[tuple[str, Iterator[dict]]] = []
+    for name in wanted:
+        try:
+            if name == "sample":
+                from aegis.infra.siem_source import iter_sample_alerts
+                out.append(("sample", iter_sample_alerts()))
+            elif name == "splunk":
+                from aegis.infra.splunk_source import SplunkConfig, SplunkConsumer
+                cfg = SplunkConfig.from_env()
+                search = os.environ.get("AEGIS_SPLUNK_SEARCH", "search index=aegis_security sourcetype=aegis:notable")
+                out.append(("splunk", SplunkConsumer(cfg).iter_alerts(search=search)))
+            elif name == "sentinel":
+                from .sentinel import SentinelConfig, SentinelConsumer
+                cfg = SentinelConfig.from_env()
+                if not cfg.configured:
+                    logger.warning("[ingest] sentinel requested but SENTINEL_* env incomplete; skipped")
+                    continue
+                out.append(("sentinel", SentinelConsumer(cfg, checkpoint=checkpoint).iter_alerts()))
+            elif name == "waf":
+                from .waf import WafConsumer
+                path = os.environ.get("WAF_EVENT_FILE", "")
+                if not path or not Path(path).exists():
+                    logger.warning("[ingest] waf requested but WAF_EVENT_FILE missing; skipped")
+                    continue
+                out.append(("waf", WafConsumer(checkpoint=checkpoint).iter_alerts(path=path)))
+            else:
+                logger.warning("[ingest] unknown source %r skipped", name)
+        except Exception as e:  # noqa: BLE001 — one broken source must not take the others down
+            logger.error("[ingest] source %s failed to start: %s", name, str(e)[:200])
+    return out
