@@ -1691,6 +1691,48 @@ async def soc_dataset(limit: int = 200, cursor: str | None = None, since: str | 
         return JSONResponse({"error": "dataset page failed"}, status_code=500)
 
 
+@app.post("/api/soc/receipts", dependencies=[Depends(require_api_key)])
+async def soc_ingest_receipt(request: Request):
+    """AEGIS ships every enforcement receipt event here (upsert on receipt_id — roadmap 1.5)."""
+    import soc_store
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+    try:
+        with _db_session() as s:
+            row, result = soc_store.ingest_receipt(s, body, agent_id=_soc_agent_id(body))
+            if row is None:
+                return JSONResponse({"error": str(result)}, status_code=400)
+            s.commit()
+            return {"status": "created" if result else "updated", "id": row.id, "receipt_id": row.receipt_id,
+                    "events": row.events}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[soc] receipt ingest failed: {e}", exc_info=True)
+        return JSONResponse({"error": "ingest failed"}, status_code=500)
+
+
+@app.get("/api/soc/receipts", dependencies=[Depends(require_api_key)])
+async def soc_list_receipts(limit: int = 200, cursor: str | None = None, since: str | None = None,
+                            connector: str | None = None, action_type: str | None = None,
+                            mode: str | None = None, status: str | None = None, alert_id: str | None = None):
+    """Enforcement receipts, keyset-paginated — the shadow-mode report's feed (``python -m aegis.shadow``)."""
+    import soc_store
+    try:
+        with _db_session() as s:
+            page = soc_store.list_receipts(s, since=since, cursor=cursor, limit=limit, connector=connector,
+                                           action_type=action_type, mode=mode, status=status, alert_id=alert_id)
+            if not cursor:
+                page["stats"] = soc_store.receipt_stats(s)
+            return page
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+
+
 @app.post("/api/soc/proposals", dependencies=[Depends(require_api_key)])
 async def soc_ingest_proposal(request: Request):
     """AEGIS meta-agent ships every queued proposal here (idempotent on integrity_hash)."""

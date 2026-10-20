@@ -268,6 +268,22 @@ decisions and their rationale), meta-agent proposals with their decisions.
 row shares a fingerprint with the test split. Identities are pseudonymised at capture on the
 agent host (consistent per salt; e-mail domains, payloads and IPs kept as detection signal).
 
+## Shadow-mode comparison (roadmap Phase 1.5)
+
+Shadow mode only earns its keep if the "would have done" receipts are compared with what
+the SOC actually decided. Every receipt the connector registry produces (shadow, live or
+log-only; apply / rollback / expired) is appended to `aegis/_receipts.jsonl` on the agent
+host (`AEGIS_RECEIPTS=0` disables, `AEGIS_RECEIPTS_PATH` moves it) and shipped to the
+dashboard (`POST /api/soc/receipts`, upsert on `receipt_id`, table `soc_action_receipts`,
+alembic **052**). `python -m aegis.shadow report --dashboard` (or `--receipts … --audit …`
+offline) joins receipts with the chains and the analysts' approve/reject decisions and
+prints, per (connector, action type, mode): receipts, agree / disagree / unreviewed, vendor
+failures, window length and a verdict — `ready` (meets the thresholds: ≥20 receipts, ≥10
+reviewed, ≥14 days, ≥95 % agreement, 0 failures), `not_yet` (with the reasons), `hitl_only`
+(block/isolate/…: live means one-click approval, never autonomy), `log_only` (no vendor
+connector yet) or `live`. Flip candidates come out lowest-blast-radius first (throttle,
+challenge, …), which is the order the roadmap flips things live.
+
 ## Enforcement connectors (roadmap Phase 1.1)
 
 `aegis/agents/response/connectors/` is the contract that turns a ResponseAgent decision

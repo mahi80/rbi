@@ -67,7 +67,7 @@ that cannot enforce is a faster report); fine-tune last (it needs the data the l
 | 1.2 | **WAF connector** (Imperva / F5): block IP/ASN, rate-limit, virtual-patch rule. **SOAR connector** (XSOAR / Sentinel playbook trigger): one connector reaches EDR/IAM/email through the bank's existing playbooks. | `[ ]` |
 | 1.3 | **Zscaler ZIA** (URL/IP block) and **CrowdStrike** (contain host) — back `isolate` / `kill_process`, which stay HITL. | `[ ]` |
 | 1.4 | Rails: action sets unchanged; `_high_impact_max` kept; two-person approval for `block`/`isolate` on prod ranges (**done in 1.1**); workload-identity creds via `aegis/deploy/aws/modules/secrets` (with the first vendor connector). | `[~]` rule done; creds with 1.2 |
-| 1.5 | **Shadow mode 2 weeks**: all connectors `dry_run`, "would have done" receipts compared with what the SOC did → flip `throttle` / `challenge` / WAF-rule live first. | `[ ]` |
+| 1.5 | **Shadow mode 2 weeks**: all connectors `dry_run`, "would have done" receipts compared with what the SOC did → flip `throttle` / `challenge` / WAF-rule live first. **Tooling built (PR #110):** `ConnectorRegistry.subscribe` → `aegis/agents/response/receipts.py::ReceiptLog` (local JSONL + `POST /api/soc/receipts`, table `soc_action_receipts`, alembic **052**); `python -m aegis.shadow report --dashboard` joins receipts ⋈ chains ⋈ analyst decisions → per (connector, action, mode): agree/disagree/unreviewed, failures, window, verdict `ready|not_yet|hitl_only|log_only|live` with reasons, flip candidates lowest-blast-radius first; thresholds n≥20, reviewed≥10, 14 d, 95 %, 0 failures (flags). Verified live on the local dashboard (log-only groups, asked-vs-decided table). **The 2-week window itself starts when the first vendor connector (1.2) runs in shadow on prod.** | `[~]` tooling done #110; window pending 1.2 |
 
 **Needs from Mahi:** a WAF test tenant (or vendor sandbox) + SOAR API key before 1.2.
 **Exit criterion:** throttle/challenge/WAF-rule with no human in the loop; blocks in one click.
@@ -104,6 +104,7 @@ that cannot enforce is a faster report); fine-tune last (it needs the data the l
 ## Resume checklist for a new session
 
 1. `git fetch origin main && git log --oneline -5 origin/main -- aegis/` (AEGIS lives on `main` since 0.6)
+   — then `python -m aegis.shadow report --dashboard` and `python -m aegis.dataset export --dashboard` show where the shadow window and the dataset stand.
 2. Read this file's status column; find the first `[~]` or `[ ]`.
 3. `gh api repos/mahi80/rbi/pulls?state=open` — an open PR for that step means continue it, not restart.
 4. Run `python -m aegis.eval.run` in stub mode (no API key) before and after any change — it must stay 9/9 + 5/5.
@@ -128,7 +129,7 @@ governed loan app needs the SDK pin in `loanapp/requirements-governance.txt` bum
 the 0.8.2 commit.**
 
 ## Phase 0.3 facts for the next session
-- First `v60.28` deploy must run `alembic upgrade head` → **051** (two new tables, no data migration).
+- First `v60.28` deploy must run `alembic upgrade head` → **052** (051: two SOC tables; 052: `soc_action_receipts`; no data migration).
 - Proposal decisions are **human-only** (`require_role(..., human_only=True)`, same as unpause): an API key cannot accept a proposal, so the local auth-off dashboard answers 401 on `/api/soc/proposals/{id}/decide` — expected; the logic is unit-tested in `test_soc_store.py`.
 - Idempotency is per queue entry hash: re-running the meta-agent appends a new queue entry (new hash) → new row; a retried POST of the same entry → `exists`.
 
@@ -145,4 +146,5 @@ the 0.8.2 commit.**
 - 2026-10-21 — a rule may only change symbols in `aegis/evolve/registry.PATCHABLE`; adding a patchable symbol is a code review, never a feed entry. `prompt_addendum` proposals stay HITL-only until a live-LLM measurement exists (validator does not score them).
 - 2026-10-21 — 2.1 swarm (#108) + sdk 0.8.3; 3.2 dataset (#109). **Eval corpora are the held-out test split** (`--eval-split test` default): training on them would blind the 3.3 gate. Human labels come from the approvals queue, not from a new UI: an approved action = `human_confirmed`, a rejected one = `human_disputed` (`needs_review`, excluded from SFT by default); a rejection does not by itself say what the right verdict was.
 - 2026-10-21 — identities are pseudonymised **at capture on the agent host** (HMAC with `AEGIS_DATASET_SALT`; the salt never leaves the bank), so the dashboard never stores raw user ids / e-mails from AEGIS chains. Public IPs are kept by default (IOC matching is a detection feature; `--scrub-ips` for datasets leaving the bank). ATT&CK / ATLAS tags are a transparent heuristic map (`attack_map.py`, each tag carries its `basis`), never applied to benign verdicts.
+- 2026-10-21 — 1.5 tooling (#110): a receipt is judged by the analysts' decisions on the *same alert* — exact action type first, alert-level otherwise; unreviewed receipts never count as agreement. `hitl_only` actions are never flip candidates (live = one-click). Alembic head is now **052**.
 - 2026-10-21 — once `v60.28` is live: schedule a weekly `python -m aegis.dataset export --dashboard --since <last>` (same pattern as the Monday meta-agent routine) and keep the datasets versioned in a bank-side bucket; 3.3 starts when train/val has a few hundred human-labelled rows.

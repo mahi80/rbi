@@ -220,3 +220,51 @@ def test_dataset_records_join_decisions_and_paginate(session):
     # malformed cursor → start from the beginning; include_chain=False drops the payload
     lite = soc_store.dataset_records(session, cursor="garbage", limit=1, include_chain=False)
     assert lite["records"][0]["chain"]["alert_id"] == "AL-0" and "chain" not in lite["records"][0]["chain"]
+
+
+# ---------------------------------------------------------------- receipts --
+
+def _receipt_body(rid="rcpt_1", status="dry_run", event="apply", connector="waf", action="throttle", dry_run=True, **extra):
+    r = {"receipt_id": rid, "connector": connector, "action_type": action, "target": "203.0.113.9",
+         "idempotency_key": "k" * 24, "status": status, "dry_run": dry_run, "applied_at": 1_760_000_000.5,
+         "expires_at": 1_760_003_600.5, "alert_id": "AL-9", "approver": "", "renewals": 0, "detail": "[shadow] would throttle"}
+    r.update(extra)
+    return {"receipt": r, "event": event, "agent_name": "aegis-soc-orchestrator", "bu": "Security", "source": "aegis"}
+
+
+def test_receipt_upsert_lifecycle_and_listing(session):
+    from db import SocActionReceiptModel
+    row, created = soc_store.ingest_receipt(session, _receipt_body(), agent_id="ag-soc")
+    assert created is True and row.id.startswith("AR-") and row.mode == "shadow" and row.events == 1
+    assert row.applied_at.year == 2025 and row.expires_at > row.applied_at
+    # same receipt moves on: renew → rollback (upsert, events counted, status follows)
+    again, created2 = soc_store.ingest_receipt(session, _receipt_body(status="renewed", event="renew", renewals=1), agent_id="ag-soc")
+    assert created2 is False and again.id == row.id and again.status == "renewed" and again.renewals == 1 and again.events == 2
+    done, _ = soc_store.ingest_receipt(session, _receipt_body(status="rolled_back", event="rollback", rolled_back_at=1_760_000_900.0))
+    assert done.status == "rolled_back" and done.last_event == "rollback" and done.rolled_back_at is not None
+    session.commit()
+    assert session.query(SocActionReceiptModel).count() == 1
+    # mode derivation: logging fallback → log; live vendor call → live
+    soc_store.ingest_receipt(session, _receipt_body(rid="rcpt_2", connector="log", status="applied", dry_run=False, action="block"))
+    soc_store.ingest_receipt(session, _receipt_body(rid="rcpt_3", connector="zscaler", status="applied", dry_run=False))
+    session.commit()
+    rows = {r.receipt_id: r for r in session.query(SocActionReceiptModel).all()}
+    assert rows["rcpt_2"].mode == "log" and rows["rcpt_3"].mode == "live"
+    # validation
+    assert soc_store.ingest_receipt(session, {"receipt": {"status": "dry_run"}})[0] is None
+    assert soc_store.ingest_receipt(session, _receipt_body(status="nope"))[0] is None
+    assert soc_store.ingest_receipt(session, _receipt_body(event="nope"))[0] is None
+    assert soc_store.ingest_receipt(session, "x")[0] is None
+    # listing + filters + stats + pagination
+    page = soc_store.list_receipts(session, limit=2)
+    assert page["count"] == 2 and page["next_cursor"]
+    page2 = soc_store.list_receipts(session, limit=2, cursor=page["next_cursor"])
+    assert page2["count"] == 1 and page2["next_cursor"] is None
+    assert [r["receipt_id"] for r in page["receipts"]] + [r["receipt_id"] for r in page2["receipts"]] == ["rcpt_1", "rcpt_2", "rcpt_3"]
+    assert soc_store.list_receipts(session, mode="shadow")["count"] == 1
+    assert soc_store.list_receipts(session, action_type="block")["receipts"][0]["connector"] == "log"
+    assert soc_store.list_receipts(session, status="applied")["count"] == 2
+    assert soc_store.list_receipts(session, alert_id="AL-9")["count"] == 3
+    stats = soc_store.receipt_stats(session)
+    assert stats == {"total": 3, "by_mode": {"shadow": 1, "log": 1, "live": 1},
+                     "by_action_type": {"throttle": 2, "block": 1}, "by_status": {"rolled_back": 1, "applied": 2}}

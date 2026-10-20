@@ -262,12 +262,28 @@ class ConnectorRegistry:
     """Routes an action type to the first connector that supports it;
     ``fallback`` (the LoggingConnector by default) catches the rest."""
 
-    def __init__(self, connectors: Iterable[Connector] = (), *, fallback: Optional[Connector] = None):
+    def __init__(self, connectors: Iterable[Connector] = (), *, fallback: Optional[Connector] = None,
+                 on_receipt: Iterable[Callable[[str, Receipt], Any]] = ()):
         self._connectors: list[Connector] = list(connectors)
         self.fallback = fallback if fallback is not None else LoggingConnector(dry_run=False)
+        self._subscribers: list[Callable[[str, Receipt], Any]] = list(on_receipt)
 
     def register(self, connector: Connector) -> None:
         self._connectors.append(connector)
+
+    def subscribe(self, fn: Callable[[str, Receipt], Any]) -> None:
+        """``fn(event, receipt)`` is called for every receipt the registry produces
+        (events: ``apply``, ``rollback``, ``expired``). Used by the receipt log /
+        dashboard sink (roadmap 1.5 shadow comparison). Subscriber errors are logged, never raised."""
+        self._subscribers.append(fn)
+
+    def _emit(self, event: str, receipt: Receipt) -> Receipt:
+        for fn in self._subscribers:
+            try:
+                fn(event, receipt)
+            except Exception as e:  # noqa: BLE001 — bookkeeping must never block enforcement
+                logger.warning("[connectors] receipt subscriber failed on %s: %s", event, str(e)[:120])
+        return receipt
 
     @property
     def connectors(self) -> list[Connector]:
@@ -280,19 +296,19 @@ class ConnectorRegistry:
         return self.fallback
 
     def apply(self, action: Any, **ctx: Any) -> Receipt:
-        return self.route(action.action_type).apply(action, **ctx)
+        return self._emit("apply", self.route(action.action_type).apply(action, **ctx))
 
     def rollback(self, receipt: Receipt, *, reason: str = "") -> Receipt:
         for c in self.connectors:
             if c.name == receipt.connector:
-                return c.rollback(receipt, reason=reason)
+                return self._emit("rollback", c.rollback(receipt, reason=reason))
         receipt.error = f"no connector named {receipt.connector}"
         return receipt
 
     def sweep_expired(self) -> list[Receipt]:
         out: list[Receipt] = []
         for c in self.connectors:
-            out.extend(c.sweep_expired())
+            out.extend(self._emit("expired", r) for r in c.sweep_expired())
         return out
 
     @property
@@ -305,7 +321,7 @@ class ConnectorRegistry:
             MODE_LIVE if self._connectors else "log-only")
 
 
-def registry_from_env() -> ConnectorRegistry:
+def registry_from_env(on_receipt: Iterable[Callable[[str, Receipt], Any]] = ()) -> ConnectorRegistry:
     """Build the registry from env. Phase 1.1 ships only the logging fallback;
     1.2/1.3 add vendor connectors here, each enabled by its own env block."""
-    return ConnectorRegistry()
+    return ConnectorRegistry(on_receipt=on_receipt)

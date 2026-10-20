@@ -128,6 +128,19 @@ class DashboardSink:
         }
         return self._submit("/api/soc/proposals", body)
 
+    def ship_receipt(self, receipt: Any, event: str = "apply") -> Optional[dict]:
+        """Queue (or send, when sync) one enforcement receipt event (roadmap 1.5)."""
+        r = receipt.to_dict() if hasattr(receipt, "to_dict") else (asdict(receipt) if is_dataclass(receipt) else dict(receipt))
+        body = {
+            "receipt": r,
+            "event": str(event),
+            "agent_name": self.agent_name,
+            "agent_code": self.agent_code,
+            "bu": self.bu,
+            "source": "aegis",
+        }
+        return self._submit("/api/soc/receipts", body)
+
     def flush(self, timeout: float = 10.0) -> bool:
         """Wait for the background queue to drain. True when empty."""
         if self.sync or self._worker is None:
