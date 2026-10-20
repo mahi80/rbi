@@ -462,7 +462,31 @@ class ACPGuard:
                 continue  # Skip degraded controls
             try:
                 control.pre_check(tool_name=tool_name, args=args, user_role=user_role)
-            except ACPViolation:
+            except ACPViolation as v:
+                # v0.8.1 — record the block as a tool_call_end with
+                # success=False so the reporter ships an audit row with
+                # allowed=False and the control's code in `reason`. Until
+                # now every adapter re-raised here without post_tool_call,
+                # so a governance block left only the allowed=True
+                # tool_call_start row behind and the dashboard could not
+                # see which calls Q1/Q29/Q37 actually stopped.
+                self._emit(ACPEvent(
+                    event_type="tool_call_end",
+                    data={
+                        "tool": tool_name,
+                        "success": False,
+                        "tokens": 0,
+                        "cost_usd": 0.0,
+                        "error": str(v),
+                        "reason": None,
+                        "span_type": "governance_block",
+                        "control": v.control,
+                        "code": v.code,
+                        "severity": v.severity,
+                        "total_iterations": self.state.iteration_count,
+                        "total_cost": self.state.total_cost_usd,
+                    },
+                ))
                 raise  # Intentional governance block — propagate
             except Exception as e:
                 self._control_errors[ctrl_name] = self._control_errors.get(ctrl_name, 0) + 1

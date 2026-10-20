@@ -78,6 +78,7 @@ def test_default_types_and_severity(monkeypatch):
 
 
 def test_select_only_critical_eligible_with_agent(monkeypatch):
+    monkeypatch.setenv("ACP_ROGUE_AUTO_PAUSE", "1")
     monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_TYPES", raising=False)
     monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_SEVERITY", raising=False)
     alerts = [
@@ -106,6 +107,7 @@ def test_select_honours_explicit_overrides():
 # ── apply (SQLite) ──────────────────────────────────────────────────────
 
 def test_apply_pauses_agent_and_writes_audit_row(session, monkeypatch):
+    monkeypatch.setenv("ACP_ROGUE_AUTO_PAUSE", "1")
     monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_TYPES", raising=False)
     monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_SEVERITY", raising=False)
     a = _agent(session)
@@ -128,6 +130,7 @@ def test_apply_pauses_agent_and_writes_audit_row(session, monkeypatch):
 
 
 def test_apply_skips_already_paused_and_unknown_agents(session, monkeypatch):
+    monkeypatch.setenv("ACP_ROGUE_AUTO_PAUSE", "1")
     monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_TYPES", raising=False)
     monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_SEVERITY", raising=False)
     a = _agent(session, paused_at=datetime.utcnow(), paused_reason="operator hold", paused_by="cio")
@@ -142,6 +145,7 @@ def test_apply_skips_already_paused_and_unknown_agents(session, monkeypatch):
 
 
 def test_apply_is_idempotent_across_ticks(session, monkeypatch):
+    monkeypatch.setenv("ACP_ROGUE_AUTO_PAUSE", "1")
     monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_TYPES", raising=False)
     monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_SEVERITY", raising=False)
     a = _agent(session)
@@ -149,3 +153,45 @@ def test_apply_is_idempotent_across_ticks(session, monkeypatch):
     assert len(rap.apply_auto_pause(session, alerts)) == 1
     assert rap.apply_auto_pause(session, alerts) == []   # second tick: no-op
     assert session.query(AuditModel).filter(AuditModel.tool_name == "ROGUE_AUTO_PAUSE").count() == 1
+
+
+# ── v60.28 Step 2: Q37 infra_attack pauses by default ───────────────────
+
+def test_active_types_default_is_infra_only(monkeypatch):
+    monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE", raising=False)
+    monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_INFRA", raising=False)
+    monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_TYPES", raising=False)
+    assert rap.active_types() == frozenset({"infra_attack"})
+    monkeypatch.setenv("ACP_ROGUE_AUTO_PAUSE_INFRA", "0")
+    assert rap.active_types() == frozenset()
+    monkeypatch.setenv("ACP_ROGUE_AUTO_PAUSE", "1")
+    assert rap.active_types() == frozenset(rap.DEFAULT_AUTO_PAUSE_TYPES)
+    monkeypatch.setenv("ACP_ROGUE_AUTO_PAUSE_INFRA", "1")
+    assert "infra_attack" in rap.active_types()
+
+
+def test_infra_attack_pauses_even_when_global_flag_off(session, monkeypatch):
+    monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE", raising=False)
+    monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_INFRA", raising=False)
+    monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_TYPES", raising=False)
+    monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE_SEVERITY", raising=False)
+    victim = _agent(session)
+    spender = _agent(session)
+    paused = rap.apply_auto_pause(session, [
+        _alert("infra_attack", "CRITICAL", victim.id),
+        _alert("budget_runaway", "CRITICAL", spender.id),      # global flag off → advisory
+    ])
+    assert [p["agent_id"] for p in paused] == [victim.id]
+    session.refresh(spender)
+    assert spender.paused_at is None
+    row = session.query(AuditModel).filter(AuditModel.tool_name == "ROGUE_AUTO_PAUSE").one()
+    assert "ACP_ROGUE_AUTO_PAUSE_INFRA=1" in row.query_text
+
+
+def test_infra_flag_off_makes_q37_advisory(session, monkeypatch):
+    monkeypatch.delenv("ACP_ROGUE_AUTO_PAUSE", raising=False)
+    monkeypatch.setenv("ACP_ROGUE_AUTO_PAUSE_INFRA", "0")
+    a = _agent(session)
+    assert rap.apply_auto_pause(session, [_alert("infra_attack", "CRITICAL", a.id)]) == []
+    session.refresh(a)
+    assert a.paused_at is None

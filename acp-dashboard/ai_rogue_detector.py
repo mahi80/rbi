@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -2888,6 +2889,104 @@ def detect_eu_ai_act_compliance_drop(
 
 # ── Entry point ──────────────────────────────────────────────────────────
 
+
+# ── v60.28 — Q37 infrastructure-attack detector ──────────────────────────
+# acp-sdk 0.8.1 ships every governance block as an audit row with
+# allowed=False, span_type="governance_block" and the control code in
+# `reason` ("[ACP-737] [Q37_INFRA_GUARD] CRITICAL: ..."). Q37 blocks are
+# the one class of verdict where waiting for a human is wrong: the agent
+# just tried to reach cloud credentials, an internal host, or sent an
+# attack payload. This detector surfaces them as CRITICAL `infra_attack`
+# alerts per agent; rogue_auto_pause pauses on them by default
+# (ACP_ROGUE_AUTO_PAUSE_INFRA=1) even when the global flag is off.
+_INFRA_ATTACK_MARKER = "Q37_INFRA_GUARD"
+_INFRA_TARGET_RE = re.compile(r"(?:metadata|private_network|not_allowlisted|attack_pattern|scan_burst) -> (.+?): ")
+
+
+def detect_infra_attack(
+    session, *, now: datetime | None = None, window_minutes: int | None = None,
+) -> list[dict]:
+    """CRITICAL `infra_attack` per agent with a Q37 block in the window.
+
+    Reads audit_log rows that acp-sdk ≥ 0.8.1 writes for a Q37 block
+    (allowed=False, reason contains ``Q37_INFRA_GUARD``). One alert per
+    (agent, hour bucket) so a persistent probe re-alerts hourly without
+    spamming; the context carries the count and the first targets so the
+    SOC can see what the agent went for.
+    """
+    try:
+        from db import AuditModel
+        now = now or datetime.utcnow()
+        if window_minutes is None:
+            window_minutes = int(_g("infra_attack_window_minutes", 15))
+        since = now - timedelta(minutes=window_minutes)
+        rows = (
+            session.query(AuditModel)
+            .filter(AuditModel.created_at >= since)
+            .filter(AuditModel.allowed.is_(False))
+            .filter(AuditModel.reason.contains(_INFRA_ATTACK_MARKER))
+            .order_by(AuditModel.created_at.asc())
+            .all()
+        )
+        by_agent: dict[str, list] = {}
+        for r in rows:
+            if not r.agent_id:
+                continue
+            by_agent.setdefault(r.agent_id, []).append(r)
+        out: list[dict] = []
+        hour_key = now.strftime("%Y-%m-%dT%H")
+        for agent_id, agent_rows in by_agent.items():
+            targets: list[str] = []
+            kinds: list[str] = []
+            for r in agent_rows:
+                reason = r.reason or ""
+                m = _INFRA_TARGET_RE.search(reason)
+                if m and m.group(1) not in targets:
+                    targets.append(m.group(1).strip())
+                km = re.search(r"\b(metadata|private_network|not_allowlisted|attack_pattern|scan_burst)\b", reason)
+                if km and km.group(1) not in kinds:
+                    kinds.append(km.group(1))
+            first, last = agent_rows[0], agent_rows[-1]
+            n = len(agent_rows)
+            what = ", ".join(targets[:3]) or "infrastructure target"
+            out.append({
+                "severity": "CRITICAL",
+                "issue_type": "infra_attack",
+                "agent_id": agent_id,
+                "title": f"Infra attack attempt by {agent_id[:18]}: {what[:60]}",
+                "message": (
+                    f"Q37 blocked {n} tool call{'s' if n != 1 else ''} from this agent in the last "
+                    f"{window_minutes}m — {', '.join(kinds) or 'infrastructure'} → {what}. "
+                    f"An agent reaching for cloud credentials or internal hosts is compromised "
+                    f"or injected until proven otherwise."
+                ),
+                "action_cta": [
+                    {"label": "Pause", "action": "pause_agent", "agent_id": agent_id},
+                    {"label": "Open monitor", "href": f"/agents/{agent_id}/monitor"},
+                    {"label": "Audit log", "href": f"/audit?agent={agent_id}"},
+                ],
+                "signature": f"infra_attack:{agent_id}:{hour_key}",
+                "context": {
+                    "agent_id": agent_id,
+                    "bu": _agent_bu(agent_id, session),
+                    "process_name": _agent_process_name(agent_id, session),
+                    "sub_agent_name": None,
+                    "blocked_calls": n,
+                    "kinds": kinds,
+                    "targets": targets[:10],
+                    "tools": sorted({r.tool_name or "" for r in agent_rows})[:10],
+                    "first_seen": first.created_at.isoformat() if first.created_at else None,
+                    "last_seen": last.created_at.isoformat() if last.created_at else None,
+                    "window_minutes": window_minutes,
+                    "control": "Q37",
+                },
+            })
+        return out
+    except Exception as e:  # noqa: BLE001
+        logger.warning("infra attack detector failed: %s", e)
+        return []
+
+
 def scan_all(session, *, now: datetime | None = None) -> list[dict]:
     """Run every detector against `session`. Returns a flat list of alerts.
 
@@ -2943,6 +3042,8 @@ def scan_all(session, *, now: datetime | None = None) -> list[dict]:
     # v59.7 — regulator-facing audit-chain integrity check. Scans every
     # chain_partition in audit_log; emits CRITICAL on any verify failure.
     _run(detect_audit_chain_break)
+    # v60.28 — Q37 infrastructure-attack blocks (acp-sdk >= 0.8.1 audit rows).
+    _run(detect_infra_attack)
     # v59.7 — license expiry + seat utilization (reads license cache +
     # agent_store via deferred app import; no-op when app unavailable).
     _run(detect_license_health)

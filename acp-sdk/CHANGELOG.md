@@ -1,5 +1,31 @@
 # acp-sdk changelog
 
+## 0.8.1 — 2026-10-20
+
+Headline: **governance blocks are now visible to the dashboard; Q37 blocks are P1 incidents.**
+
+1. **Every `ACPViolation` raised from `pre_tool_call` is audited.** The
+   guard emits a `tool_call_end` with `success=False`,
+   `span_type="governance_block"`, the control name, code and severity
+   before propagating. The reporter already turns that into an audit row
+   with `allowed=False` and the code in `reason`
+   (`[ACP-737] [Q37_INFRA_GUARD] ...`). Until now every adapter and
+   `auto_wrap` re-raised without `post_tool_call`, so a block left only
+   the allowed=True `tool_call_start` row behind and the dashboard could
+   not see which calls Q1 / Q29 / Q37 actually stopped. This is what the
+   dashboard's new `infra_attack` rogue detector (v60.28, Q37 plan Step 2)
+   reads.
+2. **`AGENT_INFRA_ATTACK` is a P1 incident** (`INCIDENT_RULES`: SLA 5 min,
+   notify ciso + security_team) — it was falling through to the P4
+   default. `report_from_exception(InfraGuardException)` maps to it.
+
+### New tests
+
+- `tests/test_governance_block_audit.py` — 4 cases: Q37 block → event +
+  allowed=False audit row with the code; a Q1 loop-guard block is audited
+  the same way; an allowed call emits no block; `AGENT_INFRA_ATTACK` is P1
+  and `report_from_exception` maps the Q37 exception.
+
 ## 0.8.0 — 2026-10-20
 
 Headline: **Q37 Agent Infrastructure Guard — on by default.**
