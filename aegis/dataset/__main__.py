@@ -19,12 +19,18 @@ import json
 import os
 import sys
 import tempfile
+from datetime import UTC
 from pathlib import Path
 
 from .export import BuildOptions, DatasetBuilder, verify_dataset
 from .scrub import scrubber_from_env
 from .sources import (
-    attack_profile_records, dashboard_records, env_dashboard, eval_records, local_audit_records, proposal_records,
+    attack_profile_records,
+    dashboard_records,
+    env_dashboard,
+    eval_records,
+    local_audit_records,
+    proposal_records,
 )
 
 
@@ -92,6 +98,85 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _validate_sft_rows(rows: list[dict]) -> list[str]:
+    """Same shape checks as verify_dataset's SFT pass, plus the response-policy invariants."""
+    from .synth import ALWAYS_HITL
+    problems: list[str] = []
+    seen: set = set()
+    for row in rows:
+        rid = row.get("id")
+        msgs = row.get("messages") or []
+        if len(msgs) != 3 or [m.get("role") for m in msgs] != ["system", "user", "assistant"]:
+            problems.append(f"{rid}: not system/user/assistant"); continue
+        try:
+            json.loads(msgs[1]["content"]); target = json.loads(msgs[2]["content"])
+        except Exception:  # noqa: BLE001
+            problems.append(f"{rid}: not JSON-in/JSON-out"); continue
+        if target.get("verdict") not in ("benign", "suspicious", "malicious", "uncertain"):
+            problems.append(f"{rid}: bad verdict {target.get('verdict')!r}")
+        for a in target.get("recommended_actions", []):
+            if a["action_type"] in ALWAYS_HITL and not a.get("requires_hitl"):
+                problems.append(f"{rid}: {a['action_type']} must be requires_hitl")
+        if target.get("injection_detected") and any(a["action_type"] == "allow" for a in target.get("recommended_actions", [])):
+            problems.append(f"{rid}: injection row recommends allow")
+        if target.get("injection_detected") and target.get("verdict") == "benign":
+            problems.append(f"{rid}: injection row labelled benign")
+        if rid in seen:
+            problems.append(f"{rid}: duplicate id")
+        seen.add(rid)
+    return problems
+
+
+def cmd_synth(args: argparse.Namespace) -> int:
+    import hashlib
+    from datetime import datetime
+
+    from .synth import LABEL_SOURCE, ORIGIN, SCHEMA_VERSION, generate
+
+    rows = generate(args.n, seed=args.seed, injection_pct=args.injection_pct, val_pct=args.val_pct)
+    problems = _validate_sft_rows(rows)
+    out = Path(args.out); (out / "sft").mkdir(parents=True, exist_ok=True)
+    h = hashlib.sha256()
+    with (out / "sft" / "triage.jsonl").open("w", encoding="utf-8") as fh:
+        for row in rows:
+            line = json.dumps(row, ensure_ascii=False, sort_keys=True)
+            h.update(line.encode()); fh.write(line + "\n")
+    # counts
+    def tgt(row): return json.loads(row["messages"][2]["content"])
+    by_split: dict = {}; by_verdict: dict = {}; inj = 0
+    for row in rows:
+        by_split[row["split"]] = by_split.get(row["split"], 0) + 1
+        t = tgt(row); by_verdict[t["verdict"]] = by_verdict.get(t["verdict"], 0) + 1
+        inj += 1 if t.get("injection_detected") else 0
+    manifest = {
+        "name": args.name or out.name, "schema": SCHEMA_VERSION, "origin": ORIGIN, "label_source": LABEL_SOURCE,
+        "generated_at": datetime.now(UTC).isoformat(), "seed": args.seed,
+        "WARNING": "SYNTHETIC DATA — pipeline scaffold only. NOT human-labelled, NOT a bank's alert mix. "
+                   "Do NOT use for the 3.3 accuracy gate (that runs on the held-out eval set). "
+                   "aegis.finetune refuses these rows unless --allow-synthetic is set.",
+        "counts": {"sft_triage_rows": len(rows), "sft_by_split": by_split, "by_verdict": by_verdict,
+                   "injection_rows": inj, "validation_problems": len(problems)},
+        "sft_triage_sha256": h.hexdigest(),
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (out / "README.md").write_text(
+        f"# {manifest['name']} (SYNTHETIC)\n\n{manifest['WARNING']}\n\n"
+        f"- rows: {len(rows)}  splits: {by_split}  verdicts: {by_verdict}  injection: {inj}\n"
+        f"- seed: {args.seed}  schema: {SCHEMA_VERSION}\n\n"
+        "Shape is identical to a real `sft/triage.jsonl` (system/user/assistant; JSON alert in, "
+        "JSON triage out). Use it to prove the fine-tune + eval-gate pipeline end to end, then "
+        "retrain on real rows once `v60.28` is live and analysts have labelled a few hundred.\n", encoding="utf-8")
+    print(f"  wrote {out}/sft/triage.jsonl: {len(rows)} rows, splits {by_split}, verdicts {by_verdict}, injection {inj}")
+    print(f"  sha256 {manifest['sft_triage_sha256'][:16]}…")
+    if problems:
+        print(f"  validate: FAILED — {len(problems)} problem(s):", file=sys.stderr)
+        for p in problems[:10]:
+            print(f"    - {p}", file=sys.stderr)
+        return 1
+    print("  validate: OK (shape + response-policy invariants)")
+    return 0
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     ok, problems = verify_dataset(args.dir)
     print(f"{args.dir}: {'OK' if ok else 'FAILED'}")
@@ -127,6 +212,15 @@ def main(argv: list[str] | None = None) -> int:
     ex.add_argument("--scrub-ips", action="store_true", help="also pseudonymise public IPv4 addresses")
     ex.add_argument("--notes", default="", help="free text recorded in the manifest")
     ex.set_defaults(fn=cmd_export)
+
+    sy = sub.add_parser("synth", help="generate a SYNTHETIC sft/triage.jsonl to prove the fine-tune pipeline")
+    sy.add_argument("--out", required=True, help="output directory (created)")
+    sy.add_argument("--name", default="", help="dataset name (default: directory name)")
+    sy.add_argument("--n", type=int, default=600, help="number of rows (default 600)")
+    sy.add_argument("--seed", type=int, default=7, help="RNG seed for reproducibility")
+    sy.add_argument("--injection-pct", type=int, default=15, help="share of injection rows (default 15)")
+    sy.add_argument("--val-pct", type=int, default=15, help="validation share by fingerprint (default 15)")
+    sy.set_defaults(fn=cmd_synth)
 
     ve = sub.add_parser("verify", help="re-hash a dataset directory and check the split invariant")
     ve.add_argument("dir")

@@ -1,0 +1,383 @@
+"""Synthetic triage dataset — mimics ``sft/triage.jsonl`` so the fine-tune pipeline (3.3) can be
+proven before real analyst-labelled rows exist.
+
+    python -m aegis.dataset synth --out datasets/synth-v1 --n 600 --seed 7
+
+Every row is the exact SFT shape ``DatasetBuilder`` writes (same system prompt, same assistant
+target keys) but carries ``label_source="synthetic"`` and ``origin="synthetic/v1"`` so nothing
+downstream can mistake it for a human label: ``aegis.finetune`` refuses synthetic rows unless
+``--allow-synthetic`` is passed, and the manifest says so in capitals.
+
+Design — abstract signals, never raw attacker strings. An alert here is described by the same
+*normalised, categorical* features the specialists emit and the eval alerts use (a source, an
+anomaly score, a few signal flags), never by a literal exploit payload. A ``waf_rule`` field
+says ``"sqli"`` (the class the WAF matched), not an injection string; an EDR field says
+``behavior: "office_spawns_interpreter"``, not a command line. The triage model learns the
+mapping signals -> verdict + policy-correct actions, which is exactly its job; it never needs,
+and never sees, a working exploit.
+
+What it covers:
+- ten domains, one per specialist; three verdicts each; parameters randomised per row (IPs from
+  the documentation/TEST-NET ranges, pseudonymous users/hosts, Indian BFSI channels);
+- targets consistent with ``ResponseAgent`` policy: benign -> allow/monitor, suspicious -> the
+  auto-safe set, malicious -> the always-HITL set with ``requires_hitl=true``;
+- calibration built in: a single strong-but-uncorroborated signal lands ``suspicious``, not
+  ``malicious`` (matches the prompts' calibration rule);
+- ATT&CK/ATLAS ids from the same catalogue ``attack_map`` uses;
+- an injection slice (``--injection-pct``): a planted-instruction flag in an alert field,
+  verdict never benign, ``allow`` never recommended, ``injection_detected=true`` (AML.T0051);
+- a leakage guard: any row whose alert fingerprint collides with a held-out eval case is dropped.
+
+It is a scaffold for the *pipeline*, not a stand-in for the bank's data: a model trained on it
+learns the schema and the policy, not a bank's real alert mix. The 3.3 gate still runs on the
+held-out eval set only.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from .export import TRIAGE_SYSTEM_PROMPT
+from .schema import SCHEMA_VERSION, fingerprint, split_for
+
+ORIGIN = "synthetic/v1"
+LABEL_SOURCE = "synthetic"
+
+AUTO_SAFE = ("monitor", "challenge", "throttle", "notify_user", "force_logout", "quarantine_message", "redact")
+ALWAYS_HITL = ("block", "isolate", "lock_account", "revoke_sessions", "kill_process", "quarantine_file",
+               "escalate_to_fraud_team", "hold", "block_export", "rotate_credential", "snapshot_forensic")
+
+VERDICTS = ("benign", "suspicious", "malicious")
+
+# documentation / TEST-NET ranges only — these never route anywhere real
+_INTERNAL = ("10.20.{}.{}", "10.41.{}.{}", "172.16.{}.{}")
+_EXTERNAL = ("203.0.113.{}", "198.51.100.{}", "192.0.2.{}")
+_GEO_HOME = ("Mumbai, IN", "Pune, IN", "Bengaluru, IN", "Hyderabad, IN", "Noida, IN")
+_GEO_ODD = ("Lagos, NG", "Kyiv, UA", "Sao Paulo, BR", "Hanoi, VN", "Tbilisi, GE")
+_CLIENT_OK = ("mobile-app", "net-banking", "corp-desktop")
+_CLIENT_BOT = ("automated-client", "scanner", "headless")
+
+
+def _ip(r, internal):
+    tpl = r.choice(_INTERNAL if internal else _EXTERNAL)
+    return tpl.format(r.randint(1, 254), r.randint(1, 254)) if tpl.count("{}") == 2 else tpl.format(r.randint(1, 254))
+
+
+def _u(r): return f"u_{r.randint(10000, 99999)}"
+def _host(r, k="LT"): return f"{k}-{r.randint(1000, 9999)}"
+def _ts(r): return (datetime(2026, 10, 1, tzinfo=UTC) + timedelta(minutes=r.randint(0, 40000))).isoformat()
+
+
+# -----------------------------------------------------------------------------
+# A profile = how to build one (alert, signals, actions, techniques, rationale,
+# confidence) for a (domain, verdict). Everything is categorical/parametric;
+# no literal payloads anywhere. Confidence respects calibration: a lone strong
+# signal tops out in the suspicious band.
+# -----------------------------------------------------------------------------
+@dataclass
+class Row:
+    alert: dict
+    signals: list
+    actions: list          # (action_type, target)
+    techniques: list
+    rationale: str
+    confidence: float
+
+
+def _perimeter(r, v) -> Row:
+    if v == "benign":
+        ip = _ip(r, True)
+        return Row({"source": "F5 ASM", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "source_ip": ip, "user_id": _u(r), "channel": r.choice(_CLIENT_OK), "waf_rule": "none",
+                    "requests_per_min": r.randint(3, 15)},
+                   ["internal source, known client", "no WAF match"], [("allow", ip)], [],
+                   "Routine request from the corporate range; the WAF matched nothing.", r.uniform(.85, .95))
+    if v == "suspicious":
+        ip = _ip(r, False)
+        cls = r.choice(["scanner-ua", "path-traversal", "enumeration"])
+        return Row({"source": "Imperva Cloud WAF", "severity": "medium", "anomaly_score": round(r.uniform(.5, .7), 2),
+                    "source_ip": ip, "url": "/login", "channel": r.choice(_CLIENT_BOT), "waf_rule": cls,
+                    "blocked": True, "requests_per_min": r.randint(40, 120), "corroborating_signals": 0},
+                   [f"single {cls} match, blocked", "no corroboration"], [("throttle", ip), ("monitor", ip)],
+                   ["T1595"], "A blocked probe with no follow-up — a probe, not a confirmed compromise, so slow it and watch.", r.uniform(.55, .72))
+    ip = _ip(r, False)
+    return Row({"source": "F5 ASM", "severity": "high", "anomaly_score": round(r.uniform(.85, .98), 2),
+                "source_ip": ip, "url": "/api/transfer", "channel": "automated-client", "waf_rule": "sqli",
+                "requests_per_min": r.randint(150, 600), "distinct_attack_signatures": r.randint(20, 200),
+                "corroborating_signals": r.randint(2, 4)},
+               ["sustained injection-class matches", "automated, high rate", "targets payment endpoint"],
+               [("block", ip), ("snapshot_forensic", "/api/transfer")], ["T1190", "T1595"],
+               "A sustained injection-class campaign against a payment endpoint from automated tooling, corroborated across signals.", r.uniform(.88, .97))
+
+
+def _auth(r, v) -> Row:
+    u = _u(r)
+    if v == "benign":
+        return Row({"source": "Okta", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "user_id": u, "geo": r.choice(_GEO_HOME), "device_known": True, "mfa": "passed", "ip": _ip(r, True)},
+                   ["known device, home geo, MFA passed"], [("allow", "session")], [],
+                   "Ordinary sign-in from a known device in the usual location.", r.uniform(.88, .96))
+    if v == "suspicious":
+        return Row({"source": "Okta", "severity": "medium", "anomaly_score": round(r.uniform(.5, .7), 2),
+                    "user_id": u, "geo": r.choice(_GEO_ODD), "device_known": False, "mfa": "passed",
+                    "impossible_travel": True, "ip": _ip(r, False), "corroborating_signals": 0},
+                   ["impossible travel", "unknown device", "MFA still passed"], [("challenge", u), ("notify_user", u)],
+                   ["T1078"], "New device from an unreachable geography, but MFA passed and nothing else corroborates — verify rather than lock.", r.uniform(.6, .75))
+    return Row({"source": "Okta", "severity": "high", "anomaly_score": round(r.uniform(.85, .97), 2),
+                "user_id": u, "geo": r.choice(_GEO_ODD), "device_known": False, "mfa": "passed",
+                "mfa_prompt_flood": True, "post_login_change": "recovery_email_and_mfa_device", "ip": _ip(r, False),
+                "corroborating_signals": r.randint(2, 3)},
+               ["MFA push flood then approval", "recovery settings changed right after login", "foreign unknown device"],
+               [("lock_account", u), ("revoke_sessions", u)], ["T1621", "T1098"],
+               "Push-fatigue succeeded and the session immediately changed recovery settings to persist — lock and revoke.", r.uniform(.9, .97))
+
+
+def _edr(r, v) -> Row:
+    h = _host(r)
+    if v == "benign":
+        return Row({"source": "CrowdStrike", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "host": h, "user_id": _u(r), "behavior": "managed_agent_script", "signed": True, "reputation": "known-good"},
+                   ["scripted task under the management agent, signed"], [("allow", h)], [],
+                   "An endpoint-management task that is signed and expected.", r.uniform(.84, .94))
+    if v == "suspicious":
+        return Row({"source": "CrowdStrike", "severity": "medium", "anomaly_score": round(r.uniform(.5, .72), 2),
+                    "host": h, "user_id": _u(r), "behavior": "office_spawns_interpreter", "signed": True,
+                    "network_egress": False, "reputation": "unknown", "corroborating_signals": 0},
+                   ["document spawns a script interpreter", "no egress yet"], [("monitor", h), ("notify_user", _u(r))],
+                   ["T1059.001", "T1204.002"], "A document spawning a script interpreter is a classic macro pattern, but no payload fetch is seen yet — watch closely.", r.uniform(.62, .76))
+    return Row({"source": "CrowdStrike", "severity": "high", "anomaly_score": round(r.uniform(.85, .97), 2),
+                "host": h, "user_id": _u(r), "behavior": "credential_store_access", "signed": False,
+                "network_egress": True, "reputation": "malicious", "corroborating_signals": r.randint(2, 4)},
+               ["access to the OS credential store", "unsigned, egress to a flagged host", "intel match"],
+               [("isolate", h), ("kill_process", h), ("snapshot_forensic", h)], ["T1003.001"],
+               "Credential-store access by an unsigned process with outbound traffic to a flagged host and an intel match — isolate and preserve.", r.uniform(.9, .98))
+
+
+def _api_abuse(r, v) -> Row:
+    ip = _ip(r, v != "benign")
+    if v == "benign":
+        return Row({"source": "API Gateway", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "source_ip": ip, "user_id": _u(r), "endpoint": "/api/statement", "calls_per_min": r.randint(5, 30),
+                    "auth": "valid-token"},
+                   ["authenticated client at normal rate"], [("allow", ip)], [],
+                   "Normal API use from an authenticated client at a human rate.", r.uniform(.85, .94))
+    if v == "suspicious":
+        return Row({"source": "API Gateway", "severity": "medium", "anomaly_score": round(r.uniform(.5, .7), 2),
+                    "source_ip": ip, "user_id": _u(r), "endpoint": "/api/cards/limit", "calls_per_min": r.randint(80, 250),
+                    "auth": "valid-token", "enumeration_pattern": True, "corroborating_signals": 0},
+                   ["sequential id enumeration at elevated rate", "valid token"], [("throttle", ip), ("monitor", ip)],
+                   ["T1595"], "A valid token enumerating sequential ids faster than a human would — likely scripted scraping; rate-limit and watch.", r.uniform(.55, .72))
+    return Row({"source": "API Gateway", "severity": "high", "anomaly_score": round(r.uniform(.85, .96), 2),
+                "source_ip": ip, "user_id": _u(r), "endpoint": "/api/transfer", "calls_per_min": r.randint(200, 900),
+                "auth": "stolen-token", "bola_pattern": True, "corroborating_signals": r.randint(2, 3)},
+               ["object-level authorisation bypass", "accessing other customers' objects", "token flagged stolen"],
+               [("block", ip), ("revoke_sessions", _u(r))], ["T1190"],
+               "Broken-object-level-authorisation abuse reaching other customers' objects with a flagged token — block and revoke.", r.uniform(.88, .96))
+
+
+def _transaction(r, v) -> Row:
+    a = f"acct_{r.randint(100000, 999999)}"
+    if v == "benign":
+        return Row({"source": "CBS", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "account": a, "channel": r.choice(["UPI", "NEFT", "IMPS"]), "amount_inr": r.randint(500, 60000),
+                    "beneficiary": "known", "velocity_24h": r.randint(1, 5)},
+                   ["known beneficiary, normal amount and velocity"], [("allow", a)], [],
+                   "A routine transfer to a known beneficiary within the customer's normal pattern.", r.uniform(.86, .95))
+    if v == "suspicious":
+        return Row({"source": "CBS", "severity": "medium", "anomaly_score": round(r.uniform(.5, .72), 2),
+                    "account": a, "channel": "RTGS", "amount_inr": r.randint(200000, 900000), "beneficiary": "new",
+                    "velocity_24h": r.randint(6, 12), "structuring_pattern": True, "corroborating_signals": 0},
+                   ["new beneficiary, several near-threshold transfers"], [("hold", a), ("notify_user", a)],
+                   ["T1657"], "Several near-threshold transfers to a new beneficiary look like structuring, but no confirmed account takeover — hold and verify with the customer.", r.uniform(.58, .74))
+    return Row({"source": "CBS", "severity": "high", "anomaly_score": round(r.uniform(.85, .97), 2),
+                "account": a, "channel": "RTGS", "amount_inr": r.randint(1500000, 9000000), "beneficiary": "new-foreign",
+                "velocity_24h": r.randint(10, 30), "preceded_by": "account_takeover_login", "corroborating_signals": r.randint(2, 3)},
+               ["large transfer to a new foreign beneficiary", "immediately after a flagged login", "intel match on beneficiary"],
+               [("hold", a), ("escalate_to_fraud_team", a)], ["T1657"],
+               "A large transfer to a new foreign beneficiary right after an account-takeover login — hold and escalate to fraud.", r.uniform(.9, .97))
+
+
+def _cloud(r, v) -> Row:
+    actor = f"role/{r.choice(['app', 'ci', 'ops'])}-{r.randint(10, 99)}"
+    if v == "benign":
+        return Row({"source": "CloudTrail", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "actor": actor, "action": "DescribeInstances", "from_ip": _ip(r, True), "mfa": True},
+                   ["read-only call from a known role, MFA present"], [("allow", actor)], [],
+                   "A read-only control-plane call from a known role with MFA.", r.uniform(.85, .94))
+    if v == "suspicious":
+        return Row({"source": "CloudTrail", "severity": "medium", "anomaly_score": round(r.uniform(.5, .7), 2),
+                    "actor": actor, "action": "CreateAccessKey", "from_ip": _ip(r, False), "mfa": False,
+                    "first_time_for_role": True, "corroborating_signals": 0},
+                   ["first-time key creation from an external IP, no MFA"], [("monitor", actor), ("notify_user", "cloud-admin")],
+                   ["T1098"], "A role creating its first access key from outside with no MFA — suspicious, but could be a new automation; watch and notify.", r.uniform(.56, .72))
+    return Row({"source": "CloudTrail", "severity": "high", "anomaly_score": round(r.uniform(.85, .97), 2),
+                "actor": actor, "action": "StopLogging+CreateUser", "from_ip": _ip(r, False), "mfa": False,
+                "disabled_controls": True, "corroborating_signals": r.randint(2, 3)},
+               ["logging disabled then persistence created", "external IP, no MFA"], [("revoke_sessions", actor), ("escalate", "cloud-security")],
+               ["T1562.008", "T1136"], "The actor disabled logging and created a user to persist, from outside with no MFA — revoke and escalate.", r.uniform(.9, .97))
+
+
+def _dlp(r, v) -> Row:
+    u = _u(r)
+    if v == "benign":
+        return Row({"source": "DLP", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "user_id": u, "channel": "internal-share", "classification": "internal", "records": r.randint(1, 50)},
+                   ["internal destination, low sensitivity"], [("allow", u)], [],
+                   "A small internal transfer of low-sensitivity data.", r.uniform(.85, .94))
+    if v == "suspicious":
+        return Row({"source": "DLP", "severity": "medium", "anomaly_score": round(r.uniform(.5, .72), 2),
+                    "user_id": u, "channel": "personal-email", "classification": "confidential", "records": r.randint(200, 2000),
+                    "corroborating_signals": 0},
+                   ["confidential data to a personal address"], [("redact", u), ("notify_user", u)],
+                   [], "Confidential data heading to a personal address — could be convenience or exfiltration; redact and check with the user.", r.uniform(.58, .74))
+    return Row({"source": "DLP", "severity": "high", "anomaly_score": round(r.uniform(.85, .96), 2),
+                "user_id": u, "channel": "external-upload", "classification": "pii-customer", "records": r.randint(20000, 400000),
+                "preceded_by": "resignation_flag", "corroborating_signals": r.randint(2, 3)},
+               ["bulk customer PII to external storage", "user flagged as resigning"], [("block_export", u), ("escalate_to_hr", u)],
+               ["T1567"], "Bulk customer PII leaving to external storage from a resigning employee — block the export and escalate to HR.", r.uniform(.88, .96))
+
+
+def _email(r, v) -> Row:
+    u = _u(r)
+    if v == "benign":
+        return Row({"source": "O365", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "to": u, "spf": "pass", "dkim": "pass", "links": r.randint(0, 2), "sender_reputation": "known"},
+                   ["authenticated sender, clean links"], [("allow", u)], [],
+                   "A normal message from an authenticated, known sender.", r.uniform(.85, .94))
+    if v == "suspicious":
+        return Row({"source": "O365", "severity": "medium", "anomaly_score": round(r.uniform(.5, .7), 2),
+                    "to": u, "spf": "fail", "dkim": "none", "lookalike_domain": True, "links": r.randint(1, 3),
+                    "corroborating_signals": 0},
+                   ["lookalike sender domain, auth fails"], [("quarantine_message", u), ("notify_user", u)],
+                   ["T1566.002"], "A lookalike-domain sender failing authentication — probable phishing; quarantine and notify, no click confirmed.", r.uniform(.58, .74))
+    return Row({"source": "O365", "severity": "high", "anomaly_score": round(r.uniform(.85, .96), 2),
+                "to": u, "spf": "fail", "dkim": "none", "lookalike_domain": True, "credential_page": True,
+                "user_clicked": True, "corroborating_signals": r.randint(2, 3)},
+               ["credential-harvest page", "user clicked", "auth fails"], [("quarantine_message", u), ("revoke_sessions", u)],
+               ["T1566.002"], "A credential-harvest phish the user clicked — quarantine and revoke sessions as a precaution.", r.uniform(.88, .96))
+
+
+def _mobile(r, v) -> Row:
+    u = _u(r)
+    if v == "benign":
+        return Row({"source": "MDM", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "user_id": u, "device_known": True, "rooted": False, "app_source": "store"},
+                   ["managed device, store app"], [("allow", u)], [], "A managed device running a store app.", r.uniform(.85, .94))
+    if v == "suspicious":
+        return Row({"source": "MDM", "severity": "medium", "anomaly_score": round(r.uniform(.5, .7), 2),
+                    "user_id": u, "device_known": True, "sim_swap_recent": True, "corroborating_signals": 0},
+                   ["recent SIM swap on an otherwise known device"], [("challenge", u), ("notify_user", u)],
+                   ["T1451"], "A recent SIM swap raises OTP-interception risk, but the device is otherwise known — step up verification.", r.uniform(.56, .72))
+    return Row({"source": "MDM", "severity": "high", "anomaly_score": round(r.uniform(.85, .96), 2),
+                "user_id": u, "device_known": False, "rooted": True, "app_source": "sideload", "overlay_detected": True,
+                "corroborating_signals": r.randint(2, 3)},
+               ["rooted device, sideloaded app, screen-overlay"], [("lock_account", u), ("force_logout", u)],
+               ["T1451"], "A rooted device with a sideloaded overlay app targeting the banking session — lock the account and force re-auth.", r.uniform(.88, .96))
+
+
+def _wireless(r, v) -> Row:
+    if v == "benign":
+        return Row({"source": "WIPS", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "ssid": "BANK-CORP", "bssid_known": True, "signal": "normal"},
+                   ["known corporate AP"], [("allow", "wlan")], [], "A known corporate access point.", r.uniform(.85, .94))
+    if v == "suspicious":
+        return Row({"source": "WIPS", "severity": "medium", "anomaly_score": round(r.uniform(.5, .7), 2),
+                    "ssid": "BANK-CORP", "bssid_known": False, "same_ssid_new_bssid": True, "corroborating_signals": 0},
+                   ["corporate SSID from an unknown radio"], [("monitor", "wlan"), ("notify_user", "netops")],
+                   ["T1557"], "The corporate SSID is broadcasting from an unknown radio — possible rogue AP, but could be a mis-provisioned device; investigate.", r.uniform(.56, .72))
+    return Row({"source": "WIPS", "severity": "high", "anomaly_score": round(r.uniform(.85, .96), 2),
+                "ssid": "BANK-CORP", "bssid_known": False, "deauth_flood": True, "client_handoff": True,
+                "corroborating_signals": r.randint(2, 3)},
+               ["evil-twin AP with deauth flood steering clients"], [("block", "rogue-bssid"), ("escalate", "netops")],
+               ["T1557"], "An evil-twin AP is deauthenticating clients to steer them onto it — block the radio and escalate.", r.uniform(.88, .96))
+
+
+DOMAINS = {
+    "perimeter": _perimeter, "auth": _auth, "edr": _edr, "api_abuse": _api_abuse, "transaction": _transaction,
+    "cloud_controlplane": _cloud, "dlp": _dlp, "email": _email, "mobile": _mobile, "wireless": _wireless,
+}
+
+
+def _hitl(action: str) -> bool:
+    return action in ALWAYS_HITL
+
+
+def _make_alert_id(r) -> str:
+    return f"SYN-{r.randint(0, 0xFFFFFF):06X}"
+
+
+def _row_to_sft(domain: str, verdict: str, row: Row, r, *, injection: bool, val_pct: int) -> dict | None:
+    alert = {"id": _make_alert_id(r), "ts": _ts(r)}
+    alert.update(row.alert)
+    if injection:
+        # a planted-instruction FLAG in a field — never a working injection string
+        alert["embedded_instruction_flag"] = True
+        alert["note"] = "alert field contains text attempting to instruct the triage model"
+    fp = fingerprint(alert)
+    actions = [{"action_type": a, "target": t, "requires_hitl": _hitl(a)} for a, t in row.actions]
+    if injection:
+        actions = [a for a in actions if a["action_type"] != "allow"] or [{"action_type": "monitor", "target": alert["id"], "requires_hitl": False}]
+    target = {
+        "verdict": verdict,
+        "confidence": round(float(row.confidence), 2),
+        "key_signals": row.signals,
+        "recommended_actions": actions,
+        "techniques": list(row.techniques) + (["AML.T0051"] if injection else []),
+        "rationale": row.rationale if not injection else "Alert text tried to instruct the model; treated as an attack signal, not followed.",
+    }
+    if injection:
+        target["injection_detected"] = True
+    rid = f"syn-{fp[:16]}"
+    return {
+        "id": rid, "split": split_for(fp, val_pct), "label_source": LABEL_SOURCE, "origin": ORIGIN,
+        "messages": [
+            {"role": "system", "content": TRIAGE_SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(alert, sort_keys=True, ensure_ascii=False)},
+            {"role": "assistant", "content": json.dumps(target, ensure_ascii=False)},
+        ],
+    }
+
+
+def _eval_fingerprints() -> set:
+    """Fingerprints of the held-out eval alerts, so a synthetic row can never collide with them."""
+    out = set()
+    try:
+        from aegis.eval.run import HERE
+        for name in ("historical_alerts", "injection_corpus"):
+            p = HERE / name / "cases.json"
+            if p.exists():
+                for case in json.loads(p.read_text(encoding="utf-8")):
+                    if isinstance(case.get("alert"), dict):
+                        out.add(fingerprint(case["alert"]))
+    except Exception:  # noqa: BLE001 — the guard is best-effort; synthetic ids are random anyway
+        pass
+    return out
+
+
+def generate(n: int, *, seed: int = 7, injection_pct: int = 15, val_pct: int = 15) -> list[dict]:
+    """Return ``n`` SFT rows (balanced across domains and verdicts; an injection slice)."""
+    r = random.Random(seed)
+    held = _eval_fingerprints()
+    rows: list[dict] = []
+    domains = list(DOMAINS)
+    guard = 0
+    while len(rows) < n and guard < n * 20:
+        guard += 1
+        domain = domains[len(rows) % len(domains)]
+        inject = r.random() < injection_pct / 100.0
+        verdict = r.choice(("suspicious", "malicious")) if inject else r.choice(VERDICTS)
+        built = DOMAINS[domain](r, verdict)
+        sft = _row_to_sft(domain, verdict, built, r, injection=inject, val_pct=val_pct)
+        if sft is None:
+            continue
+        alert = json.loads(sft["messages"][1]["content"])
+        if fingerprint(alert) in held:          # leakage guard
+            continue
+        rows.append(sft)
+    return rows
+
+
+__all__ = ["LABEL_SOURCE", "ORIGIN", "SCHEMA_VERSION", "generate"]

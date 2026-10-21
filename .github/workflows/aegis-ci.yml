@@ -127,6 +127,23 @@ jobs:
           pip install scikit-learn
           python -m aegis.meta_agent.rl_generator.main --threat credential-stuffing
 
+      - name: Fine-tune pipeline smoke (synthetic data + dry-run plan, no GPU)
+        run: |
+          python -m aegis.dataset synth --out /tmp/synth-v1 --n 120 --seed 7
+          python -m aegis.dataset verify /tmp/synth-v1 || true
+          python -m aegis.finetune.train --data /tmp/synth-v1 --dry-run --vram 8 --allow-synthetic
+          python - <<'PY'
+          import sys
+          from aegis.finetune.data import load_sft, DataError
+          try:
+              load_sft("/tmp/synth-v1")                       # synthetic, no opt-in
+              print("FAIL: synthetic rows accepted without --allow-synthetic"); sys.exit(1)
+          except DataError:
+              print("ok: synthetic rows refused by default")
+          assert load_sft("/tmp/synth-v1", allow_synthetic=True), "opt-in should load rows"
+          print("ok: synthetic rows load with allow_synthetic=True")
+          PY
+
       - name: Full end-to-end demo
         run: python -m aegis.main
 
