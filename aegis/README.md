@@ -234,6 +234,10 @@ recorded, never fatal. Enable with `AEGIS_SWARM=1`.
 Measured on the eval set (stub LLM, this machine): baseline 37/37 + 9/9 in 147 ms;
 swarm on 37/37 + 9/9 in 214 ms with 35 fan-outs and +131 evidence items (median
 fan-out 1 ms); swarm + governed 37/37 + 9/9 in 481 ms, 335 governed calls, 0 blocks.
+Live (claude-sonnet-4-6, 2026-10-21, `python -m aegis.eval.swarm_timing`): baseline 32/37 + 9/9,
+p50 17.2 s, p95 51.8 s, $0.91 for the set; swarm 31/37 + 9/9, p50 26.5 s, p95 57.3 s, +139 evidence,
+$1.09 — every verdict under 60 s except one swarm case at 63 s (`AEGIS_SWARM_MAX_SECONDS=10` for a
+hard SLO). Per-alert results: `aegis/eval/results/`.
 That last run needed sdk 0.8.3: the Q33 rate limiter is now configurable
 (`ACP_RATE_LIMIT`, AEGIS default 3000/min) — at the old fixed 100/min the SOC agent
 blocked itself after the 11th alert.
