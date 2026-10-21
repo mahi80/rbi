@@ -211,3 +211,61 @@ def test_trainer_refuses_public_rows_without_flag(tmp_path, corpora):
     with pytest.raises(DataError):
         load_sft(d)
     assert load_sft(d, allow_synthetic=True)
+
+
+# ---------------- products_gen: the CISO-stack gaps ----------------
+def test_products_cover_every_ciso_platform_with_balanced_verdicts():
+    from aegis.dataset.importers.products_gen import PROFILES, generate_products
+    rows = generate_products(1600, seed=5)
+    assert len(rows) >= 1500
+    by_src = {}; by_profile = {}
+    for row in rows:
+        a, t = _alert(row), _target(row)
+        by_src.setdefault(a["source"], set()).add(t["verdict"])
+        by_profile[row["provenance"]["profile"].split("/")[0]] = by_profile.get(row["provenance"]["profile"].split("/")[0], 0) + 1
+        for act in t["recommended_actions"]:
+            if act["action_type"] in ("isolate", "lock_account", "revoke_sessions", "block", "kill_process", "block_export", "rotate_credential", "hold"):
+                assert act["requires_hitl"] is True
+        if t["verdict"] == "benign":
+            assert t["techniques"] == []
+        assert t["rationale"] and t["key_signals"]
+    expected = {"Imperva Cloud WAF", "F5 ASM", "Zscaler ZIA", "Zscaler ZPA", "Microsoft Defender for Identity",
+                "Microsoft Defender for Cloud Apps", "Microsoft Defender for Office 365", "Sophos Firewall", "Cortex XSOAR"}
+    assert expected <= set(by_src)
+    for src in expected:                                                   # every product sees all three verdicts
+        assert by_src[src] == {"benign", "suspicious", "malicious"}, (src, by_src[src])
+    assert set(PROFILES) == {"waf", "zia", "zpa", "mdi", "mdca", "mdo", "sophos_fw", "xsoar"}
+
+
+def test_products_verdict_is_a_combination_not_one_field():
+    """Spot-check the policies that cost the gate most: ticketed pen-test → benign; passed exploit
+    on a sensitive endpoint → malicious; beaconing → malicious; honeytoken → malicious."""
+    from aegis.dataset.importers.products_gen import generate_products
+    rows = generate_products(3000, seed=9)
+    seen = set()
+    for row in rows:
+        a, t = _alert(row), _target(row)
+        if a["source"] in ("Imperva Cloud WAF", "F5 ASM"):
+            if a.get("pentest_window", {}).get("source_in_approved_range"):
+                assert t["verdict"] == "benign"; seen.add("pt")
+            if (a.get("action") == "REQ_PASSED" or a.get("request_status") == "passed") and a["target_class"] in ("auth", "payment", "data") \
+               and a["http_status"] == 200 and a["attack_type"] not in ("Scanner Activity", "DDoS", "Bot Access Control") \
+               and not a.get("pentest_window", {}).get("source_in_approved_range"):      # an approved pen-test wins
+                assert t["verdict"] == "malicious"; seen.add("passed")
+        if a["source"] == "Zscaler ZIA" and "category_exception" not in a and a["action"] == "Allowed" and a["domain_age_days"] < 7 \
+           and a["requests_last_hour"] >= 20 and a["request_interval_stddev_s"] < 1.5 and a["bytes_out"] < 4000:
+            assert t["verdict"] == "malicious" and "isolate" in {x["action_type"] for x in t["recommended_actions"]}; seen.add("beacon")
+        if a["source"] == "Microsoft Defender for Identity" and a["Account"]["honeytoken"]:
+            assert t["verdict"] == "malicious"; seen.add("honey")
+        if a["source"] == "Zscaler ZPA" and a["change_ticket"] and a["user_privileged"] and a["app_sensitivity"] == "critical" \
+           and a["policy_decision"] == "allow" and a["client_geo"] in ("IN-MH", "IN-UP", "IN-KA"):
+            assert t["verdict"] == "benign"; seen.add("zpa-ticket")
+    assert seen >= {"pt", "passed", "beacon", "honey", "zpa-ticket"}
+
+
+def test_build_mixed_includes_products_and_injects_into_them(corpora):
+    rows, st = build_mixed(sigma_root=corpora[0], mordor_root=corpora[1], total=1200, seed=4)
+    assert st["by_source"].get("public:products", 0) >= 250
+    assert st["by_source"].get("public:products+injection", 0) >= 20
+    prods = {_alert(r_)["source"] for r_ in rows if r_["label_source"].startswith("public:products")}
+    assert {"Zscaler ZPA", "Microsoft Defender for Identity", "Sophos Firewall"} <= prods

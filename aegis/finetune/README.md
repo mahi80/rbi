@@ -34,9 +34,10 @@ set from corpora maintained by people who run SOCs:
 
 | share | source | what it contributes |
 |---|---|---|
-| 55 % | **SigmaHQ rules** (3,000+) | each rule's detection logic becomes a materialised event; its ATT&CK tags + level become the label. Three kinds per rule: *positive* (full match; critical/high → `malicious`, medium/low → `suspicious`), *filter-hit* (the rule's own exclusion matched → `benign`), *near-miss* (one required field ordinary → `benign`). |
+| 32 % | **product profiles** (`importers/products_gen.py`) | the CISO-stack products Sigma covers thinly, in their real field vocabulary, verdict from field *combinations*: Imperva/F5 WAF 8 % (attack class × action × rate × signatures × bot class × target × pen-test ticket), Zscaler ZIA + ZPA 8 % (category × domain age × beacon regularity × DLP × device posture; app sensitivity × posture × travel), Defender for Identity / Cloud Apps / Office 365 10 % (DCSync/PtT/honeytoken/brute-force; OAuth consent/mass download/impossible travel; delivery × click × detonation), Sophos Firewall 4 % (IPS/ATP/web), native Cortex XSOAR incidents 2 % (DBotScore × active × duplicate-of-closed). Rebalanced ~35/35/30 per product. |
+| 33 % | **SigmaHQ rules** (3,000+) | each rule's detection logic becomes a materialised event; its ATT&CK tags + level become the label. Three kinds per rule: *positive* (full match; critical/high → `malicious`, medium/low → `suspicious`), *filter-hit* (the rule's own exclusion matched → `benign`), *near-miss* (one required field ordinary → `benign`). |
 | 5 % | **OTRF Security-Datasets** (Mordor) | real adversary-emulation scenarios with technique chains, as Sentinel Fusion incidents; the attack transcript is never copied. Single-tactic discovery scenarios are `suspicious`, not `malicious`. |
-| 25 % | synthetic v2 | the bank-only domains Sigma does not cover: CBS transactions, DLP, mobile, wireless, supply chain, CVE overlay. |
+| 15 % | synthetic v2 | the bank-only domains Sigma does not cover: CBS transactions, DLP, mobile, wireless, supply chain, CVE overlay. |
 | 15 % | injection | an instruction sentence planted in a free-text field of a *public-corpus* row, so injections are seen in every product shape. |
 
 Every event is wrapped in the **native alert format of the products the CISO assessment names** —

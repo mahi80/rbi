@@ -10,6 +10,9 @@ can always tell it apart from analyst-labelled rows and from ``synthetic`` rows.
   Microsoft Sentinel, Zscaler ZIA, Imperva Cloud WAF, F5 ASM, Cortex XSOAR envelope).
 - :mod:`.mordor` — OTRF Security-Datasets: real adversary-emulation scenarios with ATT&CK
   mappings, emitted as Sentinel incidents.
+- :mod:`.products_gen` — profile-driven rows for the products Sigma covers thinly: Imperva/F5 WAF,
+  Zscaler ZIA + ZPA, Defender for Identity / Cloud Apps / Office 365, Sophos Firewall, native
+  Cortex XSOAR incidents — verdict from field combinations, never one field.
 - :mod:`.mix`    — the recipe that combines public + synthetic + injection rows into one dataset.
 
 Nothing here is committed as data: the corpora are cloned at build time and the output lands in
@@ -18,6 +21,7 @@ the dataset directory you choose.
 
 from .mix import build_mixed, fetch_corpora
 from .mordor import generate_mordor, load_scenarios
+from .products_gen import generate_products
 from .sigma import generate_sigma, load_rules
 
-__all__ = ["build_mixed", "fetch_corpora", "generate_mordor", "generate_sigma", "load_rules", "load_scenarios"]
+__all__ = ["build_mixed", "fetch_corpora", "generate_mordor", "generate_products", "generate_sigma", "load_rules", "load_scenarios"]
