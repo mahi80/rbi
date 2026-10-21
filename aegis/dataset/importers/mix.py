@@ -2,11 +2,14 @@
 
 Recipe (``build_mixed``), by share of the final row count:
 
-    sigma   55 %   SigmaHQ rule-driven alerts in product-native envelopes (3 kinds per rule)
-    mordor   5 %   OTRF Security-Datasets adversary scenarios (Sentinel incidents)
-    synth   25 %   synthetic v2 (bank-specific domains Sigma does not cover: CBS transactions,
-                   DLP, mobile, wireless, supply chain, CVE overlay)
-    inject  15 %   prompt-injection rows (instruction text planted in a public-corpus row's
+    sigma    33 %  SigmaHQ rule-driven alerts in product-native envelopes (3 kinds per rule)
+    products 32 %  profile-driven rows for the products Sigma covers thinly — WAF (Imperva/F5) 8,
+                   Zscaler ZIA+ZPA 8, Defender Identity/Cloud Apps/Office 365 10, Sophos Firewall 4,
+                   Cortex XSOAR native 2 — verdict from field *combinations*
+    mordor    5 %  OTRF Security-Datasets adversary scenarios (Sentinel incidents)
+    synth    15 %  synthetic v2 (bank-only domains: CBS transactions, DLP, mobile, wireless,
+                   supply chain, CVE overlay)
+    inject   15 %  prompt-injection rows (instruction text planted in a public-corpus row's
                    free-text field, so injections are seen in every product shape, not just synth)
 
 Every row keeps its own ``label_source`` so the manifest reports the mix and the trainer can
@@ -23,11 +26,14 @@ from pathlib import Path
 from ..schema import fingerprint
 from ..synth import _injection_text, _INJ_FIELDS, generate as generate_synth
 from .mordor import generate_mordor, load_scenarios
+from .products_gen import generate_products
 from .sigma import generate_sigma, load_rules
 
 SIGMA_REPO = "https://github.com/SigmaHQ/sigma.git"
 MORDOR_REPO = "https://github.com/OTRF/Security-Datasets.git"
-DEFAULT_SHARES = {"sigma": 55, "mordor": 5, "synth": 25, "inject": 15}
+DEFAULT_SHARES = {"sigma": 33, "products": 32, "mordor": 5, "synth": 15, "inject": 15}
+# within "products": the CISO-stack gaps, as shares of the whole set (sum = 32)
+PRODUCT_WEIGHTS = {"waf": 8, "zia": 4, "zpa": 4, "mdi": 3.4, "mdca": 3.3, "mdo": 3.3, "sophos_fw": 4, "xsoar": 2}
 
 
 def fetch_corpora(cache: str | Path) -> tuple[Path, Path]:
@@ -76,6 +82,7 @@ def _inject_into(row: dict, r: random.Random) -> dict:
     target["injection_detected"] = True
     fp = fingerprint(alert)
     return {**row, "id": f"inj-{fp[:16]}", "label_source": row["label_source"] + "+injection",
+            "provenance": {**row.get("provenance", {}), "injection_field": field},
             "messages": [row["messages"][0],
                          {"role": "user", "content": json.dumps(alert, sort_keys=True, ensure_ascii=False)},
                          {"role": "assistant", "content": json.dumps(target, ensure_ascii=False)}]}
@@ -94,16 +101,22 @@ def build_mixed(*, sigma_root: str | Path, mordor_root: str | Path, total: int =
     per_rule = max(1, -(-(want["sigma"] + want["inject"]) // max(1, len(rules))))      # ceil
     sigma_rows = generate_sigma(rules, seed=seed, variants=per_rule, val_pct=val_pct, xsoar_pct=xsoar_pct)
     r.shuffle(sigma_rows)
-    inject_pool, sigma_rows = sigma_rows[:want["inject"]], sigma_rows[want["inject"]:want["inject"] + want["sigma"]]
+    # a third of the injections ride product rows (so the instruction text is seen in those shapes too)
+    n_prod_inj = min(want.get("products", 0) // 4, want["inject"] // 3)
+    n_sig_inj = want["inject"] - n_prod_inj
+    inject_pool, sigma_rows = sigma_rows[:n_sig_inj], sigma_rows[n_sig_inj:n_sig_inj + want["sigma"]]
 
     scenarios = load_scenarios(mordor_root)
     per_sc = max(1, -(-want["mordor"] // max(1, len(scenarios))))
     mordor_rows = generate_mordor(scenarios, seed=seed, variants=per_sc, val_pct=val_pct, xsoar_pct=xsoar_pct)[:want["mordor"]]
 
     synth_rows = generate_synth(want["synth"], seed=seed, injection_pct=0, val_pct=val_pct)
-    inject_rows = [_inject_into(row, r) for row in inject_pool]
+    product_rows = generate_products(want.get("products", 0) + n_prod_inj, seed=seed, val_pct=val_pct, weights=PRODUCT_WEIGHTS)
+    r.shuffle(product_rows)
+    inject_rows = [_inject_into(row, r) for row in inject_pool] + [_inject_into(row, r) for row in product_rows[:n_prod_inj]]
+    product_rows = product_rows[n_prod_inj:]
 
-    rows = sigma_rows + mordor_rows + synth_rows + inject_rows
+    rows = sigma_rows + mordor_rows + synth_rows + product_rows + inject_rows
     rows = [row for row in rows if fingerprint(json.loads(row["messages"][1]["content"])) not in held]
     # de-duplicate on alert fingerprint (a rule with few value choices can repeat)
     seen: set[str] = set(); uniq = []
@@ -128,4 +141,4 @@ def _count(rows, key) -> dict:
     return dict(sorted(out.items(), key=lambda kv: -kv[1]))
 
 
-__all__ = ["DEFAULT_SHARES", "build_mixed", "fetch_corpora"]
+__all__ = ["DEFAULT_SHARES", "PRODUCT_WEIGHTS", "build_mixed", "fetch_corpora"]
