@@ -203,3 +203,24 @@ def test_attack_map_knows_supply_chain_and_kev():
     assert {x["id"] for x in techniques_for({"version_change": "typosquat"}, {})} >= {"T1195.002"}
     assert {x["id"] for x in techniques_for({"cve_known_exploited": True}, {})} >= {"T1203"}
     assert {x["id"] for x in techniques_for({"ecosystem": "hf-model", "safetensors_mismatch": True}, {})} >= {"AML.T0010"}
+
+
+# ---------------- gate robustness (Qwen3 think blocks, bad generations) ----------------
+def test_parse_triage_output_strips_think_and_never_raises():
+    from aegis.finetune.gate import parse_triage_output
+    assert parse_triage_output('<think>\nlet me reason...\n</think>\n{"verdict": "malicious", "confidence": 0.9}')["verdict"] == "malicious"
+    assert parse_triage_output("<think>still thinking when the budget ran out") == {}      # no JSON → miss, not crash
+    assert parse_triage_output("") == {} and parse_triage_output("plain prose, no json") == {}
+    assert parse_triage_output('prefix text {"verdict":"benign","recommended_actions":[{"action_type":"allow"}]} tail')["verdict"] == "benign"
+
+
+def test_render_prompt_passes_enable_thinking_when_supported():
+    from aegis.finetune.gate import render_prompt
+    class Tok:
+        def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=False, enable_thinking=None):
+            return f"ok:{enable_thinking}:{add_generation_prompt}"
+    class OldTok:
+        def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=False):
+            return "old"
+    assert render_prompt(Tok(), [], add_generation_prompt=True) == "ok:False:True"
+    assert render_prompt(OldTok(), [], add_generation_prompt=True) == "old"         # falls back on TypeError
