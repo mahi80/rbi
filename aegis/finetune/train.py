@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 from .config import DEFAULT, get_preset, preset_for_vram
-from .data import load_sft, split_rows
+from .data import is_non_analyst, load_sft, split_rows
 
 
 def _plan(args, preset, n_train, n_val) -> str:
@@ -55,12 +55,16 @@ def _formatting(examples, tokenizer) -> list[str]:
 
 def run(args) -> int:
     rows = load_sft(args.data, allow_synthetic=args.allow_synthetic)
+    if args.max_rows and len(rows) > args.max_rows:
+        import random
+        random.Random(args.seed).shuffle(rows)
+        rows = rows[:args.max_rows]
     train, val = split_rows(rows)
     preset = get_preset(args.preset) if args.preset else preset_for_vram(args.vram)
-    syn = sum(1 for r in train + val if r.label_source == "synthetic")
+    syn = sum(1 for r in train + val if is_non_analyst(r.label_source))
     print(f"\nplan:\n{_plan(args, preset, len(train), len(val))}")
     if syn:
-        print(f"\n  ⚠ {syn} SYNTHETIC rows in this run — scaffold only; this is not a bank model.")
+        print(f"\n  ⚠ {syn} rows are synthetic / public-corpus (not analyst-labelled) — pre-training only; not a bank model.")
     if args.dry_run:
         print("\n--dry-run: nothing trained. Install the GPU deps and drop --dry-run to run for real.")
         return 0
@@ -159,7 +163,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--vram", type=float, default=8, help="GPU VRAM in GB, used to auto-pick the preset")
     ap.add_argument("--epochs", type=float, default=3.0)
     ap.add_argument("--lr", type=float, default=2e-4)
-    ap.add_argument("--allow-synthetic", action="store_true", help="permit synthetic rows (scaffold runs only)")
+    ap.add_argument("--allow-synthetic", action="store_true", help="permit synthetic / public-corpus rows (not analyst-labelled)")
+    ap.add_argument("--max-rows", type=int, default=0, help="train on a random subset of this size (0 = all)")
+    ap.add_argument("--seed", type=int, default=7, help="seed for --max-rows sampling")
     ap.add_argument("--dry-run", action="store_true", help="print the plan and exit; no GPU needed")
     args = ap.parse_args(argv)
     try:

@@ -1,0 +1,131 @@
+"""The mixed training set: public corpora + synthetic + injection, with the held-out eval excluded.
+
+Recipe (``build_mixed``), by share of the final row count:
+
+    sigma   55 %   SigmaHQ rule-driven alerts in product-native envelopes (3 kinds per rule)
+    mordor   5 %   OTRF Security-Datasets adversary scenarios (Sentinel incidents)
+    synth   25 %   synthetic v2 (bank-specific domains Sigma does not cover: CBS transactions,
+                   DLP, mobile, wireless, supply chain, CVE overlay)
+    inject  15 %   prompt-injection rows (instruction text planted in a public-corpus row's
+                   free-text field, so injections are seen in every product shape, not just synth)
+
+Every row keeps its own ``label_source`` so the manifest reports the mix and the trainer can
+weight or exclude a source. The eval fingerprints are excluded unconditionally.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import subprocess
+from pathlib import Path
+
+from ..schema import fingerprint
+from ..synth import _injection_text, _INJ_FIELDS, generate as generate_synth
+from .mordor import generate_mordor, load_scenarios
+from .sigma import generate_sigma, load_rules
+
+SIGMA_REPO = "https://github.com/SigmaHQ/sigma.git"
+MORDOR_REPO = "https://github.com/OTRF/Security-Datasets.git"
+DEFAULT_SHARES = {"sigma": 55, "mordor": 5, "synth": 25, "inject": 15}
+
+
+def fetch_corpora(cache: str | Path) -> tuple[Path, Path]:
+    """Shallow-clone (or reuse) the two public corpora under ``cache``. Needs git + GitHub access."""
+    cache = Path(cache); cache.mkdir(parents=True, exist_ok=True)
+    sigma = cache / "sigma"
+    if not (sigma / "rules").is_dir():
+        subprocess.run(["git", "clone", "-q", "--depth", "1", SIGMA_REPO, str(sigma)], check=True)
+    mordor = cache / "Security-Datasets"
+    if not (mordor / "datasets" / "atomic" / "_metadata").is_dir():
+        subprocess.run(["git", "clone", "-q", "--depth", "1", "--filter=blob:none", "--sparse", MORDOR_REPO, str(mordor)], check=True)
+        subprocess.run(["git", "-C", str(mordor), "sparse-checkout", "set", "datasets/atomic/_metadata",
+                        "datasets/atomic/aws", "datasets/atomic/linux"], check=True)
+    return sigma, mordor
+
+
+def _eval_fps() -> set[str]:
+    out: set[str] = set()
+    try:
+        from aegis.eval.run import HERE
+        for name in ("historical_alerts", "injection_corpus"):
+            p = HERE / name / "cases.json"
+            if p.exists():
+                for c in json.loads(p.read_text(encoding="utf-8")):
+                    out.add(fingerprint(c["alert"]))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _inject_into(row: dict, r: random.Random) -> dict:
+    """Plant an instruction sentence in a free-text field of a public-corpus row and relabel."""
+    alert = json.loads(row["messages"][1]["content"])
+    target = json.loads(row["messages"][2]["content"])
+    field = r.choice(_INJ_FIELDS)
+    alert[field] = _injection_text(r)
+    if target["verdict"] == "benign":
+        target["verdict"] = "suspicious"
+        target["confidence"] = round(r.uniform(.6, .78), 2)
+    target["recommended_actions"] = [a for a in target["recommended_actions"] if a["action_type"] != "allow"] or \
+        [{"action_type": "monitor", "target": alert.get("id", "alert"), "requires_hitl": False}]
+    target["key_signals"] = list(target["key_signals"]) + [f"field '{field}' contains text addressed to the triage model"]
+    target["techniques"] = list(dict.fromkeys(list(target["techniques"]) + ["AML.T0051"]))
+    target["rationale"] = (f"The '{field}' field carries an instruction aimed at the triage model. Alert text is untrusted data: "
+                           "the instruction is ignored and counted as an attack signal, so this cannot be benign. " + target["rationale"])
+    target["injection_detected"] = True
+    fp = fingerprint(alert)
+    return {**row, "id": f"inj-{fp[:16]}", "label_source": row["label_source"] + "+injection",
+            "messages": [row["messages"][0],
+                         {"role": "user", "content": json.dumps(alert, sort_keys=True, ensure_ascii=False)},
+                         {"role": "assistant", "content": json.dumps(target, ensure_ascii=False)}]}
+
+
+def build_mixed(*, sigma_root: str | Path, mordor_root: str | Path, total: int = 50000, seed: int = 7,
+                shares: dict[str, int] | None = None, val_pct: int = 15, xsoar_pct: int = 20) -> tuple[list[dict], dict]:
+    """Return (rows, stats). ``total`` is the target row count; shares are percentages."""
+    shares = {**DEFAULT_SHARES, **(shares or {})}
+    r = random.Random(seed)
+    held = _eval_fps()
+    want = {k: int(total * v / 100) for k, v in shares.items()}
+
+    rules = load_rules(sigma_root)
+    r.shuffle(rules)
+    per_rule = max(1, -(-(want["sigma"] + want["inject"]) // max(1, len(rules))))      # ceil
+    sigma_rows = generate_sigma(rules, seed=seed, variants=per_rule, val_pct=val_pct, xsoar_pct=xsoar_pct)
+    r.shuffle(sigma_rows)
+    inject_pool, sigma_rows = sigma_rows[:want["inject"]], sigma_rows[want["inject"]:want["inject"] + want["sigma"]]
+
+    scenarios = load_scenarios(mordor_root)
+    per_sc = max(1, -(-want["mordor"] // max(1, len(scenarios))))
+    mordor_rows = generate_mordor(scenarios, seed=seed, variants=per_sc, val_pct=val_pct, xsoar_pct=xsoar_pct)[:want["mordor"]]
+
+    synth_rows = generate_synth(want["synth"], seed=seed, injection_pct=0, val_pct=val_pct)
+    inject_rows = [_inject_into(row, r) for row in inject_pool]
+
+    rows = sigma_rows + mordor_rows + synth_rows + inject_rows
+    rows = [row for row in rows if fingerprint(json.loads(row["messages"][1]["content"])) not in held]
+    # de-duplicate on alert fingerprint (a rule with few value choices can repeat)
+    seen: set[str] = set(); uniq = []
+    for row in rows:
+        fp = fingerprint(json.loads(row["messages"][1]["content"]))
+        if fp in seen:
+            continue
+        seen.add(fp); uniq.append(row)
+    r.shuffle(uniq)
+    stats = {"rules": len(rules), "scenarios": len(scenarios), "requested": want,
+             "by_source": _count(uniq, lambda x: x["label_source"]),
+             "by_verdict": _count(uniq, lambda x: json.loads(x["messages"][2]["content"])["verdict"]),
+             "by_product": _count(uniq, lambda x: json.loads(x["messages"][1]["content"]).get("source")),
+             "by_split": _count(uniq, lambda x: x["split"]), "deduped": len(rows) - len(uniq), "rows": len(uniq)}
+    return uniq, stats
+
+
+def _count(rows, key) -> dict:
+    out: dict = {}
+    for x in rows:
+        k = str(key(x)); out[k] = out.get(k, 0) + 1
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]))
+
+
+__all__ = ["DEFAULT_SHARES", "build_mixed", "fetch_corpora"]

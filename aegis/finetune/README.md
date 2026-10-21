@@ -19,9 +19,34 @@ data — clearly marked, and refused by the trainer unless you opt in.
 # scaffold — synthetic, to prove the pipeline (not a bank model):
 python -m aegis.dataset synth --out datasets/synth-v1 --n 600 --seed 7
 
+# realistic — public corpora in the CISO stack's native alert shapes (recommended pre-training set):
+python -m aegis.dataset build-public --out datasets/public-v1 --n 50000        # clones Sigma + Security-Datasets
+
 # real — once v60.28 is live and analysts have labelled alerts:
 python -m aegis.dataset export --out datasets/aegis-triage-v1 --dashboard --since <last>
 ```
+
+### `build-public` — realistic data without a bank's export
+
+Volume was never the problem (a million templated rows carry the same information as six
+hundred); *shape diversity* is. `build-public` (`aegis/dataset/importers/`) builds the training
+set from corpora maintained by people who run SOCs:
+
+| share | source | what it contributes |
+|---|---|---|
+| 55 % | **SigmaHQ rules** (3,000+) | each rule's detection logic becomes a materialised event; its ATT&CK tags + level become the label. Three kinds per rule: *positive* (full match; critical/high → `malicious`, medium/low → `suspicious`), *filter-hit* (the rule's own exclusion matched → `benign`), *near-miss* (one required field ordinary → `benign`). |
+| 5 % | **OTRF Security-Datasets** (Mordor) | real adversary-emulation scenarios with technique chains, as Sentinel Fusion incidents; the attack transcript is never copied. Single-tactic discovery scenarios are `suspicious`, not `malicious`. |
+| 25 % | synthetic v2 | the bank-only domains Sigma does not cover: CBS transactions, DLP, mobile, wireless, supply chain, CVE overlay. |
+| 15 % | injection | an instruction sentence planted in a free-text field of a *public-corpus* row, so injections are seen in every product shape. |
+
+Every event is wrapped in the **native alert format of the products the CISO assessment names** —
+CrowdStrike Falcon detections, Sophos Central events, Defender for Endpoint alerts, Microsoft Sentinel
+incidents (with `Entities`/`ExtendedProperties`), Zscaler ZIA web logs, Imperva Cloud WAF and F5 ASM
+events — and 20 % are additionally wrapped in a Cortex XSOAR incident. Product severity is sampled from
+overlapping per-verdict ranges, so it looks real but is never a label. Rows carry `label_source="public:…"`
+and `provenance` (rule id / scenario id / match kind), the eval fingerprints are excluded, and the trainer
+treats them like synthetic: `--allow-synthetic` required. 50k rows build in ~40 s; `--n 1000000` works but
+on a 12 GB card is ~5 days/epoch for no gain — use `MAX_ROWS=10000 EPOCHS=1` for a one-hour run first.
 
 The synth set is the exact `sft/triage.jsonl` shape (system/user/assistant; JSON alert in, JSON
 triage out), balanced across the ten specialist domains **plus a supply-chain domain** and three
