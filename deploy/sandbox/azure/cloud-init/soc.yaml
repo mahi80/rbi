@@ -1,0 +1,96 @@
+#cloud-config
+#
+# SOC VM first boot: Docker, Python, rsyslog CEF landing zone, directories.
+# No secrets here (cloud-init is readable from the VM metadata). The repo clone,
+# dashboard build and env file are done by scripts/bootstrap-soc.sh over SSH.
+
+package_update: true
+package_upgrade: false
+
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - jq
+  - openssl
+  - rsyslog
+  - docker.io
+  - docker-compose-v2
+  - python3-venv
+  - python3-pip
+  - python3-dev
+  - build-essential
+
+write_files:
+  # Vendor appliances (Zscaler NSS, Imperva, F5 ASM, CrowdStrike SIEM connector) send CEF /
+  # key=value syslog here on 514. Two sinks:
+  #   1. local4 → /var/log/aegis/waf.log   (AEGIS WafConsumer reads this file directly — F5 path)
+  #   2. CEF    → 127.0.0.1:28330          (Azure Monitor Agent → CommonSecurityLog → Sentinel rule)
+  - path: /etc/rsyslog.d/10-aegis-cef.conf
+    permissions: "0644"
+    content: |
+      module(load="imudp")
+      input(type="imudp" port="514")
+      module(load="imtcp")
+      input(type="imtcp" port="514")
+      $template AegisRaw,"%rawmsg%\n"
+      local4.* /var/log/aegis/waf.log;AegisRaw
+      if ($rawmsg contains "CEF:") or ($rawmsg contains "ASM:") then @@127.0.0.1:28330;RSYSLOG_ForwardFormat
+      & stop
+
+  - path: /etc/logrotate.d/aegis
+    permissions: "0644"
+    content: |
+      /var/log/aegis/*.log {
+        daily
+        rotate 14
+        compress
+        missingok
+        notifempty
+        copytruncate
+      }
+
+  - path: /etc/systemd/system/aegis.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=AEGIS SOC service (aegis.service poll loop)
+      After=network-online.target docker.service
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User=aegis
+      Group=aegis
+      WorkingDirectory=/opt/aegis/rbi
+      EnvironmentFile=/etc/aegis/aegis.env
+      Environment=PYTHONUNBUFFERED=1
+      Environment=AEGIS_AUDIT_PATH=/var/lib/aegis/audit.jsonl
+      ExecStart=/opt/aegis/venv/bin/python -m aegis.service
+      Restart=on-failure
+      RestartSec=15
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/motd
+    permissions: "0644"
+    content: |
+      ── AEGIS sandbox SOC VM ───────────────────────────────────────────────
+      bootstrap:  sudo GH_TOKEN=<read-only PAT> /opt/aegis/bootstrap-soc.sh   (once)
+      env:        /etc/aegis/aegis.env        dashboard: http://<this ip>:3000
+      service:    sudo systemctl status aegis    journalctl -u aegis -f
+      receipts:   /var/lib/aegis/receipts.jsonl   audit: /var/lib/aegis/audit.jsonl
+      runbook:    deploy/sandbox/azure/README.md
+      ───────────────────────────────────────────────────────────────────────
+
+runcmd:
+  - useradd --system --create-home --home-dir /var/lib/aegis --shell /usr/sbin/nologin aegis || true
+  - usermod -aG docker azureuser
+  - mkdir -p /opt/aegis /etc/aegis /var/log/aegis /var/lib/aegis
+  - chown -R aegis:aegis /var/log/aegis /var/lib/aegis
+  - chmod 750 /etc/aegis
+  - touch /var/log/aegis/waf.log && chown syslog:aegis /var/log/aegis/waf.log && chmod 640 /var/log/aegis/waf.log
+  - systemctl enable --now docker
+  - systemctl restart rsyslog
+  - systemctl daemon-reload

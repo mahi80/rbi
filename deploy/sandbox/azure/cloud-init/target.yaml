@@ -1,0 +1,48 @@
+#cloud-config
+#
+# Target app VM: OWASP Juice Shop on :3000 — the origin behind Front Door + WAF.
+# Deliberately vulnerable, so nuclei / ZAP traffic produces real WAF matches and
+# the EDR-side scenarios (Atomic Red Team) have a host to run on.
+
+package_update: true
+
+packages:
+  - ca-certificates
+  - curl
+  - jq
+  - docker.io
+  - docker-compose-v2
+
+write_files:
+  - path: /etc/systemd/system/juice-shop.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=OWASP Juice Shop (sandbox target app)
+      Requires=docker.service
+      After=docker.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=true
+      ExecStartPre=-/usr/bin/docker rm -f juice-shop
+      ExecStart=/usr/bin/docker run -d --name juice-shop --restart unless-stopped -p 3000:3000 bkimminich/juice-shop:latest
+      ExecStop=/usr/bin/docker stop juice-shop
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/motd
+    permissions: "0644"
+    content: |
+      ── AEGIS sandbox TARGET VM ────────────────────────────────────────────
+      app:        OWASP Juice Shop on :3000 (origin of the Front Door endpoint)
+      status:     systemctl status juice-shop    docker logs -f juice-shop
+      EDR tests:  see deploy/sandbox/azure/README.md (Atomic Red Team, Linux)
+      ───────────────────────────────────────────────────────────────────────
+
+runcmd:
+  - usermod -aG docker azureuser
+  - systemctl enable --now docker
+  - systemctl daemon-reload
+  - systemctl enable --now juice-shop

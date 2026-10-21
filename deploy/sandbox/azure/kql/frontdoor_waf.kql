@@ -1,0 +1,11 @@
+// Front Door WAF → SecurityAlert (AzureDiagnostics mode).
+// Every blocked or logged WAF match becomes one alert with IP + URL entities,
+// which AEGIS's SentinelConsumer folds into source_ip / url for the perimeter specialist.
+AzureDiagnostics
+| where ResourceProvider == "MICROSOFT.CDN" and Category == "FrontDoorWebApplicationFirewallLog"
+| where action_s in ("Block", "Log", "AnomalyScoring")
+| extend ClientIp = tostring(clientIP_s), RequestUri = tostring(requestUri_s), Rule = tostring(ruleName_s),
+         Action = tostring(action_s), Host = tostring(host_s), Matches = tostring(details_matches_s),
+         Tracking = tostring(trackingReference_s), Policy = tostring(policy_s)
+| extend Vendor = "AzureFrontDoorWAF", Severity = iff(Action == "Block", "High", "Medium")
+| project TimeGenerated, Vendor, Severity, ClientIp, RequestUri, Rule, Action, Host, Matches, Tracking, Policy
