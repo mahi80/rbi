@@ -43,9 +43,9 @@ outside the JSON. Do not invent tool results that didn't happen.
 
 ```json
 {
-  "verdict": "...",
+  "verdict": "benign" | "suspicious" | "malicious" | "uncertain",
   "confidence": 0.0,
-  "summary": "...",
+  "summary": "one-paragraph rationale (the explanation goes here, never in verdict)",
   "actions": [
     {"type": "...", "target": "...", "hitl": true, "confidence": 0.0}
   ]

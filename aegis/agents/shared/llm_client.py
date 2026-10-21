@@ -1425,15 +1425,106 @@ def _alt_anthropic_or_mock(budget: Optional[TokenBudget], primary_model: str) ->
         return MockClient()
 
 
-def parse_json(text: str) -> dict[str, Any]:
-    """Best-effort extract a JSON object from LLM text."""
+def _balanced_objects(text: str) -> list[str]:
+    """Every balanced top-level ``{...}`` span in ``text`` (string-aware), in order."""
+    out, depth, start, in_str, esc = [], 0, -1, False, False
+    for i, ch in enumerate(text):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and start >= 0:
+                out.append(text[start:i + 1])
+                start = -1
+    return out
+
+
+def parse_json(text: str, prefer_keys: tuple[str, ...] = ("verdict", "next")) -> dict[str, Any]:
+    """Best-effort extract a JSON object from LLM text.
+
+    Live models wrap the object in prose, fences, or trailing analysis — and a
+    response cut off at ``max_tokens`` ends mid-object. The old greedy
+    ``\\{.*\\}`` grabbed first-brace-to-last-brace, which on such text parsed
+    some *inner* object (a tool-result echo) with no ``verdict`` at all, and
+    the specialist fell back to ``uncertain``. Now: fenced block first, then
+    every balanced object, preferring one that carries a ``prefer_keys`` key,
+    else the last complete object.
+    """
     text = text.strip()
-    # Strip markdown fences
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.MULTILINE).strip()
+    fenced = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
+    candidates: list[str] = []
+    for block in fenced:
+        candidates.append(block)
+    stripped = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.MULTILINE).strip()
+    candidates.append(stripped)
+    candidates.extend(_balanced_objects(stripped))
+    parsed: list[dict] = []
+    for cand in candidates:
+        try:
+            obj = json.loads(cand)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            parsed.append(obj)
+    for obj in parsed:
+        if any(k in obj for k in prefer_keys):
+            return obj
+    if parsed:
+        return parsed[-1]
+    raise json.JSONDecodeError("no JSON object in LLM output", text[:200], 0)
+
+
+JSON_ONLY_NUDGE = "\n\nReturn ONLY the JSON object described in the schema — no analysis, no prose, no markdown fences."
+
+
+def complete_for_json(llm: "LLMClient", system: str, user: str, *, max_tokens: int = 4096,
+                      want: tuple[str, ...] = ("verdict",)) -> LLMResponse:
+    """``llm.complete`` for a call whose answer must be one JSON object.
+
+    Returns an ``LLMResponse`` whose ``text`` is the clean JSON when any attempt
+    produced an object carrying one of ``want`` — a live model writes analysis
+    around (or instead of) the object and a 2048-token cap truncated it
+    mid-object on the specialists' verdict call (measured 2026-10-21: every
+    such case became ``uncertain``). One retry with a JSON-only nudge when the
+    first answer has no usable object or hit the token cap; token counts are
+    summed so the budget stays honest.
+    """
+    resp = llm.complete(system, user, max_tokens=max_tokens)
+    obj = _usable_object(resp.text, want)
+    if obj is None:
+        retry = llm.complete(system, user + JSON_ONLY_NUDGE, max_tokens=max_tokens)
+        obj2 = _usable_object(retry.text, want)
+        merged = LLMResponse(
+            text=retry.text, model=retry.model,
+            input_tokens=resp.input_tokens + retry.input_tokens,
+            output_tokens=resp.output_tokens + retry.output_tokens,
+            cache_creation_input_tokens=resp.cache_creation_input_tokens + retry.cache_creation_input_tokens,
+            cache_read_input_tokens=resp.cache_read_input_tokens + retry.cache_read_input_tokens,
+            cost_cents=resp.cost_cents + retry.cost_cents, retries=resp.retries + retry.retries + 1,
+            tool_calls=retry.tool_calls,
+        )
+        if obj2 is not None:
+            merged.text = json.dumps(obj2)
+        return merged
+    resp.text = json.dumps(obj)
+    return resp
+
+
+def _usable_object(text: str, want: tuple[str, ...]) -> Optional[dict]:
     try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        m = re.search(r"\{.*\}", text, re.DOTALL)
-        if m:
-            return json.loads(m.group(0))
-        raise
+        obj = parse_json(text, prefer_keys=want)
+    except Exception:  # noqa: BLE001
+        return None
+    return obj if any(k in obj for k in want) else None

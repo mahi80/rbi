@@ -24,7 +24,7 @@ from ..shared.evidence_chain import (
     RecommendedAction,
 )
 from ..shared.injection_defense import SYSTEM_PROMPT_PREAMBLE, wrap_untrusted
-from ..shared.llm_client import LLMClient, parse_json
+from ..shared.llm_client import LLMClient, complete_for_json, parse_json
 from .voting import vote
 from ...dataset import capture as dataset_capture
 
@@ -34,6 +34,51 @@ _SYSTEM_PROMPT_FILE = Path(__file__).parent / "system_prompt.md"
 
 def _build_system_prompt() -> str:
     return SYSTEM_PROMPT_PREAMBLE + "\n\n" + _SYSTEM_PROMPT_FILE.read_text(encoding="utf-8")
+
+
+_VERDICT_LABELS = ("benign", "suspicious", "malicious", "uncertain")
+_NEXT_BY_VERDICT = {"auto_close": "benign", "respond": "malicious"}
+
+
+def _normalise_triage(decision: dict) -> dict:
+    """Make a live model's triage JSON safe to act on.
+
+    Measured on the historical eval with a live model (2026-10-21): the
+    model routinely put its one-sentence rationale in ``verdict`` and left
+    ``reason`` out ("verdict": "Low-severity F5 ASM alert, internal IP …").
+    ``EvidenceChain`` then coerced that sentence to ``uncertain`` — every
+    clearly-benign alert escalated to a human and the eval counted a miss.
+    Here a non-label ``verdict`` becomes the ``reason`` and the verdict is
+    what the routing decision already implies (``auto_close`` → benign,
+    ``respond`` → malicious); an unknown ``next`` falls back to the
+    perimeter specialist (investigate rather than close-and-miss).
+    """
+    if not isinstance(decision, dict):
+        return {"next": "dispatch_perimeter", "reason": "Triage returned a non-object; investigating"}
+    nxt = str(decision.get("next") or "").strip().lower()
+    verdict = decision.get("verdict")
+    label = str(verdict).strip().lower() if isinstance(verdict, str) else ""
+    if verdict is not None and label not in _VERDICT_LABELS:
+        if not decision.get("reason") and isinstance(verdict, str) and verdict.strip():
+            decision["reason"] = verdict.strip()
+        decision.pop("verdict", None)
+        label = ""
+    if nxt in _NEXT_BY_VERDICT and not label:
+        decision["verdict"] = _NEXT_BY_VERDICT[nxt]
+    elif label:
+        decision["verdict"] = label
+    if nxt and not (nxt == "auto_close" or nxt == "respond" or nxt.startswith("dispatch_")):
+        decision["reason"] = f"Unknown triage step {nxt!r}: {decision.get('reason', '')}".strip()
+        decision["next"] = "dispatch_perimeter"
+    elif not nxt:
+        decision["next"] = "dispatch_perimeter"
+        decision.setdefault("reason", "Triage gave no next step; investigating")
+    try:
+        c = float(decision.get("confidence"))
+        decision["confidence"] = max(0.0, min(1.0, c))
+    except (TypeError, ValueError):
+        decision.pop("confidence", None)
+    return decision
 
 
 class SOCOrchestrator:
@@ -178,9 +223,9 @@ class SOCOrchestrator:
             "Triage this alert. Return only the JSON object per the schema.\n\n"
             f"{wrapped.wrapped}"
         )
-        resp = self._primary.complete(self._system, user_msg, max_tokens=512)
+        resp = complete_for_json(self._primary, self._system, user_msg, max_tokens=1024, want=("next",))
         try:
-            decision = parse_json(resp.text)
+            decision = _normalise_triage(parse_json(resp.text))
         except Exception:  # noqa: BLE001
             decision = {
                 "next": "dispatch_perimeter",
