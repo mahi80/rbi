@@ -1,0 +1,258 @@
+"""Long-running SOC service — the process that runs on a SOC host (roadmap 1.6 sandbox, then prod).
+
+``aegis.main`` is the five-phase walking-skeleton demo: one pass over a sample
+stream, then vuln/MTD/intel/audit phases. A sandbox or a bank needs the first
+phase *forever*: poll the configured sources, run every new alert through the
+(governed, swarm) orchestrator and the ResponseAgent, pull HITL decisions back
+from the dashboard, roll back expired enforcement, flush persistence — repeat.
+
+    python -m aegis.service                       # poll every AEGIS_POLL_SECONDS (60)
+    python -m aegis.service --once                # one cycle, exit 0 — the smoke test
+    python -m aegis.service --interval 30 --audit /var/lib/aegis/audit.jsonl
+
+Everything is configured by the same env the demo uses (``AEGIS_SOURCES``,
+``SENTINEL_*``, ``ACP_DASHBOARD_URL``, ``AEGIS_SWARM``, ``AEGIS_*_VENDOR`` …);
+``build_pipeline`` is the single place the pieces are wired, shared with
+``aegis.main``. The audit log is append-only across restarts (the demo truncates
+it; the service never does).
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import signal
+import sys
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from aegis.agents.api_abuse.agent import APIAbuseAgent
+from aegis.agents.auth.agent import AuthAgent
+from aegis.agents.cloud_controlplane.agent import CloudControlPlaneAgent
+from aegis.agents.deception.honeytoken_monitor import HoneytokenMonitor
+from aegis.agents.dlp.agent import DLPAgent
+from aegis.agents.edr.agent import EDRAgent
+from aegis.agents.email.agent import EmailAgent
+from aegis.agents.mobile.agent import MobileAgent
+from aegis.agents.orchestrator.agent import SOCOrchestrator
+from aegis.agents.orchestrator.swarm import swarm_from_env
+from aegis.agents.perimeter.agent import PerimeterAgent
+from aegis.agents.response.agent import ResponseAgent
+from aegis.agents.response.connectors import registry_from_env
+from aegis.agents.response.receipts import receipt_log_from_env
+from aegis.agents.shared.audit import AuditLog
+from aegis.agents.shared.llm_client import get_client, get_voter_client
+from aegis.agents.threat_intel.agent import ThreatIntelAgent
+from aegis.agents.transaction.agent import TransactionAgent
+from aegis.agents.wireless.agent import WirelessAgent
+from aegis.evolve import sync_from_env as sync_rules_from_env
+from aegis.governance import govern_soc
+from aegis.healing.pipeline import SelfHealingPipeline
+from aegis.hitl import hitl_from_env
+from aegis.persist import sink_from_env
+
+logger = logging.getLogger("aegis.service")
+
+DEFAULT_AUDIT = Path(os.environ.get("AEGIS_AUDIT_PATH", "") or (Path(__file__).parent / "_audit_log.jsonl"))
+
+
+@dataclass
+class Pipeline:
+    """Everything one SOC process needs, wired once."""
+
+    orch: Any
+    response: ResponseAgent
+    audit: AuditLog
+    audit_path: Path
+    threat_intel: ThreatIntelAgent
+    connectors: Any
+    receipt_log: Any = None
+    persist_sink: Any = None
+    governed: Any = None
+    rules_report: Any = None
+    primary_name: str = ""
+    primary_model: str = ""
+
+    @property
+    def swarm_on(self) -> bool:
+        return self.orch.__class__.__name__ == "SwarmOrchestrator"
+
+    def banner(self) -> str:
+        g = self.governed
+        return (f"LLM backend: {self.primary_name} ({self.primary_model})"
+                + (f" — governed by ACP as {g.agent_code}" if g else "")
+                + (f" — swarm on ({self.orch.max_workers} workers, {self.orch.max_seconds:.0f}s cap)"
+                   if self.swarm_on else "")
+                + f" — connectors {self.connectors.mode}")
+
+
+def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = False,
+                   include_mock_intel: bool | None = None) -> Pipeline:
+    """Wire the SOC: specialists → orchestrator (→ swarm) → response, governance, sinks.
+
+    ``fresh=True`` truncates the audit log first (the demo does; a service must not).
+    ``include_mock_intel`` seeds the IOC store with the built-in mock feed (demo default);
+    the service reads ``AEGIS_INTEL_MOCK`` (default off) when it is not given.
+    """
+    audit_path = Path(audit_path)
+    if fresh and audit_path.exists():
+        audit_path.unlink()
+    audit_path.parent.mkdir(parents=True, exist_ok=True)
+    if include_mock_intel is None:
+        include_mock_intel = os.environ.get("AEGIS_INTEL_MOCK", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+    primary = get_client()
+    # Voter on a different model family for prompt-injection resistance.
+    voter = get_voter_client(avoid_family="anthropic")
+    persist_sink = sink_from_env()                       # Phase 0.3 — chains/receipts → dashboard
+    audit = AuditLog(audit_path, sink=persist_sink)
+    receipt_log = receipt_log_from_env(audit_path.parent, sink=persist_sink)   # Phase 1.5
+    connectors = registry_from_env(on_receipt=[receipt_log] if receipt_log else [])
+    response = ResponseAgent(self_healing=SelfHealingPipeline(), hitl=hitl_from_env(), connectors=connectors)
+
+    threat_intel = ThreatIntelAgent(llm=primary)
+    threat_intel.refresh_from_feeds(include_mock=include_mock_intel, include_tenable=True)
+    threat_intel.distribute_to_perimeter()
+    threat_intel.distribute_to_edr()
+
+    orch: Any = SOCOrchestrator(
+        primary_llm=primary, voter_llm=voter,
+        perimeter=PerimeterAgent(llm=primary), auth=AuthAgent(llm=primary), edr=EDRAgent(llm=primary),
+        api_abuse=APIAbuseAgent(llm=primary), transaction=TransactionAgent(llm=primary),
+        cloud_controlplane=CloudControlPlaneAgent(llm=primary), dlp=DLPAgent(llm=primary),
+        email=EmailAgent(llm=primary), mobile=MobileAgent(llm=primary), wireless=WirelessAgent(llm=primary),
+        honeytoken=HoneytokenMonitor(), audit=audit,
+    )
+    rules_report = sync_rules_from_env()                 # Phase 3.1 — accepted rules before the first alert
+    governed = govern_soc(orch, response=response)       # Phase 0.1 — the brain is a governed ACP agent
+    orch = swarm_from_env(orch, guard=governed.guard if governed else None, ioc_store=threat_intel.store)
+    return Pipeline(orch=orch, response=response, audit=audit, audit_path=audit_path, threat_intel=threat_intel,
+                    connectors=connectors, receipt_log=receipt_log, persist_sink=persist_sink, governed=governed,
+                    rules_report=rules_report, primary_name=primary.name, primary_model=primary.model)
+
+
+@dataclass
+class CycleStats:
+    alerts: int = 0
+    executed: int = 0
+    hitl_queued: int = 0
+    decisions: int = 0
+    rolled_back: int = 0
+    errors: int = 0
+    seconds: float = 0.0
+    verdicts: dict[str, int] = field(default_factory=dict)
+
+    def line(self) -> str:
+        v = " ".join(f"{k}={n}" for k, n in sorted(self.verdicts.items()))
+        return (f"alerts={self.alerts} executed={self.executed} hitl_queued={self.hitl_queued} "
+                f"decisions={self.decisions} rolled_back={self.rolled_back} errors={self.errors} "
+                f"{self.seconds:.1f}s {v}".rstrip())
+
+
+def _alerts_from_env() -> Iterator[dict]:
+    from aegis.ingest import sources_from_env
+    for _name, it in sources_from_env():
+        yield from it
+
+
+def run_cycle(p: Pipeline, alerts: Iterator[dict] | None = None, *, max_alerts: int = 0,
+              sweep: bool = True) -> CycleStats:
+    """One pass: new alerts → orchestrator → response; then HITL sync, TTL sweep, flush."""
+    stats = CycleStats()
+    t0 = time.time()
+    for alert in (alerts if alerts is not None else _alerts_from_env()):
+        if max_alerts and stats.alerts >= max_alerts:
+            break
+        stats.alerts += 1
+        try:
+            chain = p.orch.handle(alert)
+            summary = p.response.execute(chain)
+        except Exception:
+            stats.errors += 1
+            logger.exception("[service] alert %s failed", alert.get("id"))
+            continue
+        stats.executed += len(summary.executed)
+        stats.hitl_queued += len(summary.hitl_queue)
+        stats.verdicts[chain.verdict] = stats.verdicts.get(chain.verdict, 0) + 1
+        logger.info("[service] %s %s/%.2f by %s — executed=%d hitl=%d", alert.get("id"), chain.verdict,
+                    float(chain.confidence), chain.investigated_by, len(summary.executed), len(summary.hitl_queue))
+    try:
+        stats.decisions = len(p.response.sync_hitl())
+    except Exception as e:  # noqa: BLE001
+        stats.errors += 1
+        logger.warning("[service] HITL sync failed: %s", str(e)[:200])
+    if sweep:
+        try:
+            stats.rolled_back = len(p.response.sweep_expired())
+        except Exception as e:  # noqa: BLE001
+            stats.errors += 1
+            logger.warning("[service] TTL sweep failed: %s", str(e)[:200])
+    if p.persist_sink is not None:
+        p.persist_sink.flush()
+    stats.seconds = time.time() - t0
+    return stats
+
+
+class Service:
+    """Poll loop with graceful stop (SIGTERM/SIGINT → finish the cycle, exit)."""
+
+    def __init__(self, pipeline: Pipeline, *, interval: float = 60.0, max_alerts: int = 0):
+        self.p = pipeline
+        self.interval = max(1.0, float(interval))
+        self.max_alerts = max_alerts
+        self.cycles = 0
+        self.history: list[CycleStats] = []
+        self._stop = False
+
+    def stop(self, *_: Any) -> None:
+        self._stop = True
+
+    def run(self, *, once: bool = False, max_cycles: int = 0) -> int:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                signal.signal(sig, self.stop)
+            except (ValueError, OSError):   # not the main thread (tests)
+                pass
+        logger.info("[service] AEGIS SOC service — %s", self.p.banner())
+        if self.p.rules_report is not None:
+            r = self.p.rules_report
+            logger.info("[service] rule feed %s: %d applied, %d already, %d rejected",
+                        r.version, len(r.applied), len(r.already), len(r.rejected))
+        while not self._stop:
+            stats = run_cycle(self.p, max_alerts=self.max_alerts)
+            self.cycles += 1
+            self.history.append(stats)
+            del self.history[:-100]
+            logger.info("[service] cycle %d: %s", self.cycles, stats.line())
+            if once or (max_cycles and self.cycles >= max_cycles):
+                break
+            deadline = time.time() + self.interval
+            while not self._stop and time.time() < deadline:
+                time.sleep(min(1.0, deadline - time.time()))
+        if self.p.persist_sink is not None:
+            self.p.persist_sink.flush()
+        logger.info("[service] stopped after %d cycle(s)", self.cycles)
+        return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--once", action="store_true", help="one cycle, then exit (smoke test)")
+    ap.add_argument("--interval", type=float, default=float(os.environ.get("AEGIS_POLL_SECONDS", "60")))
+    ap.add_argument("--max-alerts", type=int, default=int(os.environ.get("AEGIS_MAX_ALERTS_PER_CYCLE", "0")),
+                    help="cap alerts handled per cycle (0 = all)")
+    ap.add_argument("--audit", default=str(DEFAULT_AUDIT), help="append-only audit log path")
+    ap.add_argument("--log-level", default=os.environ.get("AEGIS_LOG_LEVEL", "INFO"))
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=getattr(logging, str(args.log_level).upper(), logging.INFO),
+                        format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
+    pipeline = build_pipeline(args.audit)
+    return Service(pipeline, interval=args.interval, max_alerts=args.max_alerts).run(once=args.once)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

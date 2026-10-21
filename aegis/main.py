@@ -32,37 +32,19 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from aegis.agents.api_abuse.agent import APIAbuseAgent
-from aegis.agents.auth.agent import AuthAgent
-from aegis.agents.cloud_controlplane.agent import CloudControlPlaneAgent
-from aegis.agents.dlp.agent import DLPAgent
-from aegis.agents.email.agent import EmailAgent
-from aegis.agents.mobile.agent import MobileAgent
-from aegis.agents.transaction.agent import TransactionAgent
-from aegis.agents.deception.honeytoken_monitor import HoneytokenMonitor
-from aegis.agents.edr.agent import EDRAgent
-from aegis.agents.orchestrator.agent import SOCOrchestrator
-from aegis.agents.wireless.agent import WirelessAgent
 from aegis.agents.patch.agent import PatchAgent
-from aegis.agents.perimeter.agent import PerimeterAgent
-from aegis.agents.response.agent import ResponseAgent
 from aegis.agents.response.connectors import registry_from_env
 from aegis.agents.response.receipts import receipt_log_from_env
-from aegis.governance import govern_soc
-from aegis.hitl import hitl_from_env
-from aegis.persist import sink_from_env
-from aegis.evolve import sync_from_env as sync_rules_from_env
-from aegis.agents.orchestrator.swarm import swarm_from_env
-from aegis.agents.shared.audit import AuditLog
-from aegis.agents.shared.llm_client import get_client, get_voter_client
-from aegis.agents.threat_intel.agent import ThreatIntelAgent
+from aegis.agents.shared.llm_client import get_client
 from aegis.agents.vuln_discovery.agent import VulnDiscoveryAgent
-from aegis.healing.pipeline import SelfHealingPipeline
 from aegis.infra.servicenow_writer import write_ticket
 from aegis.infra.siem_source import iter_sample_alerts
 from aegis.infra.slack_notifier import notify
 from aegis.intel import certin, fs_isac
 from aegis.mtd.policy import Asset, MTDController
+from aegis.service import build_pipeline
+
+__all__ = ["main", "receipt_log_from_env", "registry_from_env"]  # wiring names tests import from here
 
 
 def _section(title: str) -> None:
@@ -199,75 +181,20 @@ def _phase_audit(audit, audit_path):
 
 def main() -> int:
     audit_path = Path(__file__).parent / "_audit_log.jsonl"
-    if audit_path.exists():
-        audit_path.unlink()  # fresh demo
-
-    primary = get_client()
-    # Voter on a DIFFERENT model family for prompt-injection resistance
-    # (per the project plan's hardening section + SECURITY_REVIEW.md).
-    # Gemma if available; falls back to a different Claude model
-    # (sonnet vs opus); falls back to MockClient.
-    voter = get_voter_client(avoid_family="anthropic")
-    perimeter = PerimeterAgent(llm=primary)
-    auth = AuthAgent(llm=primary)
-    edr = EDRAgent(llm=primary)
-    api_abuse = APIAbuseAgent(llm=primary)
-    transaction = TransactionAgent(llm=primary)
-    cloud_controlplane = CloudControlPlaneAgent(llm=primary)
-    dlp = DLPAgent(llm=primary)
-    email_agent = EmailAgent(llm=primary)
-    mobile = MobileAgent(llm=primary)
-    wireless = WirelessAgent(llm=primary)
-    honeytoken = HoneytokenMonitor()
-    # Phase 0.3 — chains are also persisted in the dashboard when configured.
-    persist_sink = sink_from_env()
-    audit = AuditLog(audit_path, sink=persist_sink)
-    self_healing = SelfHealingPipeline()
-    # Phase 1.5 — every enforcement receipt ("would have done" in shadow mode)
-    # is logged next to the audit log and shipped to the dashboard, so the
-    # shadow comparison (python -m aegis.shadow) has something to compare.
-    receipt_log = receipt_log_from_env(audit_path.parent, sink=persist_sink)
-    connectors = registry_from_env(on_receipt=[receipt_log] if receipt_log else [])
-    # Phase 0.2 — HITL cards go to the ACP dashboard approvals queue when
-    # ACP_DASHBOARD_URL is set; otherwise the stdout card as before.
-    response = ResponseAgent(self_healing=self_healing, hitl=hitl_from_env(), connectors=connectors)
-
-    # Threat-intel agent: refresh IOC store from feeds and distribute
-    # into perimeter/edr matchers BEFORE the alert stream runs, so
-    # those agents have fresh signals.
-    threat_intel = ThreatIntelAgent(llm=primary)
-    threat_intel.refresh_from_feeds(include_mock=True, include_tenable=True)
-    threat_intel.distribute_to_perimeter()
-    threat_intel.distribute_to_edr()
-
-    orch = SOCOrchestrator(
-        primary_llm=primary, voter_llm=voter,
-        perimeter=perimeter, auth=auth, edr=edr, api_abuse=api_abuse,
-        transaction=transaction,
-        cloud_controlplane=cloud_controlplane,
-        dlp=dlp, email=email_agent, mobile=mobile, wireless=wireless,
-        honeytoken=honeytoken, audit=audit,
-    )
-
-    # Phase 3.1 — pull the accepted-rule feed before the first alert: human-
-    # accepted meta-agent proposals become live detection primitives here.
-    rules_report = sync_rules_from_env()
-    if rules_report is not None:
-        print(f"  Rule feed {rules_report.version}: {len(rules_report.applied)} applied, "
-              f"{len(rules_report.already)} already, {len(rules_report.rejected)} rejected")
-        for rid, why in rules_report.rejected:
+    # One wiring for the demo and the long-running service (aegis.service):
+    # specialists → orchestrator (→ swarm) → response, governance, HITL, sinks.
+    # fresh=True: the demo starts from an empty audit log; the service never truncates.
+    p = build_pipeline(audit_path, fresh=True, include_mock_intel=True)
+    orch, response, audit = p.orch, p.response, p.audit
+    receipt_log, connectors, persist_sink, governed = p.receipt_log, p.connectors, p.persist_sink, p.governed
+    if p.rules_report is not None:
+        r = p.rules_report
+        print(f"  Rule feed {r.version}: {len(r.applied)} applied, {len(r.already)} already, {len(r.rejected)} rejected")
+        for rid, why in r.rejected:
             print(f"    rejected {rid}: {why}")
+    swarm_on = p.swarm_on
 
-    # Phase 0.1 — the SOC brain itself is a governed ACP agent (opt-in:
-    # ACP_GOVERN=1 or ACP_DASHBOARD_URL); None when governance is off.
-    governed = govern_soc(orch, response=response)
-
-    # Phase 2.1 — swarm fan-out on suspected/confirmed alerts (AEGIS_SWARM=1);
-    # workers run as governed tool calls under the same per-alert task.
-    orch = swarm_from_env(orch, guard=governed.guard if governed else None, ioc_store=threat_intel.store)
-    swarm_on = orch.__class__.__name__ == "SwarmOrchestrator"
-
-    print(f"AEGIS walking skeleton (full) — LLM backend: {primary.name} ({primary.model})"
+    print(f"AEGIS walking skeleton (full) — LLM backend: {p.primary_name} ({p.primary_model})"
           + (f" — governed by ACP as {governed.agent_code}" if governed else "")
           + (f" — swarm on ({orch.max_workers} workers, {orch.max_seconds:.0f}s cap)" if swarm_on else ""))
 

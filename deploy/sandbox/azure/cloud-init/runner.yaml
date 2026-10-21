@@ -1,0 +1,34 @@
+#cloud-config
+#
+# Attack-runner VM: nuclei + ZAP (containers) + the scenario script.
+# Only ever point these at the Front Door hostname (terraform output frontdoor_hostname);
+# hitting the target IP directly bypasses the WAF and produces no alerts.
+
+package_update: true
+
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - jq
+  - docker.io
+  - docker-compose-v2
+  - python3-venv
+  - python3-pip
+
+write_files:
+  - path: /etc/motd
+    permissions: "0644"
+    content: |
+      ── AEGIS sandbox RUNNER VM ────────────────────────────────────────────
+      scenarios:  /opt/aegis/scenario.sh <frontdoor-hostname> [scan|baseline|rate|all]
+      images:     projectdiscovery/nuclei  ghcr.io/zaproxy/zaproxy:stable
+      proof plan: docs/plans/aegis-sandbox-proof-plan.md
+      ───────────────────────────────────────────────────────────────────────
+
+runcmd:
+  - usermod -aG docker azureuser
+  - mkdir -p /opt/aegis
+  - systemctl enable --now docker
+  - docker pull projectdiscovery/nuclei:latest
+  - docker pull ghcr.io/zaproxy/zaproxy:stable

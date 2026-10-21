@@ -1,0 +1,12 @@
+// Vendor CEF (Zscaler NSS, CrowdStrike Falcon SIEM connector, Imperva, F5 ASM) → SecurityAlert.
+// The CEF arrives on the SOC VM's rsyslog (514/local4) and the Azure Monitor Agent ships it to
+// CommonSecurityLog. High-severity or enforcement events become alerts with IP / host / account entities.
+CommonSecurityLog
+| where DeviceVendor in~ ("Zscaler", "CrowdStrike", "Imperva", "Imperva Inc.", "F5", "F5 Networks")
+| where LogSeverity in~ ("High", "Very-High", "8", "9", "10")
+    or DeviceAction in~ ("Blocked", "Block", "Quarantine", "Quarantined", "Contained", "Isolated", "alert")
+| extend Vendor = tostring(DeviceVendor), Product = tostring(DeviceProduct), EventId = tostring(DeviceEventClassID),
+         SourceIp = tostring(SourceIP), DestIp = tostring(DestinationIP), Host = coalesce(DestinationHostName, Computer),
+         Account = tostring(SourceUserName), Url = tostring(RequestURL), Action = tostring(DeviceAction),
+         Severity = iff(LogSeverity in~ ("Very-High", "9", "10"), "High", "Medium"), Detail = tostring(Message)
+| project TimeGenerated, Vendor, Product, EventId, Activity, Severity, SourceIp, DestIp, Host, Account, Url, Action, Detail

@@ -1,0 +1,14 @@
+// Sophos Central → SecurityAlert.
+// The content-hub "Sophos Endpoint Protection" connector writes custom tables whose exact names and
+// columns depend on the connector version (Azure Functions vs. CCF). This rule unions the known
+// candidates and reads columns defensively; after the connector's first sync, run the union alone in
+// Logs, confirm the names, and tighten the extends below.
+union isfuzzy=true SophosEP_CL, SophosEPAlerts_CL, SophosEPEvents_CL
+| extend SeverityRaw = tolower(tostring(column_ifexists("severity_s", ""))),
+         Host = tostring(coalesce(column_ifexists("location_s", ""), column_ifexists("endpoint_hostname_s", ""), column_ifexists("source_s", ""))),
+         Account = tostring(coalesce(column_ifexists("user_name_s", ""), column_ifexists("customer_user_s", ""))),
+         Description = tostring(coalesce(column_ifexists("description_s", ""), column_ifexists("name_s", ""))),
+         EventType = tostring(coalesce(column_ifexists("type_s", ""), column_ifexists("event_type_s", "")))
+| where SeverityRaw in ("high", "medium", "critical") or EventType has_any ("Threat", "Malware", "Exploit", "Isolation", "Ransomware")
+| extend Vendor = "Sophos", Severity = iff(SeverityRaw in ("high", "critical"), "High", "Medium")
+| project TimeGenerated, Vendor, Severity, Host, Account, EventType, Description
