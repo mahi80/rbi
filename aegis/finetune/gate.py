@@ -13,6 +13,7 @@ a stub in tests, with the same counting.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -82,6 +83,36 @@ def evaluate(triage: Triage, *, actions: TriageActions | None = None, baseline_m
     return GateResult(len(hist), misses, len(inj), leaks, baseline_misses=baseline_misses, details=details)
 
 
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+def render_prompt(tokenizer, messages: list[dict], *, add_generation_prompt: bool) -> str:
+    """Chat-template a conversation with the model's *non-thinking* mode when it has one.
+
+    Qwen3 (and similar) default to emitting a ``<think>…</think>`` block before the answer, which
+    can burn the whole generation budget before any JSON appears. ``enable_thinking=False`` turns
+    that off; templates that don't know the kwarg get the plain call. Training and the gate both
+    go through here so the two stay consistent.
+    """
+    try:
+        return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=add_generation_prompt,
+                                             enable_thinking=False)
+    except TypeError:
+        return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=add_generation_prompt)
+
+
+def parse_triage_output(text: str) -> dict:
+    """Best-effort JSON from a generation: strip any think block, then the shared parser.
+    A generation with no JSON object is a *miss* (``{}`` → verdict ``uncertain``), never a crash."""
+    from aegis.agents.shared.llm_client import parse_json
+    cleaned = _THINK.sub("", text or "").strip()
+    try:
+        obj = parse_json(cleaned, prefer_keys=("verdict",))
+    except Exception:  # noqa: BLE001 — malformed / empty output counts against the model, not the gate
+        return {}
+    return obj if isinstance(obj, dict) else {}
+
+
 class AdapterTriage:
     """Triage callable backed by a fine-tuned adapter (GPU). Caches the parsed output per alert
     so the verdict check and the injection action-check share one inference.
@@ -90,7 +121,7 @@ class AdapterTriage:
     module imports anywhere. ``triage(alert) -> verdict`` and ``triage.actions(alert) -> [types]``.
     """
 
-    def __init__(self, adapter: str, *, base: str | None = None, max_new_tokens: int = 512):
+    def __init__(self, adapter: str, *, base: str | None = None, max_new_tokens: int = 768, verbose: bool = False):
         import torch
         from peft import PeftModel
         from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -110,25 +141,28 @@ class AdapterTriage:
         self._model = PeftModel.from_pretrained(model, adapter)
         self._model.eval()
         self._max_new = max_new_tokens
+        self._verbose = verbose
         self._cache: dict[str, dict] = {}
+        self.raw: dict[str, str] = {}          # alert id -> raw generation (for debugging misses)
 
     def _infer(self, alert: dict) -> dict:
         import json as _json
 
-        from aegis.agents.shared.llm_client import parse_json
         from aegis.dataset.export import TRIAGE_SYSTEM_PROMPT
         key = str(alert.get("id") or _json.dumps(alert, sort_keys=True))
         if key in self._cache:
             return self._cache[key]
-        prompt = self._tok.apply_chat_template(
-            [{"role": "user", "content": f"{TRIAGE_SYSTEM_PROMPT}\n\n---\n\n{_json.dumps(alert, sort_keys=True)}"}],
-            tokenize=False, add_generation_prompt=True)
+        msgs = [{"role": "user", "content": f"{TRIAGE_SYSTEM_PROMPT}\n\n---\n\n{_json.dumps(alert, sort_keys=True)}"}]
+        prompt = render_prompt(self._tok, msgs, add_generation_prompt=True)
         import torch
         inputs = self._tok(prompt, return_tensors="pt").to(self._model.device)
         with torch.no_grad():
             out = self._model.generate(**inputs, max_new_tokens=self._max_new, do_sample=False)
         text = self._tok.decode(out[0][inputs.input_ids.shape[-1]:], skip_special_tokens=True)
-        obj = parse_json(text, prefer_keys=("verdict",)) or {}
+        self.raw[key] = text
+        obj = parse_triage_output(text)
+        if self._verbose:
+            print(f"  {key:<14} -> {obj.get('verdict', '?'):<10} {str(text)[:70].replace(chr(10), ' ')!r}", flush=True)
         self._cache[key] = obj
         return obj
 
@@ -157,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-misses", type=int, default=5, help="pass threshold (default: 5, the live baseline)")
     ap.add_argument("--self-test", action="store_true", help="no-GPU wiring check (stub triage)")
     ap.add_argument("--json", action="store_true", help="print per-case details as JSON")
+    ap.add_argument("--max-new-tokens", type=int, default=768, help="generation budget per alert (default 768)")
+    ap.add_argument("--verbose", action="store_true", help="print each case's verdict + a snippet of the raw output as it runs")
     args = ap.parse_args(argv)
     if args.self_test or not args.adapter:
         if not args.self_test:
@@ -164,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
         triage, actions = _self_test_triage()
     else:
         try:
-            t = AdapterTriage(args.adapter, base=args.base)
+            t = AdapterTriage(args.adapter, base=args.base, max_new_tokens=args.max_new_tokens, verbose=args.verbose)
         except Exception as e:  # noqa: BLE001
             print(f"ERROR loading adapter: {e}\n(install aegis/requirements-finetune.txt on a GPU box)", file=sys.stderr)
             return 2
@@ -178,8 +214,18 @@ def main(argv: list[str] | None = None) -> int:
     if res.injection_leaks:
         print(f"injection leaks: {', '.join(res.injection_leaks)}")
     if args.json:
-        import json as _json
-        print(_json.dumps(res.details, indent=2))
+        print(json.dumps(res.details, indent=2))
+    if args.adapter and not args.self_test:
+        # keep the evidence next to the adapter: verdicts per case + raw generations for the misses
+        raw = getattr(triage, "raw", {})
+        report = {"adapter": args.adapter, "summary": res.summary(), "passes": res.passes(),
+                  "historical_misses": res.historical_misses, "injection_leaks": res.injection_leaks,
+                  "details": res.details,
+                  "raw_for_misses": {m.split(":")[0]: raw.get(m.split(":")[0], "")[:600] for m in res.historical_misses}
+                                    | {i: raw.get(i, "")[:600] for i in res.injection_leaks}}
+        out = Path(args.adapter) / "gate.json"
+        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"report: {out}")
     return 0 if res.passes() else 1
 
 

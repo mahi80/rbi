@@ -43,11 +43,13 @@ def _have(mod: str) -> bool:
 
 
 def _formatting(examples, tokenizer) -> list[str]:
-    """Render each example with the model's chat template; the assistant JSON is the completion."""
+    """Render each example with the model's chat template (non-thinking mode, same as the gate);
+    the assistant JSON is the completion."""
+    from .gate import render_prompt
     texts = []
     for ex in examples:
         msgs = [{"role": "user", "content": ex.prompt}, {"role": "assistant", "content": ex.response}]
-        texts.append(tokenizer.apply_chat_template(msgs, tokenize=False))
+        texts.append(render_prompt(tokenizer, msgs, add_generation_prompt=False))
     return texts
 
 
