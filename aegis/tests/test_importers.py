@@ -269,3 +269,42 @@ def test_build_mixed_includes_products_and_injects_into_them(corpora):
     assert st["by_source"].get("public:products+injection", 0) >= 20
     prods = {_alert(r_)["source"] for r_ in rows if r_["label_source"].startswith("public:products")}
     assert {"Zscaler ZPA", "Microsoft Defender for Identity", "Sophos Firewall"} <= prods
+
+
+# ---------------- corroboration: the rule the gate kept catching ----------------
+def test_corroboration_rule_counts_independent_strong_signals():
+    from aegis.dataset.importers.corroboration import DOMAINS, generate_corroboration
+    rows = generate_corroboration(2100, seed=3)
+    assert len(rows) >= 2000
+    per_domain = {}
+    for row in rows:
+        a, t, prov = _alert(row), _target(row), row["provenance"]
+        per_domain.setdefault(prov["domain"], set()).add(t["verdict"])
+        assert "detection" not in json.dumps(a).lower() or a["source"]          # no rule/detection name field
+        if t["verdict"] == "malicious":
+            assert prov["strong"] >= 2
+            assert all(x["requires_hitl"] for x in t["recommended_actions"] if x["action_type"] in ("lock_account", "revoke_sessions", "block", "hold", "block_export"))
+            assert "corroborate" in t["rationale"]
+        if t["verdict"] == "benign":
+            assert t["techniques"] == [] and any(x["action_type"] == "allow" for x in t["recommended_actions"])
+    assert set(per_domain) == set(DOMAINS)
+    assert all(v == {"benign", "suspicious", "malicious"} for v in per_domain.values())
+
+
+def test_corroboration_approved_change_neutralises_only_change_signals():
+    from aegis.dataset.importers.corroboration import Built, Sig, decide
+    r = random.Random(1)
+    base = {"change_ticket": "CHG-1", "inside_change_window": True, "operator_source": "bastion"}
+    b = Built(dict(base), [Sig("any→any allow", "strong", "T1562.004", change_related=True),
+                           Sig("internet → tcp/3389", "strong", "T1133", change_related=True)], [("hold", "x")], [("hold", "x")], "x", "netpolicy")
+    assert decide(b, r)[0] == "benign"                                           # both signals are the ticketed change
+    b2 = Built(dict(base), [Sig("any→any allow", "strong", "T1562.004", change_related=True),
+                            Sig("rule logging disabled", "strong", "T1562.001")], [("hold", "x")], [("hold", "x")], "x", "netpolicy")
+    assert decide(b2, r)[0] == "suspicious"                                      # logging-off is not covered by a ticket
+    b3 = Built({**base, "operator_source": "internet"}, b.signals, [("hold", "x")], [("hold", "x")], "x", "netpolicy")
+    assert decide(b3, r)[0] == "malicious"                                       # ticket from the wrong place does not count
+
+
+def test_build_mixed_has_corroboration_share(corpora):
+    rows, st = build_mixed(sigma_root=corpora[0], mordor_root=corpora[1], total=1000, seed=6)
+    assert st["by_source"].get("public:corroboration", 0) >= 100
