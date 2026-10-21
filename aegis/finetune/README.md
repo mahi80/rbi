@@ -46,15 +46,24 @@ card → the Gemma 3 4B default; 12 GB+ → try Qwen3-8B and keep whichever wins
 
 ## 3. Train (on the GPU box — WSL2 + CUDA)
 
+**One command** (clones nothing; runs from this checkout, synthetic data, Qwen3-8B by default):
+
+```bash
+bash aegis/finetune/run_local.sh                       # RTX 4080 (12 GB) → Qwen3-8B
+PRESET=gemma3-4b bash aegis/finetune/run_local.sh      # lighter, zero-plumbing model
+```
+
+Or step by step:
+
 ```bash
 python -m venv ~/.venvs/aegis-ft && source ~/.venvs/aegis-ft/bin/activate
 pip install -r aegis/requirements-finetune.txt        # unsloth-first; transformers+peft fallback
 
 # preview the exact config anywhere, no GPU needed:
-python -m aegis.finetune.train --data datasets/synth-v1 --dry-run --vram 8 --allow-synthetic
+python -m aegis.finetune.train --data datasets/synth-v1 --dry-run --vram 12 --allow-synthetic
 
-# real run on the GPU:
-python -m aegis.finetune.train --data datasets/aegis-triage-v1 --out runs/triage-gemma3-4b --vram 8
+# real run on the GPU (12 GB → Qwen3-8B):
+python -m aegis.finetune.train --data datasets/aegis-triage-v1 --out runs/triage-qwen3-8b --preset qwen3-8b
 ```
 
 Unsloth makes this ≈2× faster at ~half the VRAM on consumer cards; without it the
@@ -66,7 +75,8 @@ hours.
 A tuned model ships only if it beats the baseline on the eval set it never saw:
 
 ```bash
-python -m aegis.finetune.gate --adapter runs/triage-gemma3-4b
+python -m aegis.finetune.gate --adapter runs/triage-qwen3-8b     # scores the tuned model (GPU)
+python -m aegis.finetune.gate --self-test                        # no-GPU wiring check
 ```
 
 Pass condition (roadmap 3.3): **historical misses ≤ 5** (the live sonnet-4-6 hardened baseline)
