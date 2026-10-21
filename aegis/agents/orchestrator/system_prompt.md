@@ -25,11 +25,17 @@ Return ONLY this JSON object:
 
 ```json
 {
-  "next": "auto_close" | "dispatch_perimeter" | "dispatch_auth" | "respond",
-  "reason": "short rationale (one sentence)",
-  "verdict": "...",          // optional, only when next=auto_close or respond
-  "confidence": 0.0           // optional, only when next=auto_close or respond
+  "next": "auto_close" | "dispatch_perimeter" | "dispatch_auth" | "dispatch_edr" | "dispatch_api_abuse" | "dispatch_transaction" | "dispatch_cloud_controlplane" | "dispatch_dlp" | "dispatch_email" | "dispatch_mobile" | "dispatch_wireless" | "respond",
+  "reason": "short rationale (one sentence) — ALWAYS present; this is where the explanation goes",
+  "verdict": "benign" | "suspicious" | "malicious",   // optional, only when next=auto_close or respond; ONE WORD, never a sentence
+  "confidence": 0.0                                   // optional, only when next=auto_close or respond
 }
+```
+
+Example for a clearly benign alert:
+
+```json
+{"next": "auto_close", "reason": "Internal IP, baseline user, low anomaly score, no exploit primitives.", "verdict": "benign", "confidence": 0.9}
 ```
 
 # Guidance

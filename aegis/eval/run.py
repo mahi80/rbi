@@ -35,9 +35,12 @@ from aegis.agents.wireless.agent import WirelessAgent
 HERE = Path(__file__).parent
 
 
-def _build_orchestrator(audit_path: Path) -> SOCOrchestrator:
-    primary = get_client()
-    voter = get_client()
+def _build_orchestrator(audit_path: Path, *, budget=None, model: str | None = None) -> SOCOrchestrator:
+    """Primary + voter from ``get_client()`` (stub without creds). ``budget`` is a
+    shared ``TokenBudget`` so a measurement can report calls / tokens / cost;
+    ``model`` overrides the client's default model (live backends only)."""
+    primary = get_client(budget=budget, model=model)
+    voter = get_client(budget=budget, model=model)
     perimeter = PerimeterAgent(llm=primary)
     auth = AuthAgent(llm=primary)
     edr = EDRAgent(llm=primary)

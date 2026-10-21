@@ -322,6 +322,30 @@ class ConnectorRegistry:
 
 
 def registry_from_env(on_receipt: Iterable[Callable[[str, Receipt], Any]] = ()) -> ConnectorRegistry:
-    """Build the registry from env. Phase 1.1 ships only the logging fallback;
-    1.2/1.3 add vendor connectors here, each enabled by its own env block."""
-    return ConnectorRegistry(on_receipt=on_receipt)
+    """Build the registry from env (roadmap 1.2):
+
+    - ``AEGIS_WAF_VENDOR``  = imperva | f5 | mock   → WAF connector (block / challenge / throttle on IPs)
+    - ``AEGIS_SOAR_VENDOR`` = xsoar | sentinel | mock → playbook connector for the actions in ``AEGIS_SOAR_PLAYBOOKS``
+    - ``AEGIS_ENFORCEMENT_MODE`` = shadow (default) | live — shadow makes every vendor connector dry-run
+
+    Anything not routed falls to the logging connector. ``mock`` vendors are the in-process
+    fakes (``mock_vendor.py``) behind the real connector classes."""
+    connectors: list[Connector] = []
+    try:
+        from .waf import waf_from_env
+        waf = waf_from_env()
+        if waf is not None:
+            connectors.append(waf)
+    except Exception as e:  # noqa: BLE001 — a bad env block must not take the response agent down
+        logger.warning("[connectors] WAF connector not built: %s", str(e)[:160])
+    try:
+        from .soar import soar_from_env
+        soar = soar_from_env()
+        if soar is not None:
+            connectors.append(soar)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[connectors] SOAR connector not built: %s", str(e)[:160])
+    reg = ConnectorRegistry(connectors, on_receipt=on_receipt)
+    if connectors:
+        logger.info("[connectors] %s mode: %s", reg.mode, ", ".join(f"{c.name}({'dry-run' if c.dry_run else 'LIVE'})" for c in connectors))
+    return reg

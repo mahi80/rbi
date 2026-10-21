@@ -11,7 +11,7 @@ from ..shared.evidence_chain import (
     RecommendedAction,
 )
 from ..shared.injection_defense import SYSTEM_PROMPT_PREAMBLE, wrap_untrusted
-from ..shared.llm_client import LLMClient, parse_json
+from ..shared.llm_client import LLMClient, parse_json, complete_for_json
 from . import tools
 from ..shared.tool_exec import defensive_investigate
 
@@ -74,7 +74,7 @@ class MobileAgent:
             f"Tool output (untrusted):\n{wrapped_tools.wrapped}\n\n"
             "Produce JSON verdict per the schema."
         )
-        resp = self._llm.complete(self._system, user_msg)
+        resp = complete_for_json(self._llm, self._system, user_msg)   # JSON-only, retry on truncation
         chain.metadata.update(
             llm_model=resp.model, llm_input_tokens=resp.input_tokens, llm_output_tokens=resp.output_tokens,
         )

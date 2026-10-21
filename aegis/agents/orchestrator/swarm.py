@@ -46,6 +46,7 @@ from .voting import vote
 logger = logging.getLogger("aegis.swarm")
 
 SWARM_TRIGGER_VERDICTS = frozenset({"suspicious", "malicious", "uncertain"})
+_CONFIRMING_SOURCES = frozenset({"swarm.intel_enrich", "swarm.deception_check"})
 _VERDICT_RANK = {"benign": 0, "uncertain": 1, "suspicious": 2, "malicious": 3}
 
 _IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
@@ -407,9 +408,13 @@ class SwarmOrchestrator:
                     if (a.action_type, a.target) not in existing_actions:
                         chain.recommended_actions.append(a)
                         existing_actions.add((a.action_type, a.target))
-            # the swarm never lowers a verdict; strong evidence can raise it
-            high = sum(1 for r in results for ev in r.evidence if ev.weight == "high")
-            if high >= 2 and _VERDICT_RANK.get(chain.verdict, 0) < _VERDICT_RANK["malicious"]:
+            # the swarm never lowers a verdict; *confirming* evidence can raise it one step.
+            # Only an intel hit or a decoy touch confirms anything — blast radius is impact,
+            # not likelihood (counting it raised single-signal "suspicious" cases to
+            # "malicious" on the live-model eval, 2026-10-21).
+            confirmed = any(ev.weight == "high" and ev.source in _CONFIRMING_SOURCES
+                            for r in results for ev in r.evidence)
+            if confirmed and _VERDICT_RANK.get(chain.verdict, 0) < _VERDICT_RANK["malicious"]:
                 chain.verdict = "malicious" if chain.verdict == "suspicious" else "suspicious"
             chain.specialist_invocations.extend(f"swarm.{r.worker}" for r in results if r.ok)
             # independent re-vote on the enriched chain

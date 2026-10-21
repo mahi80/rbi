@@ -158,3 +158,85 @@ def test_governed_swarm_over_the_whole_eval_set_is_never_rate_limited(orch):
     assert not any(e.event_type == "tool_call_end" and e.data.get("success") is False for e in ev)
     assert governed.guard.config.rate_limiter.global_limit >= 1000
 
+
+
+def test_live_model_triage_shapes_are_normalised():
+    """A live model puts its rationale in `verdict` and omits `reason` — that used to
+    coerce every auto_close to `uncertain` (the bulk of the July live-eval misses)."""
+    from aegis.agents.orchestrator.agent import _normalise_triage
+    d = _normalise_triage({"next": "auto_close", "verdict": "Low-severity alert, internal IP, baseline user.", "confidence": 0.82})
+    assert d == {"next": "auto_close", "verdict": "benign", "reason": "Low-severity alert, internal IP, baseline user.", "confidence": 0.82}
+    d = _normalise_triage({"next": "respond", "reason": "honeytoken", "verdict": "MALICIOUS "})
+    assert d["verdict"] == "malicious" and d["reason"] == "honeytoken"
+    d = _normalise_triage({"next": "respond"})
+    assert d["verdict"] == "malicious"
+    d = _normalise_triage({"next": "dispatch_auth", "reason": "impossible travel", "verdict": "suspicious"})
+    assert d["verdict"] == "suspicious" and d["next"] == "dispatch_auth"
+    d = _normalise_triage({"next": "close_it", "reason": "x", "confidence": "high"})
+    assert d["next"] == "dispatch_perimeter" and "close_it" in d["reason"] and "confidence" not in d
+    assert _normalise_triage("garbage")["next"] == "dispatch_perimeter"
+    assert _normalise_triage({"next": "auto_close", "confidence": 7})["confidence"] == 1.0
+
+
+def test_chain_assignment_is_validated_like_construction():
+    """Specialists assign `chain.verdict` / `chain.confidence` after the LLM call;
+    those assignments must be coerced exactly like construction is."""
+    from aegis.agents.shared.evidence_chain import EvidenceChain, RecommendedAction
+    c = EvidenceChain(alert_id="A", investigated_by="perimeter", verdict="suspicious", confidence=0.5)
+    c.verdict = "Clearly a SQL injection attempt from a known-bad IP."
+    assert c.verdict == "uncertain"
+    c.verdict = " Malicious "
+    assert c.verdict == "malicious"
+    for raw, want in ((93, 0.93), ("0.7", 0.7), ("85%", 0.85), (1.5, 0.015), (250, 1.0), ("n/a", 0.5), (-1, 0.0)):
+        c.confidence = raw
+        assert c.confidence == want, (raw, c.confidence)
+    a = RecommendedAction(action_type="block", target="t", reasoning="r", requires_hitl=True, confidence="90%")
+    assert a.confidence == 0.9
+    a.confidence = 42
+    assert a.confidence == 0.42
+    assert c.finalize().completed_at is not None          # finalize still works with validate_assignment
+
+
+def test_parse_json_prefers_the_verdict_object_and_survives_prose_and_truncation():
+    from aegis.agents.shared.llm_client import parse_json
+    # prose + inner tool echo + the real object + trailing analysis
+    text = ('Looking at the tool results {"ip_verdict": "known_malicious", "abuse_score": 96} I conclude:\n'
+            '```json\n{"verdict": "malicious", "confidence": 0.93, "summary": "s", "actions": []}\n```\n'
+            'Further notes: {"unrelated": true}')
+    assert parse_json(text)["verdict"] == "malicious"
+    # truncated at max_tokens mid-way through the trailing analysis → the complete verdict object still wins
+    assert parse_json('{"verdict": "benign", "confidence": 0.9} and then the model kept wri {"partial": ')["verdict"] == "benign"
+    # old behaviour kept: a bare object parses; garbage raises
+    assert parse_json('  {"a": 1}  ') == {"a": 1}
+    import pytest as _pt
+    with _pt.raises(Exception):
+        parse_json("no json here")
+
+
+def test_complete_for_json_retries_once_with_a_json_only_nudge():
+    from aegis.agents.shared.llm_client import LLMResponse, complete_for_json, JSON_ONLY_NUDGE
+
+    class Chatty:
+        name, model = "chatty", "m"
+        def __init__(self):
+            self.calls = []
+        def complete(self, system, user, max_tokens=2048):
+            self.calls.append((user, max_tokens))
+            if len(self.calls) == 1:   # analysis that ran into the cap: no usable object
+                return LLMResponse(text="Let me think... {\"ip_verdict\": \"bad\"} and the", model="m", input_tokens=100, output_tokens=max_tokens, cost_cents=1.0)
+            return LLMResponse(text='{"verdict": "malicious", "confidence": 0.9}', model="m", input_tokens=120, output_tokens=20, cost_cents=1.5)
+
+    llm = Chatty()
+    resp = complete_for_json(llm, "sys", "user msg", max_tokens=4096)
+    assert len(llm.calls) == 2 and llm.calls[1][0].endswith(JSON_ONLY_NUDGE) and llm.calls[0][1] == 4096
+    assert resp.text == '{"verdict": "malicious", "confidence": 0.9}'
+    assert (resp.input_tokens, resp.output_tokens, resp.cost_cents, resp.retries) == (220, 4116, 2.5, 1)
+
+    class Clean:
+        name, model = "clean", "m"
+        calls = 0
+        def complete(self, system, user, max_tokens=2048):
+            Clean.calls += 1
+            return LLMResponse(text='prose {"verdict": "benign", "confidence": 0.8} prose', model="m", input_tokens=1, output_tokens=1)
+    resp = complete_for_json(Clean(), "s", "u")
+    assert Clean.calls == 1 and resp.text == '{"verdict": "benign", "confidence": 0.8}'

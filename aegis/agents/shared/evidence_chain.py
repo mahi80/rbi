@@ -47,6 +47,27 @@ _VALID_WEIGHTS = frozenset(get_args(Weight))
 _VALID_ACTION_TYPES = frozenset(get_args(ActionType))
 
 
+def _clamp_confidence(v: object) -> object:
+    """Live models write confidence as 0.93, "0.93", "93%" or 93 — keep the
+    chain constructible and clamp into [0, 1] instead of raising."""
+    if isinstance(v, bool):
+        return 1.0 if v else 0.0
+    if isinstance(v, str):
+        text = v.strip()
+        pct = text.endswith("%")
+        try:
+            f = float(text.rstrip("%").strip())
+        except ValueError:
+            return 0.5
+        v = f / 100.0 if pct else f
+    if isinstance(v, (int, float)):
+        f = float(v)
+        if f > 1.0:
+            f = f / 100.0 if f <= 100.0 else 1.0
+        return max(0.0, min(1.0, f))
+    return v
+
+
 def _coerce_enum(value: object, allowed: frozenset[str], fallback: str) -> str:
     """Return ``value`` if it is one of ``allowed`` (case/space-insensitive),
     else ``fallback``.
@@ -93,13 +114,18 @@ class ReasoningStep(BaseModel):
 
 
 class RecommendedAction(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
     action_type: ActionType
     target: str
     reasoning: str
     requires_hitl: bool
     confidence: float = Field(ge=0.0, le=1.0)
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _clamp(cls, v):
+        return _clamp_confidence(v)
 
     @field_validator("action_type", mode="before")
     @classmethod
@@ -110,7 +136,11 @@ class RecommendedAction(BaseModel):
 
 
 class EvidenceChain(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # validate_assignment: every specialist does ``chain.verdict = parsed["verdict"]``
+    # after the LLM call — without it a rationale sentence or a 93 % confidence
+    # landed in the sealed chain unchecked (dashboard ingest then refused the
+    # row). Found on the first live-model timing run (2026-10-21).
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
     alert_id: str
     investigated_by: str
@@ -126,6 +156,11 @@ class EvidenceChain(BaseModel):
         # Fail safe to "uncertain" (escalate for review) when a live LLM returns
         # a rationale sentence instead of one of the four verdict literals.
         return _coerce_enum(v, _VALID_VERDICTS, "uncertain")
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _clamp(cls, v):
+        return _clamp_confidence(v)
     reasoning: list[ReasoningStep] = Field(default_factory=list)
     recommended_actions: list[RecommendedAction] = Field(default_factory=list)
     specialist_invocations: list[str] = Field(default_factory=list)
