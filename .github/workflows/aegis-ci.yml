@@ -143,6 +143,7 @@ jobs:
           assert load_sft("/tmp/synth-v1", allow_synthetic=True), "opt-in should load rows"
           print("ok: synthetic rows load with allow_synthetic=True")
           PY
+          python -m aegis.finetune.gate --self-test
 
       - name: Full end-to-end demo
         run: python -m aegis.main

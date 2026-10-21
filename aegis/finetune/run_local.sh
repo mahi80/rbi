@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# One-command triage fine-tune on a local NVIDIA GPU (roadmap 3.3).
+#
+# Run inside WSL Ubuntu (or any Linux box with CUDA + an NVIDIA GPU):
+#     bash aegis/finetune/run_local.sh
+#
+# Defaults target an RTX 4080 Laptop (12 GB) -> Qwen3-8B QLoRA. Override:
+#     PRESET=gemma3-4b bash aegis/finetune/run_local.sh      # the lighter, zero-plumbing model
+#     N=600 EPOCHS=3 bash aegis/finetune/run_local.sh
+#
+# It trains on SYNTHETIC data (the pipeline scaffold) unless you point DATA at a real export.
+# A synthetic-trained model only proves the pipeline runs on your card; the numbers mean nothing
+# until you retrain on real analyst-labelled rows from a live dashboard.
+set -euo pipefail
+
+PRESET="${PRESET:-qwen3-8b}"
+N="${N:-600}"
+EPOCHS="${EPOCHS:-3}"
+REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+VENV="${VENV:-$HOME/.venvs/aegis-ft}"
+RUNS="${RUNS:-$HOME/aegis-runs}"
+DATA="${DATA:-$RUNS/synth-$PRESET}"
+OUT="${OUT:-$RUNS/triage-$PRESET}"
+
+say(){ printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
+
+say "GPU"
+nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv || {
+  echo "nvidia-smi failed. In WSL you need CUDA for WSL installed and a recent NVIDIA driver on Windows."; exit 1; }
+
+say "repo @ $REPO"
+cd "$REPO"
+if [ -d .git ]; then
+  git pull --ff-only origin main 2>/dev/null || echo "  (couldn't fast-forward; make sure this checkout has aegis/finetune — the #118 merge)"
+fi
+[ -d aegis/finetune ] || { echo "ERROR: aegis/finetune not found here. Pull latest main first."; exit 1; }
+
+say "python env (native fs for speed): $VENV"
+python3 -m venv "$VENV"
+# shellcheck disable=SC1091
+source "$VENV/bin/activate"
+pip install -q --upgrade pip
+pip install -q -r aegis/requirements-finetune.txt
+
+say "data: synthetic scaffold -> $DATA"
+python -m aegis.dataset synth --out "$DATA" --n "$N" --seed 7
+
+say "plan"
+python -m aegis.finetune.train --data "$DATA" --preset "$PRESET" --allow-synthetic --dry-run
+
+say "train ($PRESET, QLoRA, $EPOCHS epochs) -> $OUT"
+python -m aegis.finetune.train --data "$DATA" --preset "$PRESET" --epochs "$EPOCHS" --allow-synthetic --out "$OUT"
+
+say "gate (held-out eval: misses <= 5, 0 injection leaks)"
+python -m aegis.finetune.gate --adapter "$OUT" || true
+
+say "done"
+echo "adapter: $OUT"
+echo "use it in AEGIS:  LLM_BACKEND=gemma AEGIS_MODEL=$OUT  (triage first-pass; frontier model stays the judge)"
+echo "NOTE: trained on SYNTHETIC data — retrain on a real export once v60.28 is live and analysts have labelled alerts."

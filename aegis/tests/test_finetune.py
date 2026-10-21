@@ -139,3 +139,15 @@ def test_gate_respects_baseline_cap():
     res = evaluate(triage, actions=lambda a: ["monitor"], baseline_misses=5)
     assert res.n_hist_miss == 6 and not res.passes()                  # 6 > 5
     assert res.passes(max_misses=6)
+
+
+def test_gate_cli_self_test_passes(capsys):
+    from aegis.finetune.gate import main
+    assert main(["--self-test"]) == 0
+    assert "PASS" in capsys.readouterr().out
+
+
+def test_gate_cli_without_adapter_falls_back(capsys):
+    from aegis.finetune.gate import main
+    rc = main([])                              # no adapter, no GPU → self-test wiring
+    assert rc == 0
