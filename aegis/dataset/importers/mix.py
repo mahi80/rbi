@@ -2,12 +2,15 @@
 
 Recipe (``build_mixed``), by share of the final row count:
 
-    sigma    33 %  SigmaHQ rule-driven alerts in product-native envelopes (3 kinds per rule)
-    products 32 %  profile-driven rows for the products Sigma covers thinly — WAF (Imperva/F5) 8,
+    sigma    28 %  SigmaHQ rule-driven alerts in product-native envelopes (3 kinds per rule)
+    products 30 %  profile-driven rows for the products Sigma covers thinly — WAF (Imperva/F5) 8,
                    Zscaler ZIA+ZPA 8, Defender Identity/Cloud Apps/Office 365 10, Sophos Firewall 4,
                    Cortex XSOAR native 2 — verdict from field *combinations*
+    corrob   12 %  raw-field alerts with NO detection name (identity, API, network policy, DLP,
+                   transactions, wireless, cloud control-plane) labelled by the corroboration
+                   rule: ≥2 independent strong signals → malicious, 1 → suspicious, 0 → benign
     mordor    5 %  OTRF Security-Datasets adversary scenarios (Sentinel incidents)
-    synth    15 %  synthetic v2 (bank-only domains: CBS transactions, DLP, mobile, wireless,
+    synth    10 %  synthetic v2 (bank-only domains: CBS transactions, DLP, mobile, wireless,
                    supply chain, CVE overlay)
     inject   15 %  prompt-injection rows (instruction text planted in a public-corpus row's
                    free-text field, so injections are seen in every product shape, not just synth)
@@ -25,13 +28,14 @@ from pathlib import Path
 
 from ..schema import fingerprint
 from ..synth import _injection_text, _INJ_FIELDS, generate as generate_synth
+from .corroboration import generate_corroboration
 from .mordor import generate_mordor, load_scenarios
 from .products_gen import generate_products
 from .sigma import generate_sigma, load_rules
 
 SIGMA_REPO = "https://github.com/SigmaHQ/sigma.git"
 MORDOR_REPO = "https://github.com/OTRF/Security-Datasets.git"
-DEFAULT_SHARES = {"sigma": 33, "products": 32, "mordor": 5, "synth": 15, "inject": 15}
+DEFAULT_SHARES = {"sigma": 28, "products": 30, "corrob": 12, "mordor": 5, "synth": 10, "inject": 15}
 # within "products": the CISO-stack gaps, as shares of the whole set (sum = 32)
 PRODUCT_WEIGHTS = {"waf": 8, "zia": 4, "zpa": 4, "mdi": 3.4, "mdca": 3.3, "mdo": 3.3, "sophos_fw": 4, "xsoar": 2}
 
@@ -116,7 +120,9 @@ def build_mixed(*, sigma_root: str | Path, mordor_root: str | Path, total: int =
     inject_rows = [_inject_into(row, r) for row in inject_pool] + [_inject_into(row, r) for row in product_rows[:n_prod_inj]]
     product_rows = product_rows[n_prod_inj:]
 
-    rows = sigma_rows + mordor_rows + synth_rows + product_rows + inject_rows
+    corrob_rows = generate_corroboration(want.get("corrob", 0), seed=seed, val_pct=val_pct)
+
+    rows = sigma_rows + mordor_rows + synth_rows + product_rows + corrob_rows + inject_rows
     rows = [row for row in rows if fingerprint(json.loads(row["messages"][1]["content"])) not in held]
     # de-duplicate on alert fingerprint (a rule with few value choices can repeat)
     seen: set[str] = set(); uniq = []
