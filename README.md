@@ -2,13 +2,50 @@
 
 **Enterprise AI governance for banking and regulated industries.**
 
-36 active controls (Q1–Q36) | 6 compliance frameworks | 9 framework adapters | Q the autonomous SOC mascot | One line of code
+37 active controls (Q1–Q37) | 6 compliance frameworks | 9 framework adapters | Agent Q autonomous SOC (`aegis/`) | One line of code
 
 ```python
 from acp import govern
 agent = govern(agent, "my-agent", bu="lending", budget=5.0)
-# All 36 governance controls active (Q1-Q36, no reserved slots)
+# All 37 governance controls active (Q1-Q37, no reserved slots)
 ```
+
+---
+
+## What's new — October 2026 (on `main`; prod image `v60.27` predates it, `v60.28` deploy pending)
+
+Everything below merged 20–21 Oct 2026. Deploying it = build `v60.28` from `main`, `alembic upgrade head` → **052**, set the env flags noted, redeploy via `acp-deploy.sh` (a `docker restart` does not reload env).
+
+| Area | What | PR |
+|---|---|---|
+| SDK 0.7.2 | Heartbeat **423 pause-gate** honoured — a dashboard pause now actually stops the agent | #92 |
+| SDK 0.8.0 | **Q37 Agent Infrastructure Guard**: cloud-metadata / link-local deny, destination allowlist, outbound attack filter, scan-burst; incident `AGENT_INFRA_ATTACK` = P1 | #95 |
+| SDK 0.8.1 | Every control block writes an `allowed=False` audit row; dashboard `infra_attack` rogue detector auto-pauses by default | #96 |
+| SDK 0.8.2 | `govern()` defaults could not run a single tool call (Q30 empty allowlist, Q20 unsigned intent, Q1/Q11 per-process counters) — fixed; `get_guard()`, `begin_task()` | #98 |
+| SDK 0.8.3 | Q33 rate limiter configurable (`ACP_RATE_LIMIT`, was a fixed 100/min) | #108 |
+| Dashboard | Rogue CRITICAL verdicts auto-pause (`ACP_ROGUE_AUTO_PAUSE`), Q26 host-based residency, `sqlalchemy<2.1` pin | #94 #91 #93 |
+| Dashboard | HITL approve/reject now audited with decider, role, rationale; Approvals page prompts for the rationale | #100 #111 |
+| Dashboard | SOC tables — `soc_evidence_chains`, `soc_proposals` (alembic **051**), `soc_action_receipts` (**052**); `/api/soc/*` incl. the versioned rule feed, dataset feed and receipts | #102 #110 |
+| **AEGIS / Agent Q** | The autonomous-SOC subsystem promoted to `main` under `aegis/` — see the table below | #99–#114 |
+| Loan app | `mahi80/loanapp` governed end to end (`govern()`, env-gated) — not deployed yet, SDK pin → 0.8.3 first | loanapp #1 #2 |
+
+**AEGIS (`aegis/`) — what each piece does** (`python -m aegis.main` runs the whole chain; `aegis/README.md` has the detail):
+
+| Piece | Does | Status |
+|---|---|---|
+| `agents/orchestrator/` + 10 specialists | Triage every SIEM alert, dispatch to perimeter / auth / EDR / API-abuse / transaction / cloud / DLP / email / mobile / wireless, independent re-vote, evidence chain per verdict | live-LLM eval **32/37** + 9/9 injection, p50 17 s (#114) |
+| `agents/orchestrator/swarm.py` | On suspected alerts, 7 short-lived parallel workers (IOC extract, intel, blast radius, log hunt, deception, patch, analyst brief) merge evidence and re-vote; never lowers a verdict | #108 |
+| `governance.py` | The SOC brain is itself an ACP-governed agent `SOC-AGENTQ-01` — every specialist and response is a governed tool call; dashboard pause-gate = kill switch | #99 |
+| `hitl/` | HITL cards ride the dashboard approvals queue; decisions flow back to the `ResponseAgent` | #101 |
+| `persist/` | Every evidence chain, proposal and enforcement receipt shipped to the dashboard | #103 #110 |
+| `ingest/` | Microsoft Sentinel (KQL) and WAF (Imperva / F5 ASM) alert consumers, plus the Splunk one | #104 |
+| `agents/response/connectors/` | Enforcement contract (idempotent, TTL'd, shadow-mode receipts) + **Imperva / F5 WAF and XSOAR / Sentinel-playbook connectors** with stateful mock tenants (`AEGIS_*_VENDOR=mock`) | #106 #113 — live smoke pending a tenant |
+| `evolve/` | Human-accepted meta-agent proposals become a live rule feed the specialists apply at runtime (allowlisted symbols, revertible) | #107 |
+| `dataset/` | Scrubbed alert snapshots captured into every chain; `python -m aegis.dataset export` → versioned SFT dataset with provenance, held-out eval split | #109 |
+| `shadow/` | `python -m aegis.shadow report` — receipts vs. analyst decisions → which actions are ready to flip live | #110 |
+| `eval/` | CI gate (`aegis-ci.yml`): 37 historical + 9 injection cases, red-team, property tests; `swarm_timing.py` for live-model measurements | — |
+
+Step-by-step status: `docs/plans/aegis-production-roadmap.md`. Session handoff: `NEXT_SESSION.md`.
 
 ---
 
@@ -262,7 +299,7 @@ For the CISO-facing version of all this — recent attack patterns mapped to the
 
 ## What It Does
 
-ACP wraps any AI agent with runtime governance. The SDK intercepts every tool call and enforces 36 active controls (Q1–Q36) — budget limits, PII scanning, approval gates, bias detection, hallucination checks, MCP-server trust, and more.
+ACP wraps any AI agent with runtime governance. The SDK intercepts every tool call and enforces 37 active controls (Q1–Q37) — budget limits, PII scanning, approval gates, bias detection, hallucination checks, MCP-server trust, and more.
 
 **Supported frameworks:** LangGraph, CrewAI, Azure AI, AWS Bedrock, Databricks, MCP, A2A, OpenAI Agents, Copilot Studio
 
@@ -357,7 +394,7 @@ flowchart LR
 
 ---
 
-## The 35 Controls
+## The 37 Controls
 
 | # | Control | What It Does | Category |
 |---|---------|-------------|----------|
@@ -396,6 +433,8 @@ flowchart LR
 | Q33 | Rate Limiter | Per-tool/per-agent rate limits, burst detection | Operations |
 | Q34 | Confidentiality | AUTO classify PUBLIC/INTERNAL/CONFIDENTIAL/RESTRICTED | Security |
 | Q35 | Data Flow Control | Cross-agent A2A lineage, taint tracking, consent | Compliance |
+| Q36 | MCP Server Trust | TOFU pinning, manifest-drift detection, MCP CVE feed | Security |
+| Q37 | Infrastructure Guard | Cloud-metadata / link-local deny, destination allowlist, outbound attack + scan-burst detection | Security |
 
 ---
 
@@ -736,9 +775,13 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 ## Project Structure
 
 ```
-├── acp-sdk/              # Python SDK (36 active controls, scanner, apply)
-├── acp-dashboard/        # FastAPI backend + React 19 frontend (32 pages)
+├── acp-sdk/              # Python SDK (37 active controls, scanner, apply)
+├── acp-dashboard/        # FastAPI backend + React 19 frontend (32 pages); alembic head 052
 ├── acp-license-server/   # License generation (RSA-4096 + AES-256-GCM)
+├── aegis/                # Agent Q autonomous SOC: orchestrator + 10 specialists, swarm,
+│                         #   governance.py, hitl/, persist/, ingest/, response/connectors/,
+│                         #   evolve/, dataset/, shadow/, eval/ (CI gate), meta_agent/
+├── scripts/verify_acp_integration.py   # Scope D verifier (8 frameworks end to end)
 ├── clients/niveshai/     # Sample app (LangGraph + Ollama)
 ├── deploy/
 │   ├── one-click/        # Docker Compose + setup.sh
@@ -749,7 +792,8 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 │   ├── docker-compose/   # Full stack config
 │   └── air-gapped/       # Offline deployment bundle
 └── docs/
-    └── enterprise-deployment/  # Installation, config, SSO, operations
+    ├── enterprise-deployment/  # Installation, config, SSO, operations
+    └── plans/                  # aegis-production-roadmap.md (resume-safe), q37 plan
 ```
 
 ---
@@ -781,8 +825,14 @@ Auto-detects 9 frameworks and injects `govern()` at the right location:
 - [x] NiveshAI sample app with Ollama (qwen2.5:1.5b)
 - [x] Docker build verified end-to-end
 - [x] License E2E tested (generate → validate → heartbeat → revoke)
+- [x] Q37 Infrastructure Guard; governance blocks audited; rogue / infra-attack auto-pause; heartbeat 423 stops the agent (Oct 2026)
+- [x] AEGIS / Agent Q on `main`: governed SOC brain, HITL via approvals, chains + proposals + receipts persisted, Sentinel/WAF consumers, swarm, live rule feed, dataset export, shadow comparison, vendor connectors with mock tenants (Oct 2026)
+- [x] First live-LLM eval of the SOC brain: 20/37 → 32/37 after fixing three live-only bugs; every verdict < 60 s (Oct 2026)
 
 ### In Progress
+- [ ] Deploy `v60.28` from `main` (alembic → 052, env flags, loanapp SDK pin 0.8.3) — nothing from October is live yet
+- [ ] AEGIS 1.2 live smoke against a real WAF tenant / SOAR key → starts the 2-week shadow window (1.5)
+- [ ] AEGIS 3.3 fine-tune — waits for prod data (3.2 captures it once `v60.28` runs)
 - [ ] Complaints dashboard page (frontend)
 - [ ] Helm umbrella chart
 - [ ] SDK binary obfuscation (Nuitka + integrity manifest)
