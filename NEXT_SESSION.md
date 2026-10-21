@@ -243,6 +243,11 @@ for allowlist/attack filter, twin engine, first pilot endpoint, OpenShell scope.
 4. **Agent Q pilot** — pick the first public endpoint and the twin engine (doc "Open decisions").
 5. Loanapp repo-wide `lint` / `security` cleanup (pre-existing on `main`).
 6. Delete the merged branches listed in §5.
+7. **AEGIS learning sequence** (decided 2026-10-21, roadmap Phase 3): no model is trained for
+   detection (vendors keep that); 3.3 LoRA triage first pass needs a few hundred human-labelled
+   rows, which only accumulate once `v60.28` is live with dataset capture on → weekly export
+   routine → 3.3 → 3.5 retrain pipeline (eval gate + human-approved promotion) → 3.4 **DPO from
+   the approvals queue** (reframed from PPO; `aegis/rl/` is research only). Step 1 is item 1 above.
 
 ---
 
