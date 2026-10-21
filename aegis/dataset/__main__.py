@@ -1,4 +1,4 @@
-"""CLI — ``python -m aegis.dataset export|verify|stats``.
+"""CLI — ``python -m aegis.dataset export|synth|build-public|verify|stats``.
 
 Examples::
 
@@ -182,6 +182,60 @@ def cmd_synth(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_build_public(args: argparse.Namespace) -> int:
+    """Public corpora (Sigma + Security-Datasets) + synthetic + injection → one sft/triage.jsonl."""
+    import hashlib
+    from datetime import datetime
+
+    from .importers import build_mixed, fetch_corpora
+    from .synth import SCHEMA_VERSION
+
+    if args.sigma and args.mordor:
+        sigma, mordor = Path(args.sigma), Path(args.mordor)
+    else:
+        print(f"  fetching corpora into {args.cache} (git, GitHub) …", flush=True)
+        sigma, mordor = fetch_corpora(args.cache)
+    shares = {}
+    for kv in (args.shares or "").split(","):
+        if "=" in kv:
+            k, v = kv.split("=", 1); shares[k.strip()] = int(v)
+    rows, stats = build_mixed(sigma_root=sigma, mordor_root=mordor, total=args.n, seed=args.seed, shares=shares or None,
+                              val_pct=args.val_pct, xsoar_pct=args.xsoar_pct)
+    problems = _validate_sft_rows(rows)
+    out = Path(args.out); (out / "sft").mkdir(parents=True, exist_ok=True)
+    h = hashlib.sha256()
+    with (out / "sft" / "triage.jsonl").open("w", encoding="utf-8") as fh:
+        for row in rows:
+            line = json.dumps(row, ensure_ascii=False, sort_keys=True)
+            h.update(line.encode()); fh.write(line + "\n")
+    manifest = {
+        "name": args.name or out.name, "schema": SCHEMA_VERSION, "origin": "mixed/v1",
+        "label_sources": sorted(stats["by_source"]), "generated_at": datetime.now(UTC).isoformat(), "seed": args.seed,
+        "WARNING": "PUBLIC + SYNTHETIC DATA — realistic shapes (SigmaHQ rules in product-native envelopes, OTRF "
+                   "Security-Datasets scenarios) but NOT this bank's alert mix and NOT analyst-labelled. "
+                   "Use to pre-train the triage first-pass; the 3.3 gate still runs on the held-out eval set and "
+                   "promotion still needs the analyst-labelled export. aegis.finetune accepts these rows with --allow-synthetic.",
+        "counts": {"sft_triage_rows": stats["rows"], "sft_by_split": stats["by_split"], "by_verdict": stats["by_verdict"],
+                   "by_source": stats["by_source"], "by_product": stats["by_product"], "sigma_rules": stats["rules"],
+                   "mordor_scenarios": stats["scenarios"], "deduped": stats["deduped"], "validation_problems": len(problems)},
+        "sft_triage_sha256": h.hexdigest(),
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (out / "README.md").write_text(
+        f"# {manifest['name']} (PUBLIC + SYNTHETIC, mixed/v1)\n\n{manifest['WARNING']}\n\n"
+        f"- rows: {stats['rows']}  splits: {stats['by_split']}\n- verdicts: {stats['by_verdict']}\n"
+        f"- sources: {stats['by_source']}\n- products: {stats['by_product']}\n- seed: {args.seed}  schema: {SCHEMA_VERSION}\n",
+        encoding="utf-8")
+    print(f"wrote {stats['rows']} rows → {out / 'sft' / 'triage.jsonl'}")
+    print(f"  sources:  {stats['by_source']}")
+    print(f"  verdicts: {stats['by_verdict']}")
+    print(f"  products: {dict(list(stats['by_product'].items())[:8])} …")
+    if problems:
+        print(f"  ⚠ {len(problems)} validation problems (first: {problems[0]})")
+    print(f"\nnext: PRESET=qwen3-8b DATA={out} OUT=~/aegis-runs/triage-qwen3-8b-public bash aegis/finetune/run_local.sh")
+    return 0
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     ok, problems = verify_dataset(args.dir)
     print(f"{args.dir}: {'OK' if ok else 'FAILED'}")
@@ -227,6 +281,19 @@ def main(argv: list[str] | None = None) -> int:
     sy.add_argument("--val-pct", type=int, default=15, help="validation share by fingerprint (default 15)")
     sy.add_argument("--cve-pct", type=int, default=35, help="share of exploit-relevant rows that carry CVE-shaped signals (default 35)")
     sy.set_defaults(fn=cmd_synth)
+
+    bp = sub.add_parser("build-public", help="realistic training set: SigmaHQ rules + OTRF Security-Datasets + synthetic + injection")
+    bp.add_argument("--out", required=True, help="output directory (created)")
+    bp.add_argument("--name", default="", help="dataset name (default: directory name)")
+    bp.add_argument("--n", type=int, default=50000, help="target rows (default 50000; 1M works but see README)")
+    bp.add_argument("--seed", type=int, default=7)
+    bp.add_argument("--cache", default=str(Path.home() / ".cache" / "aegis-corpora"), help="where the corpora are cloned")
+    bp.add_argument("--sigma", default="", help="existing SigmaHQ checkout (skips clone)")
+    bp.add_argument("--mordor", default="", help="existing Security-Datasets checkout (skips clone)")
+    bp.add_argument("--shares", default="", help="override shares, e.g. sigma=60,mordor=5,synth=20,inject=15")
+    bp.add_argument("--val-pct", type=int, default=15)
+    bp.add_argument("--xsoar-pct", type=int, default=20, help="share of rows wrapped in a Cortex XSOAR incident envelope")
+    bp.set_defaults(fn=cmd_build_public)
 
     ve = sub.add_parser("verify", help="re-hash a dataset directory and check the split invariant")
     ve.add_argument("dir")

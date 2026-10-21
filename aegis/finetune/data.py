@@ -14,7 +14,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-SYNTHETIC_SOURCES = {"synthetic"}
+SYNTHETIC_SOURCES = {"synthetic"}          # plus any "public:*" source — see is_non_analyst()
+
+
+def is_non_analyst(src: str) -> bool:
+    """Rows that are not analyst-labelled: synthetic, public corpora, and injections planted on either."""
+    return src in SYNTHETIC_SOURCES or src.startswith("public:") or src.startswith("synthetic")
 
 
 class DataError(RuntimeError):
@@ -65,7 +70,7 @@ def load_sft(path: str | Path, *, allow_synthetic: bool = False,
     synthetic = 0
     for row in _iter_jsonl(p):
         src = row.get("label_source") or (row.get("label") or {}).get("source") or "unknown"
-        if src in SYNTHETIC_SOURCES:
+        if is_non_analyst(src):
             synthetic += 1
             if not allow_synthetic:
                 continue

@@ -1,0 +1,23 @@
+"""Public-data importers for the triage training set (roadmap 3.3 "realistic data").
+
+Each importer turns a public, labelled security corpus into the exact SFT shape
+``DatasetBuilder`` writes, tagged ``label_source="public:<name>"`` so the trainer and the manifest
+can always tell it apart from analyst-labelled rows and from ``synthetic`` rows.
+
+- :mod:`.sigma`  — SigmaHQ detection rules (3,000+): each rule's logic is the *alert shape*, its
+  ATT&CK tags and level are the label; emitted in the native alert format of the products the
+  CISO assessment names (CrowdStrike Falcon, Sophos Central, Microsoft Defender for Endpoint,
+  Microsoft Sentinel, Zscaler ZIA, Imperva Cloud WAF, F5 ASM, Cortex XSOAR envelope).
+- :mod:`.mordor` — OTRF Security-Datasets: real adversary-emulation scenarios with ATT&CK
+  mappings, emitted as Sentinel incidents.
+- :mod:`.mix`    — the recipe that combines public + synthetic + injection rows into one dataset.
+
+Nothing here is committed as data: the corpora are cloned at build time and the output lands in
+the dataset directory you choose.
+"""
+
+from .mix import build_mixed, fetch_corpora
+from .mordor import generate_mordor, load_scenarios
+from .sigma import generate_sigma, load_rules
+
+__all__ = ["build_mixed", "fetch_corpora", "generate_mordor", "generate_sigma", "load_rules", "load_scenarios"]
