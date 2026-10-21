@@ -70,6 +70,13 @@ Unsloth makes this ≈2× faster at ~half the VRAM on consumer cards; without it
 transformers + peft + bitsandbytes path runs automatically. A few hundred rows is minutes, not
 hours.
 
+**CUDA/driver gotcha:** pip pulls torch for whatever CUDA build is newest (e.g. `cu130` = CUDA
+13). If that is newer than your NVIDIA driver supports, `torch.cuda.is_available()` is `False`
+even though `nvidia-smi` sees the GPU (symptom: *"nvidia-smi sees … but torch.cuda.is_available()
+is False"*). `run_local.sh` checks for this before training and prints the fix. Cleanest fix:
+update the Windows NVIDIA driver (WSL uses it) and reboot. No-reboot alt: reinstall torch for
+your driver's CUDA, e.g. `pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu124`.
+
 ## 4. Gate before promotion
 
 A tuned model ships only if it beats the baseline on the eval set it never saw:
