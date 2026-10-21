@@ -24,8 +24,21 @@ python -m aegis.dataset export --out datasets/aegis-triage-v1 --dashboard --sinc
 ```
 
 The synth set is the exact `sft/triage.jsonl` shape (system/user/assistant; JSON alert in, JSON
-triage out), balanced across the ten specialist domains and three verdicts, with an injection
-slice and a leakage guard against the held-out eval cases. Every row is tagged
+triage out), balanced across the ten specialist domains **plus a supply-chain domain** and three
+verdicts, with an injection slice, a **CVE-signal overlay** (`--cve-pct`, default 35 %) and a
+leakage guard against the held-out eval cases.
+
+**CVE + supply chain are in the training data as *policy*, not facts.** A CVE row carries abstract
+flags — `cve_known_exploited` (KEV), `cvss_band`, `affects_deployed_component`, `exploit_maturity`,
+`patch_available` — and the target encodes the reaction: actively exploited **and** deployed →
+`malicious`, `T1203`, escalate to the patch team; only one of those true → `suspicious`, monitor.
+Refs are `CVE-SYN-NNNN`, a namespace that cannot collide with a real CVE, so the model learns to
+cite the reference it is given and never to invent one. The supply-chain rows (SCA / registry proxy /
+CI / model registry: typosquat, hash mismatch, unexpected post-install, maintainer takeover,
+poisoned model weights → `T1195.002` / `T1195.001` / `AML.T0010`) use synthetic package names for
+the same reason. Which CVEs exist *right now* and whether they hit this bank's estate is live
+enrichment at inference (threat-intel store, `intel_enrich` swarm worker, threat-impact detector) —
+a CISA KEV / NVD feed consumer is the natural next addition there. Every row is tagged
 `label_source="synthetic"`, and `aegis.finetune.train` refuses it unless you pass
 `--allow-synthetic`.
 

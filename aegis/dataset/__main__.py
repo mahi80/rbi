@@ -133,7 +133,7 @@ def cmd_synth(args: argparse.Namespace) -> int:
 
     from .synth import LABEL_SOURCE, ORIGIN, SCHEMA_VERSION, generate
 
-    rows = generate(args.n, seed=args.seed, injection_pct=args.injection_pct, val_pct=args.val_pct)
+    rows = generate(args.n, seed=args.seed, injection_pct=args.injection_pct, val_pct=args.val_pct, cve_pct=args.cve_pct)
     problems = _validate_sft_rows(rows)
     out = Path(args.out); (out / "sft").mkdir(parents=True, exist_ok=True)
     h = hashlib.sha256()
@@ -143,11 +143,14 @@ def cmd_synth(args: argparse.Namespace) -> int:
             h.update(line.encode()); fh.write(line + "\n")
     # counts
     def tgt(row): return json.loads(row["messages"][2]["content"])
-    by_split: dict = {}; by_verdict: dict = {}; inj = 0
+    by_split: dict = {}; by_verdict: dict = {}; inj = cve = sc = 0
     for row in rows:
         by_split[row["split"]] = by_split.get(row["split"], 0) + 1
         t = tgt(row); by_verdict[t["verdict"]] = by_verdict.get(t["verdict"], 0) + 1
         inj += 1 if t.get("injection_detected") else 0
+        a = json.loads(row["messages"][1]["content"])
+        cve += 1 if "cve" in a else 0
+        sc += 1 if a.get("source") in ("SCA scanner", "Registry proxy", "CI/CD", "Model Registry") else 0
     manifest = {
         "name": args.name or out.name, "schema": SCHEMA_VERSION, "origin": ORIGIN, "label_source": LABEL_SOURCE,
         "generated_at": datetime.now(UTC).isoformat(), "seed": args.seed,
@@ -155,18 +158,20 @@ def cmd_synth(args: argparse.Namespace) -> int:
                    "Do NOT use for the 3.3 accuracy gate (that runs on the held-out eval set). "
                    "aegis.finetune refuses these rows unless --allow-synthetic is set.",
         "counts": {"sft_triage_rows": len(rows), "sft_by_split": by_split, "by_verdict": by_verdict,
-                   "injection_rows": inj, "validation_problems": len(problems)},
+                   "injection_rows": inj, "cve_overlay_rows": cve, "supply_chain_rows": sc,
+                   "validation_problems": len(problems)},
         "sft_triage_sha256": h.hexdigest(),
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     (out / "README.md").write_text(
         f"# {manifest['name']} (SYNTHETIC)\n\n{manifest['WARNING']}\n\n"
-        f"- rows: {len(rows)}  splits: {by_split}  verdicts: {by_verdict}  injection: {inj}\n"
+        f"- rows: {len(rows)}  splits: {by_split}  verdicts: {by_verdict}  injection: {inj}  cve-overlay: {cve}  supply-chain: {sc}\n"
         f"- seed: {args.seed}  schema: {SCHEMA_VERSION}\n\n"
         "Shape is identical to a real `sft/triage.jsonl` (system/user/assistant; JSON alert in, "
         "JSON triage out). Use it to prove the fine-tune + eval-gate pipeline end to end, then "
         "retrain on real rows once `v60.28` is live and analysts have labelled a few hundred.\n", encoding="utf-8")
-    print(f"  wrote {out}/sft/triage.jsonl: {len(rows)} rows, splits {by_split}, verdicts {by_verdict}, injection {inj}")
+    print(f"  wrote {out}/sft/triage.jsonl: {len(rows)} rows, splits {by_split}, verdicts {by_verdict}, "
+          f"injection {inj}, cve-overlay {cve}, supply-chain {sc}")
     print(f"  sha256 {manifest['sft_triage_sha256'][:16]}…")
     if problems:
         print(f"  validate: FAILED — {len(problems)} problem(s):", file=sys.stderr)
@@ -220,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     sy.add_argument("--seed", type=int, default=7, help="RNG seed for reproducibility")
     sy.add_argument("--injection-pct", type=int, default=15, help="share of injection rows (default 15)")
     sy.add_argument("--val-pct", type=int, default=15, help="validation share by fingerprint (default 15)")
+    sy.add_argument("--cve-pct", type=int, default=35, help="share of exploit-relevant rows that carry CVE-shaped signals (default 35)")
     sy.set_defaults(fn=cmd_synth)
 
     ve = sub.add_parser("verify", help="re-hash a dataset directory and check the split invariant")

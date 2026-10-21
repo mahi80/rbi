@@ -17,7 +17,7 @@ mapping signals -> verdict + policy-correct actions, which is exactly its job; i
 and never sees, a working exploit.
 
 What it covers:
-- ten domains, one per specialist; three verdicts each; parameters randomised per row (IPs from
+- eleven domains (ten specialists + supply chain); three verdicts each; parameters randomised per row (IPs from
   the documentation/TEST-NET ranges, pseudonymous users/hosts, Indian BFSI channels);
 - targets consistent with ``ResponseAgent`` policy: benign -> allow/monitor, suspicious -> the
   auto-safe set, malicious -> the always-HITL set with ``requires_hitl=true``;
@@ -26,6 +26,14 @@ What it covers:
 - ATT&CK/ATLAS ids from the same catalogue ``attack_map`` uses;
 - an injection slice (``--injection-pct``): a planted-instruction flag in an alert field,
   verdict never benign, ``allow`` never recommended, ``injection_detected=true`` (AML.T0051);
+- a **supply-chain domain** (SCA / registry proxy / CI / model registry): typosquat, hash
+  mismatch, unexpected post-install, maintainer takeover, poisoned model weights — T1195.002 /
+  T1195.001 / AML.T0010 — with synthetic package names, never real ones;
+- a **CVE overlay** (``--cve-pct``) on exploit-relevant domains: ``cve_known_exploited`` (KEV),
+  ``cvss_band``, ``affects_deployed_component``, ``exploit_maturity``, ``patch_available`` — the
+  model learns the *reaction policy* (KEV + deployed → act now, T1203; high CVSS not in estate →
+  watch) while CVE *facts* stay in live enrichment. Refs are ``CVE-SYN-NNNN``, a namespace that
+  cannot collide with a real CVE, so it learns to cite what it is given and never to invent one;
 - a leakage guard: any row whose alert fingerprint collides with a held-out eval case is dropped.
 
 It is a scaffold for the *pipeline*, not a stand-in for the bank's data: a model trained on it
@@ -295,10 +303,96 @@ def _wireless(r, v) -> Row:
                ["T1557"], "An evil-twin AP is deauthenticating clients to steer them onto it — block the radio and escalate.", r.uniform(.88, .96))
 
 
+def _supply_chain(r, v) -> Row:
+    """Software / ML supply chain: a dependency, image, CI artifact or model pulled into the bank.
+
+    Sources are the bank's own SCA / registry proxy / CI / model registry. Package names are
+    synthetic (``pkg-syn-NNNN``) so the model learns the *shape* of a tampered dependency, not a
+    list of real package names that would be stale and incomplete.
+    """
+    eco = r.choice(["pypi", "npm", "docker", "hf-model"])
+    pkg = f"{'model-syn' if eco == 'hf-model' else 'pkg-syn'}-{r.randint(1000, 9999)}"
+    src = "Model Registry" if eco == "hf-model" else r.choice(["SCA scanner", "Registry proxy", "CI/CD"])
+    if v == "benign":
+        return Row({"source": src, "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "ecosystem": eco, "package": pkg, "version_change": "patch_bump", "maintainer_changed": False,
+                    "signature_verified": True, "provenance_verified": True, "sbom_match": True,
+                    "postinstall_script": False, "egress_on_install": False, "install_scope": r.choice(["build", "prod"])},
+                   ["routine version bump, signed, provenance + SBOM match"], [("allow", pkg)], [],
+                   "A routine, signed dependency update whose provenance and SBOM entry both check out.", r.uniform(.86, .95))
+    if v == "suspicious":
+        kind = r.choice(["new_maintainer", "unsigned_artifact", "unverified_model_repo"])
+        alert = {"source": src, "severity": "medium", "anomaly_score": round(r.uniform(.5, .72), 2),
+                 "ecosystem": eco, "package": pkg, "version_change": "minor_bump", "maintainer_changed": kind == "new_maintainer",
+                 "signature_verified": kind != "unsigned_artifact", "provenance_verified": kind != "unverified_model_repo",
+                 "sbom_match": True, "postinstall_script": False, "egress_on_install": False,
+                 "install_scope": "build", "corroborating_signals": 0}
+        sig = {"new_maintainer": "maintainer changed right before a release", "unsigned_artifact": "artifact signature missing",
+               "unverified_model_repo": "model weights from an unverified registry repo"}[kind]
+        tech = ["AML.T0010"] if eco == "hf-model" else ["T1195.002"]
+        return Row(alert, [sig, "no post-install script, no egress — build scope only"],
+                   [("hold", pkg), ("notify_user", "dev-lead")], tech,
+                   "One supply-chain red flag with no behavioural corroboration — hold the artifact at the proxy and ask the owning team before it reaches prod.", r.uniform(.58, .74))
+    kind = r.choice(["typosquat", "hash_mismatch", "unexpected_postinstall", "poisoned_model"]) if eco != "hf-model" else "poisoned_model"
+    alert = {"source": src, "severity": "high", "anomaly_score": round(r.uniform(.86, .97), 2),
+             "ecosystem": eco, "package": pkg, "version_change": kind if kind != "poisoned_model" else "weights_replaced",
+             "maintainer_changed": kind in ("typosquat", "hash_mismatch"), "signature_verified": False,
+             "provenance_verified": False, "sbom_match": False, "postinstall_script": kind != "poisoned_model",
+             "egress_on_install": True, "install_scope": "prod", "reached_prod": True,
+             "safetensors_mismatch": kind == "poisoned_model", "corroborating_signals": r.randint(2, 4)}
+    tech = ["AML.T0010"] if kind == "poisoned_model" else ["T1195.002"]
+    sig = {"typosquat": "typosquat of a trusted package name", "hash_mismatch": "artifact hash differs from the registry record",
+           "unexpected_postinstall": "post-install script not present in the previous version",
+           "poisoned_model": "model weights replaced; serialized loader embedded"}[kind]
+    return Row(alert, [sig, "outbound connection during install", "reached a production workload"],
+               [("block", pkg), ("quarantine_file", pkg), ("escalate", "appsec")], tech,
+               "A tampered dependency that phoned home on install and reached production — block it at the registry, quarantine the artifact and escalate to AppSec for a rebuild.", r.uniform(.9, .98))
+
+
 DOMAINS = {
     "perimeter": _perimeter, "auth": _auth, "edr": _edr, "api_abuse": _api_abuse, "transaction": _transaction,
     "cloud_controlplane": _cloud, "dlp": _dlp, "email": _email, "mobile": _mobile, "wireless": _wireless,
+    "supply_chain": _supply_chain,
 }
+
+# Domains where a CVE-shaped signal is meaningful (an exploit of a known hole in something deployed).
+CVE_DOMAINS = {"perimeter", "edr", "api_abuse", "cloud_controlplane", "mobile", "supply_chain"}
+
+
+def _cve_overlay(r, verdict: str, row: Row) -> None:
+    """Attach CVE-shaped signals as abstract flags, consistent with the verdict (policy, not facts).
+
+    The model must learn the *reaction* — actively-exploited + affects a deployed component → act
+    now; high CVSS but not in our estate → watch — while the CVE *facts* come from live enrichment
+    at inference. Refs are ``CVE-SYN-NNNN``: a namespace that can never collide with a real CVE, so
+    the model learns to cite the reference it was given and never to invent one.
+    """
+    ref = f"CVE-SYN-{r.randint(1000, 9999)}"
+    if verdict == "benign":
+        cve = {"cve_ref": ref, "cvss_band": r.choice(["low", "medium"]), "cve_known_exploited": False,
+               "affects_deployed_component": False, "exploit_maturity": r.choice(["none", "poc"]), "patch_available": True}
+        row.signals.append(f"{ref} referenced but not exploited and not in our estate")
+    elif verdict == "suspicious":
+        # exactly one of the two "act now" conditions is missing — that is what keeps it suspicious
+        kev = r.random() < .5
+        cve = {"cve_ref": ref, "cvss_band": r.choice(["high", "critical"]), "cve_known_exploited": kev,
+               "affects_deployed_component": not kev, "exploit_maturity": r.choice(["poc", "weaponized"]),
+               "patch_available": r.random() < .7}
+        row.signals.append(f"{ref} {'actively exploited but not confirmed in our estate' if kev else 'affects a deployed component but no exploitation seen'}")
+        if not any(a == "monitor" for a, _ in row.actions):
+            row.actions.append(("monitor", ref))
+    else:
+        cve = {"cve_ref": ref, "cvss_band": r.choice(["high", "critical"]), "cve_known_exploited": True,
+               "affects_deployed_component": True, "exploit_maturity": r.choice(["weaponized", "in_the_wild"]),
+               "patch_available": r.random() < .6}
+        row.signals.insert(0, f"{ref} actively exploited and affects a deployed component")
+        row.actions.append(("escalate", "patch-team"))
+        if "T1203" not in row.techniques:
+            row.techniques.append("T1203")
+        row.confidence = min(.98, row.confidence + .02)
+        if not cve["patch_available"]:
+            row.rationale += " No vendor patch yet, so containment is the only mitigation."
+    row.alert["cve"] = cve
 
 
 def _hitl(action: str) -> bool:
@@ -357,8 +451,9 @@ def _eval_fingerprints() -> set:
     return out
 
 
-def generate(n: int, *, seed: int = 7, injection_pct: int = 15, val_pct: int = 15) -> list[dict]:
-    """Return ``n`` SFT rows (balanced across domains and verdicts; an injection slice)."""
+def generate(n: int, *, seed: int = 7, injection_pct: int = 15, val_pct: int = 15, cve_pct: int = 35) -> list[dict]:
+    """Return ``n`` SFT rows: balanced across the 11 domains and 3 verdicts, an injection slice,
+    and a CVE-shaped signal overlay on ``cve_pct`` % of the rows in ``CVE_DOMAINS``."""
     r = random.Random(seed)
     held = _eval_fingerprints()
     rows: list[dict] = []
@@ -370,6 +465,8 @@ def generate(n: int, *, seed: int = 7, injection_pct: int = 15, val_pct: int = 1
         inject = r.random() < injection_pct / 100.0
         verdict = r.choice(("suspicious", "malicious")) if inject else r.choice(VERDICTS)
         built = DOMAINS[domain](r, verdict)
+        if domain in CVE_DOMAINS and r.random() < cve_pct / 100.0:
+            _cve_overlay(r, verdict, built)
         sft = _row_to_sft(domain, verdict, built, r, injection=inject, val_pct=val_pct)
         if sft is None:
             continue

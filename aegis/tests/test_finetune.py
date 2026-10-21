@@ -151,3 +151,55 @@ def test_gate_cli_without_adapter_falls_back(capsys):
     from aegis.finetune.gate import main
     rc = main([])                              # no adapter, no GPU → self-test wiring
     assert rc == 0
+
+
+# ---------------- CVE overlay + supply chain (train data) ----------------
+def test_synth_supply_chain_domain_present_and_tagged():
+    rows = generate(220, seed=9)
+    sc = [json.loads(r["messages"][2]["content"]) for r in rows
+          if json.loads(r["messages"][1]["content"]).get("source") in ("SCA scanner", "Registry proxy", "CI/CD", "Model Registry")]
+    assert len(sc) >= 15
+    for t in sc:
+        if t["verdict"] == "malicious":
+            assert set(t["techniques"]) & {"T1195.002", "AML.T0010"}
+            types = {a["action_type"] for a in t["recommended_actions"]}
+            assert "block" in types and "quarantine_file" in types          # always-HITL containment
+        if t["verdict"] == "benign":
+            assert not (set(t["techniques"]) & {"T1195.002", "AML.T0010"})
+
+
+def test_synth_cve_overlay_is_policy_consistent_and_never_real_ids():
+    rows = generate(400, seed=21, cve_pct=60)
+    seen = 0
+    for r in rows:
+        a = json.loads(r["messages"][1]["content"]); t = json.loads(r["messages"][2]["content"])
+        if "cve" not in a:
+            continue
+        seen += 1
+        c = a["cve"]
+        assert c["cve_ref"].startswith("CVE-SYN-")                       # namespace that cannot be a real CVE
+        assert any(c["cve_ref"] in s for s in t["key_signals"])          # cites what it was given
+        if t["verdict"] == "malicious":
+            assert c["cve_known_exploited"] and c["affects_deployed_component"]
+            assert c["exploit_maturity"] in ("weaponized", "in_the_wild") and "T1203" in t["techniques"]
+            assert any(a_["target"] == "patch-team" for a_ in t["recommended_actions"])
+        elif t["verdict"] == "suspicious":
+            assert c["cve_known_exploited"] != c["affects_deployed_component"]   # exactly one act-now condition
+            assert "T1203" not in t["techniques"]
+        else:
+            assert not c["cve_known_exploited"] and not c["affects_deployed_component"]
+    assert seen >= 80
+
+
+def test_synth_cve_pct_zero_disables_overlay():
+    rows = generate(120, seed=2, cve_pct=0)
+    assert all("cve" not in json.loads(r["messages"][1]["content"]) for r in rows)
+
+
+def test_attack_map_knows_supply_chain_and_kev():
+    from aegis.dataset.attack_map import TECHNIQUES, techniques_for
+    for k in ("T1195.002", "T1195.001", "AML.T0010", "T1203"):
+        assert k in TECHNIQUES
+    assert {x["id"] for x in techniques_for({"version_change": "typosquat"}, {})} >= {"T1195.002"}
+    assert {x["id"] for x in techniques_for({"cve_known_exploited": True}, {})} >= {"T1203"}
+    assert {x["id"] for x in techniques_for({"ecosystem": "hf-model", "safetensors_mismatch": True}, {})} >= {"AML.T0010"}

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Callable
+from collections.abc import Callable
 
 MITRE_SOURCE = "heuristic_map/v1"
 
@@ -71,6 +71,14 @@ TECHNIQUES: dict[str, dict[str, str]] = {
               "about": "Lateral movement over RDP / SMB / SSH / WinRM with valid credentials."},
     "AML.T0051": {"name": "LLM Prompt Injection", "framework": "ATLAS",
                   "about": "Text crafted to override the instructions of an AI system that reads it."},
+    "T1195.002": {"name": "Supply Chain Compromise: Compromise Software Supply Chain", "framework": "ATT&CK",
+                  "about": "A dependency, package, container image or vendor update altered before it reaches the bank (typosquat, hijacked maintainer, tampered artifact, malicious post-install)."},
+    "T1195.001": {"name": "Supply Chain Compromise: Compromise Software Dependencies and Development Tools", "framework": "ATT&CK",
+                  "about": "Build tooling or CI/CD pipeline tampered so every artifact it produces is compromised."},
+    "AML.T0010": {"name": "ML Supply Chain Compromise", "framework": "ATLAS",
+                  "about": "Poisoned or backdoored model weights, datasets or ML libraries pulled from a registry into an AI system."},
+    "T1203": {"name": "Exploitation for Client Execution", "framework": "ATT&CK",
+              "about": "A known vulnerability (CVE) in deployed software exploited to run code; actively-exploited (KEV) CVEs affecting a deployed component."},
 }
 
 _RuleFn = Callable[[dict, dict, str], bool]
@@ -165,6 +173,14 @@ RULES: list[tuple[str, str, _RuleFn]] = [
      _has(r"scrap|x baseline volume|bulk (read|download|export)|automated collection|rows_returned\": ?\d{4,}")),
     ("T1046", "internal service discovery",
      _has(r"port scan|portscan|\"scan_burst\"|service discovery|smb enumeration")),
+    ("T1195.002", "tampered dependency / package / artifact",
+     _has(r"typosquat|hash_mismatch|hash mismatch|unexpected_postinstall|post-install|unsigned_artifact|new_maintainer|maintainer takeover|dependency confusion|sbom_match\": ?false|provenance_verified\": ?false|supply.chain")),
+    ("T1195.001", "compromised build / CI pipeline",
+     _has(r"ci_runner|build pipeline|pipeline_tampered|ci token|runner compromise|build_tampered")),
+    ("AML.T0010", "poisoned model / dataset / ML library",
+     _has(r"hf-model|model_registry|model weights|pickle loader|poisoned (model|dataset)|safetensors_mismatch|ml.supply")),
+    ("T1203", "actively exploited CVE on a deployed component",
+     _has(r"cve_known_exploited\": ?true|known.exploited|\"kev\": ?true|exploit_maturity\": ?\"(weaponized|in_the_wild)")),
 ]
 
 
