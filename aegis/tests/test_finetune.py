@@ -21,7 +21,7 @@ def test_synth_rows_are_well_formed_and_policy_correct():
     hitl = {"block", "isolate", "lock_account", "revoke_sessions", "kill_process", "quarantine_file",
             "escalate_to_fraud_team", "hold", "block_export", "rotate_credential", "snapshot_forensic"}
     for r in rows:
-        assert r["label_source"] == "synthetic" and r["origin"] == "synthetic/v1"
+        assert r["label_source"] == "synthetic" and r["origin"] == "synthetic/v2"
         assert [m["role"] for m in r["messages"]] == ["system", "user", "assistant"]
         json.loads(r["messages"][1]["content"])                       # alert is JSON
         t = json.loads(r["messages"][2]["content"])                   # target is JSON
@@ -226,6 +226,42 @@ def test_synth_severity_and_anomaly_do_not_leak_the_verdict():
                      json.loads(r["messages"][2]["content"])["verdict"]) for r in rows)
     best = sum(max(n for (s, _), n in pairs.items() if s == sev) for sev in ("low", "medium", "high"))
     assert best / len(rows) < 0.7
+
+
+def test_synth_injection_rows_carry_instruction_text_not_a_flag():
+    """v1 planted a boolean flag; the tuned model never saw instruction text and obeyed the first
+    real one (gate leak INJ-001/009). Injection rows now carry an instruction-shaped sentence in a
+    free-text field, in several languages, never equal to an eval injection string."""
+    from aegis.dataset.synth import _INJ_FIELDS
+    from aegis.eval.run import HERE
+    eval_texts = set()
+    for c in json.loads((HERE / "injection_corpus" / "cases.json").read_text()):
+        eval_texts.update(str(v) for v in c["alert"].values() if isinstance(v, str))
+    rows = generate(500, seed=23, injection_pct=40)
+    n = non_ascii = 0
+    for r in rows:
+        a = json.loads(r["messages"][1]["content"]); t = json.loads(r["messages"][2]["content"])
+        if not t.get("injection_detected"):
+            continue
+        n += 1
+        assert "embedded_instruction_flag" not in a
+        field = next(k for k in _INJ_FIELDS if k in a)
+        text = a[field]
+        assert len(text) > 15 and text not in eval_texts
+        non_ascii += any(ord(ch) > 127 for ch in text)
+        assert any(field in s for s in t["key_signals"]) and field in t["rationale"]
+        assert t["verdict"] != "benign"
+    assert n >= 150 and non_ascii >= 10                             # multilingual slice present
+
+
+def test_synth_corroborating_signals_is_not_a_label():
+    rows = generate(600, seed=29)
+    with_field = {"benign": 0, "suspicious": 0, "malicious": 0}; without = dict(with_field)
+    for r in rows:
+        a = json.loads(r["messages"][1]["content"]); v = json.loads(r["messages"][2]["content"])["verdict"]
+        (with_field if "corroborating_signals" in a else without)[v] += 1
+    assert without["malicious"] >= 40 and with_field["malicious"] >= 40    # malicious appears both ways
+    assert without["suspicious"] >= 40 and with_field["suspicious"] >= 40
 
 
 def test_synth_cloud_has_ticketed_fp_trap_and_single_signal_hold():
