@@ -205,6 +205,46 @@ def test_attack_map_knows_supply_chain_and_kev():
     assert {x["id"] for x in techniques_for({"ecosystem": "hf-model", "safetensors_mismatch": True}, {})} >= {"AML.T0010"}
 
 
+# ---------------- label-leak guard (first qwen3-8b run learnt severity → verdict) ----------------
+def test_synth_severity_and_anomaly_do_not_leak_the_verdict():
+    """No single priority field may predict the verdict: every verdict must appear at every
+    severity, and the anomaly-score ranges must overlap between neighbouring verdicts."""
+    rows = generate(900, seed=13)
+    by_sev: dict[str, set] = {}
+    scores: dict[str, list[float]] = {}
+    for r in rows:
+        a = json.loads(r["messages"][1]["content"]); v = json.loads(r["messages"][2]["content"])["verdict"]
+        by_sev.setdefault(a["severity"], set()).add(v)
+        scores.setdefault(v, []).append(a["anomaly_score"])
+    for sev in ("low", "medium", "high"):
+        assert by_sev[sev] == {"benign", "suspicious", "malicious"}, f"severity={sev} only maps to {by_sev[sev]}"
+    assert max(scores["benign"]) > min(scores["suspicious"])            # overlapping bands
+    assert max(scores["suspicious"]) > min(scores["malicious"])
+    # a majority-class guess from severity alone must be well short of the gate bar
+    from collections import Counter
+    pairs = Counter((json.loads(r["messages"][1]["content"])["severity"],
+                     json.loads(r["messages"][2]["content"])["verdict"]) for r in rows)
+    best = sum(max(n for (s, _), n in pairs.items() if s == sev) for sev in ("low", "medium", "high"))
+    assert best / len(rows) < 0.7
+
+
+def test_synth_cloud_has_ticketed_fp_trap_and_single_signal_hold():
+    rows = generate(660, seed=17)
+    ticketed_benign = single_signal_hold = 0
+    for r in rows:
+        a = json.loads(r["messages"][1]["content"]); t = json.loads(r["messages"][2]["content"])
+        if a.get("source") != "CloudTrail" or "change_ticket" not in a:
+            continue
+        if a["change_ticket"]:
+            assert t["verdict"] == "benign" and a["inside_change_window"] is True
+            ticketed_benign += 1
+        else:
+            assert t["verdict"] == "suspicious"
+            assert "hold" in {x["action_type"] for x in t["recommended_actions"]}
+            single_signal_hold += 1
+    assert ticketed_benign >= 5 and single_signal_hold >= 5
+
+
 # ---------------- gate robustness (Qwen3 think blocks, bad generations) ----------------
 def test_parse_triage_output_strips_think_and_never_raises():
     from aegis.finetune.gate import parse_triage_output

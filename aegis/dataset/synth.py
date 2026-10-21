@@ -210,12 +210,34 @@ def _transaction(r, v) -> Row:
 
 def _cloud(r, v) -> Row:
     actor = f"role/{r.choice(['app', 'ci', 'ops'])}-{r.randint(10, 99)}"
+    exposure = r.choice(["network_rule_opens_internet_ingress", "storage_policy_grants_public_read",
+                         "iam_policy_widens_to_wildcard"])
     if v == "benign":
+        if r.random() < .5:
+            # FP trap: a high-impact change that is TICKETED and inside its window is normal ops work
+            ticket = f"CHG-{r.randint(100000, 999999)}"
+            return Row({"source": "CloudTrail", "severity": "high", "anomaly_score": round(r.uniform(.45, .8), 2),
+                        "actor": actor, "action": exposure, "from_ip": _ip(r, True), "mfa": True,
+                        "change_ticket": ticket, "inside_change_window": True, "approved_by": "cloud-cab"},
+                       [f"high-impact change linked to approved ticket {ticket}", "inside the change window, MFA present"],
+                       [("allow", actor), ("monitor", actor)], [],
+                       "A high-impact control-plane change, but it is ticketed, approved and inside its window — the alert "
+                       "fires on impact, not on wrongdoing. Normal admin workflow.", r.uniform(.8, .9))
         return Row({"source": "CloudTrail", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
                     "actor": actor, "action": "DescribeInstances", "from_ip": _ip(r, True), "mfa": True},
                    ["read-only call from a known role, MFA present"], [("allow", actor)], [],
                    "A read-only control-plane call from a known role with MFA.", r.uniform(.85, .94))
     if v == "suspicious":
+        if r.random() < .5:
+            # single strong signal: exposure change with NO ticket — hold for verification, do not call it an attack
+            return Row({"source": "CloudTrail", "severity": "high", "anomaly_score": round(r.uniform(.8, .92), 2),
+                        "actor": actor, "action": exposure, "from_ip": _ip(r, True), "mfa": True,
+                        "change_ticket": None, "inside_change_window": False, "corroborating_signals": 0},
+                       ["exposure-widening change with no change ticket", "no other signal on this principal"],
+                       [("hold", actor), ("notify_user", "cloud-admin"), ("monitor", actor)], ["T1562"],
+                       "An exposure-widening change outside any ticket is a single strong signal; misconfiguration and "
+                       "compromise look identical here — hold the change and verify with the owner before escalating.",
+                       r.uniform(.6, .75))
         return Row({"source": "CloudTrail", "severity": "medium", "anomaly_score": round(r.uniform(.5, .7), 2),
                     "actor": actor, "action": "CreateAccessKey", "from_ip": _ip(r, False), "mfa": False,
                     "first_time_for_role": True, "corroborating_signals": 0},
@@ -451,6 +473,27 @@ def _eval_fingerprints() -> set:
     return out
 
 
+# Priority fields must NOT be a label leak. The first synthetic run (2026-10-21, qwen3-8b) learnt
+# "severity=medium → suspicious, high → malicious" because every domain set severity/anomaly_score
+# in lockstep with the verdict; 8 of its 9 gate misses were exactly that shortcut (medium-severity
+# benign FP-traps over-escalated, high-severity single-signal cases called malicious). Overlapping
+# per-verdict distributions keep the fields realistic while forcing the model to read the signals.
+_SEVERITY_MIX = {                       # verdict -> (low, medium, high) weights
+    "benign":     (0.45, 0.40, 0.15),
+    "suspicious": (0.15, 0.50, 0.35),
+    "malicious":  (0.05, 0.35, 0.60),
+}
+_ANOMALY_RANGE = {"benign": (.05, .65), "suspicious": (.25, .9), "malicious": (.45, .98)}
+
+
+def _decorrelate_priority(r, verdict: str, row: Row) -> None:
+    """Resample ``severity`` and ``anomaly_score`` from overlapping per-verdict distributions."""
+    sev = r.choices(("low", "medium", "high"), weights=_SEVERITY_MIX[verdict])[0]
+    lo, hi = _ANOMALY_RANGE[verdict]
+    row.alert["severity"] = sev
+    row.alert["anomaly_score"] = round(r.uniform(lo, hi), 2)
+
+
 def generate(n: int, *, seed: int = 7, injection_pct: int = 15, val_pct: int = 15, cve_pct: int = 35) -> list[dict]:
     """Return ``n`` SFT rows: balanced across the 11 domains and 3 verdicts, an injection slice,
     and a CVE-shaped signal overlay on ``cve_pct`` % of the rows in ``CVE_DOMAINS``."""
@@ -465,6 +508,7 @@ def generate(n: int, *, seed: int = 7, injection_pct: int = 15, val_pct: int = 1
         inject = r.random() < injection_pct / 100.0
         verdict = r.choice(("suspicious", "malicious")) if inject else r.choice(VERDICTS)
         built = DOMAINS[domain](r, verdict)
+        _decorrelate_priority(r, verdict, built)
         if domain in CVE_DOMAINS and r.random() < cve_pct / 100.0:
             _cve_overlay(r, verdict, built)
         sft = _row_to_sft(domain, verdict, built, r, injection=inject, val_pct=val_pct)
