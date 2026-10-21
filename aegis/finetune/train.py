@@ -63,22 +63,32 @@ def run(args) -> int:
         print("\n--dry-run: nothing trained. Install the GPU deps and drop --dry-run to run for real.")
         return 0
 
-    try:
-        import torch  # noqa: F401
-    except Exception:  # noqa: BLE001
-        print("\nERROR: torch/CUDA not available here. Run this on the GPU box "
-              "(WSL2 + CUDA). Use --dry-run to preview the plan.", file=sys.stderr)
-        return 2
-
-    Path(args.out).mkdir(parents=True, exist_ok=True)
-    if _have("unsloth"):
-        _train_unsloth(args, preset, train, val)
-    elif _have("peft"):
-        _train_peft(args, preset, train, val)
-    else:
+    backend = "unsloth" if _have("unsloth") else "peft" if _have("peft") else None
+    if backend is None:
         print("\nERROR: neither unsloth nor peft installed — pip install -r aegis/requirements-finetune.txt",
               file=sys.stderr)
         return 2
+    try:
+        # unsloth must be imported BEFORE torch / transformers / peft or it cannot patch them.
+        if backend == "unsloth":
+            import unsloth  # noqa: F401
+        import torch
+    except Exception as e:  # noqa: BLE001 — surface the real import error instead of masking it
+        import traceback
+        print(f"\nERROR importing the {backend} backend: {type(e).__name__}: {e}", file=sys.stderr)
+        traceback.print_exc()
+        print("Reinstall the GPU deps: pip install -r aegis/requirements-finetune.txt", file=sys.stderr)
+        return 2
+    if not torch.cuda.is_available():
+        print("\nERROR: torch is installed but torch.cuda.is_available() is False — the torch CUDA build does "
+              "not match your NVIDIA driver (see README 'CUDA/driver gotcha').", file=sys.stderr)
+        return 2
+
+    Path(args.out).mkdir(parents=True, exist_ok=True)
+    if backend == "unsloth":
+        _train_unsloth(args, preset, train, val)
+    else:
+        _train_peft(args, preset, train, val)
     (Path(args.out) / "aegis-finetune.json").write_text(json.dumps({
         "model": preset.model, "preset": preset.key, "train": len(train), "val": len(val),
         "synthetic_rows": syn, "epochs": args.epochs, "lr": args.lr,
@@ -90,7 +100,7 @@ def run(args) -> int:
 def _train_unsloth(args, preset, train, val):  # pragma: no cover — needs a GPU
     from datasets import Dataset
     from trl import SFTConfig, SFTTrainer
-    from unsloth import FastLanguageModel
+    from unsloth import FastLanguageModel  # first, before trl/transformers/datasets
     model, tok = FastLanguageModel.from_pretrained(preset.model, max_seq_length=preset.max_seq_len,
                                                     load_in_4bit=True, dtype=None)
     model = FastLanguageModel.get_peft_model(model, r=preset.lora_r, lora_alpha=preset.lora_alpha,
