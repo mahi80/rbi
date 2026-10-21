@@ -42,6 +42,36 @@ source "$VENV/bin/activate"
 pip install -q --upgrade pip
 pip install -q -r aegis/requirements-finetune.txt
 
+say "CUDA / driver check"
+# torch gets pulled for some CUDA build (e.g. cu130). If that is newer than the installed
+# NVIDIA driver supports, torch.cuda.is_available() is False even though nvidia-smi sees the GPU.
+# Catch it here with a clear fix, before the long training step.
+if ! python - <<'PY'
+import sys, re, subprocess
+import torch
+built = getattr(torch.version, "cuda", None)          # CUDA the torch wheel was built for, e.g. "13.0"
+ok = torch.cuda.is_available()
+drv = ""
+try:
+    out = subprocess.check_output(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], text=True).strip().splitlines()[0]
+    drv = out
+except Exception:
+    pass
+print(f"  torch {torch.__version__} (built for CUDA {built}) · driver {drv or '?'} · cuda_available={ok}")
+if ok:
+    sys.exit(0)
+print("\n  torch cannot see the GPU — almost always a CUDA build newer than your NVIDIA driver supports.")
+print("  Fix (cleanest): update the Windows NVIDIA driver (GeForce Experience → Drivers, or nvidia.com/Download),")
+print("  reboot Windows, then re-run this script — it reuses this venv and jumps straight to training.")
+print("  Faster alt (no reboot): reinstall torch for your driver's CUDA, e.g.")
+print("      pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu124")
+sys.exit(3)
+PY
+then
+  echo "Stopping before training. Fix the driver/torch mismatch above, then re-run: bash aegis/finetune/run_local.sh"
+  exit 3
+fi
+
 say "data: synthetic scaffold -> $DATA"
 python -m aegis.dataset synth --out "$DATA" --n "$N" --seed 7
 
