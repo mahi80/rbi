@@ -8,7 +8,7 @@ import pytest
 
 from aegis.agents.response.agent import ResponseAgent
 from aegis.agents.response.connectors import (
-    ConnectorRegistry, F5WafConnector, ImpervaWafConnector, SentinelPlaybookConnector, XsoarConnector,
+    F5WafConnector, ImpervaWafConnector, SentinelPlaybookConnector, XsoarConnector,
     parse_playbook_map, registry_from_env,
 )
 from aegis.agents.response.connectors.http import HttpResult, call

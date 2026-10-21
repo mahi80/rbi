@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import itertools
 import re
-from typing import Any, Optional
+from typing import Optional
 
 from .http import HttpResult
 
