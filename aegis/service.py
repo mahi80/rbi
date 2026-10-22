@@ -135,7 +135,8 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
     governed = govern_soc(orch, response=response)       # Phase 0.1 — the brain is a governed ACP agent
     orch = swarm_from_env(orch, guard=governed.guard if governed else None, ioc_store=threat_intel.store)
     record = getattr(orch, "record", None)
-    investigator = investigator_from_env(guard=governed.guard if governed else None, record=record if callable(record) else None)
+    investigator = investigator_from_env(guard=governed.guard if governed else None, record=record if callable(record) else None,
+                                         llm=getattr(orch, "_primary", None))
     containment = (ContainmentLoop(investigator.source, guard=governed.guard if governed else None,
                                    record=record if callable(record) else None) if investigator is not None else None)
     return Pipeline(orch=orch, response=response, audit=audit, audit_path=audit_path, threat_intel=threat_intel,

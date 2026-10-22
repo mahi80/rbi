@@ -309,7 +309,7 @@ def _walker_tools() -> list[str]:
         from aegis.agents.orchestrator.walkers.walk import DEFAULT_WALKERS
     except Exception:  # noqa: BLE001
         return []
-    return [f"walker.{name}" for name in DEFAULT_WALKERS]
+    return [f"walker.{name}" for name in DEFAULT_WALKERS] + ["twin.simulate"]
 
 
 def tool_allowlist(orch: Any, response: Any | None = None) -> list[str]:

@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 
 from ...shared.evidence_chain import EvidenceChain, EvidenceItem, ReasoningStep
 from .mitigation import attach_plan, plan_mitigation
+from .twin import run_twin
 from .sources import MockTenant, TelemetrySource
 from .walk import DEFAULT_WALKERS, run_walkers
 
@@ -28,7 +29,8 @@ INVESTIGATE_VERDICTS = frozenset({"suspicious", "malicious", "uncertain"})
 
 
 def investigate(alert: dict, chain: EvidenceChain, source: TelemetrySource, *, guard: Any = None,
-                hops: int = 2, max_seconds: float = 10.0, record: Optional[Callable[[dict, EvidenceChain], Any]] = None) -> dict:
+                hops: int = 2, max_seconds: float = 10.0, record: Optional[Callable[[dict, EvidenceChain], Any]] = None,
+                twin: bool = False, twin_personas: int = 60, twin_rounds: int = 12, llm: Any = None) -> dict:
     """Walk, plan the minimum cut, attach both, re-record. Returns the graph summary (+ ``mitigation``).
     Verdict untouched by construction; the plan only adds RecommendedActions under the HITL policy."""
     verdict_before = chain.verdict
@@ -57,6 +59,10 @@ def investigate(alert: dict, chain: EvidenceChain, source: TelemetrySource, *, g
     acct_seed = next((nid for nid, t in seeds_from(alert) if t == "account"), None)
     attach_plan(chain, g, plan, source_ip=ip_seed, principal=acct_seed)
     s["mitigation"] = plan.to_dict()
+    if twin:
+        rep = run_twin(alert, chain, g, llm=llm, personas=twin_personas, rounds=twin_rounds, max_seconds=max_seconds / 2, guard=guard,
+                       contained=getattr(source, "contained", None))
+        s["twin"] = chain.metadata.get("twin", rep.to_dict())
     assert chain.verdict == verdict_before
     if record is not None:
         try:
@@ -71,9 +77,11 @@ class Investigator:
 
     def __init__(self, source: TelemetrySource | None = None, *, guard: Any = None, max_workers: int = 2,
                  hops: int = 2, max_seconds: float = 10.0, record: Optional[Callable[[dict, EvidenceChain], Any]] = None,
-                 verdicts: frozenset[str] = INVESTIGATE_VERDICTS):
+                 verdicts: frozenset[str] = INVESTIGATE_VERDICTS, twin: bool = False, twin_personas: int = 60,
+                 twin_rounds: int = 12, llm: Any = None):
         self.source = source or MockTenant()
         self._guard = guard; self.hops = hops; self.max_seconds = max_seconds; self._record = record
+        self.twin = twin; self.twin_personas = twin_personas; self.twin_rounds = twin_rounds; self._llm = llm
         self.verdicts = frozenset(verdicts)
         self._pool = ThreadPoolExecutor(max_workers=max(1, max_workers), thread_name_prefix="aegis-investigate")
         self._jobs: dict[str, dict] = {}; self._lock = threading.Lock()
@@ -97,7 +105,8 @@ class Investigator:
         with self._lock:
             self._jobs[aid]["state"] = "running"
         try:
-            s = investigate(alert, chain, self.source, guard=self._guard, hops=self.hops, max_seconds=self.max_seconds, record=self._record)
+            s = investigate(alert, chain, self.source, guard=self._guard, hops=self.hops, max_seconds=self.max_seconds, record=self._record,
+                            twin=self.twin, twin_personas=self.twin_personas, twin_rounds=self.twin_rounds, llm=self._llm)
             with self._lock:
                 self._jobs[aid].update(state="done", finished=time.time(), summary=s)
             return s
@@ -123,14 +132,18 @@ class Investigator:
                 pass
 
 
-def investigator_from_env(*, guard: Any = None, record: Any = None) -> Optional[Investigator]:
-    """``AEGIS_INVESTIGATE=1`` (default off) turns the tier on; ``AEGIS_INVESTIGATE_MAX_SECONDS`` caps a walk."""
+def investigator_from_env(*, guard: Any = None, record: Any = None, llm: Any = None) -> Optional[Investigator]:
+    """``AEGIS_INVESTIGATE=1`` (default off) turns the tier on; ``AEGIS_INVESTIGATE_MAX_SECONDS`` caps a walk;
+    ``AEGIS_TWIN=1`` adds the attacker-simulation twin (``AEGIS_TWIN_PERSONAS``, ``AEGIS_TWIN_ROUNDS``)."""
     import os
-    if os.environ.get("AEGIS_INVESTIGATE", "0").strip().lower() not in {"1", "true", "yes", "on"}:
+    on = lambda k, d="0": os.environ.get(k, d).strip().lower() in {"1", "true", "yes", "on"}  # noqa: E731
+    if not on("AEGIS_INVESTIGATE"):
         return None
     return Investigator(MockTenant(spread=float(os.environ.get("AEGIS_MOCK_SPREAD", "0.5"))), guard=guard, record=record,
                         max_seconds=float(os.environ.get("AEGIS_INVESTIGATE_MAX_SECONDS", "10")),
-                        max_workers=int(os.environ.get("AEGIS_INVESTIGATE_WORKERS", "2")))
+                        max_workers=int(os.environ.get("AEGIS_INVESTIGATE_WORKERS", "2")),
+                        twin=on("AEGIS_TWIN"), twin_personas=int(os.environ.get("AEGIS_TWIN_PERSONAS", "60")),
+                        twin_rounds=int(os.environ.get("AEGIS_TWIN_ROUNDS", "12")), llm=llm)
 
 
 __all__ = ["INVESTIGATE_VERDICTS", "Investigator", "investigate", "investigator_from_env"]
