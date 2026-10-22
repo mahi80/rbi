@@ -1,0 +1,189 @@
+"""Campaign context (roadmap 2.8b): the last N minutes of the same source, folded into the alert.
+
+An AI-agent attack is twenty alerts in fifteen minutes; the triage model sees one. The
+``EventStore`` keeps a bounded ring of recent alerts per key (source IP, session, user) and
+``campaign_summary`` folds them into the **campaign-summary shape the model is trained on**
+(``importers/agentic.py``): ``recon`` / ``enumeration`` / ``automation`` / ``waf`` / ``access`` /
+``timeline`` sections with raw counts, never a verdict. The orchestrator attaches it as
+``alert["campaign_context"]`` *before* triage when the window has ≥ ``min_events`` prior
+events, so specialists and the fine-tuned first-pass read the chain, not the single event.
+
+Everything here is derived from fields the alerts already carry; nothing is fetched. It is
+cheap enough for the hot path (in-memory, O(window)).
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import UTC as _UTC
+from datetime import datetime
+from typing import Any
+
+from .walk import SEED_KEYS
+
+_RECON_HINTS = (".map", "/.env", "swagger", "openapi", "graphql", "__schema", "/admin", "phpinfo", "/.git", "telescope",
+                "_profiler", "/api/schema", "debug", "actuator", "asset-manifest")
+
+
+def _keys(alert: dict) -> list[str]:
+    out = []
+    for typ, keys in SEED_KEYS.items():
+        if typ not in ("ip", "session", "account"):
+            continue
+        for k in keys:
+            v = alert.get(k)
+            if isinstance(v, (str, int)) and v not in ("", None):
+                out.append(f"{typ}:{v}")
+    return out
+
+
+def _ts(alert: dict, now: float) -> float:
+    for k in ("ts", "timestamp", "observed_at", "TimeGenerated", "Timestamp", "created_at"):
+        v = alert.get(k)
+        if isinstance(v, str):
+            try:
+                return datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                pass
+    return now
+
+
+def _text(alert: dict) -> str:
+    parts = []
+    for k in ("url", "payload", "uri", "path", "endpoint", "c-uri", "request", "message"):
+        v = alert.get(k)
+        if isinstance(v, str):
+            parts.append(v.lower())
+    return " ".join(parts)
+
+
+@dataclass
+class _Event:
+    ts: float
+    alert_id: str
+    source: str
+    endpoint: str
+    method: str
+    text: str
+    waf_sig: str
+    blocked: bool | None
+    status: int | None
+    owner_mismatch: bool
+    ua: str
+    referer: bool | None
+
+
+@dataclass
+class EventStore:
+    """Bounded per-key ring buffers of recent events."""
+    window_min: int = 30
+    max_per_key: int = 500
+    _rings: dict[str, deque] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def add(self, alert: dict, now: float | None = None) -> list[str]:
+        now = now or time.time()
+        ev = _Event(
+            ts=_ts(alert, now), alert_id=str(alert.get("id", "")), source=str(alert.get("source", "")),
+            endpoint=str(alert.get("url") or alert.get("endpoint") or alert.get("uri") or alert.get("api") or "")[:120],
+            method=str(alert.get("http_method") or alert.get("method") or alert.get("cs-method") or ""),
+            text=_text(alert), waf_sig=str(alert.get("waf_rule") or alert.get("attack_type") or alert.get("rule") or ""),
+            blocked=alert.get("blocked") if isinstance(alert.get("blocked"), bool) else None,
+            status=alert.get("http_status") if isinstance(alert.get("http_status"), int) else alert.get("response_status") if isinstance(alert.get("response_status"), int) else None,
+            owner_mismatch=bool(alert.get("accessed_object_owner") and alert.get("principal_id") and alert["accessed_object_owner"] != alert["principal_id"]),
+            ua=str(alert.get("user_agent") or (alert.get("device_fingerprint") or {}).get("ua") if isinstance(alert.get("device_fingerprint"), dict) else alert.get("user_agent") or ""),
+            referer=alert.get("referer_present") if isinstance(alert.get("referer_present"), bool) else None,
+        )
+        keys = _keys(alert)
+        with self._lock:
+            for k in keys:
+                ring = self._rings.setdefault(k, deque(maxlen=self.max_per_key))
+                ring.append(ev)
+        return keys
+
+    def recent(self, key: str, before_ts: float, window_min: int | None = None) -> list[_Event]:
+        w = (window_min or self.window_min) * 60
+        with self._lock:
+            ring = self._rings.get(key, ())
+            return [e for e in ring if before_ts - w <= e.ts <= before_ts]
+
+
+def campaign_summary(alert: dict, store: EventStore, *, min_events: int = 3, window_min: int | None = None,
+                     now: float | None = None) -> dict | None:
+    """Fold prior events for the alert's keys into the campaign-summary shape, or ``None`` when
+    there is not enough history to say anything."""
+    now = now or time.time()
+    t = _ts(alert, now)
+    seen: dict[str, _Event] = {}
+    by_key: dict[str, int] = {}
+    for k in _keys(alert):
+        evs = [e for e in store.recent(k, t, window_min) if e.alert_id != str(alert.get("id", ""))]
+        by_key[k] = len(evs)
+        for e in evs:
+            seen[e.alert_id or f"{e.ts}:{e.endpoint}"] = e
+    events = sorted(seen.values(), key=lambda e: e.ts)
+    if len(events) < min_events:
+        return None
+    w = window_min or store.window_min
+    endpoints = {e.endpoint for e in events if e.endpoint}
+    recon_hits = [e.endpoint for e in events if any(h in (e.text + " " + e.endpoint.lower()) for h in _RECON_HINTS)]
+    sigs = {e.waf_sig for e in events if e.waf_sig and e.waf_sig.lower() not in ("none", "")}
+    blocked = sum(1 for e in events if e.blocked is True)
+    passed_sensitive = any(e.blocked is False and e.status == 200 and any(s in e.endpoint for s in ("/transfer", "/account", "/card", "/kyc", "/login"))
+                           for e in events)
+    cross = sum(1 for e in events if e.owner_mismatch)
+    writes = sum(1 for e in events if e.owner_mismatch and e.method in ("PUT", "POST", "DELETE", "PATCH"))
+    gaps = [b.ts - a.ts for a, b in zip(events, events[1:]) if b.ts >= a.ts]
+    sd = 0.0
+    if len(gaps) >= 2:
+        m = sum(gaps) / len(gaps); sd = (sum((g - m) ** 2 for g in gaps) / len(gaps)) ** 0.5
+    uas = {e.ua for e in events if e.ua}
+    no_ref = [e for e in events if e.referer is False]
+    first = events[0].ts
+    summary: dict[str, Any] = {
+        "alert_type": "campaign_summary", "window_minutes": w, "events_in_window": len(events),
+        "keys": by_key, "sources": sorted({e.source for e in events if e.source}),
+        "enumeration": {"distinct_endpoints": len(endpoints), "requests": len(events),
+                        "no_referer_ratio": round(len(no_ref) / len(events), 2) if any(e.referer is not None for e in events) else None,
+                        "sequential_id_pattern": _sequential(endpoints)},
+        "recon": {"artefact_probes": sorted(set(recon_hits))[:6], "probe_count": len(recon_hits)},
+        "waf": {"blocked": blocked, "distinct_signatures": len(sigs), "attack_classes": sorted(sigs)[:6],
+                "passed_on_sensitive_endpoint_200": passed_sensitive},
+        "access": {"cross_owner_reads": max(0, cross - writes), "cross_owner_writes": writes},
+        "automation": {"inter_request_stddev_ms": int(sd * 1000), "distinct_user_agents": len(uas),
+                       "requests_per_min": round(len(events) / max(1.0, (t - first) / 60), 1)},
+        "timeline": {"first_event_at": datetime.fromtimestamp(first, _UTC).isoformat(),
+                     "this_event_at": datetime.fromtimestamp(t, _UTC).isoformat(),
+                     "span_minutes": round((t - first) / 60, 1)},
+    }
+    if recon_hits and (sigs or cross or passed_sensitive):
+        first_recon = min(e.ts for e in events if e.endpoint in recon_hits)
+        first_attack = min((e.ts for e in events if (e.waf_sig and e.waf_sig.lower() != "none") or e.owner_mismatch), default=None)
+        if first_attack is not None and first_attack >= first_recon:
+            summary["timeline"]["recon_to_exploit_minutes"] = round((first_attack - first_recon) / 60, 1)
+    return summary
+
+
+def _sequential(endpoints: set[str]) -> bool:
+    import re
+    nums = sorted(int(m.group(1)) for e in endpoints for m in [re.search(r"(?:id=|/)(\d{2,})(?:\b|/|$)", e)] if m)
+    if len(nums) < 4:
+        return False
+    diffs = [b - a for a, b in zip(nums, nums[1:])]
+    return sum(1 for d in diffs if 0 < d <= 3) >= len(diffs) * 0.6
+
+
+def attach_campaign_context(alert: dict, store: EventStore, **kw) -> dict:
+    """Record the alert, then return a copy carrying ``campaign_context`` when history warrants it.
+    The original dict is never mutated (it is what gets audited as received)."""
+    store.add(alert)
+    summary = campaign_summary(alert, store, **kw)
+    if summary is None:
+        return alert
+    return {**alert, "campaign_context": summary}
+
+
+__all__ = ["EventStore", "attach_campaign_context", "campaign_summary"]

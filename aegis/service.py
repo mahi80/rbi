@@ -41,6 +41,7 @@ from aegis.agents.mobile.agent import MobileAgent
 from aegis.agents.orchestrator.agent import SOCOrchestrator
 from aegis.agents.orchestrator.swarm import swarm_from_env
 from aegis.agents.orchestrator.walkers.investigation import investigator_from_env
+from aegis.agents.orchestrator.walkers.loop import ContainmentLoop
 from aegis.agents.perimeter.agent import PerimeterAgent
 from aegis.agents.response.agent import ResponseAgent
 from aegis.agents.response.connectors import registry_from_env
@@ -78,6 +79,7 @@ class Pipeline:
     primary_name: str = ""
     primary_model: str = ""
     investigator: Any = None            # post-verdict async tier (AEGIS_INVESTIGATE=1), roadmap 2.4b / 2.5
+    containment: Any = None             # re-walk after each approved action (roadmap 2.7); on with the investigator
 
     @property
     def swarm_on(self) -> bool:
@@ -134,10 +136,12 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
     orch = swarm_from_env(orch, guard=governed.guard if governed else None, ioc_store=threat_intel.store)
     record = getattr(orch, "record", None)
     investigator = investigator_from_env(guard=governed.guard if governed else None, record=record if callable(record) else None)
+    containment = (ContainmentLoop(investigator.source, guard=governed.guard if governed else None,
+                                   record=record if callable(record) else None) if investigator is not None else None)
     return Pipeline(orch=orch, response=response, audit=audit, audit_path=audit_path, threat_intel=threat_intel,
                     connectors=connectors, receipt_log=receipt_log, persist_sink=persist_sink, governed=governed,
                     rules_report=rules_report, primary_name=primary.name, primary_model=primary.model,
-                    investigator=investigator)
+                    investigator=investigator, containment=containment)
 
 
 @dataclass
@@ -150,6 +154,7 @@ class CycleStats:
     errors: int = 0
     seconds: float = 0.0
     investigations: int = 0
+    containment_checks: int = 0
     verdicts: dict[str, int] = field(default_factory=dict)
 
     def line(self) -> str:
@@ -186,6 +191,8 @@ def run_cycle(p: Pipeline, alerts: Iterator[dict] | None = None, *, max_alerts: 
             try:
                 if p.investigator.submit(alert, chain) is not None:
                     stats.investigations += 1
+                    if p.containment is not None:
+                        p.containment.track(alert, chain)
             except Exception as e:  # noqa: BLE001
                 logger.warning("[service] investigation submit failed for %s: %s", alert.get("id"), e)
         stats.executed += len(summary.executed)
@@ -194,7 +201,13 @@ def run_cycle(p: Pipeline, alerts: Iterator[dict] | None = None, *, max_alerts: 
         logger.info("[service] %s %s/%.2f by %s — executed=%d hitl=%d", alert.get("id"), chain.verdict,
                     float(chain.confidence), chain.investigated_by, len(summary.executed), len(summary.hitl_queue))
     try:
-        stats.decisions = len(p.response.sync_hitl())
+        decisions = p.response.sync_hitl()
+        stats.decisions = len(decisions)
+        if p.containment is not None and decisions:
+            try:
+                stats.containment_checks = len(p.containment.on_decisions(decisions))
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[service] containment loop failed: %s", e)
     except Exception as e:  # noqa: BLE001
         stats.errors += 1
         logger.warning("[service] HITL sync failed: %s", str(e)[:200])

@@ -57,6 +57,13 @@ class MockTenant:
     def __init__(self, *, spread: float = 0.5, seed: int = 7):
         self.spread = max(0.0, min(1.0, spread)); self._seed = seed
         self._t0 = datetime(2026, 10, 1, 9, 0, tzinfo=UTC)
+        self.contained: set[str] = set()          # targets whose outgoing edges a containment action severed
+
+    def mark_contained(self, action_type: str, target: str) -> None:
+        """Reflect an executed action: the walkers stop seeing edges *from* that target."""
+        if action_type in ("revoke_sessions", "lock_account", "isolate", "block", "kill_process", "rotate_credential",
+                           "hold", "block_export", "force_logout"):
+            self.contained.add(str(target))
 
     def _r(self, *parts: str) -> random.Random:
         h = hashlib.sha256(("|".join(parts) + f"|{self._seed}").encode()).hexdigest()
@@ -67,6 +74,8 @@ class MockTenant:
 
     def _edges(self, a: str, rel: str, kinds: list[tuple[str, str]], n: int, r: random.Random, src: str) -> list[Edge]:
         out = []
+        if a in self.contained:
+            return out
         for i in range(n):
             label, typ = kinds[i % len(kinds)]
             out.append(Edge(a, rel, f"{label}-{r.randint(100, 999)}", self._ts(r), round(r.uniform(.6, 1.0), 2), src, typ))
