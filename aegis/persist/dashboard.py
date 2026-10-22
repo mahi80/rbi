@@ -4,7 +4,8 @@ The walking skeleton keeps both artifacts in hash-chained JSONL files on
 the agent host (``aegis/agents/shared/audit.py``, ``aegis/meta_agent/queue.py``).
 Those files stay — they are the local WORM record and the export. This
 sink additionally POSTs every entry to the dashboard
-(``/api/soc/chains``, ``/api/soc/proposals`` — rbi #102) so investigations
+(``/api/soc/chains``, ``/api/soc/proposals`` — rbi #102; receipts, and the network sensor's
+discovered AI usage ``/api/soc/ai-usage``) so investigations
 survive agent restarts, are queryable per alert / verdict / agent, carry
 HITL decisions, and become the dataset for the self-evolving loop.
 
@@ -140,6 +141,16 @@ class DashboardSink:
             "source": "aegis",
         }
         return self._submit("/api/soc/receipts", body)
+
+    def ship_ai_usage(self, rows: list[dict]) -> Optional[dict]:
+        """Queue (or send, when sync) changed rows of the discovered-AI-usage register (RBI FREE-AI
+        Rec 23, ``/ai-registry``) — in batches the dashboard accepts."""
+        out: Optional[dict] = None
+        for i in range(0, len(rows), 500):
+            body = {"rows": rows[i:i + 500], "agent_name": self.agent_name, "agent_code": self.agent_code,
+                    "bu": self.bu, "source": "aegis"}
+            out = self._submit("/api/soc/ai-usage", body)
+        return out
 
     def flush(self, timeout: float = 10.0) -> bool:
         """Wait for the background queue to drain. True when empty."""

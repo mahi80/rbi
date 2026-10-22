@@ -373,7 +373,9 @@ WAF connectors act on the internet edge. `suspicious` gets `monitor` (auto) and 
 systems as `host,system,endpoints` (CSV) or JSONL. An empty host approves an endpoint for
 everyone, which is how the enterprise tenant is listed. Every sighting lands in a register of
 discovered usage (`AEGIS_SHADOW_AI_REGISTER`, JSON), marked registered / approved / unapproved /
-unregistered: the coverage evidence a CISO hands the regulator.
+unregistered: the coverage evidence a CISO hands the regulator. With the dashboard connected the
+changed rows are shipped to `/api/soc/ai-usage` (alembic 053), and `/ai-registry` shows **AI
+services seen in use** under the onboarded register, the gaps first.
 
 **Measured** — `python -m aegis.eval.egress_bench` (CI gate) runs a simulated office through the
 real pipeline: 42 hosts and three hours of Zeek-shaped TLS metadata. Every host beacons to its

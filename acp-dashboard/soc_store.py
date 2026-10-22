@@ -27,7 +27,7 @@ from typing import Any, Optional
 
 from sqlalchemy import and_, or_
 
-from db import ApprovalModel, AuditModel, SocActionReceiptModel, SocEvidenceChainModel, SocProposalModel
+from db import ApprovalModel, AuditModel, SocActionReceiptModel, SocAiUsageModel, SocEvidenceChainModel, SocProposalModel
 
 logger = logging.getLogger(__name__)
 
@@ -516,6 +516,81 @@ def receipt_stats(session) -> dict:
         by_action[action or ""] = by_action.get(action or "", 0) + 1
         by_status[status or ""] = by_status.get(status or "", 0) + 1
     return {"total": len(rows), "by_mode": by_mode, "by_action_type": by_action, "by_status": by_status}
+
+
+# ── AI usage seen by the network sensor (RBI FREE-AI Rec 23 — alembic 053) ──────
+
+AI_USAGE_STATUSES = ("registered", "approved", "unapproved", "unregistered")
+AI_USAGE_BATCH_MAX = 2000
+
+
+def ingest_ai_usage(session, body: dict, *, agent_id: str | None = None) -> tuple[Optional[dict], Any]:
+    """Upsert a batch of discovered-AI-usage rows on (host, endpoint).
+
+    ``body``: ``{"rows": [{host, endpoint, provider, service, kind, status, system, first_seen,
+    last_seen, connections, bytes_out}], "agent_name", "bu", "source"}``. A row whose status is
+    unknown, or that has no host / endpoint, is skipped and counted. AEGIS's counters are
+    cumulative, so the larger value wins (a re-delivered or older batch never lowers them).
+    Returns ``({"created", "updated", "skipped"}, None)`` or ``(None, error)``."""
+    if not isinstance(body, dict):
+        return None, "body must be a JSON object"
+    rows = body.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return None, "rows (non-empty list) is required"
+    if len(rows) > AI_USAGE_BATCH_MAX:
+        return None, f"at most {AI_USAGE_BATCH_MAX} rows per batch"
+    out = {"created": 0, "updated": 0, "skipped": 0}
+    for r in rows:
+        host = _s(r.get("host"), 128) if isinstance(r, dict) else ""
+        endpoint = _s(r.get("endpoint"), 255).lower() if isinstance(r, dict) else ""
+        status = _s(r.get("status"), 16).lower() if isinstance(r, dict) else ""
+        if not host or not endpoint or status not in AI_USAGE_STATUSES:
+            out["skipped"] += 1
+            continue
+        row = (session.query(SocAiUsageModel)
+               .filter(SocAiUsageModel.host == host, SocAiUsageModel.endpoint == endpoint).first())
+        if row is None:
+            row = SocAiUsageModel(host=host, endpoint=endpoint, agent_id=agent_id, agent_name=_s(body.get("agent_name"), 255),
+                                  source=_s(body.get("source"), 32) or "aegis", connections=0, bytes_out=0)
+            session.add(row)
+            out["created"] += 1
+        else:
+            out["updated"] += 1
+        row.provider = _s(r.get("provider"), 64)
+        row.service = _s(r.get("service"), 128)
+        row.kind = _s(r.get("kind"), 16)
+        row.status = status
+        row.system = _s(r.get("system"), 255)
+        first, last = _ts(r.get("first_seen")), _ts(r.get("last_seen"))
+        if first and (row.first_seen is None or first < row.first_seen):
+            row.first_seen = first
+        if last and (row.last_seen is None or last > row.last_seen):
+            row.last_seen = last
+        row.connections = max(int(row.connections or 0), int(r.get("connections") or 0))
+        row.bytes_out = max(int(row.bytes_out or 0), int(r.get("bytes_out") or 0))
+        row.updated_at = datetime.utcnow()
+        session.flush()
+    return out, None
+
+
+def list_ai_usage(session, *, status: str | None = None, limit: int = 500) -> dict:
+    """Discovered AI usage, the gaps first (unregistered, unapproved), then most recently seen."""
+    limit = max(1, min(int(limit), 5000))
+    q = session.query(SocAiUsageModel)
+    if status:
+        q = q.filter(SocAiUsageModel.status.in_([x.strip().lower() for x in status.split(",") if x.strip()]))
+    rows = q.order_by(SocAiUsageModel.last_seen.desc()).limit(limit).all()
+    rank = {s: i for i, s in enumerate(("unregistered", "unapproved", "registered", "approved"))}
+    rows.sort(key=lambda r: rank.get(r.status or "", 9))
+    by_status: dict[str, int] = {}
+    hosts: dict[str, set] = {}
+    for st, host in session.query(SocAiUsageModel.status, SocAiUsageModel.host).all():
+        by_status[st or ""] = by_status.get(st or "", 0) + 1
+        hosts.setdefault(st or "", set()).add(host)
+    return {"rows": [r.to_dict() for r in rows], "count": len(rows),
+            "stats": {"total": sum(by_status.values()), "by_status": by_status,
+                      "hosts_outside_register": len(hosts.get("unregistered", set()) | hosts.get("unapproved", set())),
+                      "hosts": len(set().union(*hosts.values())) if hosts else 0}}
 
 
 # ── HITL card: async investigation context (AEGIS roadmap 2.4b) ──────────────

@@ -150,8 +150,9 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
                                     publish=cve_intel is not None and bool(os.environ.get("ACP_DASHBOARD_URL")))   # KEV/NVD → dashboard advisory library
     threat_intel.distribute_to_perimeter()
     threat_intel.distribute_to_edr()
-    from aegis.ingest.ndr import set_ioc_store
+    from aegis.ingest.ndr import set_ioc_store, set_sink
     set_ioc_store(threat_intel.store)                    # the network sensor's egress detector checks feed domains / IPs too
+    set_sink(persist_sink if persist_sink is not None and persist_sink.enabled else None)   # discovered AI usage → /ai-registry
 
     orch: Any = SOCOrchestrator(
         primary_llm=primary, voter_llm=voter,

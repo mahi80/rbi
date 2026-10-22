@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (
-    Boolean, Column, DateTime, Float, Integer, LargeBinary, String, Text,
+    BigInteger, Boolean, Column, DateTime, Float, Integer, LargeBinary, String, Text,
     UniqueConstraint, create_engine, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -2270,6 +2270,63 @@ class SocActionReceiptModel(Base):
             "error": self.error,
             "events": self.events,
             "last_event": self.last_event,
+            "source": self.source,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class SocAiUsageModel(Base):
+    """AI services used inside the estate, as AEGIS's network sensor saw them (alembic 053).
+
+    RBI FREE-AI Rec 23 asks for an inventory of AI systems. The register above lists what
+    was onboarded; this table lists what *runs*. Each row is one (internal host, AI
+    endpoint) pair from AEGIS's discovered-usage register (``aegis/agents/ndr/ai_usage.py``),
+    found by the TLS server name: the service, whether the host belongs to a registered AI
+    system and the endpoint is approved for it (``status`` registered | approved |
+    unapproved | unregistered), first / last seen, connections and bytes uploaded. The
+    ``/ai-registry`` page shows the unregistered and unapproved rows next to the register.
+    Upserted on (host, endpoint). AEGIS's counters are cumulative, so the larger value wins.
+    """
+    __tablename__ = "soc_ai_usage"
+    __table_args__ = (
+        UniqueConstraint("host", "endpoint", name="uq_soc_ai_usage_host_endpoint"),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"AU-{uuid.uuid4().hex[:12]}")
+    host = Column(String(128), nullable=False, index=True)
+    endpoint = Column(String(255), nullable=False, index=True)
+    provider = Column(String(64), default="", index=True)
+    service = Column(String(128), default="")
+    kind = Column(String(16), default="")                     # api | web
+    status = Column(String(16), default="", index=True)       # registered | approved | unapproved | unregistered
+    system = Column(String(255), default="")
+    first_seen = Column(DateTime, nullable=True)
+    last_seen = Column(DateTime, nullable=True, index=True)
+    connections = Column(Integer, default=0)
+    bytes_out = Column(BigInteger, default=0)
+    agent_id = Column(String(128), nullable=True, index=True)
+    agent_name = Column(String(255), default="")
+    source = Column(String(32), default="aegis", index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "host": self.host,
+            "endpoint": self.endpoint,
+            "provider": self.provider,
+            "service": self.service,
+            "kind": self.kind,
+            "status": self.status,
+            "system": self.system,
+            "first_seen": self.first_seen.isoformat() if self.first_seen else None,
+            "last_seen": self.last_seen.isoformat() if self.last_seen else None,
+            "connections": self.connections or 0,
+            "bytes_out": int(self.bytes_out or 0),
+            "agent_id": self.agent_id,
+            "agent_name": self.agent_name,
             "source": self.source,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,

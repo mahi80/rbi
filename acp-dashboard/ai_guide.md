@@ -330,6 +330,8 @@ EU AI Act Article 13 + RBI Rec 16 compliance — every AI system the org runs is
 
 Frontend page: `/ai-registry`. Operator scenario: regulator asks "show me your AI register" → operator opens `/ai-registry` → exports the table as PDF (or CSV) → hands it over with model cards attached. The register also feeds DPIA reports — every High-risk system needs a DPIA on file (Q19 surface).
 
+Below the register, **AI services seen in use (network sensor)** lists what actually runs (RBI FREE-AI Rec 23). AEGIS reads the TLS server name of every outbound connection, recognises AI services (OpenAI, Anthropic, Gemini, Azure OpenAI, Bedrock, Mistral and others), and checks each (host, endpoint) against the bank's AI register. Each row is marked **Not in register** (no registered AI system on that host), **Outside approval** (a registered system calling an endpoint it is not approved for), **Registered** or **Approved for all** (the enterprise tenant). The gaps are listed first, with connections and bytes uploaded. Operator scenario: a desktop shows "Not in register" calling a public chatbot API with 15 MB uploaded → either onboard it as an AI system (Onboard Agent) or have the proxy team block the service → AEGIS also raised a `shadow_ai` alert with the same facts. Endpoint: `GET /api/soc/ai-usage` (AEGIS writes with `POST`).
+
 ## Incident Management
 
 When Q's rogue detector or any of the 10 detector classes fires, an Incident row is opened with: severity, agent_id, signal that triggered it, evidence, remediation status. The CIO acknowledges, assigns remediation, and closes — full audit trail for the regulator.
