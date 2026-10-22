@@ -135,6 +135,27 @@ model — the same human-approved-promotion rule as the rule feed (3.1). This is
 closes: 3.4 then does DPO on the `human_confirmed` vs `human_disputed` pairs from the approvals
 queue.
 
+## 5. Keep it updating — the scheduled retrain (roadmap 3.5)
+
+`aegis/finetune/retrain.py` is the model's version of the rule loop: **export → build → train →
+gate → shadow → human-approved promotion**, every stage leaving a file under `$RUNS/retrain/`,
+and a model never promotes itself.
+
+```bash
+python -m aegis.finetune.retrain run     --runs ~/aegis-runs --base-data ~/aegis-runs/public-v4 --dashboard   # new analyst rows (since last) + base set → train → gate
+python -m aegis.finetune.retrain shadow  --runs ~/aegis-runs --dashboard     # candidate vs current on analyst-decided alerts NEWER than its export (n ≥ 20, ≥ current − 2 pt)
+python -m aegis.finetune.retrain propose --runs ~/aegis-runs --dashboard     # `model_promotion` proposal → dashboard approvals queue
+python -m aegis.finetune.retrain sync    --runs ~/aegis-runs --dashboard     # accepted → $RUNS/retrain/current.json
+python -m aegis.finetune.retrain status  --runs ~/aegis-runs
+```
+
+Weekly cron on the GPU box runs the first three; `sync` runs on the SOC host (or the same box)
+and the service picks the promoted adapter up through `AEGIS_MODEL_POINTER=$RUNS/retrain/current.json`
+at its next restart (`LLM_BACKEND=local AEGIS_LOCAL_4BIT=1`). Fewer than 50 new analyst rows →
+the run is skipped (nothing to learn yet); a gate FAIL or a `worse` shadow ends the run and the
+last good model stays. `promote --approved-by … --rationale …` is the offline fallback and records
+who approved it. Analyst rows are oversampled ×3 against the large public base so they matter.
+
 ## Files
 
 | File | What |
@@ -143,5 +164,6 @@ queue.
 | `data.py` | load `sft/triage.jsonl` → prompt/response; refuse synthetic unless allowed; train/val split |
 | `train.py` | QLoRA trainer (unsloth → peft fallback); `--dry-run` plan anywhere |
 | `gate.py` | run the held-out eval through a triage fn; misses must beat the baseline |
+| `retrain.py` | scheduled retrain pipeline: export → build → train → gate → shadow → human-approved promotion (3.5) |
 | `../dataset/synth.py` | synthetic `sft/triage.jsonl` generator (pipeline scaffold) |
 | `../requirements-finetune.txt` | GPU-box deps |
