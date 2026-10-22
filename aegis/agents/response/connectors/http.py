@@ -42,6 +42,21 @@ class HttpResult:
         return self.body if isinstance(self.body, dict) else {}
 
 
+class RawBody(bytes):
+    """A pre-serialised request body, sent byte-for-byte (``content=`` not ``json=``).
+
+    Needed where the bytes on the wire must match what was signed (AWS SigV4) or
+    the body is not JSON (an OAuth form post). Passed through ``call()`` in the
+    ``json_body`` slot; mocks read it with ``.json()`` / ``.form()``."""
+
+    def json(self) -> Any:
+        return json.loads(self.decode() or "null")
+
+    def form(self) -> dict:
+        from urllib.parse import parse_qsl
+        return dict(parse_qsl(self.decode()))
+
+
 #: transport(method, url, json_body, headers, timeout) -> HttpResult
 Transport = Callable[[str, str, Optional[dict], dict, float], HttpResult]
 
@@ -49,7 +64,10 @@ Transport = Callable[[str, str, Optional[dict], dict, float], HttpResult]
 def httpx_transport(method: str, url: str, json_body: Optional[dict], headers: dict, timeout: float) -> HttpResult:
     import httpx
 
-    resp = httpx.request(method, url, json=json_body, headers=headers, timeout=timeout)
+    if isinstance(json_body, RawBody):
+        resp = httpx.request(method, url, content=bytes(json_body), headers=headers, timeout=timeout)
+    else:
+        resp = httpx.request(method, url, json=json_body, headers=headers, timeout=timeout)
     try:
         body: Any = resp.json()
     except Exception:  # noqa: BLE001 — not every vendor answers JSON
@@ -93,6 +111,17 @@ def call(transport: Transport, method: str, url: str, *, json_body: Optional[dic
 def _message(res: HttpResult) -> str:
     body = res.body
     if isinstance(body, dict):
+        errs = body.get("errors")
+        if isinstance(errs, list) and errs and isinstance(errs[0], dict) and errs[0].get("message"):
+            # Cloudflare v4 envelope: {"success": false, "errors": [{"code": …, "message": …}]}
+            return "; ".join(f"{e.get('code', '')} {e.get('message', '')}".strip() for e in errs[:3])[:200]
+        if body.get("__type"):
+            # AWS JSON-RPC: {"__type": "WAFOptimisticLockException", "message": …}
+            return f"{str(body['__type']).rsplit('#', 1)[-1]}: {body.get('message') or body.get('Message') or ''}"[:200]
+        err = body.get("error")
+        if isinstance(err, dict) and err.get("message"):
+            # Azure ARM: {"error": {"code": …, "message": …}}
+            return f"{err.get('code', '')}: {err['message']}"[:200]
         for key in ("message", "error", "detail", "res_message", "errorMessage", "title"):
             if body.get(key):
                 return str(body[key])[:200]

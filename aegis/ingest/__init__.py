@@ -6,7 +6,7 @@ the specialists already read (``id``, ``source``, ``severity``,
 ``host`` ...) so nothing downstream changes when a new source is added.
 
     SentinelConsumer  Microsoft Sentinel — Log Analytics query API (KQL)
-    WafConsumer       Imperva / F5 ASM event export (CEF, F5 key=value, JSON lines)
+    WafConsumer       Imperva / F5 ASM / Cloudflare / AWS WAF / Azure WAF event exports (CEF, F5 key=value, JSON lines, .gz)
     SplunkConsumer    (existing) aegis.infra.splunk_source
 
 ``sources_from_env()`` builds the configured set from ``AEGIS_SOURCES``.

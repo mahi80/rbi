@@ -1,5 +1,7 @@
 """WAF connectors — Imperva Cloud WAF and F5 BIG-IP Advanced WAF (roadmap 1.2).
 
+Cloudflare, AWS WAF and Azure WAF live in ``cloud_waf.py``; ``waf_from_env`` routes to both.
+
 Both turn a ``RecommendedAction`` whose target is a client IP (or CIDR) into
 a vendor-side rule, keep the rule id as the rollback token, and delete the
 rule on rollback / TTL expiry (``Connector`` tracks the TTL — neither vendor
@@ -175,11 +177,16 @@ class F5WafConnector(Connector):
 
 
 def waf_from_env(transport: Optional[Transport] = None) -> Optional[Connector]:
-    """``AEGIS_WAF_VENDOR=imperva|f5|mock`` (default off). ``mock`` runs the Imperva
-    connector against the in-process fake tenant — the whole chain, no credentials."""
+    """``AEGIS_WAF_VENDOR`` = imperva | f5 | cloudflare | aws | azure | mock | mock-<cloud vendor>
+    (default off). ``mock`` runs the Imperva connector against the in-process fake tenant;
+    ``mock-cloudflare`` / ``mock-aws`` / ``mock-azure`` do the same for the cloud WAFs
+    (``cloud_waf.py``) — the whole chain, no credentials."""
     vendor = os.environ.get("AEGIS_WAF_VENDOR", "off").strip().lower()
     if vendor in ("", "off", "0", "none"):
         return None
+    if vendor in ("cloudflare", "aws", "azure", "mock-cloudflare", "mock-aws", "mock-azure"):
+        from .cloud_waf import cloud_waf_from_env
+        return cloud_waf_from_env(vendor, transport)
     if vendor == "mock":
         from .mock_vendor import MockImperva
         return ImpervaWafConnector(site_id=os.environ.get("AEGIS_WAF_SITE_ID", "mock-site"), api_id="mock",
