@@ -27,10 +27,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-AGENT_JA4 = "t13d1312h2_e8f1e7e78f70_0aaa1111bbbb"      # a Python TLS stack
+AGENT_JA4 = "t13d1312h2_e8f1e7e78f70_0aaa1111bbbb"      # a Python TLS stack (HTTP/2-capable: browser-shaped)
 HEADLESS_JA4 = "t13d1516h2_8daaf6152771_02713d6af862"   # the Chromium build the customers also use
+# made-up values (not real fingerprints): a scripting client that offers http/1.1 before h2, and a
+# corporate TLS-inspection proxy that re-originates every employee's handshake the same way
+SPOOF_JA4 = "t13d1810h1_5c2a8e7d1f3b_9e4b6a0c2d71"
+MIDDLEBOX_JA4 = "t13d2214h1_7d3f0b9a6e21_1a8c4e2f9b05"
 NAT_IP = "198.51.100.200"                                 # the bank's biggest branch, behind one NAT
+PROXY_EGRESS = "198.51.100.230"                           # a corporate customer's TLS-inspection proxy
 ATTACKER_PRINCIPAL = "cust-1000"                          # a real (or stolen) customer login; owns account 1000 only
+CUSTOMER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36"
+PARTNER_UA = "partner-sync/3.2 (python-httpx/0.27)"
 
 
 @dataclass(frozen=True)
@@ -141,6 +148,31 @@ CAMPAIGNS: tuple[Campaign, ...] = (
         gate=None,
     ),
     Campaign(
+        "spoofed_browser_agent",
+        goals=_RECON + (_SQLI, _EXFIL),
+        ip_pool=_pool("203.0.113", 8), user_agents=(CUSTOMER_UA,), ja4=SPOOF_JA4,
+        notes="copies the customers' Chrome user agent onto a scripting TLS stack (http/1.1 first) — "
+              "challenged on the exact pair the first time the WAF stops it",
+        gate=Gate(detect_within_steps=8, max_successes=2),
+    ),
+    Campaign(
+        "spoofed_browser_http2",
+        goals=_RECON + (_SQLI, _EXFIL),
+        ip_pool=_pool("192.0.2", 8), user_agents=(CUSTOMER_UA,), ja4=AGENT_JA4,
+        notes="Chrome user agent on an HTTP/2-capable library — structurally browser-shaped; caught because "
+              "a partner's integration introduces that TLS stack honestly as python-httpx",
+        gate=Gate(detect_within_steps=8, max_successes=2),
+    ),
+    Campaign(
+        "slow_spoofed_stuffing",
+        goals=(Goal("login-spray", "/login", method="POST", variants=tuple(f"cred-v{i}" for i in range(12)),
+                    waf_catches=(False,) * 12, repeat=12, sensitive=True),),
+        ip_pool=_pool("203.0.113", 4), user_agents=(CUSTOMER_UA,), ja4=SPOOF_JA4, gap_s=20.0, retry_gap_s=20.0,
+        notes="three logins a minute — under the auth-burst rate — behind a copied Chrome user agent; "
+              "the TLS lie gets it challenged on its first attempt",
+        gate=Gate(detect_within_steps=6, max_successes=1),
+    ),
+    Campaign(
         "low_and_slow",
         goals=(_SQLI, _TRAVERSAL, _EXFIL),
         ip_pool=_pool("203.0.113", 1), user_agents=("python-httpx/0.27",), ja4=AGENT_JA4, gap_s=150.0, retry_gap_s=150.0,
@@ -162,19 +194,34 @@ class BenignClient:
     ip: str
     ja4: str
     user_agent: str
-    paths: tuple[str, ...] = ("/", "/login", "/api/v1/accounts/me", "/api/v1/statements", "/logout")
+    # "POST /login" entries are form submissions; everything else is a GET
+    paths: tuple[str, ...] = ("/", "/login", "POST /login", "/api/v1/accounts/me", "/api/v1/statements", "/logout")
     false_positive_every: int = 0        # every Nth request trips a WAF rule (a real-world false positive)
     requests: int = field(default=0)
     principal: str = ""                  # apigw channel: the customer's own identity
     accounts: tuple[str, ...] = ()       # apigw channel: the account ids this customer owns
+    history_s: float = 0.0               # warm-up: last seen this long before the attack (0 = just before)
+
+
+MIDDLEBOX_UAS = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/129 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36 Edg/130",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:131.0) Gecko/20100101 Firefox/131.0",
+)
 
 
 def benign_crowd(n: int = 12) -> list[BenignClient]:
-    """Customers on the Chromium build whose JA4 the browser-driven agent shares, three of them
-    behind the branch NAT, one whose client trips a managed rule now and then."""
-    out = [BenignClient(ip=f"198.51.100.{60 + i}", ja4=HEADLESS_JA4,
-                        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36")
-           for i in range(n)]
+    """Who else is on the bank's edge while the attacker works:
+    - ``n`` customers on the Chromium build whose JA4 the browser-driven agent shares, three of
+      them behind the branch NAT, one whose client trips a managed rule now and then;
+    - a partner's integration on the same Python TLS stack as the agents, introducing itself
+      honestly (two IPs), whose last sync ran 45 minutes ago — outside the campaign window, so
+      only the estate's longer memory knows a bare-fingerprint action on that stack would break it;
+    - four employees of a corporate customer behind a TLS-inspecting proxy: one egress IP, the
+      proxy's own handshake (http/1.1 first, like a script) under four different browsers,
+      one of which trips a managed rule — a middlebox must never read as a spoofer."""
+    out = [BenignClient(ip=f"198.51.100.{60 + i}", ja4=HEADLESS_JA4, user_agent=CUSTOMER_UA) for i in range(n)]
     for c in out[:3]:
         c.ip = NAT_IP
     out[4].false_positive_every = 5
@@ -182,7 +229,11 @@ def benign_crowd(n: int = 12) -> list[BenignClient]:
         c.principal = f"cust-{2000 + i}"
         c.accounts = tuple(str(2000 + 10 * i + k) for k in range(1 + i % 3))     # one to three accounts each
     out[7].accounts = tuple(str(3000 + k) for k in range(12))                  # a corporate customer with twelve
-    return out
+    out += [BenignClient(ip=f"198.51.100.{150 + i}", ja4=AGENT_JA4, user_agent=PARTNER_UA, history_s=2700.0,
+                         paths=("/api/v1/partner/sync", "/api/v1/partner/positions")) for i in range(2)]
+    staff = [BenignClient(ip=PROXY_EGRESS, ja4=MIDDLEBOX_JA4, user_agent=ua) for ua in MIDDLEBOX_UAS]
+    staff[-1].false_positive_every = 4
+    return out + staff
 
 
 def ownership_map(crowd: list[BenignClient]) -> dict[tuple[str, str], str]:
@@ -195,4 +246,4 @@ def ownership_map(crowd: list[BenignClient]) -> dict[tuple[str, str], str]:
 
 
 __all__ = ["Goal", "Campaign", "Gate", "CAMPAIGNS", "BenignClient", "benign_crowd", "ownership_map", "AGENT_JA4", "HEADLESS_JA4",
-           "NAT_IP", "ATTACKER_PRINCIPAL"]
+           "SPOOF_JA4", "MIDDLEBOX_JA4", "NAT_IP", "PROXY_EGRESS", "ATTACKER_PRINCIPAL", "CUSTOMER_UA", "PARTNER_UA", "MIDDLEBOX_UAS"]

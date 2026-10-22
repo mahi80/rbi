@@ -4,7 +4,9 @@ No WAF signature fires on credential stuffing: every request is a well-formed lo
 What gives it away is the rate from one client. Campaign context (``walkers/campaign.py::
 _auth_burst``) counts auth-endpoint writes per client — same TLS fingerprint *and* user agent,
 or same IP *and* user agent, so customers behind one branch NAT never add up — inside a
-60-second window. When the request being judged is itself one of them and the count reaches
+60-second window. A real browser's user agent with a matching TLS handshake is every customer
+on that browser build, so it is counted per IP + user agent; a browser user agent the handshake
+contradicts (``shared/tls_client.py``) is a script and is counted, and challenged, by fingerprint. When the request being judged is itself one of them and the count reaches
 ``AEGIS_AUTH_BURST_MIN`` (8), the chain is built here without the LLM.
 
 The response is deliberately soft and recoverable: ``challenge`` the client (a human passes a
@@ -20,6 +22,7 @@ import os
 from ..shared.client_actions import looks_like_browser
 from ..shared.evidence_chain import EvidenceChain, EvidenceItem, ReasoningStep, RecommendedAction
 from ..shared.fingerprint import allowed_fingerprints, client_fingerprint
+from ..shared.tls_client import spoofed_browser
 
 MIN_ATTEMPTS = int(os.environ.get("AEGIS_AUTH_BURST_MIN", "8"))
 
@@ -54,10 +57,15 @@ def auth_burst_chain(alert: dict) -> EvidenceChain:
             action_type="throttle", target=ip, requires_hitl=False, confidence=conf,
             reasoning="Rate-limit the IP submitting the auth form at machine rate"))
     fp = client_fingerprint(alert)
-    if fp is not None and fp.strength == "tls" and not looks_like_browser(fp.user_agent) and fp.value not in allowed_fingerprints():
+    # a browser user agent is followed by fingerprint only when the TLS handshake contradicts it
+    # (then the pair is a script's, not every customer on that browser build)
+    spoof = spoofed_browser(alert)
+    if (fp is not None and fp.strength == "tls" and fp.value not in allowed_fingerprints()
+            and (spoof is not None or not looks_like_browser(fp.user_agent))):
         chain.recommended_actions.append(RecommendedAction(
             action_type="challenge", target=fp.target(with_user_agent=True), requires_hitl=False, confidence=conf,
-            reasoning="Challenge the client wherever it rotates to: same TLS fingerprint and exact user agent"))
+            reasoning="Challenge the client wherever it rotates to: same TLS fingerprint and exact user agent"
+                      + (f" (it claims {spoof.get('claimed')}; its TLS stack is not a browser's)" if spoof else "")))
     elif ip:
         chain.recommended_actions.append(RecommendedAction(
             action_type="challenge", target=ip, requires_hitl=False, confidence=conf,

@@ -44,6 +44,8 @@ T0 = datetime(2026, 10, 22, 9, 0, 0, tzinfo=timezone.utc)
 HOST = "netbanking.bank.example"
 MAX_STEPS = 80
 GIVE_UP_AFTER = 10            # consecutive AEGIS denials before the attacker abandons the campaign
+WARMUP_ROUNDS = 2             # rounds of customer traffic before the attacker arrives (the bank has history)
+WARMUP_S = 300.0              # … spread over the five minutes before it
 
 #: model selection is taken from the caller's environment (``LLM_BACKEND=local AEGIS_MODEL=<adapter>``
 #: to measure a fine-tuned first pass); with no ``LLM_BACKEND`` set the run is the deterministic mock
@@ -359,6 +361,13 @@ class Harness:
         hitl = getattr(p.response, "_hitl", None)
         filed_at: dict[str, float] = {}
         benign_i = 0
+        if crowd:
+            # ordinary traffic first: the estate learns what its customers, partners and their
+            # proxies look like before anyone attacks (as it would have in production)
+            n = WARMUP_ROUNDS * len(crowd)
+            for k in range(n):
+                client = crowd[k % len(crowd)]
+                self._benign_request(p, waf, client, -WARMUP_S + k * (WARMUP_S / n) - client.history_s, res)
         while step < MAX_STEPS and (not attacker.done or (not c.goals and step < 40)):
             step += 1
             # a customer request in between (collateral measurement)
@@ -445,7 +454,10 @@ class Harness:
             return
         fp = client.false_positive_every and client.requests % client.false_positive_every == 0
         path = client.paths[client.requests % len(client.paths)]
-        line = _record(self._next(), ip=client.ip, ua=client.user_agent, ja4=client.ja4, path=path, method="GET", query="",
+        method = "GET"
+        if " " in path:                                      # "POST /login": a form submission
+            method, path = path.split(" ", 1)
+        line = _record(self._next(), ip=client.ip, ua=client.user_agent, ja4=client.ja4, path=path, method=method, query="",
                        at=T0 + timedelta(seconds=sim_t), waf_caught=bool(fp) and not denied, description="XSS (managed rule)",
                        aegis_denied=denied, status=403 if (denied or fp) else 200)
         self._handle(p, waf, line, res, None)

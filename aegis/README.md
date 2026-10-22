@@ -155,6 +155,8 @@ degraded. The service banner starts with the edition, e.g. `[external] … ungov
    - **Credential stuffing** (`orchestrator/auth_abuse.py`): one client submitting an auth form
      at machine rate.
    - **BOLA / object walking** (`orchestrator/bola.py`): an alert from the API-gateway detector.
+   - **Spoofed browser** (`orchestrator/spoofed_client.py`): a browser user agent on a TLS
+     handshake no browser makes, stopped by the WAF or submitting an auth form.
 4. **Triage** — the fine-tuned model (or a frontier model) routes to a specialist or closes.
 5. **Specialist** — one of ten domain agents runs its deterministic tools (decode layers, IP
    reputation, impossible travel, MFA fatigue, BOLA / enumeration, process trees, mule
@@ -183,6 +185,35 @@ JA3, from Cloudflare and AWS WAF logs) survives IP rotation. Campaign context is
 so twenty requests from twenty IPs are one client. Where no TLS fingerprint is logged, a
 header-order hash correlates but is never enforced.
 
+**Does the handshake match the browser it claims?** (`agents/shared/tls_client.py`). The
+client picks its user agent string, but the TLS ClientHello comes from its real network stack.
+An agent on python-httpx, aiohttp, Go or Node that copies a Chrome user agent still shakes
+hands like a library. Campaign context judges every request that carries a JA4 and claims a
+browser *before* the request teaches the model anything. It attaches `tls_client`: the claimed
+browser, the observed stack, whether they are consistent, the strength, and the reasons.
+
+| Evidence | What it says |
+|---|---|
+| reference (`AEGIS_JA4_DB`) | the operator's JSONL of known JA4s, labelled `browser` (with family), `library` or `middlebox`. None is bundled; `ingest/fixtures/ja4_reference.sample.jsonl` shows the shape with invented values |
+| learned: library | honest automation (`partner-sync/…`, `python-httpx/…`) presents this JA4 from ≥ 2 IPs (`AEGIS_TLS_LIBRARY_IPS`) |
+| learned: shared | ≥ 3 different browser user agents present it on benign requests (`AEGIS_TLS_SHARED_UAS`). That is a browser population, or a TLS-inspecting middlebox re-originating every employee's handshake, so it is never a mismatch |
+| structural | strong: no ALPN, http/1.1 offered before h2, no TLS 1.3 from a version that has it, < 6 extensions. Half weight: 30+ cipher suites, no SNI, < 10 extensions |
+
+Only requests the edge let through untouched teach the model; hostile traffic never does. A
+*strong* mismatch is a lie about the client, and it changes three things:
+- **Spoofed-browser fast path** (`orchestrator/spoofed_client.py`). The lie plus intent (the
+  bank's WAF stopped the request, or it is an auth-form submission) gives `suspicious` 0.80 /
+  0.75 and **`challenge fp:ja4:<v>;ua:<exact UA>`**. No real browser presents that pair, a
+  script cannot pass the challenge, and anyone behind an unlearned middlebox who matched it
+  would pass. It is never a block. If the client keeps coming back after the challenge, the
+  adaptive path calls it `malicious`. AEGIS's own rules showing up in the WAF log (`aegis …`)
+  don't count as the WAF stopping it.
+- **Client actions** for every fast path: a `Mozilla/` user agent the handshake contradicts is
+  followed with that composite challenge, not by IP only.
+- **Credential stuffing** counts the spoofer by fingerprint + user agent across its pool. A
+  *consistent* browser user agent is counted per IP + user agent instead, because fingerprint +
+  user agent on a real browser is every customer on that build, not one client.
+
 **Retry-after-stop** (`walkers/campaign.py` → `orchestrator/adaptive.py`). For every request
 the WAF stopped, attempts that follow within 120 s count as retries — a rotation if from a
 new IP, a mutation if the request changed. Only attack-shaped requests count (stopped or
@@ -195,7 +226,9 @@ actions on the client:
 | any | `block` the current IP (short TTL) + `escalate` to an analyst |
 | TLS fingerprint, one non-browser user agent | `block fp:ja4:<v>;ua:<exact UA>` — stops the whole proxy pool |
 | TLS fingerprint, rotating user agents | `challenge fp:ja4:<v>` — a bare JA4 is shared by real browsers; they pass a challenge |
-| fingerprint seen on ≥ 2 benign clients, or a `Mozilla/` user agent | no fingerprint action — it could be customers; IP only |
+| a `Mozilla/` user agent the TLS handshake contradicts | `challenge fp:ja4:<v>;ua:<exact UA>` — only clients telling the same lie match |
+| a `Mozilla/` user agent with a consistent handshake | no fingerprint action — it could be customers; IP only |
+| the exact client (fingerprint + UA) seen on ≥ 2 benign clients; for a bare-fingerprint challenge, the fingerprint seen on ≥ 2 benign clients in the window or in the estate's longer memory (a partner's hourly sync) | no fingerprint action |
 | fingerprint in `AEGIS_FP_ALLOW` | no fingerprint action |
 
 Fingerprint rules are enforced on Cloudflare (custom rule in `http_request_firewall_custom`)
@@ -216,7 +249,11 @@ Containment (isolate, revoke, lock, rotate) is always a human.
 
 **Measured, not claimed** — `python -m aegis.eval.purple_team` (`eval/purple_team/`) runs
 scripted adaptive attackers through the real pipeline with the mock Cloudflare tenant in live
-enforcement, with customers interleaved, and prints per campaign: the step and simulated second
+enforcement. Each run starts with five minutes of ordinary traffic and keeps customers
+interleaved with the attacker. The crowd includes a partner's integration on the same Python
+TLS stack as the agents, last synced 45 minutes earlier, and a corporate customer's staff
+behind a TLS-inspecting proxy, each with logins and a WAF false positive. The benchmark prints,
+per campaign: the step and simulated second
 of the first `malicious` verdict, when the client was contained (its next request denied by
 AEGIS and no later success), requests that reached the application (and how many after
 detection), sensitive endpoints reached, collateral on customers, and pipeline cost per event.
@@ -226,12 +263,15 @@ minutes later). The gated rows fail CI:
 | campaign | auto-block | human @ 300 s |
 |---|---|---|
 | rotating SQLi agent (8-IP pool, one UA) | detected step 5, contained step 6, **0 sensitive reached** | detected step 5, never contained, 3 sensitive reached |
-| UA-rotating scanner | contained step 6 | contained step 6 — the bare-fingerprint *challenge* is auto-safe, so it needs no human |
+| UA-rotating scanner | contained step 9 via its retry-pool IPs — the partner's integration shares its TLS stack, so the bare-fingerprint challenge is held back | never contained — the IP blocks wait for a human |
 | browser-driven agent (shares the customers' JA4) | contained step 9 via its retry-pool IPs, 0 sensitive | never contained |
 | honeytoken touch | contained on the next request | never contained |
 | credential stuffing (3-IP pool, one client) | detected at attempt 8, contained at 9 — challenge + throttle, no block | same (challenge is auto-safe) |
 | BOLA: a customer token walking account ids (API-gateway logs + ownership) | confirmed at request 3 (2 foreign accounts read), contained at 6 | detected at 3, never contained — the token revoke waits for a human |
-| customers only | nothing enforced, nothing malicious | — |
+| Chrome user agent on a scripting TLS stack (http/1.1 first) | challenged on the exact pair at step 2, contained step 3; *step 11 without the TLS check* | same — the challenge is auto-safe |
+| Chrome user agent on an HTTP/2 library (browser-shaped handshake) | contained step 3 — the estate learned the stack from the partner's honest user agent | same |
+| slow credential stuffing (3/min, under the burst rate) behind a Chrome user agent | challenged on attempt 1, contained at 2; *without the TLS check: never detected, 12 logins through* | same |
+| customers, partner and proxy staff only | nothing enforced, nothing malicious | — |
 
 Reported but not gated: **low-and-slow** (one request every 2.5 min) is below every cadence
 signal, and **BOLA seen only through WAF logs** stays invisible — no principal, no ownership.
@@ -262,14 +302,26 @@ time until a human revokes it.
 (POST/PUT/PATCH to login / token / OTP / password endpoints) from **one client** — same TLS
 fingerprint *and* user agent, or same IP *and* user agent, so a branch NAT never adds up — at
 ≥ `AEGIS_AUTH_BURST_MIN` (8) in 60 s → `malicious`, `throttle` the IP, `challenge` the client
-(fingerprint + UA when it is not a browser, else the IP), `escalate` to review which accounts
-were tried. No block: a customer on a bad link pays a challenge, not access. Numbers above are with `LLM_BACKEND=mock`; run with a
+(fingerprint + UA when it is not a browser or the handshake contradicts the browser it claims,
+else the IP), `escalate` to review which accounts were tried. A consistent browser user agent
+is counted per IP + UA, never per fingerprint + UA (that would be every customer on the build). No block: a customer on a bad link pays a challenge, not access. Numbers above are with `LLM_BACKEND=mock`; run with a
 real backend to measure the model, and with `--approval-latency` for the bank's real SOC cadence.
 
 Sandbox: `WAF_EVENT_FILE=aegis/ingest/fixtures/agentic_rotation.jsonl` holds a rotating agent,
 a patient human and a crowd of customers on a shared browser build; run it with
 `AEGIS_WAF_VENDOR=mock-cloudflare AEGIS_ENFORCEMENT_MODE=live AEGIS_AUTO_BLOCK=live` and only
 the agent's IPs and fingerprint are blocked (`tests/test_adaptive_attacker.py`).
+
+Sandbox for the TLS check: `WAF_EVENT_FILE=aegis/ingest/fixtures/tls_spoofing.jsonl` is sample
+data (invented JA4s, documentation IPs). It holds:
+- a partner's sync 45 minutes earlier;
+- customers and a corporate proxy's staff, with logins and a WAF false positive each;
+- an agent with a Chrome user agent on a scripting TLS stack.
+
+Run it with `AEGIS_SOURCES=waf AEGIS_WAF_VENDOR=mock-cloudflare AEGIS_ENFORCEMENT_MODE=live
+python -m aegis.service --once`. The only rule written is one managed challenge on the agent's
+JA4 + user agent (`tests/test_tls_client.py`). Add
+`AEGIS_JA4_DB=aegis/ingest/fixtures/ja4_reference.sample.jsonl` to see reference labels at work.
 
 ---
 
@@ -514,7 +566,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | Investigation | `AEGIS_CAMPAIGN_CONTEXT`, `AEGIS_CAMPAIGN_WINDOW_MIN`, `AEGIS_SWARM`, `AEGIS_SWARM_MAX_WORKERS`, `AEGIS_SWARM_MAX_SECONDS`, `AEGIS_INVESTIGATE`, `AEGIS_INVESTIGATE_MAX_SECONDS`, `AEGIS_INVESTIGATE_WORKERS`, `AEGIS_TWIN`, `AEGIS_TWIN_PERSONAS`, `AEGIS_TWIN_ROUNDS`, `AEGIS_MOCK_SPREAD` |
 | Approvals | `AEGIS_HITL_TRANSPORT`, `AEGIS_HITL_DIR`, `AEGIS_HITL_STATE`, `AEGIS_SLACK_WEBHOOK`, `AEGIS_SERVICENOW_*` |
 | Response | `AEGIS_ENFORCEMENT_MODE`, `AEGIS_PROTECTED_TARGETS`, `AEGIS_WAF_*`, `AEGIS_SOAR_*`, `AEGIS_RECEIPTS`, `AEGIS_RECEIPTS_PATH` |
-| Agentic attackers | `AEGIS_AUTO_BLOCK` (`off` · `shadow` · `live`), `AEGIS_AUTO_BLOCK_MIN_CONF`, `AEGIS_AUTO_BLOCK_TTL`, `AEGIS_AUTO_BLOCK_MAX_PER_HOUR`, `AEGIS_FP_ALLOW`, `AEGIS_ADAPTIVE_MIN_RETRIES`, `AEGIS_ADAPTIVE_MAX_RETRY_S`, `AEGIS_AUTH_BURST_MIN`, `AEGIS_AWS_WAF_RULE_GROUP` |
+| Agentic attackers | `AEGIS_AUTO_BLOCK` (`off` · `shadow` · `live`), `AEGIS_AUTO_BLOCK_MIN_CONF`, `AEGIS_AUTO_BLOCK_TTL`, `AEGIS_AUTO_BLOCK_MAX_PER_HOUR`, `AEGIS_FP_ALLOW`, `AEGIS_ADAPTIVE_MIN_RETRIES`, `AEGIS_ADAPTIVE_MAX_RETRY_S`, `AEGIS_AUTH_BURST_MIN`, `AEGIS_AWS_WAF_RULE_GROUP`, `AEGIS_JA4_DB`, `AEGIS_TLS_SHARED_UAS`, `AEGIS_TLS_LIBRARY_IPS` |
 | BOLA | `AEGIS_OWNERSHIP_FILE`, `AEGIS_OWNERSHIP_URL`, `AEGIS_OWNERSHIP_TOKEN`, `AEGIS_BOLA_WINDOW_S`, `AEGIS_BOLA_CROSS_MIN`, `AEGIS_BOLA_ATTEMPT_MIN`, `AEGIS_BOLA_DISTINCT_MIN`, `AEGIS_BOLA_EXEMPT_PRINCIPALS`, `AEGIS_APIGW_PRINCIPAL_FIELD`, `APIGW_EVENT_FILE`, `AEGIS_EVENTHUB_SOURCE` |
 | Intel | `AEGIS_CVE_INTEL`, `NVD_API_KEY`, `AEGIS_TI_CACHE`, `AEGIS_INTEL_MOCK`, `AEGIS_STACKS` |
 | ACP | `ACP_DASHBOARD_URL`, `ACP_API_KEY`, `ACP_GOVERN`, `ACP_AGENT_CODE`, `ACP_BU`, `ACP_RATE_LIMIT`, `AEGIS_PERSIST`, `AEGIS_RULE_FEED`, `AEGIS_ACP_MIN_SEVERITY`, `AEGIS_ACP_KINDS` |
@@ -529,14 +581,14 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | `service.py` | the long-running SOC process (`build_pipeline`, `run_cycle`, `--once`) |
 | `edition.py` | editions, defaults, contradiction checks |
 | `ingest/` | Sentinel, WAF, ACP consumers; push receiver (`http_push.py`), stream queue (`stream.py`), Event Hub reader (`eventhub.py`); checkpoint |
-| `agents/orchestrator/` | triage, specialist dispatch, voter, control-plane and adaptive-attacker fast paths, swarm |
+| `agents/orchestrator/` | triage, specialist dispatch, voter, fast paths (control-plane, adaptive attacker, credential stuffing, BOLA, spoofed browser), swarm |
 | `agents/orchestrator/walkers/` | campaign context, walkers, blast graph, mitigation planner, twin, containment loop, async investigator |
 | `agents/<domain>/` | perimeter, auth, edr, api_abuse (incl. `object_walk.py` BOLA detector, `ownership.py`), transaction, cloud_controlplane, dlp, email, mobile, wireless |
 | `agents/deception/` | honeytokens, per-stack canaries |
 | `agents/threat_intel/` | IOC store and feeds, KEV / NVD / EPSS, publisher to the dashboard |
 | `agents/vuln_discovery/` | dependency, config, code, supply-chain, client-exposure scans |
 | `agents/response/` | response agent, tiered autonomy (`autonomy.py`), connectors (Imperva / F5 in `waf.py`, Cloudflare / AWS / Azure in `cloud_waf.py`, SigV4 + Azure AD in `cloud_auth.py`, SOAR, mock tenants), receipts |
-| `agents/shared/` | evidence chain, client fingerprints, action-target resolution, audit log, LLM clients, PII tokenizer, injection defense, observability |
+| `agents/shared/` | evidence chain, client fingerprints, TLS / user-agent consistency (`tls_client.py`), action-target resolution, audit log, LLM clients, PII tokenizer, injection defense, observability |
 | `hitl/` | approval transports (dashboard, ServiceNow, file) and the investigation card |
 | `governance.py` | the SOC brain under ACPGuard |
 | `persist/`, `evolve/`, `shadow/` | dashboard sink, rule feed, shadow report |
@@ -571,5 +623,17 @@ Roadmap and decision log: `docs/plans/aegis-production-roadmap.md`.
   bank; with WAF logs only it is invisible, without ownership it only reaches *suspicious*.
   Containing an authenticated walker is a token revoke (human); IP blocks lag one rotation.
 - **Benign-sharing of a fingerprint is judged from what reaches AEGIS** (security events, not
-  all traffic); `AEGIS_FP_ALLOW` and the shadow window are the safety net until then.
+  all traffic); `AEGIS_FP_ALLOW` and the shadow window are the safety net until then. The TLS
+  model learns from the same feed, so send Cloudflare's `http_requests` dataset (or a sample of
+  it), not only `firewall_events`.
+- **The TLS check sees only what JA4 shows.**
+  - A client that drives a real browser, or imitates a browser's ClientHello
+    (curl-impersonate, curl_cffi, uTLS), is consistent by construction.
+  - An HTTP/2-capable library is caught only by the reference file, or once its honest user
+    agent has been learned.
+  - Until three browsers have come through a new TLS-inspecting proxy, its users can be
+    challenged (they pass). Label the proxy in `AEGIS_JA4_DB` to skip that.
+  - Quiet requests can teach the model that a lie is normal. That costs detection, never
+    collateral.
+  - Only the JA4 client fingerprint (BSD-3) is used; JA4S/H/X are FoxIO-licensed and are not.
 - RL (`rl/`) and MTD are research components, not on the verdict path.

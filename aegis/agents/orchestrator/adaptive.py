@@ -19,8 +19,9 @@ Actions (the ResponseAgent's autonomy policy decides which run without a human):
                                            is challenged, never blocked)
     escalate                             — the campaign goes on an analyst's queue regardless
 Fingerprints are never enforced when they are seen on benign traffic (≥ ``BENIGN_SHARE_LIMIT``
-clients) or carry a mainstream browser user agent — an agent driving a real browser looks like a
-customer, so it gets IP-level actions only. Header-order fingerprints correlate but are never
+clients) or carry a mainstream browser user agent with a matching TLS handshake — an agent driving
+a real browser looks like a customer, so it gets IP-level actions only. A browser user agent the
+handshake contradicts (``shared/tls_client.py``) is challenged on that exact pair instead. Header-order fingerprints correlate but are never
 enforced; ``AEGIS_FP_ALLOW`` is honoured. Only attack-shaped requests (stopped or flagged by the
 WAF) count as retries, so customers behind a shared IP or fingerprint never make a campaign.
 """
