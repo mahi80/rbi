@@ -227,7 +227,8 @@ def run_scenario(sc: Scenario, *, verbose: bool = False) -> Outcome:
     alerts = (sc.alerts or _eval_alerts)()
     checks: dict[str, bool] = {}; detail = ""
     with tempfile.TemporaryDirectory() as td, _env({**env, "AEGIS_TI_CACHE": td, "AEGIS_RECEIPTS_DIR": td, "AEGIS_HITL_DIR": str(Path(td) / "hitl"),
-                                                     "AEGIS_CHECKPOINT": str(Path(td) / "ingest.json")}), capture_logs() as log:
+                                                     "AEGIS_CHECKPOINT": str(Path(td) / "ingest.json"),
+                                                     "AEGIS_HITL_STATE": str(Path(td) / "hitl-pending.jsonl")}), capture_logs() as log:
         import aegis.evolve.feed as _feed
         from aegis.ingest.stream import reset_stream
         _feed._shared_feed = None                         # the rule feed is a module singleton; rebuild it per scenario

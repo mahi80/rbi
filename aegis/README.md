@@ -344,6 +344,11 @@ detection on the web tier.
 | `dashboard` | Approve / Reject (with rationale) on the ACP Approvals page |
 | `servicenow` | one incident per approval (Table API); set `u_aegis_decision` or resolve with an *Approved* close code; the investigation lands in work notes. `AEGIS_SERVICENOW_URL`, user/pass or `_TOKEN`, `_TABLE`, `_ASSIGNMENT_GROUP` |
 | `file` | append `{"approval_id","status","decided_by"}` to `decisions.jsonl`; optional `AEGIS_SLACK_WEBHOOK` notify. `AEGIS_HITL_DIR` |
+
+Pending approvals survive a restart on every transport: each filed card and each settlement is
+journalled (`AEGIS_HITL_STATE`, default `<AEGIS_HITL_DIR or ./.aegis-hitl>/pending.jsonl`, `off`
+to disable) and replayed on start, so a decision taken while AEGIS was down is executed on the
+next cycle. A journal that cannot be written is logged at WARNING and never blocks filing.
 | `stdout` | printed card |
 
 **3. Response connectors** — shadow first, always:
@@ -473,7 +478,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | Sources | `AEGIS_SOURCES`, `AEGIS_CHECKPOINT`, `AEGIS_POLL_SECONDS`, `AEGIS_MAX_ALERTS_PER_CYCLE`, Sentinel / Splunk / WAF / ACP variables above |
 | Push / stream | `AEGIS_INGEST_HTTP`, `AEGIS_INGEST_BIND`, `AEGIS_INGEST_TOKEN`, `AEGIS_INGEST_MAX_MB`, `AEGIS_STREAM_CAPACITY`, `AEGIS_EVENTHUB_CONN`, `AEGIS_EVENTHUB_NAME`, `AEGIS_EVENTHUB_GROUP`, `AEGIS_EVENTHUB_START`, `AEGIS_EVENTHUB_CHECKPOINT` |
 | Investigation | `AEGIS_CAMPAIGN_CONTEXT`, `AEGIS_CAMPAIGN_WINDOW_MIN`, `AEGIS_SWARM`, `AEGIS_SWARM_MAX_WORKERS`, `AEGIS_SWARM_MAX_SECONDS`, `AEGIS_INVESTIGATE`, `AEGIS_INVESTIGATE_MAX_SECONDS`, `AEGIS_INVESTIGATE_WORKERS`, `AEGIS_TWIN`, `AEGIS_TWIN_PERSONAS`, `AEGIS_TWIN_ROUNDS`, `AEGIS_MOCK_SPREAD` |
-| Approvals | `AEGIS_HITL_TRANSPORT`, `AEGIS_HITL_DIR`, `AEGIS_SLACK_WEBHOOK`, `AEGIS_SERVICENOW_*` |
+| Approvals | `AEGIS_HITL_TRANSPORT`, `AEGIS_HITL_DIR`, `AEGIS_HITL_STATE`, `AEGIS_SLACK_WEBHOOK`, `AEGIS_SERVICENOW_*` |
 | Response | `AEGIS_ENFORCEMENT_MODE`, `AEGIS_PROTECTED_TARGETS`, `AEGIS_WAF_*`, `AEGIS_SOAR_*`, `AEGIS_RECEIPTS`, `AEGIS_RECEIPTS_PATH` |
 | Agentic attackers | `AEGIS_AUTO_BLOCK` (`off` · `shadow` · `live`), `AEGIS_AUTO_BLOCK_MIN_CONF`, `AEGIS_AUTO_BLOCK_TTL`, `AEGIS_AUTO_BLOCK_MAX_PER_HOUR`, `AEGIS_FP_ALLOW`, `AEGIS_ADAPTIVE_MIN_RETRIES`, `AEGIS_ADAPTIVE_MAX_RETRY_S`, `AEGIS_AWS_WAF_RULE_GROUP` |
 | Intel | `AEGIS_CVE_INTEL`, `NVD_API_KEY`, `AEGIS_TI_CACHE`, `AEGIS_INTEL_MOCK`, `AEGIS_STACKS` |

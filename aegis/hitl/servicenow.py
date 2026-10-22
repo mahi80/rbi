@@ -52,8 +52,8 @@ class ServiceNowHITL(BaseHITL):
 
     def __init__(self, url: Optional[str] = None, *, user: Optional[str] = None, password: Optional[str] = None,
                  token: Optional[str] = None, table: Optional[str] = None, assignment_group: Optional[str] = None,
-                 transport: Optional[Transport] = None, timeout: float = 10.0):
-        super().__init__()
+                 transport: Optional[Transport] = None, timeout: float = 10.0, state_path: Optional[str] = None):
+        super().__init__(state_path=state_path)
         self.url = (url or os.environ.get("AEGIS_SERVICENOW_URL", "")).rstrip("/")
         self.user = user if user is not None else os.environ.get("AEGIS_SERVICENOW_USER", "")
         self.password = password if password is not None else os.environ.get("AEGIS_SERVICENOW_PASS", "")

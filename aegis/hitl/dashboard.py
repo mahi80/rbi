@@ -94,8 +94,9 @@ class DashboardHITL(BaseHITL):
         tier: str = TIER_DEFAULT,
         timeout: float = 5.0,
         transport: Optional[Transport] = None,
+        state_path: Optional[str] = None,
     ):
-        super().__init__()
+        super().__init__(state_path=state_path)
         self.dashboard_url = (dashboard_url or os.environ.get("ACP_DASHBOARD_URL", "")).rstrip("/")
         self.api_key = api_key if api_key is not None else os.environ.get("ACP_API_KEY", "")
         self.agent_name = agent_name or os.environ.get("ACP_AGENT_NAME", AGENT_NAME_DEFAULT)
