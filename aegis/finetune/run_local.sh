@@ -8,6 +8,7 @@
 #     PRESET=gemma3-4b bash aegis/finetune/run_local.sh      # the lighter, zero-plumbing model
 #     N=600 EPOCHS=3 bash aegis/finetune/run_local.sh
 #     DATA=~/aegis-runs/public-v1 MAX_ROWS=10000 EPOCHS=1 bash aegis/finetune/run_local.sh   # realistic public set, 1 h
+#     RESUME=1 DATA=... OUT=... bash aegis/finetune/run_local.sh                               # a run died: continue from its last checkpoint
 #
 # It trains on SYNTHETIC data (the pipeline scaffold) unless you point DATA at a real export.
 # A synthetic-trained model only proves the pipeline runs on your card; the numbers mean nothing
@@ -18,6 +19,7 @@ PRESET="${PRESET:-qwen3-8b}"
 N="${N:-600}"
 EPOCHS="${EPOCHS:-3}"
 MAX_ROWS="${MAX_ROWS:-0}"        # 0 = all rows; set e.g. 10000 for a 1-hour run on a 50k set
+RESUME="${RESUME:-}"             # RESUME=1 continues from the latest checkpoint-N under $OUT (same DATA + preset!)
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 VENV="${VENV:-$HOME/.venvs/aegis-ft}"
 RUNS="${RUNS:-$HOME/aegis-runs}"
@@ -85,7 +87,7 @@ say "plan"
 python -m aegis.finetune.train --data "$DATA" --preset "$PRESET" --allow-synthetic --dry-run
 
 say "train ($PRESET, QLoRA, $EPOCHS epochs) -> $OUT"
-python -m aegis.finetune.train --data "$DATA" --preset "$PRESET" --epochs "$EPOCHS" --max-rows "$MAX_ROWS" --allow-synthetic --out "$OUT"
+python -m aegis.finetune.train --data "$DATA" --preset "$PRESET" --epochs "$EPOCHS" --max-rows "$MAX_ROWS" --allow-synthetic --out "$OUT" ${RESUME:+--resume}
 
 say "gate (held-out eval: misses <= 5, 0 injection leaks)"
 python -m aegis.finetune.gate --adapter "$OUT" || true

@@ -120,8 +120,23 @@ def _train_unsloth(args, preset, train, val):  # pragma: no cover — needs a GP
                                         gradient_accumulation_steps=preset.grad_accum, num_train_epochs=args.epochs,
                                         learning_rate=args.lr, bf16=True, logging_steps=10, dataset_text_field="text",
                                         max_seq_length=preset.max_seq_len))
-    trainer.train()
+    trainer.train(resume_from_checkpoint=_resume_path(args))
     model.save_pretrained(args.out); tok.save_pretrained(args.out)
+
+
+def _resume_path(args):
+    """``--resume`` → the latest ``checkpoint-N`` under ``--out`` (or an explicit path); None otherwise."""
+    if not getattr(args, "resume", None):
+        return None
+    if args.resume not in ("auto", "latest", "1", "true"):
+        return args.resume
+    cps = sorted((p for p in Path(args.out).glob("checkpoint-*") if p.is_dir()),
+                 key=lambda p: int(p.name.split("-")[-1]) if p.name.split("-")[-1].isdigit() else -1)
+    if not cps:
+        print("  --resume: no checkpoint found under", args.out, "— starting fresh")
+        return None
+    print(f"  --resume: continuing from {cps[-1]}")
+    return str(cps[-1])
 
 
 def _train_peft(args, preset, train, val):  # pragma: no cover — needs a GPU
@@ -151,7 +166,7 @@ def _train_peft(args, preset, train, val):  # pragma: no cover — needs a GPU
                                                 gradient_accumulation_steps=preset.grad_accum, num_train_epochs=args.epochs,
                                                 learning_rate=args.lr, bf16=True, logging_steps=10,
                                                 gradient_checkpointing=True))
-    trainer.train()
+    trainer.train(resume_from_checkpoint=_resume_path(args))
     model.save_pretrained(args.out); tok.save_pretrained(args.out)
 
 
@@ -165,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--allow-synthetic", action="store_true", help="permit synthetic / public-corpus rows (not analyst-labelled)")
     ap.add_argument("--max-rows", type=int, default=0, help="train on a random subset of this size (0 = all)")
+    ap.add_argument("--resume", nargs="?", const="auto", default=None,
+                    help="continue from the latest checkpoint-N under --out (or a given checkpoint path)")
     ap.add_argument("--seed", type=int, default=7, help="seed for --max-rows sampling")
     ap.add_argument("--dry-run", action="store_true", help="print the plan and exit; no GPU needed")
     args = ap.parse_args(argv)
