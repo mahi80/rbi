@@ -55,6 +55,7 @@ from aegis.agents.wireless.agent import WirelessAgent
 from aegis.evolve import sync_from_env as sync_rules_from_env
 from aegis.governance import govern_soc
 from aegis.healing.pipeline import SelfHealingPipeline
+from aegis.edition import apply_edition
 from aegis.hitl import hitl_from_env, investigation_card
 from aegis.persist import sink_from_env
 
@@ -81,6 +82,7 @@ class Pipeline:
     primary_model: str = ""
     investigator: Any = None            # post-verdict async tier (AEGIS_INVESTIGATE=1), roadmap 2.4b / 2.5
     containment: Any = None             # re-walk after each approved action (roadmap 2.7); on with the investigator
+    edition: str = "full"               # external | soc | full (aegis.edition)
 
     @property
     def swarm_on(self) -> bool:
@@ -88,8 +90,9 @@ class Pipeline:
 
     def banner(self) -> str:
         g = self.governed
-        return (f"LLM backend: {self.primary_name} ({self.primary_model})"
-                + (f" — governed by ACP as {g.agent_code}" if g else "")
+        return (f"[{self.edition}] LLM backend: {self.primary_name} ({self.primary_model})"
+                + (f" — governed by ACP as {g.agent_code}" if g else " — ungoverned brain")
+                + f" — HITL {getattr(getattr(self.response, '_hitl', None), 'name', 'stdout')}"
                 + (f" — swarm on ({self.orch.max_workers} workers, {self.orch.max_seconds:.0f}s cap)"
                    if self.swarm_on else "")
                 + f" — connectors {self.connectors.mode}")
@@ -103,6 +106,7 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
     ``include_mock_intel`` seeds the IOC store with the built-in mock feed (demo default);
     the service reads ``AEGIS_INTEL_MOCK`` (default off) when it is not given.
     """
+    edition = apply_edition()                            # fills edition defaults, refuses contradictory config (fail fast)
     audit_path = Path(audit_path)
     if fresh and audit_path.exists():
         audit_path.unlink()
@@ -139,6 +143,7 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
     orch = swarm_from_env(orch, guard=governed.guard if governed else None, ioc_store=threat_intel.store)
     record = getattr(orch, "record", None)
     hitl = getattr(response, "_hitl", None)
+    logger.info("[service] %s; HITL transport: %s", edition.describe(), getattr(hitl, "name", "stdout"))
     # the async tier updates the HITL card in place (blast radius / plan / twin) once it finishes
     on_done = (lambda alert, chain, summary: hitl.attach_investigation(chain.alert_id, investigation_card(chain))) \
         if hitl is not None and hasattr(hitl, "attach_investigation") else None
@@ -149,7 +154,7 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
     return Pipeline(orch=orch, response=response, audit=audit, audit_path=audit_path, threat_intel=threat_intel,
                     connectors=connectors, receipt_log=receipt_log, persist_sink=persist_sink, governed=governed,
                     rules_report=rules_report, primary_name=primary.name, primary_model=primary.model,
-                    investigator=investigator, containment=containment)
+                    investigator=investigator, containment=containment, edition=edition.name)
 
 
 @dataclass

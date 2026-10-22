@@ -53,6 +53,49 @@ production-shape integration points for Splunk REST, ServiceNow,
 Slack, CERT-In, FS-ISAC, FIRST.org EPSS, CISA KEV, BioCatch, ONNX,
 Argo Rollouts, NetworkPolicy.
 
+## Editions — the SOC without the SDK
+
+The external SOC and the internal agent governance are two products on one codebase, separated by
+`AEGIS_EDITION`. A bank or company that only wants the detection agent runs **external**: nothing of
+ours in their code, no ACP dashboard, no `acp-sdk` import.
+
+| | `external` | `soc` | `full` (default) |
+|---|---|---|---|
+| Alert feeds (Sentinel / Splunk / WAF / EDR …) | ✅ | ✅ | ✅ |
+| Triage model, swarm, blast radius, min-cut plan, twin | ✅ | ✅ | ✅ |
+| WAF / SOAR connectors, shadow mode, receipts | ✅ | ✅ | ✅ |
+| Local hash-chained audit (`audit.jsonl`) | ✅ (authoritative) | ✅ | ✅ |
+| HITL approvals | ServiceNow or file queue (+ Slack notify) | dashboard (or ServiceNow / file) | dashboard |
+| ACP dashboard: cards, chains, shadow report, dataset, retrain promotion queue | — | ✅ | ✅ |
+| SOC brain itself governed under ACPGuard (`acp-sdk`) | — | — | ✅ |
+| SDK in the customer's own AI agents, Q37, Q rogue detectors | — | — | ✅ |
+| Q ↔ AEGIS bridge (`acp` source, intel → threat-impact scan) | — | — | ✅ |
+
+`aegis.edition.apply_edition()` runs first in `build_pipeline`: it fills the edition's defaults
+(`ACP_GOVERN`, `AEGIS_PERSIST`, `AEGIS_RULE_FEED`, `AEGIS_HITL_TRANSPORT`) and **refuses**
+contradictory config — `AEGIS_EDITION=external` with `ACP_DASHBOARD_URL`, `ACP_GOVERN=1`,
+`AEGIS_SOURCES=…,acp` or `AEGIS_HITL_TRANSPORT=dashboard` fails fast naming the variable, so a
+misconfigured external deployment can never quietly expect the console. A `soc`/`full` host
+without a dashboard URL is allowed but logged as degraded (stdout cards, no persistence).
+
+HITL transports (`AEGIS_HITL_TRANSPORT`): **`dashboard`** (`/api/approvals`), **`servicenow`**
+(`aegis/hitl/servicenow.py` — one incident per approval over the Table API; the analyst sets
+`u_aegis_decision` or resolves with an *Approved* close code; investigation lands in `work_notes`;
+`AEGIS_SERVICENOW_URL` + user/pass or token, `_TABLE`, `_ASSIGNMENT_GROUP`), **`file`**
+(`aegis/hitl/filequeue.py` — `cards.jsonl` out, `decisions.jsonl` in, optional
+`AEGIS_SLACK_WEBHOOK` notify; air-gapped friendly), **`stdout`** (the printed card). All share
+`aegis/hitl/base.py` (idempotent per alert/action/target, poll → execute approved via the response
+agent, card updated in place by the async tier). The external edition is proven by the
+`edition_external` fault-injection scenario and `test_edition_and_hitl_transports.py`.
+
+Minimal external install:
+
+```bash
+AEGIS_EDITION=external AEGIS_SOURCES=sentinel,waf AEGIS_HITL_TRANSPORT=servicenow \
+AEGIS_SERVICENOW_URL=https://bank.service-now.com AEGIS_SERVICENOW_TOKEN=… \
+LLM_BACKEND=local AEGIS_MODEL=<adapter> AEGIS_WAF_VENDOR=imperva … python -m aegis.service
+```
+
 ## Quick start
 
 ```bash

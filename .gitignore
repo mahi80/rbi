@@ -22,3 +22,7 @@ acp-sdk/dist/
 *.tfstate.backup
 .terraform/
 .terraform.lock.hcl
+
+# AEGIS runtime state (file HITL queue, ingest checkpoint)
+.aegis-hitl/
+.aegis-ingest.json
