@@ -6,7 +6,7 @@ import json
 
 from aegis.agents.orchestrator.walkers import BlastGraph, Edge, Investigator, MockTenant, investigate, run_walkers
 from aegis.agents.orchestrator.walkers.walk import seeds_from
-from aegis.agents.shared.evidence_chain import EvidenceChain
+from aegis.agents.shared.evidence_chain import EvidenceChain, EvidenceItem
 from aegis.eval.run import HERE
 
 
@@ -131,7 +131,7 @@ def test_investigate_attaches_plan_and_actions_under_hitl_policy():
 
 def test_q30_allowlist_includes_walkers():
     from aegis.governance import _walker_tools
-    assert set(_walker_tools()) == {"walker.identity", "walker.endpoint", "walker.network", "walker.cloud", "walker.data", "walker.transaction"}
+    assert set(_walker_tools()) >= {"walker.identity", "walker.endpoint", "walker.network", "walker.cloud", "walker.data", "walker.transaction"}
 
 
 # ---------------- 2.8b campaign context + 2.7 containment loop ----------------
@@ -217,3 +217,56 @@ def test_loop_on_decisions_only_fires_for_approved_executed():
                                 executed=NS(status="executed")),
                              NS(status="approved", alert_id=alert["id"], action_type="isolate", target="h", executed=NS(status="skipped"))])
     assert len(out) == 1 and out[0].action == "revoke_sessions"
+
+
+# ---------------- 2.9 attacker-simulation twin ----------------
+def test_twin_is_abstract_deterministic_and_governed():
+    from aegis.agents.orchestrator.walkers import Persona, simulate
+    from aegis.agents.orchestrator.walkers.twin import ARCHETYPES, MOVES, persona_from_evidence, run_twin
+    assert set(MOVES) == {"move", "escalate", "collect", "exfil", "persist", "wait"}            # fixed abstract vocabulary
+    g = BlastGraph(); g.seed("u1", "account")
+    g.add([Edge("u1", "holds_session", "s1", source="identity", b_type="session"),
+           Edge("s1", "lateral_to", "JMP-1", source="endpoint", b_type="jump_host"),
+           Edge("JMP-1", "connected_to", "cbs-db", source="network", b_type="core_banking_db"),
+           Edge("u1", "logged_on", "LT-1", source="endpoint", b_type="host"),
+           Edge("LT-1", "resolved", "young-domain", source="network", b_type="domain")])
+    ps = [Persona(f"p{i}", "apt_operator", "persist", .5, .8, ARCHETYPES["apt_operator"]["weights"]) for i in range(40)]
+    a = simulate(g, ps, rounds=6, seed=3); b = simulate(g, ps, rounds=6, seed=3)
+    assert a.to_dict() == b.to_dict() and a.crown_rate() > 0.3                                 # deterministic, reaches the crown
+    held = simulate(g, ps, rounds=6, seed=3, pending_cuts={"s1 -lateral_to-> JMP-1"})
+    assert held.crown_rate() < a.crown_rate()                                                # a pending cut holds futures
+    contained = simulate(g, ps, rounds=6, seed=3, contained={"s1"})
+    assert contained.crown_rate() == 0.0                                                     # a contained node ends the future
+    assert a.ranked_cuts()[0]["edge"] in ("u1 -holds_session-> s1", "s1 -lateral_to-> JMP-1", "JMP-1 -connected_to-> cbs-db")
+    # persona mix follows the evidence
+    import random
+    chain = EvidenceChain(alert_id="x", verdict="malicious", confidence=.9, investigated_by="t")
+    chain.evidence.append(EvidenceItem(source="t", signal="canary file modified, 4200 renames/min at high entropy", weight="high"))
+    mix = {}
+    for p in persona_from_evidence(chain, {}, 200, random.Random(1)):
+        mix[p.archetype] = mix.get(p.archetype, 0) + 1
+    assert max(mix, key=mix.get) == "ransomware_crew"
+    # governed: a blocked guard skips the twin, verdict untouched
+    class Guard:
+        def pre_tool_call(self, tool, meta): raise RuntimeError("paused")
+        def post_tool_call(self, tool, **kw): pass
+    rep = run_twin({"id": "x"}, chain, g, guard=Guard())
+    assert rep.personas == 0 and chain.metadata["twin"]["skipped"].startswith("governance") and chain.verdict == "malicious"
+
+
+def test_investigate_with_twin_reports_plan_effectiveness_and_reranks():
+    alert = _cases()[4]["alert"]
+    chain = EvidenceChain(alert_id=alert["id"], verdict="malicious", confidence=.9, investigated_by="t")
+    s = investigate(alert, chain, MockTenant(spread=.7), twin=True, twin_personas=60)
+    t = chain.metadata["twin"]
+    assert t["personas"] == 60 and 0 <= t["crown_rate"] <= 1 and t["persona_source"] == "evidence"
+    assert "with_plan" in t and t["plan_effectiveness"] is not None and 0 <= t["plan_effectiveness"] <= 1
+    assert t["plan_reranked"] and t["plan_reranked"][0]["order"] == 1
+    assert any(ev.source == "investigation.twin" for ev in chain.evidence) and chain.reasoning[-1].action == "simulate_twin"
+    assert chain.verdict == "malicious" and s["twin"]["crown_rate"] == t["crown_rate"]
+    assert not any(k in json.dumps(t).lower() for k in ("curl ", "powershell", "cmd.exe", "select "))   # a game over the graph, nothing operational
+
+
+def test_q30_allowlist_includes_twin():
+    from aegis.governance import _walker_tools
+    assert "twin.simulate" in _walker_tools()

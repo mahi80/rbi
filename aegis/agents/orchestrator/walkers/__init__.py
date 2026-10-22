@@ -28,8 +28,9 @@ from .investigation import Investigator, investigate
 from .loop import ContainmentLoop, LoopEntry
 from .mitigation import Plan, attach_plan, plan_mitigation
 from .sources import MockTenant, TelemetrySource
+from .twin import Persona, TwinReport, run_twin, simulate
 from .walk import DEFAULT_WALKERS, Walker, run_walkers
 
 __all__ = ["BlastGraph", "ContainmentLoop", "DEFAULT_WALKERS", "Edge", "EventStore", "Investigator", "LoopEntry", "MockTenant", "Node", "TelemetrySource",
            "attach_campaign_context", "campaign_summary",
-           "Plan", "Walker", "attach_plan", "investigate", "plan_mitigation", "run_walkers"]
+           "Persona", "Plan", "TwinReport", "Walker", "attach_plan", "investigate", "plan_mitigation", "run_twin", "run_walkers", "simulate"]
