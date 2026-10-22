@@ -1,8 +1,7 @@
-"""WAF consumer — Imperva (Cloud WAF / SecureSphere) and F5 ASM / Advanced WAF.
+"""WAF consumer — Imperva, F5 ASM, Cloudflare, AWS WAF, Azure WAF (Front Door / App Gateway).
 
-Both products export attack events as syslog lines; this consumer reads
-those lines from a file, a socket-fed spool, or any iterable and yields
-AEGIS perimeter alerts. Three wire formats are understood:
+Reads exported attack events from a file (plain or ``.gz``), a socket-fed
+spool, or any iterable and yields AEGIS perimeter alerts. Wire formats:
 
     CEF          "CEF:0|Vendor|Product|Version|SignatureId|Name|Severity|k=v k=v ..."
                  Imperva Cloud WAF ("Incapsula|SIEMintegration"), Imperva
@@ -10,7 +9,15 @@ AEGIS perimeter alerts. Three wire formats are understood:
     F5 ASM kv    F5's default remote-logging profile: 'attack_type="...",
                  ip_client="1.2.3.4",request="GET /x HTTP/1.1",uri="/x",...'
     JSON lines   one event object per line (Imperva API exports, F5 JSON
-                 logging profile).
+                 logging profile), plus the cloud WAFs' native log records:
+                   Cloudflare  Logpush ``firewall_events`` (``ClientIP``, ``RayID``, ``Source`` …)
+                               and GraphQL ``firewallEventsAdaptive`` (``clientIP``, ``rayName`` …)
+                   AWS WAF     WAFv2 logs from S3 / Firehose / CloudWatch (``httpRequest``,
+                               ``terminatingRuleId``, ``terminatingRuleMatchDetails``, ``labels``)
+                   Azure WAF   diagnostic records — ``FrontDoorWebApplicationFirewallLog`` and
+                               ``ApplicationGatewayFirewallLog`` — nested (``properties``) or the
+                               flattened Log Analytics ``AzureDiagnostics`` columns (``clientIP_s`` …);
+                               an Event Hub / storage blob ``{"records": [...]}`` line is expanded.
 
 Field mapping is table-driven per vendor so new keys are one line each;
 the untouched event is kept under ``raw`` for the specialist's evidence.
@@ -20,6 +27,7 @@ Phase 1) is where the vendor APIs live; ingestion stays a passive reader.
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import re
@@ -117,6 +125,151 @@ def parse_f5_kv(line: str) -> Optional[dict]:
     return {k: v.replace('\\"', '"') for k, v in pairs}
 
 
+def _expand(line: str) -> Iterator[str]:
+    """Azure Event Hub / storage-blob lines wrap many records: ``{"records": [...]}``."""
+    if line.lstrip().startswith('{"records"'):
+        try:
+            recs = json.loads(line).get("records")
+        except (ValueError, AttributeError):
+            recs = None
+        if isinstance(recs, list):
+            for r in recs:
+                if isinstance(r, dict):
+                    yield json.dumps(r)
+            return
+    yield line
+
+
+def _severity_hint(alert: dict) -> str:
+    text = f"{alert.get('attack_type', '')} {alert.get('signature', '')}".lower()
+    for key, sev in _ATTACK_SEVERITY_HINT.items():
+        if key in text:
+            return sev
+    return "medium"
+
+
+# ------------------------------------------------------------ cloud WAFs --
+
+_CF_SOURCE_ATTACK = {
+    "waf": "managed WAF rule", "firewallmanaged": "managed WAF rule", "firewallcustom": "custom firewall rule",
+    "firewallrules": "custom firewall rule", "ratelimit": "rate limit", "bic": "browser integrity check",
+    "securitylevel": "IP reputation", "uablock": "user-agent block", "ip": "IP access rule",
+    "iprange": "IP access rule", "asn": "ASN access rule", "country": "country access rule",
+    "botfight": "bot", "botmanagement": "bot", "dlp": "data loss prevention", "l7ddos": "ddos",
+    "apishield": "API schema violation", "hot": "hotlink protection", "validation": "invalid request",
+}
+_AWS_CONDITION = {"SQL_INJECTION": "sql injection", "XSS": "xss", "REGEX": "regex match",
+                  "SIZE_CONSTRAINT": "oversized request", "GEO_MATCH": "geo block", "IP_MATCH": "IP set match",
+                  "RATE_BASED": "rate limit", "LABEL_MATCH": "label match"}
+
+
+def _cf_attack(source: str, description: str, scores: dict) -> str:
+    if description:
+        return description
+    worst = min(((v, k) for k, v in scores.items() if isinstance(v, (int, float)) and v > 0), default=None)
+    if worst and worst[0] <= 20:
+        return {"sqli": "sql injection", "xss": "xss", "rce": "remote code execution"}.get(worst[1], "WAF attack score")
+    return _CF_SOURCE_ATTACK.get(source.lower(), source or "Cloudflare security event")
+
+
+def _cloudflare(obj: dict) -> Optional[tuple[dict, Any]]:
+    # Logpush firewall_events / http_requests (PascalCase) or GraphQL firewallEventsAdaptive (camelCase)
+    if not (("RayID" in obj or "rayName" in obj or "OriginatorRayID" in obj)
+            and ("ClientIP" in obj or "clientIP" in obj)):
+        return None
+    g = lambda *ks: next((obj[k] for k in ks if obj.get(k) not in (None, "")), "")  # noqa: E731
+    source = str(g("Source", "source"))
+    scores = {"sqli": obj.get("WAFSQLiAttackScore"), "xss": obj.get("WAFXSSAttackScore"),
+              "rce": obj.get("WAFRCEAttackScore")}
+    path, query = str(g("ClientRequestPath", "clientRequestPath", "ClientRequestURI")), str(g("ClientRequestQuery", "clientRequestQuery"))
+    alert = {
+        "source": "Cloudflare WAF", "source_ip": g("ClientIP", "clientIP"),
+        "url": path + (query if query.startswith("?") or not query else "?" + query),
+        "host": g("ClientRequestHost", "clientRequestHTTPHost"),
+        "http_method": g("ClientRequestMethod", "clientRequestHTTPMethodName") or "GET",
+        "user_agent": g("ClientRequestUserAgent", "userAgent"),
+        "geo": g("ClientCountry", "clientCountryName", "clientCountry"),
+        "action": g("Action", "action", "SecurityAction"),
+        "signature": g("RuleID", "ruleId", "SecurityRuleID"),
+        "rule_source": source,
+        "attack_type": _cf_attack(source, str(g("Description", "description", "SecurityRuleDescription")), scores),
+        "timestamp": g("Datetime", "datetime", "EdgeStartTimestamp"),
+        "asn": g("ClientASN", "clientAsn"),
+    }
+    if isinstance(obj.get("WAFAttackScore"), (int, float)):
+        alert["waf_attack_score"] = obj["WAFAttackScore"]
+        if 0 < obj["WAFAttackScore"] <= 20:
+            alert["severity"] = "high"
+    return {k: v for k, v in alert.items() if v not in (None, "")}, g("RayID", "rayName")
+
+
+def _aws(obj: dict) -> Optional[tuple[dict, Any]]:
+    req = obj.get("httpRequest")
+    if not (isinstance(req, dict) and "clientIp" in req and ("webaclId" in obj or "terminatingRuleId" in obj)):
+        return None
+    headers = {str(h.get("name", "")).lower(): h.get("value") for h in req.get("headers") or [] if isinstance(h, dict)}
+    details = obj.get("terminatingRuleMatchDetails") or []
+    cond = next((d.get("conditionType") for d in details if isinstance(d, dict) and d.get("conditionType")), "")
+    labels = [str(lb.get("name", "")) for lb in obj.get("labels") or [] if isinstance(lb, dict)]
+    rule = str(obj.get("terminatingRuleId") or "")
+    if cond:
+        attack = _AWS_CONDITION.get(cond, cond.lower())
+    elif any("sqli" in lb.lower() for lb in labels):
+        attack = "sql injection"
+    elif any("xss" in lb.lower() or "crosssitescripting" in lb.lower() for lb in labels):
+        attack = "xss"
+    elif obj.get("terminatingRuleType") == "RATE_BASED":
+        attack = "rate limit"
+    else:
+        attack = rule or "AWS WAF rule"
+    args = str(req.get("args") or "")
+    alert = {
+        "source": "AWS WAF", "source_ip": req.get("clientIp"), "geo": req.get("country"),
+        "url": str(req.get("uri") or "") + (f"?{args}" if args else ""), "http_method": req.get("httpMethod") or "GET",
+        "host": headers.get("host"), "user_agent": headers.get("user-agent"),
+        "action": obj.get("action"), "signature": rule, "attack_type": attack,
+        "matched_data": ",".join(str(x) for d in details if isinstance(d, dict) for x in (d.get("matchedData") or []))[:500],
+        "labels": labels[:20] or None, "web_acl": str(obj.get("webaclId") or "").rsplit("/", 2)[-2:][0] or None,
+        "timestamp": obj.get("timestamp"),
+    }
+    return {k: v for k, v in alert.items() if v not in (None, "")}, req.get("requestId") or obj.get("timestamp")
+
+
+def _azure(obj: dict) -> Optional[tuple[dict, Any]]:
+    cat = str(obj.get("category") or obj.get("Category") or "")
+    flat = "clientIP_s" in obj or "clientIp_s" in obj
+    if not (cat in ("FrontDoorWebApplicationFirewallLog", "ApplicationGatewayFirewallLog") or flat):
+        return None
+    props = obj.get("properties") if isinstance(obj.get("properties"), dict) else {}
+    g = lambda *ks: next((src[k] for src in (props, obj) for k in ks if src.get(k) not in (None, "")), "")  # noqa: E731
+    details = props.get("details") if isinstance(props.get("details"), dict) else {}
+    appgw = cat == "ApplicationGatewayFirewallLog" or "ruleSetType" in props or "ruleSetType_s" in obj
+    msg = str(details.get("msg") or details.get("message") or g("message", "Message", "details_msg_s", "details_message_s"))
+    rule = str(g("ruleName", "ruleId", "ruleName_s", "ruleId_s"))
+    attack = msg or rule or "Azure WAF rule"
+    if "sqli" in rule.lower() or "sql" in msg.lower():
+        attack = msg or "sql injection"
+    alert = {
+        "source": "Azure App Gateway WAF" if appgw else "Azure Front Door WAF",
+        "source_ip": g("clientIP", "clientIp", "clientIP_s", "clientIp_s"),
+        "url": g("requestUri", "requestUri_s"), "host": g("host", "hostname", "host_s", "hostname_s"),
+        "action": g("action", "action_s"), "signature": rule, "attack_type": attack,
+        "policy": g("policy", "policyId", "policy_s", "policyId_s"),
+        "matched_data": str(details.get("data") or g("details_data_s"))[:500],
+        "timestamp": g("time", "TimeGenerated"),
+    }
+    vendor_id = g("trackingReference", "transactionId", "trackingReference_s", "transactionId_g")
+    return {k: v for k, v in alert.items() if v not in (None, "")}, vendor_id
+
+
+def _cloud_normalize(obj: dict) -> Optional[tuple[dict, Any]]:
+    for fn in (_cloudflare, _aws, _azure):
+        out = fn(obj)
+        if out is not None:
+            return out
+    return None
+
+
 class WafConsumer(BaseConsumer):
     name = "waf"
 
@@ -130,14 +283,16 @@ class WafConsumer(BaseConsumer):
         if lines is not None:
             for ln in lines:
                 if ln and ln.strip():
-                    yield ln.rstrip("\n")
+                    yield from _expand(ln.rstrip("\n"))
             return
         if path is None:
             raise ValueError("WafConsumer.fetch needs lines= or path=")
-        with Path(path).open("r", encoding="utf-8", errors="replace") as fh:
+        p = Path(path)
+        opener = gzip.open if p.suffix == ".gz" else open
+        with opener(p, "rt", encoding="utf-8", errors="replace") as fh:
             for ln in fh:
                 if ln.strip():
-                    yield ln.rstrip("\n")
+                    yield from _expand(ln.rstrip("\n"))
 
     # --------------------------------------------------------- normalize --
 
@@ -183,6 +338,13 @@ class WafConsumer(BaseConsumer):
     def _from_json(self, obj: dict) -> Optional[dict]:
         if not isinstance(obj, dict):
             return None
+        cloud = _cloud_normalize(obj)
+        if cloud is not None:
+            alert, vendor_id = cloud
+            alert["severity"] = normalize_severity(alert.get("severity") or _severity_hint(alert))
+            alert["id"] = self._make_id(alert, vendor_id)
+            alert["raw"] = obj
+            return self._finish(alert)
         src = str(obj.get("vendor") or obj.get("product") or obj.get("source") or "").lower()
         source = "F5 ASM" if "f5" in src else "Imperva WAF" if ("imperva" in src or "incapsula" in src) else (obj.get("source") or "WAF")
         alert = self._map(obj, _JSON_MAP, source=str(source))

@@ -15,7 +15,7 @@ agents (`full`).
   bank telemetry                         AEGIS                                      people / vendors
   ─────────────                          ─────                                      ────────────────
   Sentinel · Splunk ─┐
-  Imperva · F5 WAF ──┤   ingest ─► campaign context ─► triage ─┬─► fast paths: honeytoken / canary,
+  WAF (5 vendors) ───┤   ingest ─► campaign context ─► triage ─┬─► fast paths: honeytoken / canary,
   Okta · EDR · CBS ──┤   (dedupe,     (what this source            │    control-plane fact (Q37, pause)
   ACP governance ────┘    checkpoint)  did in the last 30 min)     │
      events (full)                                                 ▼
@@ -91,10 +91,10 @@ bank gives you anything:
 
 | Onboarding step | Real | Sandbox stand-in |
 |---|---|---|
-| Alert feed | `AEGIS_SOURCES=sentinel,waf,splunk` | `AEGIS_SOURCES=sample`, or `WAF_EVENT_FILE=aegis/ingest/fixtures/waf_events.log` with `waf`, or the real-shape Log Analytics fixture in `aegis/ingest/fixtures/` |
+| Alert feed | `AEGIS_SOURCES=sentinel,waf,splunk` | `AEGIS_SOURCES=sample`, or `WAF_EVENT_FILE=aegis/ingest/fixtures/waf_events.log` (or `cloud_waf_events.jsonl`) with `waf`, or the real-shape Log Analytics fixture in `aegis/ingest/fixtures/` |
 | Topology for the blast radius | a `TelemetrySource` adapter over Okta / EDR / NetFlow / CBS | `MockTenant` (deterministic world; `AEGIS_MOCK_SPREAD` sets how compromised it looks) |
 | Approvals | ServiceNow / dashboard | `AEGIS_HITL_TRANSPORT=file` (append decisions by hand) |
-| WAF / SOAR | Imperva · F5 · XSOAR · Sentinel playbooks | `AEGIS_WAF_VENDOR=mock`, `AEGIS_SOAR_VENDOR=mock` — the *real* connector classes against stateful fakes with 429 / 5xx / dropped connections |
+| WAF / SOAR | Imperva · F5 · Cloudflare · AWS WAF · Azure WAF · XSOAR · Sentinel playbooks | `AEGIS_WAF_VENDOR=mock` (Imperva), `mock-cloudflare`, `mock-aws`, `mock-azure`; `AEGIS_SOAR_VENDOR=mock` — the *real* connector classes against stateful fakes with 429 / 5xx / dropped connections, lock-token and etag races, bad signatures |
 | Shadow window | two weeks of real receipts | `python -m aegis.shadow report --receipts aegis/_receipts.jsonl --audit aegis/_audit_log.jsonl` |
 | Model | the fine-tuned adapter | `LLM_BACKEND=mock` (deterministic) or `LLM_BACKEND=local AEGIS_MODEL=<adapter>` |
 | ACP console | `ACP_DASHBOARD_URL` | run the dashboard locally (see the repo-root README, WSL notes) with `AEGIS_EDITION=soc` |
@@ -235,7 +235,7 @@ The onboarding order, with what the bank provides at each step.
 |---|---|---|
 | `sentinel` | Log Analytics query over `SecurityAlert`, entity graph folded into user / host / IP / url / process / hash | `SENTINEL_WORKSPACE_ID`, `_TENANT_ID`, `_CLIENT_ID`, `_CLIENT_SECRET`, optional `SENTINEL_KQL`, `SENTINEL_TIMESPAN` |
 | `splunk` | REST export search | `SPLUNK_URL`, `SPLUNK_TOKEN`, `AEGIS_SPLUNK_SEARCH` |
-| `waf` | Imperva / F5 ASM export: CEF, F5 key=value, JSON lines | `WAF_EVENT_FILE` |
+| `waf` | Imperva / F5 ASM (CEF, F5 key=value, JSON lines); Cloudflare Logpush `firewall_events` and GraphQL `firewallEventsAdaptive`; AWS WAFv2 logs (S3 / Firehose / CloudWatch); Azure Front Door and App Gateway WAF diagnostics, nested or flattened `AzureDiagnostics`, Event Hub `{"records": […]}`; plain or `.gz` | `WAF_EVENT_FILE` |
 | `acp` | ACP governance events (full edition) | `ACP_DASHBOARD_URL`, `ACP_API_KEY` |
 | `sample` | built-in alerts | — |
 
@@ -256,10 +256,32 @@ detection on the web tier.
 ```
 AEGIS_WAF_VENDOR=imperva   AEGIS_WAF_SITE_ID  AEGIS_WAF_API_ID  AEGIS_WAF_API_KEY  [AEGIS_WAF_RATE_LIMIT]
 AEGIS_WAF_VENDOR=f5        AEGIS_WAF_URL  AEGIS_WAF_POLICY_ID  AEGIS_WAF_USER/PASS or AEGIS_WAF_TOKEN
+AEGIS_WAF_VENDOR=cloudflare AEGIS_CF_API_TOKEN  AEGIS_CF_ZONE_ID (or AEGIS_CF_ACCOUNT_ID for account-wide rules)
+                           [AEGIS_WAF_RATE_LIMIT  AEGIS_CF_RATE_PERIOD  AEGIS_CF_MITIGATION_TIMEOUT]
+AEGIS_WAF_VENDOR=aws       AEGIS_AWS_REGION  AEGIS_AWS_WAF_IPSETS="block=<name>/<id>,challenge=<name>/<id>,throttle=<name>/<id>"
+                           [AEGIS_AWS_WAF_SCOPE=REGIONAL|CLOUDFRONT]  keys: AEGIS_AWS_ACCESS_KEY_ID/_SECRET_ACCESS_KEY, AWS_* or instance role
+AEGIS_WAF_VENDOR=azure     AEGIS_AZURE_SUBSCRIPTION_ID  AEGIS_AZURE_RESOURCE_GROUP  AEGIS_AZURE_WAF_POLICY
+                           [AEGIS_AZURE_WAF_FLAVOR=frontdoor|appgw  AEGIS_AZURE_WAF_PRIORITY=10  AEGIS_AZURE_WAF_ACTIONS]
+                           auth: AEGIS_AZURE_TENANT_ID/_CLIENT_ID/_CLIENT_SECRET, AEGIS_AZURE_TOKEN, or managed identity (azure-identity)
 AEGIS_SOAR_VENDOR=xsoar    AEGIS_SOAR_URL  AEGIS_SOAR_API_KEY  AEGIS_SOAR_PLAYBOOKS="isolate=Isolate-Host,isolate.undo=Release-Host"
 AEGIS_SOAR_VENDOR=sentinel AEGIS_SOAR_PLAYBOOKS="revoke_sessions=<Logic App trigger URL>"
 AEGIS_ENFORCEMENT_MODE=shadow   AEGIS_PROTECTED_TARGETS="cbs-db,swift-gw,dc-*"
 ```
+
+How each WAF is bound:
+
+| WAF | Reads (ingest) | Acts (connector) | What AEGIS owns on the vendor side | Least privilege |
+|---|---|---|---|---|
+| Imperva | CEF / JSON export | block, challenge, throttle | one site rule per (action, IP) | API id with site rule edit |
+| F5 BIG-IP AWAF | CEF / key=value / JSON | block | one ASM IP-address exception per IP | ASM policy editor |
+| Cloudflare | Logpush / GraphQL | block, managed challenge (IP Access Rules); throttle (rule in the zone's `http_ratelimit` ruleset) | individual rules, noted `aegis …`; a rule that already existed is never deleted | token: Firewall Services Edit (+ Zone WAF Edit for throttle) |
+| AWS WAF | WAFv2 logs | whatever rule the bank points at each IP set (block / CAPTCHA / challenge / rate-based) | **membership only** of the IP sets in `AEGIS_AWS_WAF_IPSETS` — the WebACL stays the bank's | `wafv2:GetIPSet` + `wafv2:UpdateIPSet` on those sets |
+| Azure Front Door / App Gateway WAF | diagnostic logs | block, JSChallenge, rate limit | three custom rules (`aegisblock`, `aegischallenge`, `aegisthrottle`) — created on first use, removed when empty; the bank's rules are carried through every PUT untouched | custom role with read/write on that one policy |
+
+Concurrency is handled the vendor's way (AWS `LockToken`, Azure `etag`/`If-Match`, both re-read
+and retry), so AEGIS and an analyst editing the same list do not overwrite each other. The AWS
+signer is checked against AWS's published SigV4 example and botocore. API field names follow
+the public docs; the first real-tenant run may need a field renamed.
 
 After two weeks, `python -m aegis.shadow report` lists what is ready to go live, lowest blast
 radius first.
@@ -375,7 +397,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | `agents/deception/` | honeytokens, per-stack canaries |
 | `agents/threat_intel/` | IOC store and feeds, KEV / NVD / EPSS, publisher to the dashboard |
 | `agents/vuln_discovery/` | dependency, config, code, supply-chain, client-exposure scans |
-| `agents/response/` | response agent, connectors (WAF, SOAR, mock tenants), receipts |
+| `agents/response/` | response agent, connectors (Imperva / F5 in `waf.py`, Cloudflare / AWS / Azure in `cloud_waf.py`, SigV4 + Azure AD in `cloud_auth.py`, SOAR, mock tenants), receipts |
 | `agents/shared/` | evidence chain, audit log, LLM clients, PII tokenizer, injection defense, observability |
 | `hitl/` | approval transports (dashboard, ServiceNow, file) and the investigation card |
 | `governance.py` | the SOC brain under ACPGuard |

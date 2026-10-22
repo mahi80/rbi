@@ -18,6 +18,7 @@ from ..mobile.agent import MobileAgent
 from ..perimeter.agent import PerimeterAgent
 from ..transaction.agent import TransactionAgent
 from ..wireless.agent import WirelessAgent
+from ..shared.targets import resolve_action_targets
 from ..shared.audit import AuditLog
 from ..shared.evidence_chain import (
     EvidenceChain,
@@ -168,7 +169,13 @@ class SOCOrchestrator:
         """Seal a chain: attach the scrubbed alert snapshot (dataset capture,
         roadmap 3.2) and append it to the hash-chained audit log. The swarm
         calls this again after enrichment, so the persisted chain is the one
-        the ResponseAgent acted on."""
+        the ResponseAgent acted on. Symbolic action targets (``block -> source_ip``) are
+        resolved to the alert's values first, so the audit row, the HITL card and the
+        connector all carry the same concrete target."""
+        try:
+            resolve_action_targets(chain, alert)
+        except Exception as e:  # noqa: BLE001 — an unresolved target parks for a human; never drop the chain
+            logger.warning("[orchestrator] target resolution failed for %s: %s", chain.alert_id, str(e)[:120])
         dataset_capture.attach(chain, alert)
         return self._audit.append(chain)
 

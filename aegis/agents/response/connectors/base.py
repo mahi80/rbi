@@ -324,7 +324,7 @@ class ConnectorRegistry:
 def registry_from_env(on_receipt: Iterable[Callable[[str, Receipt], Any]] = ()) -> ConnectorRegistry:
     """Build the registry from env (roadmap 1.2):
 
-    - ``AEGIS_WAF_VENDOR``  = imperva | f5 | mock   → WAF connector (block / challenge / throttle on IPs)
+    - ``AEGIS_WAF_VENDOR``  = imperva | f5 | cloudflare | aws | azure | mock | mock-<cloud> → WAF connector (block / challenge / throttle on IPs)
     - ``AEGIS_SOAR_VENDOR`` = xsoar | sentinel | mock → playbook connector for the actions in ``AEGIS_SOAR_PLAYBOOKS``
     - ``AEGIS_ENFORCEMENT_MODE`` = shadow (default) | live — shadow makes every vendor connector dry-run
 
