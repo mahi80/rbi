@@ -227,7 +227,11 @@ class GemmaClient(LLMClient):
     name = "gemma"
 
     def __init__(self, model: str = "google/gemma-2-9b-it",
-                 device: str = "cuda", dtype: str = "bfloat16"):
+                 device: str = "cuda", dtype: str = "bfloat16", load_4bit: bool | None = None):
+        """``model`` is a HF id, a local snapshot, or a **LoRA adapter directory** written by
+        ``aegis.finetune.train`` (detected by ``adapter_config.json``: the base model named inside
+        it is loaded and the adapter applied with peft). ``AEGIS_LOCAL_4BIT=1`` (default when
+        bitsandbytes is installed) loads the base in 4-bit nf4 so an 8B model fits a 12 GB card."""
         try:
             from transformers import AutoTokenizer, AutoModelForCausalLM
             import torch
@@ -237,28 +241,55 @@ class GemmaClient(LLMClient):
                 "Install: pip install transformers torch  "
                 "(plus the model weights via HF_HOME or a pre-pulled snapshot)"
             ) from exc
+        import json as _json
+        import os as _os
+        from pathlib import Path as _Path
         self.model = model
-        self._tokenizer = AutoTokenizer.from_pretrained(model)
-        self._model = AutoModelForCausalLM.from_pretrained(
-            model, torch_dtype=getattr(torch, dtype), device_map=device,
-        )
+        adapter = None
+        cfg = _Path(model) / "adapter_config.json"
+        base = model
+        if cfg.exists():
+            adapter = model
+            base = _json.loads(cfg.read_text()).get("base_model_name_or_path") or model
+        if load_4bit is None:
+            env = _os.environ.get("AEGIS_LOCAL_4BIT")
+            load_4bit = (env not in ("0", "false", "no")) if env is not None else self._have("bitsandbytes")
+        kw = {"device_map": device}
+        if load_4bit and self._have("bitsandbytes"):
+            from transformers import BitsAndBytesConfig
+            kw["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                                                           bnb_4bit_compute_dtype=getattr(torch, dtype),
+                                                           bnb_4bit_use_double_quant=True)
+        else:
+            kw["torch_dtype"] = getattr(torch, dtype)
+        self._tokenizer = AutoTokenizer.from_pretrained(adapter or base)
+        self._model = AutoModelForCausalLM.from_pretrained(base, **kw)
+        if adapter:
+            from peft import PeftModel
+            self._model = PeftModel.from_pretrained(self._model, adapter)
+        self._model.eval()
         self._device = device
+        self.adapter = adapter
+        self.base_model = base
+
+    @staticmethod
+    def _have(mod: str) -> bool:
+        import importlib.util
+        return importlib.util.find_spec(mod) is not None
 
     def complete(self, system: str, user: str, max_tokens: int = 2048) -> LLMResponse:
-        # Use Gemma's chat template (system + user roles)
-        messages = [
-            {"role": "user", "content": f"{system}\n\n---\n\n{user}"},
-        ]
-        prompt = self._tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True,
-        )
-        inputs = self._tokenizer(prompt, return_tensors="pt").to(self._device)
+        import torch
+        # same rendering as training and the gate: single user turn, non-thinking mode when the
+        # template supports it (Qwen3 otherwise burns the budget on a <think> block)
+        from aegis.finetune.gate import _THINK, render_prompt
+        messages = [{"role": "user", "content": f"{system}\n\n---\n\n{user}"}]
+        prompt = render_prompt(self._tokenizer, messages, add_generation_prompt=True)
+        inputs = self._tokenizer(prompt, return_tensors="pt").to(self._model.device)
         n_in = inputs.input_ids.shape[-1]
-        out = self._model.generate(
-            **inputs, max_new_tokens=max_tokens,
-            do_sample=False, temperature=1.0,
-        )
+        with torch.no_grad():
+            out = self._model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
         text = self._tokenizer.decode(out[0][n_in:], skip_special_tokens=True)
+        text = _THINK.sub("", text).strip()
         return LLMResponse(
             text=text, model=self.model,
             input_tokens=int(n_in),
@@ -1323,9 +1354,10 @@ def get_client(
     inner: LLMClient
     if pref == "mock":
         inner = MockClient()
-    elif pref == "gemma":
+    elif pref in ("gemma", "local"):
+        # AEGIS_MODEL may name a HF id, a local snapshot or a fine-tuned LoRA adapter directory
         try:
-            inner = GemmaClient(model=model or "google/gemma-2-9b-it")
+            inner = GemmaClient(model=model or os.environ.get("AEGIS_MODEL") or "google/gemma-2-9b-it")
         except Exception as exc:  # noqa: BLE001
             _log.warning("GemmaClient unavailable (%s) — falling back to mock", exc)
             inner = MockClient()

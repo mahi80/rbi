@@ -7,7 +7,7 @@ Pipeline (one place each):
     gate.py   run the held-out eval cases through the tuned model; misses must beat the baseline
 
 The tuned model slots into AEGIS as the triage first-pass behind the frontier judge:
-``LLM_BACKEND=gemma`` with ``AEGIS_MODEL=<adapter>`` already resolves to the local backend.
+``LLM_BACKEND=local`` with ``AEGIS_MODEL=<adapter dir>`` loads the base named in ``adapter_config.json`` + the LoRA adapter (4-bit by default when bitsandbytes is present) in the service.
 """
 
 from .config import PRESETS, Preset, preset_for_vram

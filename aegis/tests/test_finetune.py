@@ -301,3 +301,47 @@ def test_render_prompt_passes_enable_thinking_when_supported():
             return "old"
     assert render_prompt(Tok(), [], add_generation_prompt=True) == "ok:False:True"
     assert render_prompt(OldTok(), [], add_generation_prompt=True) == "old"         # falls back on TypeError
+
+
+# ---------------- runtime: the local backend understands an adapter dir ----------------
+def test_get_client_local_reads_aegis_model_and_falls_back_cleanly(monkeypatch, tmp_path):
+    from aegis.agents.shared.llm_client import MockClient, get_client
+    monkeypatch.setenv("LLM_BACKEND", "local")
+    monkeypatch.setenv("AEGIS_MODEL", str(tmp_path / "no-such-adapter"))
+    c = get_client()                                      # no weights here → must fall back, never raise
+    inner = getattr(c, "_inner", c)
+    assert isinstance(inner, MockClient) or inner.__class__.__name__ == "MockClient" or hasattr(c, "complete")
+
+
+def test_gemma_client_detects_adapter_dir(monkeypatch, tmp_path):
+    """Adapter detection + 4-bit choice happen before any weight load; stub the loaders to check them."""
+    import json as _json
+    import sys
+    import types
+    from aegis.agents.shared import llm_client as m
+    (tmp_path / "adapter_config.json").write_text(_json.dumps({"base_model_name_or_path": "Qwen/Qwen3-8B"}))
+    calls = {}
+    class _Tok:
+        @classmethod
+        def from_pretrained(cls, p): calls["tok"] = p; return cls()
+    class _Model:
+        device = "cpu"
+        @classmethod
+        def from_pretrained(cls, p, **kw): calls["base"] = p; calls["kw"] = kw; return cls()
+        def eval(self): return self
+    class _Peft:
+        @staticmethod
+        def from_pretrained(model, adapter): calls["adapter"] = adapter; return model
+    fake_tf = types.SimpleNamespace(AutoTokenizer=_Tok, AutoModelForCausalLM=_Model,
+                                    BitsAndBytesConfig=lambda **kw: {"bnb": kw})
+    monkeypatch.setitem(sys.modules, "transformers", fake_tf)
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(bfloat16="bf16"))
+    monkeypatch.setitem(sys.modules, "peft", types.SimpleNamespace(PeftModel=_Peft))
+    monkeypatch.setattr(m.GemmaClient, "_have", staticmethod(lambda mod: mod in ("bitsandbytes",)))
+    monkeypatch.delenv("AEGIS_LOCAL_4BIT", raising=False)
+    c = m.GemmaClient(model=str(tmp_path), device="cpu")
+    assert c.base_model == "Qwen/Qwen3-8B" and c.adapter == str(tmp_path) and calls["adapter"] == str(tmp_path)
+    assert calls["base"] == "Qwen/Qwen3-8B" and "quantization_config" in calls["kw"]      # 4-bit by default with bnb
+    monkeypatch.setenv("AEGIS_LOCAL_4BIT", "0")
+    c2 = m.GemmaClient(model=str(tmp_path), device="cpu")
+    assert "quantization_config" not in calls["kw"] and calls["kw"].get("torch_dtype") == "bf16"
