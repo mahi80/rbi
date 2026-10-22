@@ -1,8 +1,14 @@
 """Build the configured alert sources from the environment.
 
-    AEGIS_SOURCES   comma list of: sample | splunk | sentinel | waf   (default: sample)
+    AEGIS_SOURCES   comma list of: sample | splunk | sentinel | waf | acp | stream | eventhub   (default: sample)
     AEGIS_CHECKPOINT  path of the JSON checkpoint file (default: ./.aegis-ingest.json)
     WAF_EVENT_FILE  path of the WAF syslog/JSON export to read (for source "waf")
+
+``stream`` drains what the push receiver (``http_push.py``, ``AEGIS_INGEST_HTTP=1``) and the
+Event Hub reader (``eventhub.py``, source ``eventhub``) have queued; it is added automatically
+whenever one of those receivers is running, so ``AEGIS_SOURCES`` need not name it. The
+receivers themselves are started once by the service (``aegis.service.build_pipeline``), not
+here — this function runs every cycle.
 
 Each entry is ``(name, iterator_of_alerts)``; a misconfigured source is
 reported and skipped, never fatal — the demo stream is always available.
@@ -48,6 +54,8 @@ def sources_from_env() -> list[tuple[str, Iterator[dict]]]:
                     logger.warning("[ingest] waf requested but WAF_EVENT_FILE missing; skipped")
                     continue
                 out.append(("waf", WafConsumer(checkpoint=checkpoint).iter_alerts(path=path)))
+            elif name in ("stream", "eventhub"):
+                pass                                         # drained once below, after the loop
             elif name == "acp":
                 from .acp import AcpGovernanceConsumer
                 c = AcpGovernanceConsumer(checkpoint=checkpoint)
@@ -59,4 +67,11 @@ def sources_from_env() -> list[tuple[str, Iterator[dict]]]:
                 logger.warning("[ingest] unknown source %r skipped", name)
         except Exception as e:  # noqa: BLE001 — one broken source must not take the others down
             logger.error("[ingest] source %s failed to start: %s", name, str(e)[:200], exc_info=True)
+    try:
+        from .stream import StreamConsumer, get_stream
+        q = get_stream()
+        if q.enabled or "stream" in wanted or "eventhub" in wanted:
+            out.append(("stream", StreamConsumer(queue=q, checkpoint=checkpoint).iter_alerts()))
+    except Exception as e:  # noqa: BLE001
+        logger.error("[ingest] stream source failed to start: %s", str(e)[:200], exc_info=True)
     return out
