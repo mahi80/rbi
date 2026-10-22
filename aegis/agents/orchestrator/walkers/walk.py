@@ -42,45 +42,53 @@ def seeds_from(alert: dict) -> list[tuple[str, str]]:
     return uniq
 
 
+HOST_TYPES = ("host", "server", "device_managed", "device_unmanaged", "jump_host", "file_server", "domain_controller",
+              "backup_server")
+PRINCIPAL_TYPES = ("account", "account_privileged")
+SESSION_TYPES = ("session", "token")
+
+
 @dataclass
 class Walker:
     name: str
     seed_types: tuple[str, ...]
     step: Callable[[TelemetrySource, str, str, int], list[Edge]]   # (source, node_id, node_type, window) -> edges
-    hops: int = 2
+    hops: int | None = None                                         # None = the run's hop limit
 
 
 # ---- the six walkers: each step says what to ask the source for a node of a given type
 def _identity(src, nid, ntype, w):
-    if ntype in ("account", "account_privileged"):
+    if ntype in PRINCIPAL_TYPES:
         return src.sessions_for_user(nid, w) + src.devices_for_user(nid, w) + src.groups_and_roles(nid) + src.consented_apps(nid, w)
     return []
 
 
 def _endpoint(src, nid, ntype, w):
-    if ntype in ("host", "server", "device_managed", "device_unmanaged", "jump_host", "file_server"):
+    if ntype in HOST_TYPES:
         return src.process_children(nid, w) + src.lateral_from(nid, w) + src.files_written(nid, w)
-    if ntype in ("account", "account_privileged"):
+    if ntype in SESSION_TYPES:                 # where a stolen session / token was used next
+        return src.lateral_from(nid, w)
+    if ntype in PRINCIPAL_TYPES:
         return src.hosts_for_user(nid, w)
     return []
 
 
 def _network(src, nid, ntype, w):
-    if ntype in ("host", "server", "ip", "device_managed", "device_unmanaged", "jump_host"):
+    if ntype in HOST_TYPES or ntype == "ip":
         return src.flows_from(nid, w) + src.dns_from(nid, w)
-    if ntype in ("account", "account_privileged", "admin_role"):
+    if ntype in PRINCIPAL_TYPES or ntype == "admin_role":
         return src.rules_touched_by(nid, w)
     return []
 
 
 def _cloud(src, nid, ntype, w):
-    if ntype in ("account", "account_privileged", "cloud_role", "access_key", "admin_role"):
+    if ntype in PRINCIPAL_TYPES or ntype in ("cloud_role", "access_key", "admin_role"):
         return src.keys_and_roles(nid, w) + src.resources_touched(nid, w)
     return []
 
 
 def _data(src, nid, ntype, w):
-    if ntype in ("account", "account_privileged"):
+    if ntype in PRINCIPAL_TYPES:
         return src.tables_queried(nid, w) + src.downloads(nid, w)
     return []
 
@@ -117,32 +125,46 @@ def run_walkers(alert: dict, source: TelemetrySource, *, walkers: dict[str, Walk
     g = BlastGraph(); t0 = time.time()
     for nid, ntype in seeds_from(alert):
         g.seed(nid, ntype)
-    report: dict[str, dict] = {}
+    report: dict[str, dict] = {name: {"edges": 0, "elapsed_ms": 0, "truncated": False} for name in walkers}
+    active: dict[str, Walker] = {}
     for name, w in walkers.items():
         if guard is not None:
             try:
                 guard.pre_tool_call(f"walker.{name}", {"alert_id": str(alert.get("id", "?")), "walker": name})
             except Exception as e:  # noqa: BLE001 — governance block (incl. pause-gate) skips the walker
                 report[name] = {"skipped": f"governance: {str(e)[:100]}", "edges": 0}; continue
-        added = 0; t1 = time.time(); truncated = False
-        for hop in range(min(hops, w.hops)):
-            frontier = [n for n in g.frontier(hop) if n.type in w.seed_types or hop > 0]
+        active[name] = w
+    # hop-outer loop: every walker expands the frontier each hop, so a node found by one walker
+    # is expanded by all the others at the next hop (a 4-hop chain across sources still resolves)
+    expanded: set[tuple[str, str]] = set()
+    for hop in range(hops):
+        frontier = [n for n in g.frontier(hop)]
+        if not frontier:
+            break
+        for name, w in active.items():
+            if w.hops is not None and hop >= w.hops:
+                continue
+            t1 = time.time()
             for n in frontier:
+                if (name, n.id) in expanded:
+                    continue
+                if hop == 0 and n.type not in w.seed_types:
+                    continue
                 if time.time() - t0 > max_seconds or len(g.nodes) >= max_nodes:
-                    truncated = True; break
+                    report[name]["truncated"] = True; break
+                expanded.add((name, n.id))
                 try:
-                    added += g.add(w.step(source, n.id, n.type, window_min))
+                    report[name]["edges"] += g.add(w.step(source, n.id, n.type, window_min))
                 except Exception as e:  # noqa: BLE001 — one bad query is a note, not a failed walk
-                    report.setdefault(name, {})["error"] = f"{type(e).__name__}: {str(e)[:100]}"
-            if truncated:
-                break
+                    report[name]["error"] = f"{type(e).__name__}: {str(e)[:100]}"
+            report[name]["elapsed_ms"] += int((time.time() - t1) * 1000)
+    for name, w in active.items():
         g.walkers_run.append(name)
-        if truncated:
+        if report[name].get("truncated"):
             g.truncated.append(name)
-        report[name] = {**report.get(name, {}), "edges": added, "elapsed_ms": int((time.time() - t1) * 1000), "truncated": truncated}
         if guard is not None:
             try:
-                guard.post_tool_call(f"walker.{name}", result={"edges": added}, success=True)
+                guard.post_tool_call(f"walker.{name}", result={"edges": report[name]["edges"]}, success=True)
             except Exception:  # noqa: BLE001
                 pass
     return WalkReport(g, int((time.time() - t0) * 1000), report)

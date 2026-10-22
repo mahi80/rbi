@@ -156,21 +156,23 @@ def plan_mitigation(g: BlastGraph, *, max_steps: int = 4, max_combo: int = 2) ->
                     best, best_score = combo, score
         if best is None:
             break
+        # the combo protects as a unit: every key in it becomes a step (a pair's second cut is not optional)
+        removed = cut_edges + [e for key in best for e in cands[key]]
+        rest = [x for x in g.edges if x not in removed]
+        protected_now = sorted(remaining - (g._reach(seeds, rest) & remaining))
+        first_order = len(plan.steps) + 1
         for key in best:
             act, target = key
-            removed = cut_edges + cands[key]
-            rest = [x for x in g.edges if x not in removed]
-            protected_now = sorted(remaining - (g._reach(seeds, rest) & remaining))
             e0 = cands[key][0]; cost = SEVER[e0.relation][2]; rb = SEVER[e0.relation][3]
-            cut_edges = removed; used.add(key)
-            if not protected_now:
-                continue
+            used.add(key)
+            joint = f" (together with step {first_order})" if len(best) > 1 and len(plan.steps) + 1 != first_order else ""
             plan.steps.append(Step(len(plan.steps) + 1, act, target,
-                                   f"{act} on {target} severs {len(cands[key])} edge(s) ({e0.relation}…) — cuts the path to {', '.join(protected_now[:3])}",
+                                   f"{act} on {target} severs {len(cands[key])} edge(s) ({e0.relation}…) — cuts the path to {', '.join(protected_now[:3])}{joint}",
                                    protected_now, len(protected_now), cost, rb, act in _HITL,
                                    "; ".join(f"{e.a} -{e.relation}-> {e.b}" for e in cands[key][:3])))
-            remaining -= set(protected_now)
             plan.disruption += cost
+        cut_edges = removed
+        remaining -= set(protected_now)
     plan.protected = sorted(base - remaining); plan.unprotected = sorted(remaining)
     plan.protected_sensitivity = sum(g.nodes[c].sensitivity for c in plan.protected)
     for n in plan.unprotected[:2]:
@@ -179,7 +181,8 @@ def plan_mitigation(g: BlastGraph, *, max_steps: int = 4, max_combo: int = 2) ->
         if src:
             act = _fallback_action(g, src)
             plan.steps.append(Step(len(plan.steps) + 1, act, src, f"{n} is reachable from {src} with no cheaper cut", [n], 1,
-                                   0.7 if act == "isolate" else 0.6, "release isolation / unlock after verification", True))
+                                   0.7 if act == "isolate" else 0.6, "release isolation / unlock after verification", True,
+                                   "; ".join(f"{e.a} -{e.relation}-> {e.b}" for e in g.edges if e.a == src)[:300]))
             plan.disruption += 0.7 if act == "isolate" else 0.6
     return plan
 
