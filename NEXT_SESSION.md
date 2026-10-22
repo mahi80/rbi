@@ -25,6 +25,7 @@ live image (see §2).
 | **Claude Docs**: "Agent Q — Autonomous SOC Architecture", "ACP Local Setup on WSL Ubuntu" | ✅ written |
 | Tests on `main` @ `337c845` | SDK **686/686**, dashboard **847/847**, verifier gate green |
 | **2026-10-22 addendum (§0b)**: data + first gate PASS, swarm Phase 2, retrain loop, HITL card, KEV/NVD — PRs #118–#145 | ✅ merged; AEGIS **195** tests |
+| **2026-10-22 afternoon (§0c)**: fault-injection gate, Q↔AEGIS bridge, editions + ServiceNow/file HITL, both READMEs rewritten, **Cloudflare/AWS/Azure WAF**, **agentic-attacker response** (fingerprints, retry-after-stop, tiered auto-block) — PRs #146–#152 | ✅ merged; AEGIS **271** tests, fault injection 16/16 |
 
 ---
 
@@ -74,6 +75,25 @@ Everything in §0 still holds. Full per-step status + decision log: `docs/plans/
 **Env flags added this stretch** (SOC host): `AEGIS_INVESTIGATE=1`, `AEGIS_INVESTIGATE_MAX_SECONDS`, `AEGIS_INVESTIGATE_WORKERS`, `AEGIS_TWIN=1` (+`_PERSONAS`, `_ROUNDS`), `AEGIS_CAMPAIGN_CONTEXT=1` (+`_WINDOW_MIN`), `AEGIS_MOCK_SPREAD` (mock tenant only), `AEGIS_STACKS`, `AEGIS_CVE_INTEL=1`, `NVD_API_KEY`, `AEGIS_TI_CACHE`, `AEGIS_MODEL_POINTER`.
 
 **Still blocked on inputs (unchanged):** real `TelemetrySource` adapters (walkers run on `MockTenant`), vendor WAF/SOAR tenant + key (1.2 live smoke, 1.5 window), analyst-labelled export (needs `v60.28` live), `terraform apply` for the sandbox (1.6).
+
+## 0c. Addendum 2026-10-22 afternoon: hardening, bridge, editions, cloud WAFs, agentic-attacker response
+
+All on `main` (head `50bcdc6`), nothing deployed. Decision log: `docs/plans/aegis-production-roadmap.md` (2026-10-22 entries).
+
+| PR | What |
+|---|---|
+| #146 | **Exception-handling + logging audit** across specialists / voter / audit / swarm / walkers / twin / governance; `SOCOrchestrator._degraded_chain` (LLM outage → `uncertain`, confidence 0, `escalate`, HITL — never auto-closed); audit-log write failure fails closed; **`python -m aegis.eval.fault_injection`** CI gate (16 scenarios: each dependency failing in turn, every one must survive / stay safe / stay loud) |
+| #147 | **Q ↔ AEGIS bridge**: `GET /api/soc/events` (rogue alerts ∪ governance blocks ∪ pauses) → `aegis/ingest/acp.py::AcpGovernanceConsumer` (`AEGIS_SOURCES=acp`) → `orchestrator/control_plane.py` deterministic fast path (Q37 `ACP-737` / `infra_attack` → `malicious` 0.97, escalate + isolate + rotate_credential); KEV/NVD publisher → `POST /api/cyber-risk/threat-intel/ingest` → threat-impact scan reads seed + fetched advisories. **Scope note:** Q37 + threat-impact cover SDK-governed (internal) agents only; external attacker agents are AEGIS's behavioural detection |
+| #148 | **Editions** `AEGIS_EDITION=external\|soc\|full` (`aegis/edition.py`: defaults + contradiction checks, feature matrix); HITL transports `AEGIS_HITL_TRANSPORT=dashboard\|servicenow\|file\|stdout` (`hitl/base.py`, `servicenow.py`, `filequeue.py`) — a bank can run the external detection agent with no ACP dashboard at all |
+| #149, #150 | `aegis/README.md` and root `README.md` rewritten for readers (five-minute offline run verified, sandbox onboarding table, connecting-a-bank order, honest limits); ops runbook → `docs/operations.md`, platform/SDK roadmap → `docs/roadmap.md`; Forrester/competitor section, changelog and April verification log removed |
+| #151 | **Cloudflare, AWS WAF (WAFv2), Azure Front Door / App Gateway WAF** — read (Logpush/GraphQL, WAF logs, diagnostics incl. Event Hub `records`, `.gz`) and act (`connectors/cloud_waf.py`; AWS/Azure by **list membership** of bank-wired IP sets / AEGIS-owned custom rules, Cloudflare per-IP access rules; SigV4 in `cloud_auth.py` verified against AWS's published example + botocore; LockToken / etag retry; pre-existing entries never removed; mocks `AEGIS_WAF_VENDOR=mock-cloudflare\|mock-aws\|mock-azure`). **Bug found by the first live-mode run:** chains carried symbolic targets (`block -> source_ip`) so every live WAF action — Imperva/F5 too — would have failed; `agents/shared/targets.py` resolves them at seal time |
+| #152 | **Agentic-attacker response**: client fingerprints (JA4/JA3 from Cloudflare + AWS logs; header-order hash correlation-only) key campaign context; *retry-after-stop* measured (rotations, mutations, median seconds); `orchestrator/adaptive.py` fast path → `malicious`, `block <ip>`, `block fp:<tls>;ua:<exact UA>` or `challenge fp:<tls>`, `escalate`; fingerprint enforcement on Cloudflare custom rules + AWS AEGIS rule group (`AEGIS_AWS_WAF_RULE_GROUP`), IP-only WAFs → `unsupported` → human; **tiered autonomy** `AEGIS_AUTO_BLOCK=off\|shadow\|live` (default **shadow**; separate from `AEGIS_ENFORCEMENT_MODE`): narrow external target, malicious ≥ 0.90, no voter dissent, ≤ 50/h, TTL 15 min, `auto-shadow` receipts scored in the shadow report. Campaign context now on even with the swarm off. **Collateral bug found live and fixed:** customers sharing a browser JA4 with a blocked user were counted as its retries — only attack-shaped requests count, fingerprints seen on ≥ 2 benign clients or with a `Mozilla/` UA are never enforced. Sandbox fixture `aegis/ingest/fixtures/agentic_rotation.jsonl`: agent caught on its 4th request (12 s), all 4 pool IPs + one fp rule blocked, customers untouched |
+
+**Env flags added this stretch** (SOC host): `AEGIS_EDITION`, `AEGIS_HITL_TRANSPORT` (+ `AEGIS_SERVICENOW_*`, `AEGIS_HITL_DIR`, `AEGIS_SLACK_WEBHOOK`), `AEGIS_SOURCES=acp` (+ `AEGIS_ACP_MIN_SEVERITY`, `AEGIS_ACP_KINDS`), `AEGIS_WAF_VENDOR=cloudflare|aws|azure` (+ `AEGIS_CF_*`, `AEGIS_AWS_*`, `AEGIS_AZURE_*`), `AEGIS_AUTO_BLOCK` (+ `_MIN_CONF`, `_TTL`, `_MAX_PER_HOUR`), `AEGIS_FP_ALLOW`, `AEGIS_ADAPTIVE_MIN_RETRIES`, `AEGIS_ADAPTIVE_MAX_RETRY_S`.
+
+**Known, not yet fixed:** `FileHITL` / `DashboardHITL` keep pending approvals in memory — a service restart loses decisions on cards filed before it. Ingest is still batch / poll (streaming is the next build). Vendor connector field names follow public docs; none has run against a real tenant.
+
+**CI budget:** GitHub Actions spending limit was $0 ("usage blocked") — Mahi raised it to $10/mo on 2026-10-22; today's pace will spend it. Offer open: run the 8-framework verifier matrix only on pushes to `main` + cancel superseded runs.
 
 ## 1. What is on `main` now (merge order #92 → #93 → #91 → #94 → #95 → #96)
 
@@ -265,7 +285,8 @@ for allowlist/attack filter, twin engine, first pilot endpoint, OpenShell scope.
 4. **Agent Q pilot** — pick the first public endpoint and the twin engine (doc "Open decisions").
 5. Loanapp repo-wide `lint` / `security` cleanup (pre-existing on `main`).
 6. Delete the merged branches listed in §5.
-7. **AEGIS learning sequence** (decided 2026-10-21, roadmap Phase 3): no model is trained for
+7. **Streaming ingest** (HTTP push for Cloudflare Logpush / AWS Firehose, Event Hub reader, Go edge tier) → **purple-team benchmark** (time-to-detect / time-to-contain as a CI number) → persist pending HITL approvals → divert-to-decoy action → virtual-patch action → API-gateway ingest + object-ID walking detector → injection red-team set → agentic eval 10 → 100+. (Order agreed 2026-10-22.)
+8. **AEGIS learning sequence** (decided 2026-10-21, roadmap Phase 3): no model is trained for
    detection (vendors keep that); 3.3 LoRA triage first pass needs a few hundred human-labelled
    rows, which only accumulate once `v60.28` is live with dataset capture on → weekly export
    routine → 3.3 → 3.5 retrain pipeline (eval gate + human-approved promotion) → 3.4 **DPO from
@@ -283,4 +304,4 @@ for allowlist/attack filter, twin engine, first pilot endpoint, OpenShell scope.
 
 **Repos** — `mahi80/rbi` (`main` prod; `Agentic_Endpoint_AEGIS` SOC-agent branch), `mahi80/loanapp` (`main` governed as of PR #1)
 
-**Versions** — acp-sdk **0.8.3**, 37 controls (Q1–Q37), alembic head **052**, SDK 700 / dashboard 860 / AEGIS 90 tests green on `main` (2026-10-21)
+**Versions** — acp-sdk **0.8.3**, 37 controls (Q1–Q37), alembic head **052**, SDK 700 / dashboard 860 / AEGIS **271** tests + fault injection 16/16 + eval gates green on `main` @ `50bcdc6` (2026-10-22)
