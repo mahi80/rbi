@@ -16,16 +16,21 @@ can always tell it apart from analyst-labelled rows and from ``synthetic`` rows.
 - :mod:`.corroboration` — raw-field alerts with no detection name, labelled by the corroboration
   rule (≥2 independent strong signals → malicious; 1 → suspicious; 0 → benign; an approved change
   neutralises change-related signals only). The policy the model kept missing on the gate.
+- :mod:`.agentic` — campaign-shaped alerts from AI-agent attacks on the client side; the stack
+  (React … PHP, mobile, GraphQL) is a context field that varies and is never a signal; signals are
+  behavioural (recon artefacts, enumeration without a page-load chain, automation fingerprint,
+  adaptive mutation, client-integrity breaks, beaconing, recon→exploit speed).
 - :mod:`.mix`    — the recipe that combines public + synthetic + injection rows into one dataset.
 
 Nothing here is committed as data: the corpora are cloned at build time and the output lands in
 the dataset directory you choose.
 """
 
+from .agentic import generate_agentic
 from .corroboration import generate_corroboration
 from .mix import build_mixed, fetch_corpora
 from .mordor import generate_mordor, load_scenarios
 from .products_gen import generate_products
 from .sigma import generate_sigma, load_rules
 
-__all__ = ["build_mixed", "fetch_corpora", "generate_corroboration", "generate_mordor", "generate_products", "generate_sigma", "load_rules", "load_scenarios"]
+__all__ = ["build_mixed", "fetch_corpora", "generate_agentic", "generate_corroboration", "generate_mordor", "generate_products", "generate_sigma", "load_rules", "load_scenarios"]

@@ -2,17 +2,21 @@
 
 Recipe (``build_mixed``), by share of the final row count:
 
-    sigma    28 %  SigmaHQ rule-driven alerts in product-native envelopes (3 kinds per rule)
-    products 30 %  profile-driven rows for the products Sigma covers thinly — WAF (Imperva/F5) 8,
+    sigma    26 %  SigmaHQ rule-driven alerts in product-native envelopes (3 kinds per rule)
+    products 28 %  profile-driven rows for the products Sigma covers thinly — WAF (Imperva/F5) 8,
                    Zscaler ZIA+ZPA 8, Defender Identity/Cloud Apps/Office 365 10, Sophos Firewall 4,
                    Cortex XSOAR native 2 — verdict from field *combinations*
+    agentic   8 %  campaign-shaped alerts from AI-agent attacks on the client side (React/Angular/
+                   Vue/Nuxt/Next/Django/Laravel/Symfony/PHP/mobile/GraphQL as context, never a signal):
+                   recon artefacts, enumeration, automation fingerprint, adaptive mutation, client-
+                   integrity breaks, beaconing, recon→exploit speed; benign look-alikes with context
     corrob   12 %  raw-field alerts with NO detection name (identity, API, network policy, DLP,
                    transactions, wireless, cloud control-plane) labelled by the corroboration
                    rule: ≥2 independent strong signals → malicious, 1 → suspicious, 0 → benign
-    mordor    5 %  OTRF Security-Datasets adversary scenarios (Sentinel incidents)
-    synth    10 %  synthetic v2 (bank-only domains: CBS transactions, DLP, mobile, wireless,
+    mordor    4 %  OTRF Security-Datasets adversary scenarios (Sentinel incidents)
+    synth     8 %  synthetic v2 (bank-only domains: CBS transactions, DLP, mobile, wireless,
                    supply chain, CVE overlay)
-    inject   15 %  prompt-injection rows (instruction text planted in a public-corpus row's
+    inject   14 %  prompt-injection rows (instruction text planted in a public-corpus row's
                    free-text field, so injections are seen in every product shape, not just synth)
 
 Every row keeps its own ``label_source`` so the manifest reports the mix and the trainer can
@@ -28,6 +32,7 @@ from pathlib import Path
 
 from ..schema import fingerprint
 from ..synth import _injection_text, _INJ_FIELDS, generate as generate_synth
+from .agentic import generate_agentic
 from .corroboration import generate_corroboration
 from .mordor import generate_mordor, load_scenarios
 from .products_gen import generate_products
@@ -35,7 +40,7 @@ from .sigma import generate_sigma, load_rules
 
 SIGMA_REPO = "https://github.com/SigmaHQ/sigma.git"
 MORDOR_REPO = "https://github.com/OTRF/Security-Datasets.git"
-DEFAULT_SHARES = {"sigma": 28, "products": 30, "corrob": 12, "mordor": 5, "synth": 10, "inject": 15}
+DEFAULT_SHARES = {"sigma": 26, "products": 28, "corrob": 12, "agentic": 8, "mordor": 4, "synth": 8, "inject": 14}
 # within "products": the CISO-stack gaps, as shares of the whole set (sum = 32)
 PRODUCT_WEIGHTS = {"waf": 8, "zia": 4, "zpa": 4, "mdi": 3.4, "mdca": 3.3, "mdo": 3.3, "sophos_fw": 4, "xsoar": 2}
 
@@ -58,7 +63,7 @@ def _eval_fps() -> set[str]:
     out: set[str] = set()
     try:
         from aegis.eval.run import HERE
-        for name in ("historical_alerts", "injection_corpus"):
+        for name in ("historical_alerts", "injection_corpus", "agentic_chains"):
             p = HERE / name / "cases.json"
             if p.exists():
                 for c in json.loads(p.read_text(encoding="utf-8")):
@@ -121,8 +126,9 @@ def build_mixed(*, sigma_root: str | Path, mordor_root: str | Path, total: int =
     product_rows = product_rows[n_prod_inj:]
 
     corrob_rows = generate_corroboration(want.get("corrob", 0), seed=seed, val_pct=val_pct)
+    agentic_rows = generate_agentic(want.get("agentic", 0), seed=seed, val_pct=val_pct)
 
-    rows = sigma_rows + mordor_rows + synth_rows + product_rows + corrob_rows + inject_rows
+    rows = sigma_rows + mordor_rows + synth_rows + product_rows + corrob_rows + agentic_rows + inject_rows
     rows = [row for row in rows if fingerprint(json.loads(row["messages"][1]["content"])) not in held]
     # de-duplicate on alert fingerprint (a rule with few value choices can repeat)
     seen: set[str] = set(); uniq = []
