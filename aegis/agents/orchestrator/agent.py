@@ -21,6 +21,7 @@ from ..wireless.agent import WirelessAgent
 from ..shared.targets import resolve_action_targets
 from .adaptive import adaptive_attacker_chain, is_adaptive_attacker
 from .auth_abuse import auth_burst_chain, is_auth_burst
+from .bola import is_object_walk, object_walk_chain
 from ..shared.audit import AuditLog
 from ..shared.evidence_chain import (
     EvidenceChain,
@@ -148,6 +149,13 @@ class SOCOrchestrator:
                 obs.record_alert_processed("adaptive_attacker")
                 obs.record_verdict(chain.verdict, "adaptive_attacker")
                 sp.attributes["specialist"] = "adaptive_attacker"
+                sp.attributes["verdict"] = chain.verdict
+            # Fast-path: an object-walk (BOLA) alert from the API-gateway detector.
+            elif is_object_walk(alert):
+                chain = object_walk_chain(alert)
+                obs.record_alert_processed("object_walk")
+                obs.record_verdict(chain.verdict, "object_walk")
+                sp.attributes["specialist"] = "object_walk"
                 sp.attributes["verdict"] = chain.verdict
             # Fast-path: one client submitting an auth form at machine rate (credential stuffing).
             elif is_auth_burst(alert):

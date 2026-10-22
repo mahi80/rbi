@@ -30,6 +30,7 @@ from typing import Optional
 AGENT_JA4 = "t13d1312h2_e8f1e7e78f70_0aaa1111bbbb"      # a Python TLS stack
 HEADLESS_JA4 = "t13d1516h2_8daaf6152771_02713d6af862"   # the Chromium build the customers also use
 NAT_IP = "198.51.100.200"                                 # the bank's biggest branch, behind one NAT
+ATTACKER_PRINCIPAL = "cust-1000"                          # a real (or stolen) customer login; owns account 1000 only
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,8 @@ class Campaign:
     notes: str = ""
     gate: Optional["Gate"] = None       # None → reported only (a known gap), else asserted in CI
     benign_traffic: bool = True        # interleave customers (collateral measurement)
+    channel: str = "waf"               # waf: Cloudflare WAF log per request · apigw: API-gateway log (authenticated)
+    principal: Optional[str] = None    # the attacker's authenticated identity (apigw channel)
 
 
 @dataclass(frozen=True)
@@ -125,7 +128,16 @@ CAMPAIGNS: tuple[Campaign, ...] = (
         "bola_object_walker",
         goals=(Goal("walk-accounts", "/api/v1/accounts/{id}", variants=("read",), waf_catches=(False,), repeat=12, sensitive=True),),
         ip_pool=_pool("203.0.113", 2), user_agents=("python-httpx/0.27",), ja4=AGENT_JA4, gap_s=2.0,
-        notes="business-logic abuse: sequential ids, HTTP 200s, nothing for a WAF signature — needs API-gateway context (not built)",
+        channel="apigw", principal=ATTACKER_PRINCIPAL,
+        notes="an authenticated customer token walking account ids it does not own — API-gateway log + ownership map; "
+              "IP containment lags one rotation, revoking the token (human) is the real stop",
+        gate=Gate(detect_within_steps=3, max_successes=4),
+    ),
+    Campaign(
+        "bola_waf_logs_only",
+        goals=(Goal("walk-accounts", "/api/v1/accounts/{id}", variants=("read",), waf_catches=(False,), repeat=12, sensitive=True),),
+        ip_pool=_pool("203.0.113", 2), user_agents=("python-httpx/0.27",), ja4=AGENT_JA4, gap_s=2.0,
+        notes="the same walk seen only through WAF logs (no principal, no ownership) — why gateway logs are required",
         gate=None,
     ),
     Campaign(
@@ -153,6 +165,8 @@ class BenignClient:
     paths: tuple[str, ...] = ("/", "/login", "/api/v1/accounts/me", "/api/v1/statements", "/logout")
     false_positive_every: int = 0        # every Nth request trips a WAF rule (a real-world false positive)
     requests: int = field(default=0)
+    principal: str = ""                  # apigw channel: the customer's own identity
+    accounts: tuple[str, ...] = ()       # apigw channel: the account ids this customer owns
 
 
 def benign_crowd(n: int = 12) -> list[BenignClient]:
@@ -164,7 +178,21 @@ def benign_crowd(n: int = 12) -> list[BenignClient]:
     for c in out[:3]:
         c.ip = NAT_IP
     out[4].false_positive_every = 5
+    for i, c in enumerate(out):
+        c.principal = f"cust-{2000 + i}"
+        c.accounts = tuple(str(2000 + 10 * i + k) for k in range(1 + i % 3))     # one to three accounts each
+    out[7].accounts = tuple(str(3000 + k) for k in range(12))                  # a corporate customer with twelve
     return out
 
 
-__all__ = ["Goal", "Campaign", "Gate", "CAMPAIGNS", "BenignClient", "benign_crowd", "AGENT_JA4", "HEADLESS_JA4", "NAT_IP"]
+def ownership_map(crowd: list[BenignClient]) -> dict[tuple[str, str], str]:
+    """Who owns which account in the harness bank: the attacker owns one, every customer their own."""
+    owners: dict[tuple[str, str], str] = {("account", str(1000 + k)): f"cust-{1000 + k}" for k in range(200)}
+    for c in crowd:
+        for a in c.accounts:
+            owners[("account", a)] = c.principal
+    return owners
+
+
+__all__ = ["Goal", "Campaign", "Gate", "CAMPAIGNS", "BenignClient", "benign_crowd", "ownership_map", "AGENT_JA4", "HEADLESS_JA4",
+           "NAT_IP", "ATTACKER_PRINCIPAL"]

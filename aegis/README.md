@@ -154,6 +154,7 @@ degraded. The service banner starts with the edition, e.g. `[external] … ungov
      back within seconds from new IPs with changed requests — see the next section.
    - **Credential stuffing** (`orchestrator/auth_abuse.py`): one client submitting an auth form
      at machine rate.
+   - **BOLA / object walking** (`orchestrator/bola.py`): an alert from the API-gateway detector.
 4. **Triage** — the fine-tuned model (or a frontier model) routes to a specialist or closes.
 5. **Specialist** — one of ten domain agents runs its deterministic tools (decode layers, IP
    reputation, impossible travel, MFA fatigue, BOLA / enumeration, process trees, mule
@@ -229,11 +230,33 @@ minutes later). The gated rows fail CI:
 | browser-driven agent (shares the customers' JA4) | contained step 9 via its retry-pool IPs, 0 sensitive | never contained |
 | honeytoken touch | contained on the next request | never contained |
 | credential stuffing (3-IP pool, one client) | detected at attempt 8, contained at 9 — challenge + throttle, no block | same (challenge is auto-safe) |
+| BOLA: a customer token walking account ids (API-gateway logs + ownership) | confirmed at request 3 (2 foreign accounts read), contained at 6 | detected at 3, never contained — the token revoke waits for a human |
 | customers only | nothing enforced, nothing malicious | — |
 
-Reported but not gated (known gaps with the mock first-pass model): **BOLA object walking**
-(needs API-gateway context) and **low-and-slow** (one request every 2.5 min) reach the
-application undetected.
+Reported but not gated: **low-and-slow** (one request every 2.5 min) is below every cadence
+signal, and **BOLA seen only through WAF logs** stays invisible — no principal, no ownership.
+That second row is the case for connecting the API gateway.
+
+**BOLA / object walking** (`agents/api_abuse/object_walk.py`, `orchestrator/bola.py`) needs
+what only an API gateway logs: the authenticated principal next to the object id. Gateway
+records (Azure APIM, AWS API Gateway, Kong, generic JSON — `ingest/apigw.py`) feed a bounded,
+in-memory detector per principal and endpoint template; raw events never reach the model,
+only the alerts it emits:
+
+| level | when (in `AEGIS_BOLA_WINDOW_S`, 300 s) | verdict | response |
+|---|---|---|---|
+| confirmed | ≥ 2 objects owned by other customers answered 2xx | malicious 0.95 | block every IP of the walk + safe fingerprint action; **revoke the principal's sessions** and escalate as a possible personal-data breach (human) |
+| attempted | ≥ 5 foreign objects requested, authorisation refused | malicious 0.90 | same containment; no exposure |
+| behavioural | ≥ 10 distinct objects not known to be the principal's, sequential / not-found / machine cadence | suspicious 0.70 | throttle + challenge, escalate |
+
+Ownership comes from the bank (`AEGIS_OWNERSHIP_FILE` CSV/JSONL export, or `AEGIS_OWNERSHIP_URL`
+lookup, cached, failures = unknown); the owner ids must be in the namespace the gateway logs as
+principal. Without it only *behavioural* fires. Objects the principal owns never count (a
+corporate customer reading its forty accounts is quiet), joint accounts list several owners,
+and `AEGIS_BOLA_EXEMPT_PRINCIPALS` covers the CRM and service principals that read other
+customers' objects by design. Alerts carry counts and object ids masked to the last four
+characters — never the victims' identifiers. The token is the real containment; IP blocks buy
+time until a human revokes it.
 
 **Credential stuffing** (`orchestrator/auth_abuse.py`) has its own fast path: auth-form writes
 (POST/PUT/PATCH to login / token / OTP / password endpoints) from **one client** — same TLS
@@ -327,6 +350,7 @@ The onboarding order, with what the bank provides at each step.
 | `waf` | Imperva / F5 ASM (CEF, F5 key=value, JSON lines); Cloudflare Logpush `firewall_events` and GraphQL `firewallEventsAdaptive`; AWS WAFv2 logs (S3 / Firehose / CloudWatch); Azure Front Door and App Gateway WAF diagnostics, nested or flattened `AzureDiagnostics`, Event Hub `{"records": […]}`; plain or `.gz` | `WAF_EVENT_FILE` |
 | `acp` | ACP governance events (full edition) | `ACP_DASHBOARD_URL`, `ACP_API_KEY` |
 | **push** (`stream`, added automatically) | **vendors push to AEGIS**: `POST /ingest/cloudflare` (Logpush HTTP destination, gzip NDJSON), `POST /ingest/firehose` (Kinesis Firehose HTTP endpoint: base64 records, `requestId` echoed), `POST /ingest/waf` (any forwarder: NDJSON / CEF / F5, plain or gzip), `POST /ingest/alerts` (normalised AEGIS alerts) | `AEGIS_INGEST_HTTP=1`, `AEGIS_INGEST_BIND` (default `0.0.0.0:8787`), **`AEGIS_INGEST_TOKEN`** (required off loopback; sent as `Authorization: Bearer`, `X-Amz-Firehose-Access-Key` or `X-AEGIS-Token`), `AEGIS_INGEST_MAX_MB`, `AEGIS_STREAM_CAPACITY` |
+| `apigw` | API-gateway access logs (Azure APIM, AWS API Gateway, Kong, generic JSON) → object-walk (BOLA) detector; only its alerts are yielded. Push: `POST /ingest/apigw?gateway=apim` | `APIGW_EVENT_FILE`, `AEGIS_OWNERSHIP_FILE` or `AEGIS_OWNERSHIP_URL` (+ `_TOKEN`), `AEGIS_APIGW_PRINCIPAL_FIELD`, `AEGIS_BOLA_*` |
 | `eventhub` | Azure WAF diagnostics streamed through an Event Hub (`azure-eventhub`, optional dependency); per-partition checkpoint in a local file | `AEGIS_EVENTHUB_CONN` (with `EntityPath=` or `AEGIS_EVENTHUB_NAME`), `AEGIS_EVENTHUB_GROUP`, `AEGIS_EVENTHUB_START=latest\|earliest`, `AEGIS_EVENTHUB_CHECKPOINT` |
 | `sample` | built-in alerts | — |
 
@@ -491,6 +515,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | Approvals | `AEGIS_HITL_TRANSPORT`, `AEGIS_HITL_DIR`, `AEGIS_HITL_STATE`, `AEGIS_SLACK_WEBHOOK`, `AEGIS_SERVICENOW_*` |
 | Response | `AEGIS_ENFORCEMENT_MODE`, `AEGIS_PROTECTED_TARGETS`, `AEGIS_WAF_*`, `AEGIS_SOAR_*`, `AEGIS_RECEIPTS`, `AEGIS_RECEIPTS_PATH` |
 | Agentic attackers | `AEGIS_AUTO_BLOCK` (`off` · `shadow` · `live`), `AEGIS_AUTO_BLOCK_MIN_CONF`, `AEGIS_AUTO_BLOCK_TTL`, `AEGIS_AUTO_BLOCK_MAX_PER_HOUR`, `AEGIS_FP_ALLOW`, `AEGIS_ADAPTIVE_MIN_RETRIES`, `AEGIS_ADAPTIVE_MAX_RETRY_S`, `AEGIS_AUTH_BURST_MIN`, `AEGIS_AWS_WAF_RULE_GROUP` |
+| BOLA | `AEGIS_OWNERSHIP_FILE`, `AEGIS_OWNERSHIP_URL`, `AEGIS_OWNERSHIP_TOKEN`, `AEGIS_BOLA_WINDOW_S`, `AEGIS_BOLA_CROSS_MIN`, `AEGIS_BOLA_ATTEMPT_MIN`, `AEGIS_BOLA_DISTINCT_MIN`, `AEGIS_BOLA_EXEMPT_PRINCIPALS`, `AEGIS_APIGW_PRINCIPAL_FIELD`, `APIGW_EVENT_FILE`, `AEGIS_EVENTHUB_SOURCE` |
 | Intel | `AEGIS_CVE_INTEL`, `NVD_API_KEY`, `AEGIS_TI_CACHE`, `AEGIS_INTEL_MOCK`, `AEGIS_STACKS` |
 | ACP | `ACP_DASHBOARD_URL`, `ACP_API_KEY`, `ACP_GOVERN`, `ACP_AGENT_CODE`, `ACP_BU`, `ACP_RATE_LIMIT`, `AEGIS_PERSIST`, `AEGIS_RULE_FEED`, `AEGIS_ACP_MIN_SEVERITY`, `AEGIS_ACP_KINDS` |
 | Data | `AEGIS_DATASET_CAPTURE`, `AEGIS_DATASET_SALT`, `AEGIS_AUDIT_PATH`, `AEGIS_LOG_LEVEL` |
@@ -506,7 +531,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | `ingest/` | Sentinel, WAF, ACP consumers; push receiver (`http_push.py`), stream queue (`stream.py`), Event Hub reader (`eventhub.py`); checkpoint |
 | `agents/orchestrator/` | triage, specialist dispatch, voter, control-plane and adaptive-attacker fast paths, swarm |
 | `agents/orchestrator/walkers/` | campaign context, walkers, blast graph, mitigation planner, twin, containment loop, async investigator |
-| `agents/<domain>/` | perimeter, auth, edr, api_abuse, transaction, cloud_controlplane, dlp, email, mobile, wireless |
+| `agents/<domain>/` | perimeter, auth, edr, api_abuse (incl. `object_walk.py` BOLA detector, `ownership.py`), transaction, cloud_controlplane, dlp, email, mobile, wireless |
 | `agents/deception/` | honeytokens, per-stack canaries |
 | `agents/threat_intel/` | IOC store and feeds, KEV / NVD / EPSS, publisher to the dashboard |
 | `agents/vuln_discovery/` | dependency, config, code, supply-chain, client-exposure scans |
@@ -540,9 +565,11 @@ Roadmap and decision log: `docs/plans/aegis-production-roadmap.md`.
   Event Hub) reach a verdict in milliseconds; polled sources (Sentinel, Splunk) still wait for
   the poll interval, and vendor-side batching adds its own delay (Logpush ships every few
   seconds, Firehose buffers 60 s by default — set its buffer interval to the minimum).
-- **BOLA walking and low-and-slow campaigns are undetected** with the mock first-pass model
-  (the purple-team report shows it): no API-gateway owner context yet, and one request every
+- **Low-and-slow campaigns are undetected** (the purple-team report shows it): one request every
   few minutes is below every cadence signal by design.
+- **BOLA detection needs API-gateway logs with the principal, and an ownership source** from the
+  bank; with WAF logs only it is invisible, without ownership it only reaches *suspicious*.
+  Containing an authenticated walker is a token revoke (human); IP blocks lag one rotation.
 - **Benign-sharing of a fingerprint is judged from what reaches AEGIS** (security events, not
   all traffic); `AEGIS_FP_ALLOW` and the shadow window are the safety net until then.
 - RL (`rl/`) and MTD are research components, not on the verdict path.
