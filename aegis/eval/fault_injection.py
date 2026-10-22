@@ -201,22 +201,36 @@ def _env(overrides: dict[str, Any]):
                 os.environ[k] = v
 
 
+def _feed_unreachable(url: str, *, headers=None, timeout_s: float = 30.0) -> dict:
+    """The public CVE feeds (KEV / NVD / EPSS) as the harness sees them: down, instantly. The gate must
+    never reach the internet — on a CI runner the real feeds answered in seconds one run and took
+    minutes the next (NVD pages + 6.5 s rate-limit pauses), timing the jobs out."""
+    import urllib.error
+    raise urllib.error.URLError(f"{url.split('?')[0]}: feed unreachable (injected)")
+
+
 def _patch_transports(dash: DashTransport):
-    """Every dashboard-facing module gets the same transport (persist, HITL, rule feed, receipts)."""
+    """Every dashboard-facing module gets the same transport (persist, HITL, rule feed, receipts,
+    advisory publisher); the public CVE feeds are unreachable. Nothing in a scenario leaves the box."""
     import aegis.agents.response.receipts as receipts
     import aegis.evolve.feed as feed
     import aegis.hitl.dashboard as hitl
     import aegis.persist.dashboard as persist
-    originals = {}
+    from aegis.agents.threat_intel import cve_feeds, publish
+    originals: dict = {}
     for mod in (persist, hitl, feed, receipts):
         if hasattr(mod, "_httpx_transport"):
-            originals[mod] = mod._httpx_transport; mod._httpx_transport = dash
+            originals[(mod, "_httpx_transport")] = mod._httpx_transport; mod._httpx_transport = dash
+    originals[(publish, "_httpx_post")] = publish._httpx_post
+    publish._httpx_post = lambda url, body, headers, timeout: dash("POST", url, body, headers, timeout)
+    originals[(cve_feeds, "_urlopen_json")] = cve_feeds._urlopen_json
+    cve_feeds._urlopen_json = _feed_unreachable
     return originals
 
 
 def _restore_transports(originals):
-    for mod, fn in originals.items():
-        mod._httpx_transport = fn
+    for (mod, attr), fn in originals.items():
+        setattr(mod, attr, fn)
 
 
 def run_scenario(sc: Scenario, *, verbose: bool = False) -> Outcome:
