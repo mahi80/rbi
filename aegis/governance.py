@@ -304,9 +304,17 @@ def _swarm_tools() -> list[str]:
     return [f"swarm.{name}" for name in DEFAULT_WORKERS]
 
 
+def _walker_tools() -> list[str]:
+    try:
+        from aegis.agents.orchestrator.walkers.walk import DEFAULT_WALKERS
+    except Exception:  # noqa: BLE001
+        return []
+    return [f"walker.{name}" for name in DEFAULT_WALKERS]
+
+
 def tool_allowlist(orch: Any, response: Any | None = None) -> list[str]:
     """Every governed call site, by name — Q30 closes the matrix to exactly these."""
-    tools = [TOOL_ORCHESTRATOR, TOOL_DECEPTION] + _swarm_tools()
+    tools = [TOOL_ORCHESTRATOR, TOOL_DECEPTION] + _swarm_tools() + _walker_tools()
     for attr in SPECIALIST_ATTRS:
         spec = getattr(orch, attr, None)
         if spec is not None and hasattr(spec, "investigate"):

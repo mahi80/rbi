@@ -14,7 +14,8 @@ Each walker is 2 hops, time-boxed, and talks to a :class:`TelemetrySource` (a mo
 the real connectors exist — same pattern as the 1.2 vendor connectors). Edges merge into one
 :class:`BlastGraph`; nodes are scored by distance × asset sensitivity; the result is one
 evidence item ("radius: N accounts, M hosts, K critical assets reached, earliest touch T−x")
-plus ``chain.metadata["blast_graph"]`` for the mitigation planner (2.6) and the twin (2.9).
+plus ``chain.metadata["blast_graph"]``; :mod:`.mitigation` then finds the minimum cut (2.6) and attaches
+an ordered HITL plan (``metadata["mitigation_plan"]`` + ``RecommendedAction``s).
 
 It runs in the **async investigation tier**: :class:`Investigator` takes a sealed chain after the
 verdict is out, walks, re-seals the chain with the graph attached, and never changes the verdict
@@ -23,8 +24,9 @@ verdict is out, walks, re-seals the chain with the graph attached, and never cha
 
 from .graph import BlastGraph, Edge, Node
 from .investigation import Investigator, investigate
+from .mitigation import Plan, attach_plan, plan_mitigation
 from .sources import MockTenant, TelemetrySource
 from .walk import DEFAULT_WALKERS, Walker, run_walkers
 
 __all__ = ["BlastGraph", "DEFAULT_WALKERS", "Edge", "Investigator", "MockTenant", "Node", "TelemetrySource",
-           "Walker", "investigate", "run_walkers"]
+           "Plan", "Walker", "attach_plan", "investigate", "plan_mitigation", "run_walkers"]
