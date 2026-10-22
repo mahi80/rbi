@@ -22,11 +22,14 @@ verdict is out, walks, re-seals the chain with the graph attached, and never cha
 (the swarm's confirming-evidence rule still applies only to intel / decoy hits).
 """
 
+from .campaign import EventStore, attach_campaign_context, campaign_summary
 from .graph import BlastGraph, Edge, Node
 from .investigation import Investigator, investigate
+from .loop import ContainmentLoop, LoopEntry
 from .mitigation import Plan, attach_plan, plan_mitigation
 from .sources import MockTenant, TelemetrySource
 from .walk import DEFAULT_WALKERS, Walker, run_walkers
 
-__all__ = ["BlastGraph", "DEFAULT_WALKERS", "Edge", "Investigator", "MockTenant", "Node", "TelemetrySource",
+__all__ = ["BlastGraph", "ContainmentLoop", "DEFAULT_WALKERS", "Edge", "EventStore", "Investigator", "LoopEntry", "MockTenant", "Node", "TelemetrySource",
+           "attach_campaign_context", "campaign_summary",
            "Plan", "Walker", "attach_plan", "investigate", "plan_mitigation", "run_walkers"]

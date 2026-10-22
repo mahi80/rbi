@@ -309,8 +309,11 @@ class SwarmOrchestrator:
     def __init__(self, orchestrator: Any, *, workers: Optional[dict[str, WorkerFn]] = None,
                  max_workers: int = 8, max_seconds: float = 20.0,
                  trigger_verdicts: frozenset[str] = SWARM_TRIGGER_VERDICTS,
-                 guard: Any = None, ioc_store: Any = None, voter: Any = None):
+                 guard: Any = None, ioc_store: Any = None, voter: Any = None, event_store: Any = None,
+                 campaign_min_events: int = 3):
         self._orch = orchestrator
+        self._events = event_store                   # roadmap 2.8b: campaign context folded in BEFORE triage
+        self._campaign_min = campaign_min_events
         self._workers = dict(workers) if workers is not None else dict(DEFAULT_WORKERS)
         self.max_workers = max(1, int(max_workers))
         self.max_seconds = float(max_seconds)
@@ -327,7 +330,18 @@ class SwarmOrchestrator:
         return getattr(self._orch, item)
 
     def handle(self, alert: dict) -> EvidenceChain:
+        if self._events is not None:
+            # the last N minutes of the same source / session / user, in the campaign-summary shape
+            # the fine-tuned first-pass is trained on; the original dict is left untouched
+            try:
+                from .walkers.campaign import attach_campaign_context
+                alert = attach_campaign_context(alert, self._events, min_events=self._campaign_min)
+            except Exception as e:  # noqa: BLE001 — context is a bonus, never a blocker
+                logger.debug("[swarm] campaign context skipped: %s", str(e)[:120])
         chain = self._orch.handle(alert)
+        if "campaign_context" in alert:
+            cc = alert["campaign_context"]
+            chain.metadata["campaign_context"] = {k: cc[k] for k in ("events_in_window", "window_minutes", "enumeration", "waf", "timeline") if k in cc}
         if chain.verdict not in self.trigger_verdicts:
             return chain
         return self.fan_out(alert, chain)
@@ -455,6 +469,9 @@ def swarm_from_env(orchestrator: Any, **kw: Any) -> Any:
     import os
     if os.environ.get("AEGIS_SWARM", "0").strip().lower() not in {"1", "true", "yes", "on"}:
         return orchestrator
+    if "event_store" not in kw and os.environ.get("AEGIS_CAMPAIGN_CONTEXT", "1").strip().lower() in {"1", "true", "yes", "on"}:
+        from .walkers.campaign import EventStore
+        kw["event_store"] = EventStore(window_min=int(os.environ.get("AEGIS_CAMPAIGN_WINDOW_MIN", "30")))
     return SwarmOrchestrator(
         orchestrator,
         max_workers=int(os.environ.get("AEGIS_SWARM_MAX_WORKERS", "8")),

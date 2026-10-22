@@ -132,3 +132,88 @@ def test_investigate_attaches_plan_and_actions_under_hitl_policy():
 def test_q30_allowlist_includes_walkers():
     from aegis.governance import _walker_tools
     assert set(_walker_tools()) == {"walker.identity", "walker.endpoint", "walker.network", "walker.cloud", "walker.data", "walker.transaction"}
+
+
+# ---------------- 2.8b campaign context + 2.7 containment loop ----------------
+def test_campaign_context_folds_prior_events_into_training_shape():
+    from aegis.agents.orchestrator.walkers import EventStore, attach_campaign_context, campaign_summary
+    store = EventStore(window_min=30)
+    base = 1_800_000_000.0
+    import datetime as _dt
+    def ts(sec): return _dt.datetime.fromtimestamp(base + sec, tz=_dt.UTC).isoformat()
+    probes = ["/static/js/main.chunk.js.map", "/asset-manifest.json", "/.env", "/api/v1/items?id=101", "/api/v1/items?id=102",
+              "/api/v1/items?id=103", "/api/v1/items?id=104"]
+    for i, u in enumerate(probes):
+        store.add({"id": f"A-{i}", "source": "F5 ASM", "source_ip": "203.0.113.7", "url": u, "ts": ts(i * 10),
+                   "waf_rule": "none" if i < 3 else "Illegal Resource Access", "blocked": i >= 3, "http_status": 403 if i >= 3 else 200,
+                   "referer_present": False})
+    last = {"id": "A-9", "source": "F5 ASM", "source_ip": "203.0.113.7", "url": "/api/transfer", "ts": ts(80), "waf_rule": "SQL Injection",
+            "blocked": False, "http_status": 200, "referer_present": False}
+    out = attach_campaign_context(last, store)
+    cc = out["campaign_context"]
+    assert last.get("campaign_context") is None                                   # original untouched
+    assert cc["alert_type"] == "campaign_summary" and cc["events_in_window"] == 7
+    assert cc["enumeration"]["distinct_endpoints"] == 7 and cc["enumeration"]["no_referer_ratio"] == 1.0
+    assert cc["enumeration"]["sequential_id_pattern"] is True
+    assert cc["recon"]["probe_count"] >= 3 and cc["waf"]["distinct_signatures"] >= 1 and cc["waf"]["blocked"] == 4
+    assert "recon_to_exploit_minutes" in cc["timeline"] and cc["timeline"]["recon_to_exploit_minutes"] == 0.5
+    assert cc["automation"]["inter_request_stddev_ms"] == 0                      # metronomic
+    assert campaign_summary({"id": "lonely", "source_ip": "198.51.100.1"}, store) is None     # no history → nothing attached
+
+
+def test_swarm_attaches_campaign_context_before_triage():
+    from aegis.agents.orchestrator.swarm import SwarmOrchestrator
+    from aegis.agents.orchestrator.walkers import EventStore
+    seen = {}
+    class Orch:
+        _voter = None
+        def handle(self, alert):
+            seen["alert"] = alert
+            return EvidenceChain(alert_id=alert["id"], verdict="benign", confidence=0.9, investigated_by="t")
+    sw = SwarmOrchestrator(Orch(), event_store=EventStore(), campaign_min_events=2)
+    for i in range(3):
+        chain = sw.handle({"id": f"E-{i}", "source_ip": "203.0.113.9", "url": f"/x/{i}"})
+    assert "campaign_context" in seen["alert"] and seen["alert"]["campaign_context"]["events_in_window"] == 2
+    assert chain.metadata["campaign_context"]["events_in_window"] == 2
+
+
+def test_containment_loop_confirms_shrink_and_replans_on_movement():
+    from aegis.agents.orchestrator.walkers import ContainmentLoop
+    alert = _cases()[4]["alert"]
+    src = MockTenant(spread=.7)
+    chain = EvidenceChain(alert_id=alert["id"], verdict="malicious", confidence=0.9, investigated_by="t")
+    investigate(alert, chain, src)
+    crit0 = [x["id"] for x in chain.metadata["blast_graph"]["summary"]["critical_assets_reached"]]
+    assert crit0
+    loop = ContainmentLoop(src); loop.track(alert, chain)
+    user = alert["user_id"]
+    e = loop.after_action(alert["id"], "revoke_sessions", user)
+    assert e is not None and e.action == "revoke_sessions" and len(e.critical_after) < len(crit0) and e.shrank
+    assert chain.metadata["containment"][0]["shrank"] and chain.verdict == "malicious"
+    assert any(ev.source == "investigation.containment" and "Containment confirmed" in ev.signal for ev in chain.evidence)
+    # attacker moves: a new critical node appears → re-plan adds steps
+    class Moving(MockTenant):
+        def flows_from(self, x, w):
+            return super().flows_from(x, w) + [Edge(x, "connected_to", "swift-gw-9", "2026-10-01T09:30:00+00:00", 1.0, "network", "swift_gateway")]
+    mv = Moving(spread=.7); loop2 = ContainmentLoop(mv); loop2.track(alert, chain)
+    n_before = len(chain.recommended_actions)
+    e2 = loop2.after_action(alert["id"], "throttle", "203.0.113.1")
+    assert e2.new_nodes and "swift-gw-9" in e2.new_nodes
+    moved = [ev for ev in chain.evidence if ev.source == "investigation.containment" and "Attacker moved" in ev.signal]
+    assert moved and (len(chain.recommended_actions) > n_before or "already covered" in moved[-1].signal)
+    assert chain.verdict == "malicious"
+    assert loop2.after_action("nope", "block", "x") is None                              # untracked alert → no-op
+
+
+def test_loop_on_decisions_only_fires_for_approved_executed():
+    from types import SimpleNamespace as NS
+    from aegis.agents.orchestrator.walkers import ContainmentLoop
+    alert = _cases()[4]["alert"]
+    chain = EvidenceChain(alert_id=alert["id"], verdict="suspicious", confidence=0.6, investigated_by="t")
+    src = MockTenant(spread=.6); investigate(alert, chain, src)
+    loop = ContainmentLoop(src); loop.track(alert, chain)
+    out = loop.on_decisions([NS(status="rejected", alert_id=alert["id"], action_type="block", target="x", executed=None),
+                             NS(status="approved", alert_id=alert["id"], action_type="revoke_sessions", target=alert["user_id"],
+                                executed=NS(status="executed")),
+                             NS(status="approved", alert_id=alert["id"], action_type="isolate", target="h", executed=NS(status="skipped"))])
+    assert len(out) == 1 and out[0].action == "revoke_sessions"
