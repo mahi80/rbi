@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass
@@ -135,11 +136,31 @@ _KNOWN_CVE_DB = {
 }
 
 
-def dependency_scan(manifest: dict) -> list[Finding]:
+def dependency_scan(manifest: dict, intel: Any = None) -> list[Finding]:
+    """Static table first (deterministic, offline); when a ``cve_feeds.CveIntel`` consumer is given,
+    every package is also matched against live NVD CPE ranges with real CVSS / KEV / EPSS."""
     findings: list[Finding] = []
+    seen: set[str] = set()
     for package, version in (manifest or {}).items():
+        if intel is not None and hasattr(intel, "affected"):
+            try:
+                live = intel.affected(package, str(version))
+            except Exception:  # noqa: BLE001 — a bad cache never breaks the scan
+                live = []
+            for rec in live[:5]:
+                seen.add(rec.cve_id)
+                kev = getattr(rec, "kev", None)
+                f = Finding(
+                    id=f"VULN-{rec.cve_id}-{package}", severity="info", confidence=0.9, category="dependency_cve",
+                    affected_component=f"{package}=={version}",
+                    evidence=(f"{rec.cve_id} (NVD, CVSS {rec.cvss if rec.cvss is not None else '?'}" + (f", KEV since {kev.date_added}, due {kev.due_date}" if kev else "")
+                              + (", ransomware campaign use" if kev and kev.ransomware else "") + f"): {rec.description[:200]}"),
+                    recommended_remediation=(kev.action if kev and kev.action else f"Upgrade {package} past the affected range; rebuild and redeploy"),
+                    cvss_estimate=rec.cvss, epss=rec.epss, kev=bool(kev), poc_available=bool(kev),
+                )
+                findings.append(_enrich_with_score(f))
         cves = _KNOWN_CVE_DB.get(package, {})
-        if version in cves:
+        if version in cves and cves[version]["cve"] not in seen:
             cve = cves[version]
             f = Finding(
                 id=f"VULN-{cve['cve']}-{package}",

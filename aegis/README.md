@@ -86,7 +86,7 @@ debugging (production keeps it on).
 |---|---|
 | [deception](agents/deception) | honeytoken / decoy fast-path; touching a decoy = high-confidence intrusion |
 | [vuln_discovery](agents/vuln_discovery) | dependency CVE / config / code / supply-chain scanner with **EPSS+KEV+PoC weighted scoring** |
-| [threat_intel](agents/threat_intel) | IOC pull-side: STIX 2.1 + CISA KEV + mock feed; distributes into perimeter/edr matchers |
+| [threat_intel](agents/threat_intel) | IOC pull-side: STIX 2.1 + mock feed; **`cve_feeds.py` CISA KEV + NVD 2.0 + EPSS consumer** (JSON cache, incremental, rate-limited; KEV → CVE IOCs with vendor/product/due/ransomware tags, NVD CPE ranges → `vuln_discovery.dependency_scan` live matches; `AEGIS_CVE_INTEL=1`, `NVD_API_KEY`); distributes into perimeter/edr matchers |
 
 ### Pipelines (2)
 
@@ -166,6 +166,8 @@ python -m aegis.eval.ai_red_team.run         # adversarial AI red team (5/5)
 python -m aegis.agents.shared.pii_demo                            # PII roundtrip
 python -m aegis.agents.vuln_discovery.demo_scoring                # EPSS+KEV scoring
 python -m aegis.agents.threat_intel.main refresh                  # pull IOCs from feeds
+python -m aegis.agents.threat_intel.cve_feeds refresh --days 7    # CISA KEV + NVD (last 7 days) + EPSS → ~/.cache/aegis-threat-intel
+python -m aegis.agents.threat_intel.cve_feeds affected openssl 3.0.1   # live CPE-range match
 python -m aegis.agents.threat_intel.main lookup 198.51.100.99     # IOC lookup
 python -m aegis.agents.threat_intel.main analyze                  # advisory analyzer
 python -m aegis.meta_agent.main                                   # meta-agent (no failures expected)

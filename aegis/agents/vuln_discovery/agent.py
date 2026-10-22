@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 from ..shared.evidence_chain import (
     EvidenceChain,
@@ -36,9 +37,10 @@ def _build_system_prompt() -> str:
 class VulnDiscoveryAgent:
     name = "vuln_discovery"
 
-    def __init__(self, llm: LLMClient):
+    def __init__(self, llm: LLMClient, cve_intel: Any = None):
         self._llm = llm
         self._system = _build_system_prompt()
+        self.cve_intel = cve_intel          # threat_intel.cve_feeds.CveIntel — live KEV/NVD/EPSS for dependency_scan
 
     def scan(self, scope: dict) -> tuple[EvidenceChain, list[tools.Finding]]:
         """scope = {
@@ -50,7 +52,7 @@ class VulnDiscoveryAgent:
         }
         """
         findings: list[tools.Finding] = []
-        findings.extend(tools.dependency_scan(scope.get("dependency_manifest", {})))
+        findings.extend(tools.dependency_scan(scope.get("dependency_manifest", {}), intel=self.cve_intel))
         for cfg in scope.get("configs", []):
             findings.extend(tools.config_scan(cfg))
         findings.extend(tools.code_scan(scope.get("code_paths", [])))
