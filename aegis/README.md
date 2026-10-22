@@ -14,10 +14,11 @@ agents (`full`).
 ```
   bank telemetry                         AEGIS                                      people / vendors
   ─────────────                          ─────                                      ────────────────
-  Sentinel · Splunk ─┐
-  WAF (5 vendors) ───┤   ingest ─► campaign context ─► triage ─┬─► fast paths: honeytoken / canary,
-  Okta · EDR · CBS ──┤   (dedupe,     (this IP / session /         │    control-plane fact (Q37, pause),
-  ACP governance ────┘    checkpoint)  fingerprint, last 30 min)   │    adaptive attacker (retry-after-stop)
+  Sentinel · Splunk ─┐  poll
+  WAF (5 vendors) ───┤  push ─► ingest ─► campaign context ─► triage ─┬─► fast paths: honeytoken / canary,
+  Okta · EDR · CBS ──┤  (Logpush,  (dedupe,   (this IP / session /     │    control-plane fact (Q37, pause),
+  ACP governance ────┘   Firehose,  checkpoint) fingerprint, 30 min)   │    adaptive attacker (retry-after-stop)
+                         Event Hub)
      events (full)                                                 ▼
                                                specialist (perimeter · auth · edr · api_abuse · transaction ·
                                                cloud · dlp · email · mobile · wireless) ─► voter (2nd model)
@@ -292,7 +293,23 @@ The onboarding order, with what the bank provides at each step.
 | `splunk` | REST export search | `SPLUNK_URL`, `SPLUNK_TOKEN`, `AEGIS_SPLUNK_SEARCH` |
 | `waf` | Imperva / F5 ASM (CEF, F5 key=value, JSON lines); Cloudflare Logpush `firewall_events` and GraphQL `firewallEventsAdaptive`; AWS WAFv2 logs (S3 / Firehose / CloudWatch); Azure Front Door and App Gateway WAF diagnostics, nested or flattened `AzureDiagnostics`, Event Hub `{"records": […]}`; plain or `.gz` | `WAF_EVENT_FILE` |
 | `acp` | ACP governance events (full edition) | `ACP_DASHBOARD_URL`, `ACP_API_KEY` |
+| **push** (`stream`, added automatically) | **vendors push to AEGIS**: `POST /ingest/cloudflare` (Logpush HTTP destination, gzip NDJSON), `POST /ingest/firehose` (Kinesis Firehose HTTP endpoint: base64 records, `requestId` echoed), `POST /ingest/waf` (any forwarder: NDJSON / CEF / F5, plain or gzip), `POST /ingest/alerts` (normalised AEGIS alerts) | `AEGIS_INGEST_HTTP=1`, `AEGIS_INGEST_BIND` (default `0.0.0.0:8787`), **`AEGIS_INGEST_TOKEN`** (required off loopback; sent as `Authorization: Bearer`, `X-Amz-Firehose-Access-Key` or `X-AEGIS-Token`), `AEGIS_INGEST_MAX_MB`, `AEGIS_STREAM_CAPACITY` |
+| `eventhub` | Azure WAF diagnostics streamed through an Event Hub (`azure-eventhub`, optional dependency); per-partition checkpoint in a local file | `AEGIS_EVENTHUB_CONN` (with `EntityPath=` or `AEGIS_EVENTHUB_NAME`), `AEGIS_EVENTHUB_GROUP`, `AEGIS_EVENTHUB_START=latest\|earliest`, `AEGIS_EVENTHUB_CHECKPOINT` |
 | `sample` | built-in alerts | — |
+
+**Push versus poll.** A polled source is read once per `AEGIS_POLL_SECONDS`; a pushed event
+wakes the service loop and gets its verdict in milliseconds (`stream pass … handle_ms=`), with
+the poll interval untouched. The push queue is bounded: when full the receiver answers **503**
+and the vendor retries (Firehose then backs the batch up to S3) — nothing is silently dropped,
+and re-delivered batches dedupe on the vendor event id. Put the bank's load balancer or reverse
+proxy in front of the port for TLS. `GET /healthz` shows queue depth and counters. Every pushed
+alert carries `received_at` and `ingest_lag_ms` (vendor timestamp → AEGIS receipt).
+
+**Edge enforcement hook.** `GET /ingest/blocklist` (same token) serves the active enforcement
+set — IPs, CIDRs and client fingerprints with expiry — so an inline enforcer the bank already
+runs (Envoy `ext_authz`, a Cloudflare Worker, the Go tier-0 filter in `aegis/edge/`) can apply
+AEGIS's decisions at the edge in microseconds without any vendor API. Shadow (dry-run)
+receipts are never served.
 
 Detection is bounded by what the bank logs: without WAF / CDN logs there is no agentic-chain
 detection on the web tier.
@@ -431,6 +448,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | Edition | `AEGIS_EDITION` (`external` · `soc` · `full`) |
 | Model | `LLM_BACKEND` (`mock` · `local` · `anthropic` · `auto`), `AEGIS_MODEL`, `AEGIS_LOCAL_4BIT`, `AEGIS_MODEL_POINTER`, `ANTHROPIC_API_KEY`, `AEGIS_VOTER_BACKEND`, `AEGIS_PII_TOKENIZATION` |
 | Sources | `AEGIS_SOURCES`, `AEGIS_CHECKPOINT`, `AEGIS_POLL_SECONDS`, `AEGIS_MAX_ALERTS_PER_CYCLE`, Sentinel / Splunk / WAF / ACP variables above |
+| Push / stream | `AEGIS_INGEST_HTTP`, `AEGIS_INGEST_BIND`, `AEGIS_INGEST_TOKEN`, `AEGIS_INGEST_MAX_MB`, `AEGIS_STREAM_CAPACITY`, `AEGIS_EVENTHUB_CONN`, `AEGIS_EVENTHUB_NAME`, `AEGIS_EVENTHUB_GROUP`, `AEGIS_EVENTHUB_START`, `AEGIS_EVENTHUB_CHECKPOINT` |
 | Investigation | `AEGIS_CAMPAIGN_CONTEXT`, `AEGIS_CAMPAIGN_WINDOW_MIN`, `AEGIS_SWARM`, `AEGIS_SWARM_MAX_WORKERS`, `AEGIS_SWARM_MAX_SECONDS`, `AEGIS_INVESTIGATE`, `AEGIS_INVESTIGATE_MAX_SECONDS`, `AEGIS_INVESTIGATE_WORKERS`, `AEGIS_TWIN`, `AEGIS_TWIN_PERSONAS`, `AEGIS_TWIN_ROUNDS`, `AEGIS_MOCK_SPREAD` |
 | Approvals | `AEGIS_HITL_TRANSPORT`, `AEGIS_HITL_DIR`, `AEGIS_SLACK_WEBHOOK`, `AEGIS_SERVICENOW_*` |
 | Response | `AEGIS_ENFORCEMENT_MODE`, `AEGIS_PROTECTED_TARGETS`, `AEGIS_WAF_*`, `AEGIS_SOAR_*`, `AEGIS_RECEIPTS`, `AEGIS_RECEIPTS_PATH` |
@@ -447,7 +465,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 |---|---|
 | `service.py` | the long-running SOC process (`build_pipeline`, `run_cycle`, `--once`) |
 | `edition.py` | editions, defaults, contradiction checks |
-| `ingest/` | Sentinel, WAF, ACP consumers; checkpoint |
+| `ingest/` | Sentinel, WAF, ACP consumers; push receiver (`http_push.py`), stream queue (`stream.py`), Event Hub reader (`eventhub.py`); checkpoint |
 | `agents/orchestrator/` | triage, specialist dispatch, voter, control-plane and adaptive-attacker fast paths, swarm |
 | `agents/orchestrator/walkers/` | campaign context, walkers, blast graph, mitigation planner, twin, containment loop, async investigator |
 | `agents/<domain>/` | perimeter, auth, edr, api_abuse, transaction, cloud_controlplane, dlp, email, mobile, wireless |
@@ -480,8 +498,10 @@ Roadmap and decision log: `docs/plans/aegis-production-roadmap.md`.
   shadow window is the step that turns "built" into "measured".
 - **What the bank doesn't log, AEGIS can't see.**
 - **Retry-after-stop needs the WAF's stop events in the feed**, and fingerprint following needs
-  JA4 / JA3 in the logs (Cloudflare Bot Management, AWS WAF). Ingest is still batch / poll; an
-  agent can finish a short chain before the next cycle — streaming ingest is the next step.
+  JA4 / JA3 in the logs (Cloudflare Bot Management, AWS WAF). Pushed sources (Logpush, Firehose,
+  Event Hub) reach a verdict in milliseconds; polled sources (Sentinel, Splunk) still wait for
+  the poll interval, and vendor-side batching adds its own delay (Logpush ships every few
+  seconds, Firehose buffers 60 s by default — set its buffer interval to the minimum).
 - **Benign-sharing of a fingerprint is judged from what reaches AEGIS** (security events, not
   all traffic); `AEGIS_FP_ALLOW` and the shadow window are the safety net until then.
 - RL (`rl/`) and MTD are research components, not on the verdict path.

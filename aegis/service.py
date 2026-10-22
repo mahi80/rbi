@@ -83,6 +83,9 @@ class Pipeline:
     investigator: Any = None            # post-verdict async tier (AEGIS_INVESTIGATE=1), roadmap 2.4b / 2.5
     containment: Any = None             # re-walk after each approved action (roadmap 2.7); on with the investigator
     edition: str = "full"               # external | soc | full (aegis.edition)
+    push_server: Any = None             # HTTP push receiver (AEGIS_INGEST_HTTP=1) — Cloudflare Logpush / Firehose / forwarders
+    eventhub: Any = None                # Azure Event Hub reader (AEGIS_SOURCES includes eventhub)
+    stream: Any = None                  # the shared StreamQueue the receivers feed; the loop wakes on it
 
     @property
     def swarm_on(self) -> bool:
@@ -97,7 +100,17 @@ class Pipeline:
                    if self.swarm_on else "")
                 + (" — campaign context on" if getattr(self.orch, "_events", None) is not None else "")
                 + f" — connectors {self.connectors.mode}"
-                + f" — auto-block {getattr(getattr(self.response, '_autonomy', None), 'mode', 'off')}")
+                + f" — auto-block {getattr(getattr(self.response, '_autonomy', None), 'mode', 'off')}"
+                + (f" — push receiver {self.push_server.url}" if self.push_server is not None else "")
+                + (" — event hub reader on" if self.eventhub is not None else ""))
+
+    def close(self) -> None:
+        for r in (self.push_server, self.eventhub):
+            if r is not None:
+                try:
+                    r.stop()
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("[service] receiver stop failed: %s", e)
 
 
 def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = False,
@@ -154,10 +167,20 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
                                          llm=getattr(orch, "_primary", None), on_done=on_done)
     containment = (ContainmentLoop(investigator.source, guard=governed.guard if governed else None,
                                    record=record if callable(record) else None) if investigator is not None else None)
+    # streaming ingest: receivers start once here (the registry runs every cycle); the blocklist
+    # endpoint serves the active enforcement set to any edge enforcer
+    from aegis.ingest.stream import get_stream
+    from aegis.ingest.http_push import push_server_from_env
+    push_server = push_server_from_env(blocklist=lambda: connectors.active_receipts)
+    eventhub = None
+    if "eventhub" in [x.strip().lower() for x in os.environ.get("AEGIS_SOURCES", "").split(",")]:
+        from aegis.ingest.eventhub import eventhub_from_env
+        eventhub = eventhub_from_env()
     return Pipeline(orch=orch, response=response, audit=audit, audit_path=audit_path, threat_intel=threat_intel,
                     connectors=connectors, receipt_log=receipt_log, persist_sink=persist_sink, governed=governed,
                     rules_report=rules_report, primary_name=primary.name, primary_model=primary.model,
-                    investigator=investigator, containment=containment, edition=edition.name)
+                    investigator=investigator, containment=containment, edition=edition.name,
+                    push_server=push_server, eventhub=eventhub, stream=get_stream())
 
 
 @dataclass
@@ -172,12 +195,16 @@ class CycleStats:
     investigations: int = 0
     containment_checks: int = 0
     verdicts: dict[str, int] = field(default_factory=dict)
+    streamed: int = 0                   # alerts that arrived by push / stream this cycle
+    max_lag_ms: int = 0                 # worst vendor-timestamp → AEGIS-receipt lag among them
+    max_handle_ms: int = 0              # worst receipt → verdict-sealed time among them
 
     def line(self) -> str:
         v = " ".join(f"{k}={n}" for k, n in sorted(self.verdicts.items()))
+        lag = f" streamed={self.streamed} lag_ms={self.max_lag_ms} handle_ms={self.max_handle_ms}" if self.streamed else ""
         return (f"alerts={self.alerts} executed={self.executed} hitl_queued={self.hitl_queued} "
                 f"decisions={self.decisions} rolled_back={self.rolled_back} errors={self.errors} "
-                f"{self.seconds:.1f}s {v}".rstrip())
+                f"{self.seconds:.1f}s{lag} {v}".rstrip())
 
 
 def _alerts_from_env() -> Iterator[dict]:
@@ -186,9 +213,18 @@ def _alerts_from_env() -> Iterator[dict]:
         yield from it
 
 
+def _stream_alerts(p: Pipeline) -> Iterator[dict]:
+    """Only what the receivers have queued — the fast path between polls."""
+    from aegis.ingest import AlertCheckpoint, StreamConsumer
+    cp = AlertCheckpoint(Path(os.environ.get("AEGIS_CHECKPOINT", ".aegis-ingest.json")))
+    yield from StreamConsumer(queue=p.stream, checkpoint=cp).iter_alerts()
+
+
 def run_cycle(p: Pipeline, alerts: Iterator[dict] | None = None, *, max_alerts: int = 0,
-              sweep: bool = True) -> CycleStats:
-    """One pass: new alerts → orchestrator → response; then HITL sync, TTL sweep, flush."""
+              sweep: bool = True, hitl: bool = True) -> CycleStats:
+    """One pass: new alerts → orchestrator → response; then HITL sync, TTL sweep, flush.
+    ``hitl=False`` / ``sweep=False`` make the short stream-triggered pass between polls skip
+    the dashboard round-trips; the interval cycle still does them."""
     stats = CycleStats()
     t0 = time.time()
     for alert in (alerts if alerts is not None else _alerts_from_env()):
@@ -202,6 +238,10 @@ def run_cycle(p: Pipeline, alerts: Iterator[dict] | None = None, *, max_alerts: 
             stats.errors += 1
             logger.exception("[service] alert %s failed", alert.get("id"))
             continue
+        if alert.get("received_at"):
+            stats.streamed += 1
+            stats.max_lag_ms = max(stats.max_lag_ms, int(alert.get("ingest_lag_ms") or 0))
+            stats.max_handle_ms = max(stats.max_handle_ms, int((time.time() - float(alert["received_at"])) * 1000))
         if p.investigator is not None:
             # async tier: the verdict and the HITL card are out; the blast graph attaches afterwards
             try:
@@ -217,7 +257,7 @@ def run_cycle(p: Pipeline, alerts: Iterator[dict] | None = None, *, max_alerts: 
         logger.info("[service] %s %s/%.2f by %s — executed=%d hitl=%d", alert.get("id"), chain.verdict,
                     float(chain.confidence), chain.investigated_by, len(summary.executed), len(summary.hitl_queue))
     try:
-        decisions = p.response.sync_hitl()
+        decisions = p.response.sync_hitl() if hitl else []
         stats.decisions = len(decisions)
         if p.containment is not None and decisions:
             try:
@@ -252,6 +292,7 @@ class Service:
         self.interval = max(1.0, float(interval))
         self.max_alerts = max_alerts
         self.cycles = 0
+        self.stream_cycles = 0
         self.history: list[CycleStats] = []
         self._stop = False
 
@@ -269,6 +310,7 @@ class Service:
             r = self.p.rules_report
             logger.info("[service] rule feed %s: %d applied, %d already, %d rejected",
                         r.version, len(r.applied), len(r.already), len(r.rejected))
+        stream = self.p.stream
         while not self._stop:
             stats = run_cycle(self.p, max_alerts=self.max_alerts)
             self.cycles += 1
@@ -279,10 +321,23 @@ class Service:
                 break
             deadline = time.time() + self.interval
             while not self._stop and time.time() < deadline:
-                time.sleep(min(1.0, deadline - time.time()))
+                remaining = deadline - time.time()
+                # wake the moment a receiver queues something: pushed events get a verdict in
+                # milliseconds instead of waiting for the next poll
+                if stream is not None and stream.enabled:
+                    if stream.wait(min(1.0, remaining)):
+                        st = run_cycle(self.p, alerts=_stream_alerts(self.p), max_alerts=self.max_alerts,
+                                       sweep=False, hitl=False)
+                        self.stream_cycles += 1
+                        self.history.append(st)
+                        del self.history[:-100]
+                        logger.info("[service] stream pass %d: %s", self.stream_cycles, st.line())
+                else:
+                    time.sleep(min(1.0, remaining))
         if self.p.persist_sink is not None:
             self.p.persist_sink.flush()
-        logger.info("[service] stopped after %d cycle(s)", self.cycles)
+        self.p.close()
+        logger.info("[service] stopped after %d cycle(s), %d stream pass(es)", self.cycles, self.stream_cycles)
         return 0
 
 

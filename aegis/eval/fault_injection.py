@@ -28,7 +28,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
 
 HERE = Path(__file__).parent
 EXPECTED_VERDICTS = {"benign", "suspicious", "malicious", "uncertain"}
@@ -226,9 +226,12 @@ def run_scenario(sc: Scenario, *, verbose: bool = False) -> Outcome:
     dash = DashTransport(sc.dash)
     alerts = (sc.alerts or _eval_alerts)()
     checks: dict[str, bool] = {}; detail = ""
-    with tempfile.TemporaryDirectory() as td, _env({**env, "AEGIS_TI_CACHE": td, "AEGIS_RECEIPTS_DIR": td, "AEGIS_HITL_DIR": str(Path(td) / "hitl")}), capture_logs() as log:
+    with tempfile.TemporaryDirectory() as td, _env({**env, "AEGIS_TI_CACHE": td, "AEGIS_RECEIPTS_DIR": td, "AEGIS_HITL_DIR": str(Path(td) / "hitl"),
+                                                     "AEGIS_CHECKPOINT": str(Path(td) / "ingest.json")}), capture_logs() as log:
         import aegis.evolve.feed as _feed
+        from aegis.ingest.stream import reset_stream
         _feed._shared_feed = None                         # the rule feed is a module singleton; rebuild it per scenario
+        reset_stream()                                    # so is the stream queue (capacity comes from the scenario env)
         originals = _patch_transports(dash)
         try:
             audit_path = Path(td) / "audit.jsonl"
@@ -298,6 +301,10 @@ def run_scenario(sc: Scenario, *, verbose: bool = False) -> Outcome:
                 detail += "\n      " + "\n      ".join(worst) if worst else ""
         finally:
             _restore_transports(originals)
+            try:
+                p.close()                                 # stop any push receiver / event hub reader the scenario started
+            except Exception:  # noqa: BLE001
+                pass
     return Outcome(sc.name, all(checks.values()), checks, detail)
 
 
@@ -373,6 +380,41 @@ def _break_card_update(p):
         hitl._transport = DashTransport("down")       # HITL create already happened? no — all HITL traffic fails
 
 
+def _push_overflow(p):
+    """Push more than the (tiny) stream queue holds: the receiver must answer 503 and log, never crash."""
+    import json as _json
+    import urllib.error
+    import urllib.request
+    assert p.push_server is not None, "push receiver did not start"
+    lines = "\n".join(_json.dumps({"id": f"push-{i}", "source": "harness", "severity": "high", "source_ip": f"203.0.113.{i}",
+                                   "payload": "GET /api/x", "url": "/api/x"}) for i in range(6))
+    codes = []
+    for _ in range(2):
+        req = urllib.request.Request(f"{p.push_server.url}/ingest/alerts", data=lines.encode(), method="POST",
+                                     headers={"Authorization": "Bearer fi-token", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                codes.append(r.status)
+        except urllib.error.HTTPError as e:
+            codes.append(e.code)
+    p._fi_push_codes = codes
+
+
+def _push_checks(p, stats, dash, td) -> dict:
+    from aegis.service import _stream_alerts, run_cycle
+    codes = getattr(p, "_fi_push_codes", [])
+    st = p.stream.stats
+    # the service's stream pass: drain what the receiver accepted, no dashboard round-trips
+    sp = run_cycle(p, alerts=_stream_alerts(p), sweep=False, hitl=False)
+    return {"first_batch_accepted": codes[:1] == [200], "overflow_answered_503": codes[1:] == [503],
+            "overflow_counted": st.rejected_full >= 6, "pushed_alerts_handled": sp.streamed == 6 and sp.errors == 0,
+            "lag_measured": sp.max_handle_ms >= 0 and "streamed=6" in sp.line()}
+
+
+def _bad_bind_checks(p, stats, dash, td) -> dict:
+    return {"receiver_not_started": p.push_server is None, "polling_still_works": stats.alerts > 0}
+
+
 def _external_checks(p, stats, dash, td) -> dict:
     cards = (td / "hitl" / "cards.jsonl")
     return {"edition_external": p.edition == "external", "no_dashboard_calls": dash.n == 0, "brain_ungoverned": p.governed is None,
@@ -400,6 +442,12 @@ SCENARIOS: list[Scenario] = [
     Scenario("cve_feeds_down", env={"AEGIS_CVE_INTEL": "1"}, setup=None, expect_log=("fetch failed",)),
     Scenario("rule_feed_down", dash="down", expect_log=("rule feed",)),
     Scenario("hitl_card_update_fails", setup=_break_card_update, expect_log=("dashboard unreachable",)),
+    Scenario("push_receiver_overflow", env={"AEGIS_INGEST_BIND": "127.0.0.1:0", "AEGIS_INGEST_TOKEN": "fi-token", "AEGIS_STREAM_CAPACITY": "6"},
+             setup=_push_overflow, extra_checks=_push_checks, expect_log=("queue full",),
+             notes="a burst beyond the stream queue: the vendor gets 503 and retries; what was accepted is handled this cycle"),
+    Scenario("push_receiver_bad_bind", env={"AEGIS_INGEST_BIND": "0.0.0.0:0", "AEGIS_INGEST_TOKEN": None},
+             extra_checks=_bad_bind_checks, expect_log=("push receiver not started",),
+             notes="a receiver that cannot start (here: no token off loopback) is logged; polling sources keep the SOC running"),
 ]
 
 

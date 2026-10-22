@@ -25,10 +25,20 @@ go build -o tier0 .
 echo '{"id":"e1","features":{"primitive_count":2.0,"ip_known_bad":1.0}}' | ./tier0 -policy ../rl/policy.json
 ```
 
+## Enforcing AEGIS decisions at the edge
+
+The SOC service exposes its active enforcement set at `GET /ingest/blocklist`
+(bearer `AEGIS_INGEST_TOKEN`): IPs / CIDRs and client fingerprints (JA4 / JA3,
+optionally with an exact user agent), each with its expiry. An inline filter —
+this tier-0 binary, Envoy `ext_authz`, a Cloudflare Worker — polls it every few
+seconds and short-circuits those clients without calling any vendor API. The Go
+binary does not implement that poll yet; it is the first production seam below.
+
 ## Production seams to wire later
 
 | Seam | Stand-in | Production |
 |---|---|---|
+| Blocklist | none | poll `GET /ingest/blocklist` on the SOC service; deny listed IPs / fingerprints inline |
 | Input | stdin JSONL | Kafka consumer (segmentio/kafka-go or sarama) |
 | Output | stdout JSONL | Kafka produce + Envoy ext_authz response |
 | Policy | linear classifier JSON | ONNX (preferred) or torchserve for trained PPO |
