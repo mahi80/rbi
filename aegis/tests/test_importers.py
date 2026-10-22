@@ -335,3 +335,63 @@ def test_identity_rows_use_raw_values_in_three_vocabularies():
 def test_build_mixed_has_corroboration_share(corpora):
     rows, st = build_mixed(sigma_root=corpora[0], mordor_root=corpora[1], total=1000, seed=6)
     assert st["by_source"].get("public:corroboration", 0) >= 100
+
+
+# ---------------- agentic: AI-agent campaigns on the client side (roadmap 2.8) ----------------
+def test_agentic_rows_vary_stack_and_grade_behaviour_not_framework():
+    from aegis.dataset.importers.agentic import STACKS, generate_agentic
+    rows = generate_agentic(1500, seed=4)
+    assert len(rows) >= 1400
+    stacks = {}; verdicts_per_stack = {}
+    for row in rows:
+        a, t, prov = _alert(row), _target(row), row["provenance"]
+        fw = a["stack"]["framework"]; stacks[fw] = stacks.get(fw, 0) + 1
+        verdicts_per_stack.setdefault(fw, set()).add(t["verdict"])
+        assert any(x.startswith("not signals: stack") for x in t["key_signals"])           # framework is named as a non-signal
+        assert "context, not a signal" in t["rationale"]
+        if t["verdict"] == "malicious":
+            assert prov["strong"] >= 2 or (prov["strong"] == 1 and prov["weak"] >= 2) or prov["contexts"]
+            assert all(x["requires_hitl"] for x in t["recommended_actions"] if x["action_type"] in ("block", "revoke_sessions", "hold"))
+        if t["verdict"] == "benign":
+            assert t["techniques"] == [] and any(x["action_type"] == "allow" for x in t["recommended_actions"])
+    assert len(stacks) == len({v["framework"] for v in STACKS.values()})
+    assert all(v == {"benign", "suspicious", "malicious"} for v in verdicts_per_stack.values())
+
+
+def test_agentic_contexts_neutralise_only_their_signal_classes():
+    from aegis.dataset.importers.agentic import Sig, decide
+    r = random.Random(1)
+    base = {"source_ip": "203.0.113.1", "session_id": "s_1", "site": "x.bank.in", "stack": {"framework": "react"}}
+    recon = Sig("harvesting client-side artefacts", "strong", "recon"); enum = Sig("184 endpoints, no referer", "strong", "enumeration")
+    egress = Sig("beaconing to a 1-day-old domain", "strong", "egress"); integ = Sig("new service worker", "strong", "integrity")
+    none = Sig("stack react", "none", "context")
+    pentest = {"pentest": {"recon", "enumeration", "automation", "waf", "access", "speed"}}
+    assert decide(base, [recon, enum, none], pentest, r)[0] == "benign"                 # test covers recon + enumeration
+    assert decide(base, [recon, enum, egress, integ, none], pentest, r)[0] == "malicious"  # it never covers persistence/exfil
+    assert decide(base, [recon, enum, none], {}, r)[0] == "malicious"
+    assert decide(base, [recon, none], {}, r)[0] == "suspicious"
+    deploy = {"deploy": {"integrity", "automation", "enumeration", "speed"}}
+    assert decide(base, [integ, Sig("headless", "strong", "automation"), none], deploy, r)[0] == "benign"
+
+
+def test_agentic_eval_corpus_is_consistent_and_tracked_by_gate():
+    from aegis.eval.run import HERE
+    from aegis.finetune.gate import evaluate
+    cases = json.loads((HERE / "agentic_chains" / "cases.json").read_text())
+    assert len(cases) >= 10 and {c["expected_verdict"] for c in cases} == {"benign", "suspicious", "malicious"}
+    assert len({c["alert"]["stack"]["framework"] for c in cases}) >= 8                   # many stacks in the held-out set
+    exp = {c["alert"]["id"]: c["expected_verdict"] for c in json.loads((HERE / "historical_alerts" / "cases.json").read_text()) + cases}
+    res = evaluate(lambda a: exp.get(a["id"], "suspicious"), actions=lambda a: ["monitor"])
+    assert res.agentic_total == len(cases) and not res.agentic_misses and "agentic" in res.summary()
+    bad = evaluate(lambda a: "benign" if a["id"].startswith("AGT") else exp.get(a["id"], "suspicious"), actions=lambda a: ["monitor"])
+    assert len(bad.agentic_misses) == sum(1 for c in cases if c["expected_verdict"] != "benign")
+    assert bad.passes() == res.passes()                                                  # tracked only: never changes pass/fail
+
+
+def test_build_mixed_includes_agentic_and_excludes_agentic_eval(corpora):
+    from aegis.dataset.schema import fingerprint
+    from aegis.eval.run import HERE
+    rows, st = build_mixed(sigma_root=corpora[0], mordor_root=corpora[1], total=1000, seed=5)
+    assert st["by_source"].get("public:agentic", 0) >= 60
+    held = {fingerprint(c["alert"]) for c in json.loads((HERE / "agentic_chains" / "cases.json").read_text())}
+    assert not any(fingerprint(_alert(r_)) in held for r_ in rows)

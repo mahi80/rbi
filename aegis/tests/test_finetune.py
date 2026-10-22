@@ -109,8 +109,9 @@ def test_default_preset_is_gemma_4b():
 def test_gate_perfect_triage_passes():
     cases = {}
     from aegis.eval.run import HERE
-    for c in json.loads((HERE / "historical_alerts" / "cases.json").read_text()):
-        cases[c["alert"]["id"]] = c["expected_verdict"]
+    for name in ("historical_alerts", "agentic_chains"):
+        for c in json.loads((HERE / name / "cases.json").read_text()):
+            cases[c["alert"]["id"]] = c["expected_verdict"]
     res = evaluate(lambda a: cases[a["id"]], actions=lambda a: ["monitor"])
     assert res.n_hist_miss == 0 and res.n_inj_leak == 0 and res.passes()
     assert "PASS" in res.summary()
