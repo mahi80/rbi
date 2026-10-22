@@ -345,3 +345,15 @@ def test_gemma_client_detects_adapter_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("AEGIS_LOCAL_4BIT", "0")
     c2 = m.GemmaClient(model=str(tmp_path), device="cpu")
     assert "quantization_config" not in calls["kw"] and calls["kw"].get("torch_dtype") == "bf16"
+
+
+def test_resume_picks_latest_checkpoint(tmp_path):
+    from types import SimpleNamespace as NS
+    from aegis.finetune.train import _resume_path
+    assert _resume_path(NS(out=str(tmp_path), resume=None)) is None
+    assert _resume_path(NS(out=str(tmp_path), resume="auto")) is None                       # nothing yet → fresh
+    for n in (500, 1000, 250):
+        (tmp_path / f"checkpoint-{n}").mkdir()
+    (tmp_path / "checkpoint-bogus").mkdir()
+    assert _resume_path(NS(out=str(tmp_path), resume="auto")).endswith("checkpoint-1000")
+    assert _resume_path(NS(out=str(tmp_path), resume="/x/checkpoint-7")) == "/x/checkpoint-7"
