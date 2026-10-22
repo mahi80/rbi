@@ -159,7 +159,7 @@ def _epoch(v: Any) -> Optional[float]:
 
 def _mode_of(r: dict) -> str:
     m = str(r.get("mode") or "").lower()
-    if m in ("shadow", "live", "log"):
+    if m in ("shadow", "live", "log", "auto-shadow"):
         return m
     if str(r.get("connector") or "") == "log":
         return "log"
@@ -306,7 +306,7 @@ def _judge(g: Group, th: Thresholds) -> None:
         g.verdict = "log_only"
         g.reasons = ["logging fallback — no vendor connector routes this action yet (roadmap 1.2/1.3)"]
         return
-    if g.action_type in _ALWAYS_HITL_ACTIONS:
+    if g.action_type in _ALWAYS_HITL_ACTIONS and g.mode != "auto-shadow":
         g.verdict = "hitl_only"
         g.reasons = ["always needs a human: live = one-click approval, never autonomous"]
         return
@@ -375,12 +375,12 @@ def render_text(rep: ShadowReport) -> str:
         f"  thresholds: n≥{th.min_n}, reviewed≥{th.min_reviewed}, window≥{th.window_days:g} d, "
         f"agreement≥{th.agreement:.0%}, vendor failures≤{th.max_failed}",
         "",
-        f"  {'connector':<10} {'action':<18} {'mode':<6} {'n':>4} {'agree':>5} {'dis':>4} {'unrev':>5} {'fail':>4} "
+        f"  {'connector':<10} {'action':<18} {'mode':<11} {'n':>4} {'agree':>5} {'dis':>4} {'unrev':>5} {'fail':>4} "
         f"{'win d':>6}  verdict    why",
     ]
     for g in rep.groups:
         lines.append(
-            f"  {g.connector:<10} {g.action_type:<18} {g.mode:<6} {g.n:>4} {g.agree:>5} {g.disagree:>4} {g.unreviewed:>5} "
+            f"  {g.connector:<10} {g.action_type:<18} {g.mode:<11} {g.n:>4} {g.agree:>5} {g.disagree:>4} {g.unreviewed:>5} "
             f"{g.failed:>4} {g.window_days:>6.1f}  {g.verdict:<9}  {'; '.join(g.reasons)}"
         )
     if not rep.groups:

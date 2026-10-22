@@ -19,6 +19,7 @@ from ..perimeter.agent import PerimeterAgent
 from ..transaction.agent import TransactionAgent
 from ..wireless.agent import WirelessAgent
 from ..shared.targets import resolve_action_targets
+from .adaptive import adaptive_attacker_chain, is_adaptive_attacker
 from ..shared.audit import AuditLog
 from ..shared.evidence_chain import (
     EvidenceChain,
@@ -139,6 +140,13 @@ class SOCOrchestrator:
                 obs.record_alert_processed("control_plane")
                 obs.record_verdict(chain.verdict, "control_plane")
                 sp.attributes["specialist"] = "control_plane"
+                sp.attributes["verdict"] = chain.verdict
+            # Fast-path: a client that retries at machine speed after every stop (campaign context).
+            elif is_adaptive_attacker(alert):
+                chain = adaptive_attacker_chain(alert)
+                obs.record_alert_processed("adaptive_attacker")
+                obs.record_verdict(chain.verdict, "adaptive_attacker")
+                sp.attributes["specialist"] = "adaptive_attacker"
                 sp.attributes["verdict"] = chain.verdict
             else:
                 try:

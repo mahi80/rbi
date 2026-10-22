@@ -16,8 +16,8 @@ agents (`full`).
   ─────────────                          ─────                                      ────────────────
   Sentinel · Splunk ─┐
   WAF (5 vendors) ───┤   ingest ─► campaign context ─► triage ─┬─► fast paths: honeytoken / canary,
-  Okta · EDR · CBS ──┤   (dedupe,     (what this source            │    control-plane fact (Q37, pause)
-  ACP governance ────┘    checkpoint)  did in the last 30 min)     │
+  Okta · EDR · CBS ──┤   (dedupe,     (this IP / session /         │    control-plane fact (Q37, pause),
+  ACP governance ────┘    checkpoint)  fingerprint, last 30 min)   │    adaptive attacker (retry-after-stop)
      events (full)                                                 ▼
                                                specialist (perimeter · auth · edr · api_abuse · transaction ·
                                                cloud · dlp · email · mobile · wireless) ─► voter (2nd model)
@@ -44,16 +44,17 @@ agents (`full`).
 1. [Run it in five minutes](#run-it-in-five-minutes)
 2. [Editions](#editions)
 3. [How a verdict is reached](#how-a-verdict-is-reached)
-4. [What happens after the verdict](#what-happens-after-the-verdict)
-5. [The model: data, fine-tune, gate, retrain](#the-model-data-fine-tune-gate-retrain)
-6. [Threat intelligence](#threat-intelligence)
-7. [Connecting a bank](#connecting-a-bank) — sources, approvals, connectors, topology
-8. [ACP integration (full edition)](#acp-integration-full-edition)
-9. [Failure handling and logging](#failure-handling-and-logging)
-10. [Evaluation and CI gates](#evaluation-and-ci-gates)
-11. [Configuration reference](#configuration-reference)
-12. [Code map](#code-map)
-13. [Honest limits](#honest-limits)
+4. [Against AI-agent attackers](#against-ai-agent-attackers) — fingerprints, retry-after-stop, auto-block
+5. [What happens after the verdict](#what-happens-after-the-verdict)
+6. [The model: data, fine-tune, gate, retrain](#the-model-data-fine-tune-gate-retrain)
+7. [Threat intelligence](#threat-intelligence)
+8. [Connecting a bank](#connecting-a-bank) — sources, approvals, connectors, topology
+9. [ACP integration (full edition)](#acp-integration-full-edition)
+10. [Failure handling and logging](#failure-handling-and-logging)
+11. [Evaluation and CI gates](#evaluation-and-ci-gates)
+12. [Configuration reference](#configuration-reference)
+13. [Code map](#code-map)
+14. [Honest limits](#honest-limits)
 
 ---
 
@@ -81,7 +82,7 @@ Prove it behaves:
 python -m aegis.eval.run                       # 37 historical verdicts + 9 prompt-injection cases
 python -m aegis.eval.investigation_quality     # walkers / planner / loop / twin on 6 scripted worlds
 python -m aegis.eval.fault_injection           # the whole pipeline with each dependency failing in turn
-pytest aegis/tests -q                          # ~225 tests
+pytest aegis/tests -q                          # ~270 tests
 ```
 
 ### A sandbox that mirrors a bank onboarding
@@ -134,10 +135,12 @@ degraded. The service banner starts with the edition, e.g. `[external] … ungov
 
 1. **Ingest** — `aegis/ingest/` normalises each source to one alert shape, dedupes through a
    shared checkpoint and survives restarts and throttling.
-2. **Campaign context** (`walkers/campaign.py`, `AEGIS_CAMPAIGN_CONTEXT=1`) — before triage,
-   what the same source IP / session / user did in the window is folded into the alert:
-   distinct endpoints, requests per minute, WAF signature diversity, cross-owner reads, time
-   span. This is what turns five boring requests into one recognisable AI-agent chain.
+2. **Campaign context** (`walkers/campaign.py`, `AEGIS_CAMPAIGN_CONTEXT=1`, on even when the
+   swarm is off) — before triage, what the same source IP / session / user / **client
+   fingerprint** did in the window is folded into the alert: distinct endpoints, requests per
+   minute, WAF signature diversity, cross-owner reads, time span, IP and user-agent rotation,
+   and retry-after-stop. This is what turns five boring requests into one recognisable
+   AI-agent chain.
 3. **Fast paths** — no model involved:
    - **Honeytokens and stack canaries** (`agents/deception/`): a decoy source map, decoy bundle
      key, dummy admin/export route, legacy admin path. Nothing legitimate touches them, so a
@@ -145,6 +148,8 @@ degraded. The service banner starts with the edition, e.g. `[external] … ungov
    - **Control-plane facts** (`orchestrator/control_plane.py`, full edition): a Q37 block, an
      `infra_attack` pause or a CRITICAL rogue verdict on a governed agent is enforcement that
      already happened, so the chain is built from the control evidence.
+   - **Adaptive attacker** (`orchestrator/adaptive.py`): a client stopped by the WAF that comes
+     back within seconds from new IPs with changed requests — see the next section.
 4. **Triage** — the fine-tuned model (or a frontier model) routes to a specialist or closes.
 5. **Specialist** — one of ten domain agents runs its deterministic tools (decode layers, IP
    reputation, impossible travel, MFA fatigue, BOLA / enumeration, process trees, mule
@@ -159,6 +164,55 @@ degraded. The service banner starts with the edition, e.g. `[external] … ungov
 Confidence is **policy-calibrated** (the rule above plus the voter cap), not yet
 statistically calibrated against analyst outcomes; the retrain loop is where that measurement
 will come from.
+
+---
+
+## Against AI-agent attackers
+
+An attacking agent is fast (recon to exploit in minutes), rotates (a new IP every few
+requests from a proxy pool) and adapts (mutates and retries the moment it is stopped). Three
+mechanisms answer those three traits.
+
+**Follow the client, not the IP** (`agents/shared/fingerprint.py`). The TLS fingerprint (JA4 /
+JA3, from Cloudflare and AWS WAF logs) survives IP rotation. Campaign context is keyed on it,
+so twenty requests from twenty IPs are one client. Where no TLS fingerprint is logged, a
+header-order hash correlates but is never enforced.
+
+**Retry-after-stop** (`walkers/campaign.py` → `orchestrator/adaptive.py`). For every request
+the WAF stopped, attempts that follow within 120 s count as retries — a rotation if from a
+new IP, a mutation if the request changed. Only attack-shaped requests count (stopped or
+flagged), so customers behind a shared NAT or browser fingerprint never form a campaign.
+≥ 3 retries, median ≤ 30 s, ≥ 2 rotations or mutations → `malicious` without the LLM, with
+actions on the client:
+
+| What the client looks like | Action |
+|---|---|
+| any | `block` the current IP (short TTL) + `escalate` to an analyst |
+| TLS fingerprint, one non-browser user agent | `block fp:ja4:<v>;ua:<exact UA>` — stops the whole proxy pool |
+| TLS fingerprint, rotating user agents | `challenge fp:ja4:<v>` — a bare JA4 is shared by real browsers; they pass a challenge |
+| fingerprint seen on ≥ 2 benign clients, or a `Mozilla/` user agent | no fingerprint action — it could be customers; IP only |
+| fingerprint in `AEGIS_FP_ALLOW` | no fingerprint action |
+
+Fingerprint rules are enforced on Cloudflare (custom rule in `http_request_firewall_custom`)
+and AWS WAF (rule in the AEGIS rule group, `AEGIS_AWS_WAF_RULE_GROUP`); Imperva, F5 and Azure
+refuse them (`unsupported`), so the action parks for a human while the IP block still runs.
+
+**Tiered autonomy** (`agents/response/autonomy.py`, `AEGIS_AUTO_BLOCK=off|shadow|live`,
+default `shadow`). Minutes of approval latency is the whole fight against an agent, so a
+**short, self-expiring** block on a narrow external target may run without a human — when the
+verdict is `malicious` ≥ 0.90, the voter did not dissent, the target is a public IP, a CIDR no
+wider than /24, or a fingerprint paired with a non-browser user agent, it is not protected or
+allow-listed, and fewer than 50 auto-blocks ran in the last hour. TTL 15 min, renewed while
+the attack continues, rolled back by the connector. In `shadow` an eligible block is recorded
+as an `auto-shadow` receipt and still goes to a human — the shadow report scores auto-block
+against their decisions before anyone turns it `live`. This is separate from
+`AEGIS_ENFORCEMENT_MODE`, so flipping challenge / throttle live never makes blocks autonomous.
+Containment (isolate, revoke, lock, rotate) is always a human.
+
+Sandbox: `WAF_EVENT_FILE=aegis/ingest/fixtures/agentic_rotation.jsonl` holds a rotating agent,
+a patient human and a crowd of customers on a shared browser build; run it with
+`AEGIS_WAF_VENDOR=mock-cloudflare AEGIS_ENFORCEMENT_MODE=live AEGIS_AUTO_BLOCK=live` and only
+the agent's IPs and fingerprint are blocked (`tests/test_adaptive_attacker.py`).
 
 ---
 
@@ -188,7 +242,8 @@ work notes). The verdict is asserted unchanged everywhere in this tier.
 **Response** (`agents/response/`) — every action goes through a connector with idempotency,
 TTL and rollback; shadow mode (`AEGIS_ENFORCEMENT_MODE=shadow`, default) records what *would*
 have happened as a receipt. Auto-safe actions run immediately; `block` / `isolate` / `lock` /
-`revoke` / `rotate` wait for a human, and on `AEGIS_PROTECTED_TARGETS` need two. A per-minute
+`revoke` / `rotate` wait for a human (except a narrow, short-TTL block under tiered autonomy,
+above), and on `AEGIS_PROTECTED_TARGETS` need two. A per-minute
 blast-radius cap bounds a compromised agent. `python -m aegis.shadow report` compares receipts
 with what analysts decided and says which actions are ready to flip live.
 
@@ -259,6 +314,7 @@ AEGIS_WAF_VENDOR=f5        AEGIS_WAF_URL  AEGIS_WAF_POLICY_ID  AEGIS_WAF_USER/PA
 AEGIS_WAF_VENDOR=cloudflare AEGIS_CF_API_TOKEN  AEGIS_CF_ZONE_ID (or AEGIS_CF_ACCOUNT_ID for account-wide rules)
                            [AEGIS_WAF_RATE_LIMIT  AEGIS_CF_RATE_PERIOD  AEGIS_CF_MITIGATION_TIMEOUT]
 AEGIS_WAF_VENDOR=aws       AEGIS_AWS_REGION  AEGIS_AWS_WAF_IPSETS="block=<name>/<id>,challenge=<name>/<id>,throttle=<name>/<id>"
+                           [AEGIS_AWS_WAF_RULE_GROUP=<name>/<id>  — AEGIS-owned rule group for fingerprint rules]
                            [AEGIS_AWS_WAF_SCOPE=REGIONAL|CLOUDFRONT]  keys: AEGIS_AWS_ACCESS_KEY_ID/_SECRET_ACCESS_KEY, AWS_* or instance role
 AEGIS_WAF_VENDOR=azure     AEGIS_AZURE_SUBSCRIPTION_ID  AEGIS_AZURE_RESOURCE_GROUP  AEGIS_AZURE_WAF_POLICY
                            [AEGIS_AZURE_WAF_FLAVOR=frontdoor|appgw  AEGIS_AZURE_WAF_PRIORITY=10  AEGIS_AZURE_WAF_ACTIONS]
@@ -274,8 +330,8 @@ How each WAF is bound:
 |---|---|---|---|---|
 | Imperva | CEF / JSON export | block, challenge, throttle | one site rule per (action, IP) | API id with site rule edit |
 | F5 BIG-IP AWAF | CEF / key=value / JSON | block | one ASM IP-address exception per IP | ASM policy editor |
-| Cloudflare | Logpush / GraphQL | block, managed challenge (IP Access Rules); throttle (rule in the zone's `http_ratelimit` ruleset) | individual rules, noted `aegis …`; a rule that already existed is never deleted | token: Firewall Services Edit (+ Zone WAF Edit for throttle) |
-| AWS WAF | WAFv2 logs | whatever rule the bank points at each IP set (block / CAPTCHA / challenge / rate-based) | **membership only** of the IP sets in `AEGIS_AWS_WAF_IPSETS` — the WebACL stays the bank's | `wafv2:GetIPSet` + `wafv2:UpdateIPSet` on those sets |
+| Cloudflare | Logpush / GraphQL (incl. JA4 / JA3) | block, managed challenge (IP Access Rules); throttle (rule in the zone's `http_ratelimit` ruleset); fingerprint block / challenge (custom rule; needs Bot Management for `cf.bot_management.ja4`) | individual rules, noted `aegis …`; a rule that already existed is never deleted | token: Firewall Services Edit (+ Zone WAF Edit for throttle and fingerprint rules) |
+| AWS WAF | WAFv2 logs (incl. JA4 / JA3, header order) | whatever rule the bank points at each IP set (block / CAPTCHA / challenge / rate-based); fingerprint block / challenge in an AEGIS rule group | **membership only** of the IP sets in `AEGIS_AWS_WAF_IPSETS`, plus the rules of one AEGIS rule group the bank references once from its WebACL — the WebACL stays the bank's | `wafv2:GetIPSet` + `wafv2:UpdateIPSet` on those sets (+ `GetRuleGroup` / `UpdateRuleGroup` on the AEGIS rule group) |
 | Azure Front Door / App Gateway WAF | diagnostic logs | block, JSChallenge, rate limit | three custom rules (`aegisblock`, `aegischallenge`, `aegisthrottle`) — created on first use, removed when empty; the bank's rules are carried through every PUT untouched | custom role with read/write on that one policy |
 
 Concurrency is handled the vendor's way (AWS `LockToken`, Azure `etag`/`If-Match`, both re-read
@@ -378,6 +434,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | Investigation | `AEGIS_CAMPAIGN_CONTEXT`, `AEGIS_CAMPAIGN_WINDOW_MIN`, `AEGIS_SWARM`, `AEGIS_SWARM_MAX_WORKERS`, `AEGIS_SWARM_MAX_SECONDS`, `AEGIS_INVESTIGATE`, `AEGIS_INVESTIGATE_MAX_SECONDS`, `AEGIS_INVESTIGATE_WORKERS`, `AEGIS_TWIN`, `AEGIS_TWIN_PERSONAS`, `AEGIS_TWIN_ROUNDS`, `AEGIS_MOCK_SPREAD` |
 | Approvals | `AEGIS_HITL_TRANSPORT`, `AEGIS_HITL_DIR`, `AEGIS_SLACK_WEBHOOK`, `AEGIS_SERVICENOW_*` |
 | Response | `AEGIS_ENFORCEMENT_MODE`, `AEGIS_PROTECTED_TARGETS`, `AEGIS_WAF_*`, `AEGIS_SOAR_*`, `AEGIS_RECEIPTS`, `AEGIS_RECEIPTS_PATH` |
+| Agentic attackers | `AEGIS_AUTO_BLOCK` (`off` · `shadow` · `live`), `AEGIS_AUTO_BLOCK_MIN_CONF`, `AEGIS_AUTO_BLOCK_TTL`, `AEGIS_AUTO_BLOCK_MAX_PER_HOUR`, `AEGIS_FP_ALLOW`, `AEGIS_ADAPTIVE_MIN_RETRIES`, `AEGIS_ADAPTIVE_MAX_RETRY_S`, `AEGIS_AWS_WAF_RULE_GROUP` |
 | Intel | `AEGIS_CVE_INTEL`, `NVD_API_KEY`, `AEGIS_TI_CACHE`, `AEGIS_INTEL_MOCK`, `AEGIS_STACKS` |
 | ACP | `ACP_DASHBOARD_URL`, `ACP_API_KEY`, `ACP_GOVERN`, `ACP_AGENT_CODE`, `ACP_BU`, `ACP_RATE_LIMIT`, `AEGIS_PERSIST`, `AEGIS_RULE_FEED`, `AEGIS_ACP_MIN_SEVERITY`, `AEGIS_ACP_KINDS` |
 | Data | `AEGIS_DATASET_CAPTURE`, `AEGIS_DATASET_SALT`, `AEGIS_AUDIT_PATH`, `AEGIS_LOG_LEVEL` |
@@ -391,14 +448,14 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | `service.py` | the long-running SOC process (`build_pipeline`, `run_cycle`, `--once`) |
 | `edition.py` | editions, defaults, contradiction checks |
 | `ingest/` | Sentinel, WAF, ACP consumers; checkpoint |
-| `agents/orchestrator/` | triage, specialist dispatch, voter, control-plane fast path, swarm |
+| `agents/orchestrator/` | triage, specialist dispatch, voter, control-plane and adaptive-attacker fast paths, swarm |
 | `agents/orchestrator/walkers/` | campaign context, walkers, blast graph, mitigation planner, twin, containment loop, async investigator |
 | `agents/<domain>/` | perimeter, auth, edr, api_abuse, transaction, cloud_controlplane, dlp, email, mobile, wireless |
 | `agents/deception/` | honeytokens, per-stack canaries |
 | `agents/threat_intel/` | IOC store and feeds, KEV / NVD / EPSS, publisher to the dashboard |
 | `agents/vuln_discovery/` | dependency, config, code, supply-chain, client-exposure scans |
-| `agents/response/` | response agent, connectors (Imperva / F5 in `waf.py`, Cloudflare / AWS / Azure in `cloud_waf.py`, SigV4 + Azure AD in `cloud_auth.py`, SOAR, mock tenants), receipts |
-| `agents/shared/` | evidence chain, audit log, LLM clients, PII tokenizer, injection defense, observability |
+| `agents/response/` | response agent, tiered autonomy (`autonomy.py`), connectors (Imperva / F5 in `waf.py`, Cloudflare / AWS / Azure in `cloud_waf.py`, SigV4 + Azure AD in `cloud_auth.py`, SOAR, mock tenants), receipts |
+| `agents/shared/` | evidence chain, client fingerprints, action-target resolution, audit log, LLM clients, PII tokenizer, injection defense, observability |
 | `hitl/` | approval transports (dashboard, ServiceNow, file) and the investigation card |
 | `governance.py` | the SOC brain under ACPGuard |
 | `persist/`, `evolve/`, `shadow/` | dashboard sink, rule feed, shadow report |
@@ -422,4 +479,9 @@ Roadmap and decision log: `docs/plans/aegis-production-roadmap.md`.
 - **Detection quality is measured on held-out sets**, not yet on a live tenant; the two-week
   shadow window is the step that turns "built" into "measured".
 - **What the bank doesn't log, AEGIS can't see.**
+- **Retry-after-stop needs the WAF's stop events in the feed**, and fingerprint following needs
+  JA4 / JA3 in the logs (Cloudflare Bot Management, AWS WAF). Ingest is still batch / poll; an
+  agent can finish a short chain before the next cycle — streaming ingest is the next step.
+- **Benign-sharing of a fingerprint is judged from what reaches AEGIS** (security events, not
+  all traffic); `AEGIS_FP_ALLOW` and the shadow window are the safety net until then.
 - RL (`rl/`) and MTD are research components, not on the verdict path.

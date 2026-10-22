@@ -341,7 +341,7 @@ class SwarmOrchestrator:
         chain = self._orch.handle(alert)
         if "campaign_context" in alert:
             cc = alert["campaign_context"]
-            chain.metadata["campaign_context"] = {k: cc[k] for k in ("events_in_window", "window_minutes", "enumeration", "waf", "timeline") if k in cc}
+            chain.metadata["campaign_context"] = {k: cc[k] for k in ("events_in_window", "window_minutes", "enumeration", "waf", "timeline", "identity", "adaptation") if k in cc}
         if chain.verdict not in self.trigger_verdicts:
             return chain
         return self.fan_out(alert, chain)
@@ -467,13 +467,21 @@ class SwarmOrchestrator:
 
 
 def swarm_from_env(orchestrator: Any, **kw: Any) -> Any:
-    """Wrap when AEGIS_SWARM=1 (default off); caps from AEGIS_SWARM_MAX_WORKERS / _MAX_SECONDS."""
+    """Wrap when AEGIS_SWARM=1 (default off); caps from AEGIS_SWARM_MAX_WORKERS / _MAX_SECONDS.
+
+    Campaign context (``AEGIS_CAMPAIGN_CONTEXT``, default on) is independent of the swarm: it is
+    cheap and in-memory, and the adaptive-attacker fast path depends on it. With the swarm off,
+    the orchestrator is still wrapped — with no workers and no fan-out — just to fold context in."""
     import os
-    if os.environ.get("AEGIS_SWARM", "0").strip().lower() not in {"1", "true", "yes", "on"}:
-        return orchestrator
-    if "event_store" not in kw and os.environ.get("AEGIS_CAMPAIGN_CONTEXT", "1").strip().lower() in {"1", "true", "yes", "on"}:
+    on = {"1", "true", "yes", "on"}
+    if "event_store" not in kw and os.environ.get("AEGIS_CAMPAIGN_CONTEXT", "1").strip().lower() in on:
         from .walkers.campaign import EventStore
         kw["event_store"] = EventStore(window_min=int(os.environ.get("AEGIS_CAMPAIGN_WINDOW_MIN", "30")))
+    if os.environ.get("AEGIS_SWARM", "0").strip().lower() not in on:
+        if kw.get("event_store") is None:
+            return orchestrator
+        return SwarmOrchestrator(orchestrator, workers={}, max_workers=1, trigger_verdicts=frozenset(),
+                                 event_store=kw["event_store"])
     return SwarmOrchestrator(
         orchestrator,
         max_workers=int(os.environ.get("AEGIS_SWARM_MAX_WORKERS", "8")),

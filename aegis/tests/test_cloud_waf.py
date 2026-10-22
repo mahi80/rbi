@@ -96,7 +96,7 @@ def test_cloudflare_refuses_ranges_it_cannot_express_and_keeps_preexisting_rules
     srv, c = _cf()
     bad = c.apply(_act("block", "203.0.113.0/28"))
     assert bad.status == "failed" and "/16 or /24" in bad.error and not srv.access_rules
-    assert c.apply(_act("block", "user-123")).status == "failed"
+    assert c.apply(_act("block", "user-123")).status == "unsupported"   # not a target kind a WAF acts on
     # an analyst already blocked this IP by hand → Cloudflare says duplicate (10009) → we never delete it
     srv.access_rules["manual"] = {"id": "manual", "scope": ("zones", "z1"), "mode": "block",
                                   "configuration": {"target": "ip", "value": "203.0.113.50"}}

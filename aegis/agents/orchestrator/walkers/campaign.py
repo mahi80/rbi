@@ -22,7 +22,13 @@ from datetime import UTC as _UTC
 from datetime import datetime
 from typing import Any
 
+from ...shared.fingerprint import client_fingerprint
 from .walk import SEED_KEYS
+
+#: a stop (block / challenge) followed within this many seconds by another attempt from the same
+#: client counts as "adapted after block" — humans pause; agents retry immediately
+ADAPT_WINDOW_S = 120
+_EMPTY_VALUES = frozenset({"", "-", "?", "none", "null", "unknown", "anonymous", "n/a"})
 
 _RECON_HINTS = (".map", "/.env", "swagger", "openapi", "graphql", "__schema", "/admin", "phpinfo", "/.git", "telescope",
                 "_profiler", "/api/schema", "debug", "actuator", "asset-manifest")
@@ -35,9 +41,22 @@ def _keys(alert: dict) -> list[str]:
             continue
         for k in keys:
             v = alert.get(k)
-            if isinstance(v, (str, int)) and v not in ("", None):
+            # placeholder values ("anonymous", "-") would lump every unauthenticated event
+            # on the internet into one fake campaign
+            if isinstance(v, (str, int)) and str(v).strip().lower() not in _EMPTY_VALUES:
                 out.append(f"{typ}:{v}")
+    fp = client_fingerprint(alert)
+    if fp is not None:
+        out.append(f"fp:{fp.key}")
     return out
+
+
+def _ip(alert: dict) -> str:
+    for k in SEED_KEYS["ip"]:
+        v = alert.get(k)
+        if isinstance(v, str) and v:
+            return v
+    return ""
 
 
 def _ts(alert: dict, now: float) -> float:
@@ -74,6 +93,8 @@ class _Event:
     owner_mismatch: bool
     ua: str
     referer: bool | None
+    ip: str = ""
+    fp: str = ""
 
 
 @dataclass
@@ -96,6 +117,7 @@ class EventStore:
             owner_mismatch=bool(alert.get("accessed_object_owner") and alert.get("principal_id") and alert["accessed_object_owner"] != alert["principal_id"]),
             ua=str(alert.get("user_agent") or (alert.get("device_fingerprint") or {}).get("ua") if isinstance(alert.get("device_fingerprint"), dict) else alert.get("user_agent") or ""),
             referer=alert.get("referer_present") if isinstance(alert.get("referer_present"), bool) else None,
+            ip=_ip(alert), fp=(lambda f: f.key if f else "")(client_fingerprint(alert)),
         )
         keys = _keys(alert)
         with self._lock:
@@ -159,12 +181,69 @@ def campaign_summary(alert: dict, store: EventStore, *, min_events: int = 3, win
                      "this_event_at": datetime.fromtimestamp(t, _UTC).isoformat(),
                      "span_minutes": round((t - first) / 60, 1)},
     }
+    fp = client_fingerprint(alert)
+    current = _Event(ts=t, alert_id=str(alert.get("id", "")), source="", endpoint=str(alert.get("url") or ""),
+                     method="", text=_text(alert), waf_sig=str(alert.get("attack_type") or ""),
+                     blocked=alert.get("blocked") if isinstance(alert.get("blocked"), bool) else None,
+                     status=None, owner_mismatch=False, ua=str(alert.get("user_agent") or ""), referer=None,
+                     ip=_ip(alert), fp=fp.key if fp else "")
+    summary["identity"] = _identity(events + [current], fp)
+    summary["adaptation"] = _adaptation(events + [current])
     if recon_hits and (sigs or cross or passed_sensitive):
         first_recon = min(e.ts for e in events if e.endpoint in recon_hits)
         first_attack = min((e.ts for e in events if (e.waf_sig and e.waf_sig.lower() != "none") or e.owner_mismatch), default=None)
         if first_attack is not None and first_attack >= first_recon:
             summary["timeline"]["recon_to_exploit_minutes"] = round((first_attack - first_recon) / 60, 1)
     return summary
+
+
+def _attack_shaped(e: _Event) -> bool:
+    """Stopped by the WAF, or flagged with an attack signature when the log does not say."""
+    return e.blocked is True or (e.blocked is None and bool(e.waf_sig) and e.waf_sig.lower() != "none")
+
+
+def _identity(events: list[_Event], fp) -> dict:
+    """Who the client is across the IPs it used: fingerprint, IP rotation, UA rotation — and how
+    many *benign* clients share the fingerprint (a TLS fingerprint is shared by every user of the
+    same browser build; one seen on customer traffic must never be enforced)."""
+    same = [e for e in events if fp is not None and e.fp == fp.key]
+    hostile = [e for e in (same or events) if _attack_shaped(e)]
+    ips = {e.ip for e in hostile if e.ip}
+    uas = {e.ua for e in hostile if e.ua}
+    out: dict[str, Any] = {"distinct_source_ips": len(ips), "distinct_user_agents": len(uas)}
+    if fp is not None:
+        benign_ips = {e.ip for e in same if e.ip and e.blocked is False} - ips
+        out.update({"fingerprint": fp.key, "fingerprint_strength": fp.strength,
+                    "events_with_fingerprint": len(same), "benign_ips_sharing_fingerprint": len(benign_ips)})
+    return out
+
+
+def _adaptation(events: list[_Event]) -> dict:
+    """Did the client come straight back after being stopped — from a new IP, with a new payload?
+
+    For every stopped event, the attempts that follow within ``ADAPT_WINDOW_S`` count as retries;
+    a retry from a different IP is a rotation, one with a different payload / signature / endpoint
+    is a mutation. Median seconds-to-retry separates an agent (seconds) from a human (minutes)."""
+    # only attack-shaped requests count: a customer's page view that happens to share a
+    # fingerprint (or a NAT IP) with a blocked client is not that client "coming back"
+    evs = sorted((e for e in events if _attack_shaped(e)), key=lambda e: e.ts)
+    stops = [e for e in evs if e.blocked is True]
+    retries: list[float] = []
+    rot = mut = 0
+    for e in evs:
+        prior = [b for b in stops if b.ts <= e.ts and b is not e and e.ts - b.ts <= ADAPT_WINDOW_S]
+        if not prior:
+            continue
+        b = prior[-1]
+        retries.append(e.ts - b.ts)
+        if e.ip and b.ip and e.ip != b.ip:
+            rot += 1
+        if (e.text, e.waf_sig, e.endpoint) != (b.text, b.waf_sig, b.endpoint):
+            mut += 1
+    retries.sort()
+    return {"stops": len(stops), "retries_after_stop": len(retries), "ip_rotations_after_stop": rot,
+            "mutations_after_stop": mut,
+            "median_seconds_to_retry": round(retries[len(retries) // 2], 1) if retries else None}
 
 
 def _sequential(endpoints: set[str]) -> bool:

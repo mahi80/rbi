@@ -131,7 +131,12 @@ def test_swarm_workers_are_governed_tool_calls_and_pause_stops_them(orch):
 
 def test_swarm_from_env_off_by_default(orch, monkeypatch):
     monkeypatch.delenv("AEGIS_SWARM", raising=False)
+    # swarm off: still wrapped for campaign context only — no workers, never fans out
+    ctx_only = swarm_from_env(orch)
+    assert ctx_only._workers == {} and ctx_only.trigger_verdicts == frozenset() and ctx_only._events is not None
+    monkeypatch.setenv("AEGIS_CAMPAIGN_CONTEXT", "0")
     assert swarm_from_env(orch) is orch
+    monkeypatch.delenv("AEGIS_CAMPAIGN_CONTEXT")
     monkeypatch.setenv("AEGIS_SWARM", "1")
     monkeypatch.setenv("AEGIS_SWARM_MAX_WORKERS", "3")
     s = swarm_from_env(orch)

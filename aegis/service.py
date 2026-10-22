@@ -86,7 +86,7 @@ class Pipeline:
 
     @property
     def swarm_on(self) -> bool:
-        return self.orch.__class__.__name__ == "SwarmOrchestrator"
+        return self.orch.__class__.__name__ == "SwarmOrchestrator" and bool(getattr(self.orch, "_workers", None))
 
     def banner(self) -> str:
         g = self.governed
@@ -95,7 +95,9 @@ class Pipeline:
                 + f" — HITL {getattr(getattr(self.response, '_hitl', None), 'name', 'stdout')}"
                 + (f" — swarm on ({self.orch.max_workers} workers, {self.orch.max_seconds:.0f}s cap)"
                    if self.swarm_on else "")
-                + f" — connectors {self.connectors.mode}")
+                + (" — campaign context on" if getattr(self.orch, "_events", None) is not None else "")
+                + f" — connectors {self.connectors.mode}"
+                + f" — auto-block {getattr(getattr(self.response, '_autonomy', None), 'mode', 'off')}")
 
 
 def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = False,

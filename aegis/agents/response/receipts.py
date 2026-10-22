@@ -27,11 +27,15 @@ DEFAULT_RECEIPTS_FILENAME = "_receipts.jsonl"
 
 
 def receipt_mode(receipt: Receipt | dict) -> str:
-    """``log`` (logging fallback, touches nothing) · ``shadow`` (vendor connector, dry-run) · ``live``."""
+    """``log`` (logging fallback, touches nothing) · ``shadow`` (vendor connector, dry-run) · ``live`` ·
+    ``auto-shadow`` (a block tiered autonomy would have run on its own — scored against the human's call)."""
     connector = receipt.connector if isinstance(receipt, Receipt) else str(receipt.get("connector", ""))
     dry_run = receipt.dry_run if isinstance(receipt, Receipt) else bool(receipt.get("dry_run"))
+    approver = receipt.approver if isinstance(receipt, Receipt) else str(receipt.get("approver", ""))
     if connector == "log":
         return "log"
+    if approver == "aegis:auto-shadow":
+        return "auto-shadow"       # what tiered autonomy would have auto-blocked (scored separately)
     return "shadow" if dry_run else "live"
 
 

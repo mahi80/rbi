@@ -206,12 +206,14 @@ def test_registry_from_env_mock_vendors_shadow_then_live(monkeypatch, tmp_path):
     assert len(xsoar.runs_of("Isolate-Host")) == 1     # no self-healing pipeline configured → the playbook does it
     entries = ReceiptLog.latest_per_receipt(ReceiptLog.read(log.path))
     assert {(e["connector"], e["action_type"], e["mode"]) for e in entries} == {
-        ("imperva", "throttle", "live"), ("imperva", "block", "live"), ("xsoar", "isolate", "live")}
+        ("imperva", "throttle", "live"), ("imperva", "block", "live"), ("xsoar", "isolate", "live"),
+        ("imperva", "block", "auto-shadow")}   # tiered autonomy would have auto-blocked; scored separately
     rep = build_report(entries, [{"alert_id": "A-7", "recommended_actions": []}],
                        decisions_by_alert={"A-7": [{"action_type": "block", "decision": "approved"}]})
     by = {(g.connector, g.action_type, g.mode): g.verdict for g in rep.groups}
     assert by == {("imperva", "throttle", "live"): "live", ("imperva", "block", "live"): "live",
-                  ("xsoar", "isolate", "live"): "live"}
+                  ("xsoar", "isolate", "live"): "live",
+                  ("imperva", "block", "auto-shadow"): "not_yet"}   # one sample — far from the n / window bar
 
 
 def test_registry_from_env_ignores_incomplete_vendor_blocks(monkeypatch):

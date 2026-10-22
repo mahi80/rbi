@@ -14,6 +14,7 @@ vendors' behaviour.
 
 from __future__ import annotations
 
+import base64
 import copy
 import datetime as _dt
 import itertools
@@ -87,8 +88,14 @@ class MockCloudflare(_MockBase):
                     return _cf_err(400, 20120, "ratelimit requires characteristics, period, requests_per_period")
                 if self.plan_period is not None and rl.get("period") != self.plan_period:
                     return _cf_err(400, 20120, f"period must be {self.plan_period} on this plan")
-                if not str(body.get("expression", "")).startswith("(ip.src"):
+                expr = str(body.get("expression", ""))
+                ok = expr.startswith("(ip.src") or (rs["phase"] == "http_request_firewall_custom"
+                                                    and expr.startswith("(cf.bot_management.") and expr.count('"') % 2 == 0)
+                if not ok:
                     return _cf_err(400, 20101, "filter parsing error")
+                if rs["phase"] == "http_request_firewall_custom" and body.get("action") not in (
+                        "block", "managed_challenge", "js_challenge", "challenge", "log", "skip"):
+                    return _cf_err(400, 20021, "invalid action")
                 rs["rules"].append({"id": self._id(), **body})
                 return _cf(self._public(rs))
             if method == "DELETE" and m.group("rule"):
@@ -136,6 +143,9 @@ class MockCloudflare(_MockBase):
     def rate_rules(self) -> list[dict]:
         return [r for rs in self.rulesets.values() if rs["phase"] == "http_ratelimit" for r in rs["rules"]]
 
+    def custom_rules(self) -> list[dict]:
+        return [r for rs in self.rulesets.values() if rs["phase"] == "http_request_firewall_custom" for r in rs["rules"]]
+
 
 class MockAwsWaf(_MockBase):
     """WAFv2 JSON-RPC: GetIPSet / UpdateIPSet with LockToken, SigV4 verified against the known secret."""
@@ -145,6 +155,7 @@ class MockAwsWaf(_MockBase):
         self.creds = AwsCredentials(access_key, secret_key)
         self.region = region
         self.ip_sets: dict[str, dict] = {}
+        self.rule_groups: dict[str, dict] = {}
         self.race_next = 0                       # bump the lock token behind the caller's back N times
         self._lock = itertools.count(1)
 
@@ -154,6 +165,48 @@ class MockAwsWaf(_MockBase):
                              "Addresses": list(addresses or []), "Description": "wired by the bank",
                              "LockToken": f"lock-{next(self._lock)}"}
         return sid
+
+    def create_rule_group(self, name: str, capacity: int = 500) -> str:
+        gid = f"{next(self._ids):08d}-rg00-0000-0000-{len(self.rule_groups):012d}"
+        self.rule_groups[gid] = {"Name": name, "Id": gid, "Capacity": capacity, "Rules": [],
+                                 "VisibilityConfig": {"SampledRequestsEnabled": True, "CloudWatchMetricsEnabled": True,
+                                                      "MetricName": name},
+                                 "LockToken": f"lock-{next(self._lock)}"}
+        return gid
+
+    def _rule_group(self, op: str, payload: dict) -> HttpResult:
+        g = self.rule_groups.get(str(payload.get("Id")))
+        if g is None or g["Name"] != payload.get("Name"):
+            return HttpResult(400, {"__type": "WAFNonexistentItemException", "message": "rule group not found"})
+        if op == "GetRuleGroup":
+            return HttpResult(200, {"RuleGroup": copy.deepcopy({k: v for k, v in g.items() if k != "LockToken"}),
+                                    "LockToken": g["LockToken"]})
+        if self.race_next > 0:
+            self.race_next -= 1
+            g["LockToken"] = f"lock-{next(self._lock)}"
+        if payload.get("LockToken") != g["LockToken"]:
+            return HttpResult(400, {"__type": "WAFOptimisticLockException", "message": "changed underneath"})
+        rules = payload.get("Rules") or []
+        if not payload.get("VisibilityConfig"):
+            return HttpResult(400, {"__type": "WAFInvalidParameterException", "message": "VisibilityConfig"})
+        if len({r.get("Name") for r in rules}) != len(rules) or len({r.get("Priority") for r in rules}) != len(rules):
+            return HttpResult(400, {"__type": "WAFDuplicateItemException", "message": "duplicate rule name or priority"})
+        if len(rules) * 2 > g["Capacity"]:
+            return HttpResult(400, {"__type": "WAFLimitsExceededException", "message": "capacity"})
+        for r in rules:
+            if not all(k in r for k in ("Name", "Priority", "Statement", "Action", "VisibilityConfig")):
+                return HttpResult(400, {"__type": "WAFInvalidParameterException", "message": f"rule {r.get('Name')}"})
+            for bm in _byte_matches(r["Statement"]):
+                try:
+                    base64.b64decode(bm["SearchString"], validate=True)
+                except Exception:  # noqa: BLE001
+                    return HttpResult(400, {"__type": "SerializationException", "message": "SearchString must be base64"})
+        g["Rules"] = copy.deepcopy(rules)
+        g["LockToken"] = f"lock-{next(self._lock)}"
+        return HttpResult(200, {"NextLockToken": g["LockToken"]})
+
+    def fingerprint_rules(self) -> list[dict]:
+        return [r for g in self.rule_groups.values() for r in g["Rules"]]
 
     def _signature_ok(self, url: str, body: bytes, headers: dict) -> bool:
         auth = headers.get("Authorization", "")
@@ -179,6 +232,8 @@ class MockAwsWaf(_MockBase):
         op = str(headers.get("X-Amz-Target", "")).rsplit(".", 1)[-1]
         if payload.get("Scope") not in ("REGIONAL", "CLOUDFRONT"):
             return HttpResult(400, {"__type": "WAFInvalidParameterException", "message": "Scope"})
+        if op in ("GetRuleGroup", "UpdateRuleGroup"):
+            return self._rule_group(op, payload)
         s = self.ip_sets.get(str(payload.get("Id")))
         if s is None or s["Name"] != payload.get("Name"):
             return HttpResult(400, {"__type": "WAFNonexistentItemException", "message": "IP set not found"})
@@ -202,6 +257,14 @@ class MockAwsWaf(_MockBase):
 
     def addresses(self, name: str) -> list[str]:
         return next(s["Addresses"] for s in self.ip_sets.values() if s["Name"] == name)
+
+
+def _byte_matches(stmt: dict) -> list[dict]:
+    if "ByteMatchStatement" in stmt:
+        return [stmt["ByteMatchStatement"]]
+    if "AndStatement" in stmt:
+        return [b for s in stmt["AndStatement"]["Statements"] for b in _byte_matches(s)]
+    return []
 
 
 class MockAzureWaf(_MockBase):

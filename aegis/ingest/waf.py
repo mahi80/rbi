@@ -195,6 +195,8 @@ def _cloudflare(obj: dict) -> Optional[tuple[dict, Any]]:
         "attack_type": _cf_attack(source, str(g("Description", "description", "SecurityRuleDescription")), scores),
         "timestamp": g("Datetime", "datetime", "EdgeStartTimestamp"),
         "asn": g("ClientASN", "clientAsn"),
+        "ja4": g("JA4", "ja4"), "ja3": g("JA3Hash", "ja3Hash"),
+        "bot_score": obj.get("BotScore") if isinstance(obj.get("BotScore"), int) else None,
     }
     if isinstance(obj.get("WAFAttackScore"), (int, float)):
         alert["waf_attack_score"] = obj["WAFAttackScore"]
@@ -231,6 +233,9 @@ def _aws(obj: dict) -> Optional[tuple[dict, Any]]:
         "matched_data": ",".join(str(x) for d in details if isinstance(d, dict) for x in (d.get("matchedData") or []))[:500],
         "labels": labels[:20] or None, "web_acl": str(obj.get("webaclId") or "").rsplit("/", 2)[-2:][0] or None,
         "timestamp": obj.get("timestamp"),
+        "ja4": obj.get("ja4Fingerprint") or req.get("ja4Fingerprint"),
+        "ja3": obj.get("ja3Fingerprint") or req.get("ja3Fingerprint"),
+        "header_order": [str(h.get("name", "")) for h in req.get("headers") or [] if isinstance(h, dict)] or None,
     }
     return {k: v for k, v in alert.items() if v not in (None, "")}, req.get("requestId") or obj.get("timestamp")
 
@@ -375,6 +380,11 @@ class WafConsumer(BaseConsumer):
     @staticmethod
     def _finish(alert: dict) -> dict:
         alert["anomaly_score"] = severity_to_score(alert.get("severity"))
+        if "blocked" not in alert and alert.get("action"):
+            # the WAF stopped this request (block / challenge / deny) — campaign context
+            # uses it to see an attacker retrying after being stopped
+            act = str(alert["action"]).lower()
+            alert["blocked"] = any(w in act for w in ("block", "challenge", "captcha", "deny", "drop", "reject"))
         if "payload" not in alert:
             method = alert.get("http_method", "GET")
             url = alert.get("url", "")
