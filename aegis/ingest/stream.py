@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Iterator, Optional
 
-from .base import AlertCheckpoint, BaseConsumer
+from .base import CONSUMED, AlertCheckpoint, BaseConsumer
 
 logger = logging.getLogger("aegis.ingest.stream")
 
@@ -173,6 +173,8 @@ class StreamConsumer(BaseConsumer):
         yield from self.queue.drain(kwargs.get("max_items", self.max_items))
 
     def normalize(self, item: StreamItem) -> Optional[dict]:
+        if _is_apigw(item):
+            return self._apigw(item)
         if item.passthrough:
             obj = json.loads(item.line)
             if not isinstance(obj, dict) or not obj.get("id"):
@@ -189,6 +191,36 @@ class StreamConsumer(BaseConsumer):
         if ts is not None:
             alert["ingest_lag_ms"] = max(0, int((item.received_at - ts) * 1000))
         return alert
+
+
+    def _apigw(self, item: StreamItem) -> Optional[dict]:
+        """API-gateway events feed the stateful object-walk detector; most produce no alert."""
+        from .apigw import normalize as apigw_normalize, shared_detector
+        try:
+            obj = json.loads(item.line)
+        except json.JSONDecodeError:
+            return None
+        ev = apigw_normalize(obj)
+        if ev is None:
+            return None
+        alert = shared_detector().observe(ev)
+        if alert is None:
+            return CONSUMED
+        alert["received_at"] = item.received_at
+        alert["ingest_source"] = item.source
+        ts = _vendor_ts(alert)
+        if ts is not None:
+            alert["ingest_lag_ms"] = max(0, int((item.received_at - ts) * 1000))
+        return alert
+
+
+def _is_apigw(item: StreamItem) -> bool:
+    if item.passthrough:
+        return False
+    if item.source.startswith("apigw"):
+        return True
+    head = item.line[:400]
+    return '"GatewayLogs"' in head or '"ApimSubscriptionId"' in head or '"apimSubscriptionId"' in head
 
 
 def lines_from_body(body: bytes) -> list[str]:

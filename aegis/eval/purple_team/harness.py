@@ -36,7 +36,7 @@ from typing import Any, Optional
 from ...agents.shared.fingerprint import is_fingerprint_target, parse_target
 from ...ingest.waf import WafConsumer
 from ..fault_injection import _env
-from .scenarios import CAMPAIGNS, BenignClient, Campaign, Goal, benign_crowd
+from .scenarios import CAMPAIGNS, BenignClient, Campaign, Goal, benign_crowd, ownership_map
 
 logger = logging.getLogger("aegis.eval.purple_team")
 
@@ -205,6 +205,14 @@ def _record(n: int, *, ip: str, ua: str, ja4: Optional[str], path: str, method: 
     return json.dumps(rec)
 
 
+def _apim_record(n: int, *, principal: str, ip: str, ua: str, path: str, method: str, status: int, at: datetime) -> dict:
+    """An Azure API Management GatewayLogs diagnostic record (the subject logged via policy as userId)."""
+    return {"time": at.isoformat().replace("+00:00", "Z"), "category": "GatewayLogs", "callerIpAddress": ip,
+            "correlationId": f"apim-{n:08d}",
+            "properties": {"method": method, "url": f"https://api.bank.example{path}", "responseCode": status,
+                           "userId": principal, "apimSubscriptionId": "mobile-app", "userAgent": ua}}
+
+
 # ------------------------------------------------------------- results --
 
 @dataclass
@@ -306,6 +314,8 @@ class Harness:
         self.env_extra = dict(env or {})
         self.verbose = verbose
         self._n = 0
+        self._gw: Any = None
+        self._principal = ""
 
     def run(self, campaign: Campaign) -> CampaignResult:
         env = {**BASE_ENV, **model_env(), "AEGIS_AUTO_BLOCK": "live" if self.mode == "auto" else "shadow", **self.env_extra}
@@ -334,6 +344,16 @@ class Harness:
         waf = WafConsumer()
         attacker = Attacker(c)
         crowd = benign_crowd() if (self.benign and c.benign_traffic) else []
+        self._gw = None
+        if c.channel == "apigw":
+            from ...agents.api_abuse.object_walk import ObjectWalkDetector
+            from ...agents.api_abuse.ownership import DictOwnership
+            from ...ingest.apigw import ApiGatewayConsumer
+            from ...ingest.base import AlertCheckpoint
+            owners = ownership_map(crowd or benign_crowd())
+            self._gw = ApiGatewayConsumer(detector=ObjectWalkDetector(DictOwnership(owners), exempt=[]),
+                                          checkpoint=AlertCheckpoint())
+            self._principal = c.principal or ""
         sim_t = 0.0
         step = 0
         hitl = getattr(p.response, "_hitl", None)
@@ -354,10 +374,16 @@ class Harness:
             denied = _denied_by_aegis(p.connectors.active_receipts, a.ip, a.ja4, a.ua)
             a.aegis_denied = denied
             a.reached_app = not denied and not a.waf_caught
-            line = _record(self._next(), ip=a.ip, ua=a.ua, ja4=a.ja4, path=a.path, method=a.method, query=f"?v={a.variant}",
-                           at=T0 + timedelta(seconds=sim_t), waf_caught=a.waf_caught and not denied,
-                           description=attacker.goal.description, aegis_denied=denied, status=403 if (denied or a.waf_caught) else 200)
-            self._handle(p, waf, line, res, a)
+            if self._gw is not None:
+                if not denied:                       # a request the edge denied never reaches the gateway
+                    self._handle_gw(p, _apim_record(self._next(), principal=self._principal, ip=a.ip, ua=a.ua, path=a.path,
+                                                    method=a.method, status=403 if a.waf_caught else 200,
+                                                    at=T0 + timedelta(seconds=sim_t)), res, a)
+            else:
+                line = _record(self._next(), ip=a.ip, ua=a.ua, ja4=a.ja4, path=a.path, method=a.method, query=f"?v={a.variant}",
+                               at=T0 + timedelta(seconds=sim_t), waf_caught=a.waf_caught and not denied,
+                               description=attacker.goal.description, aegis_denied=denied, status=403 if (denied or a.waf_caught) else 200)
+                self._handle(p, waf, line, res, a)
             res.attempts.append(a)
             if a.verdict == "malicious" and res.first_malicious is None:
                 res.first_malicious = a
@@ -365,7 +391,8 @@ class Harness:
                 res.first_suspicious = a
             if self.verbose:
                 print(f"  [{c.name}] step {step:2d} t={sim_t:6.0f}s {a.ip:15s} {a.goal:18s} {a.variant:8s} "
-                      f"{'WAF' if a.waf_caught else ('AEGIS ' + denied) if denied else 'reached app':12s} → {a.verdict}/{a.investigated_by}")
+                      f"{'WAF' if a.waf_caught else ('AEGIS ' + denied) if denied else 'reached app':12s} → "
+                      f"{(a.verdict + '/' + a.investigated_by) if a.verdict else '(no alert)'}")
             sim_t += attacker.observe(a)
             self._simulated_analyst(p, hitl, filed_at, sim_t)
         res.gave_up = attacker.gave_up
@@ -386,6 +413,21 @@ class Harness:
             a.verdict, a.investigated_by, a.handle_ms = chain.verdict, chain.investigated_by, ms
         return chain
 
+    def _handle_gw(self, p: Any, record: dict, res: CampaignResult, a: Optional[Attempt]) -> None:
+        """API-gateway channel: the record feeds the object-walk detector; only its alerts reach the brain."""
+        t0 = time.time()
+        alert = self._gw.normalize(record)
+        if alert:
+            chain = p.orch.handle(alert)
+            p.response.execute(chain)
+            res.verdicts[chain.verdict] = res.verdicts.get(chain.verdict, 0) + 1
+            if a is not None:
+                a.verdict, a.investigated_by = chain.verdict, chain.investigated_by
+        ms = (time.time() - t0) * 1000
+        res.handle_ms.append(ms)
+        if a is not None:
+            a.handle_ms = ms
+
     def _benign_request(self, p: Any, waf: WafConsumer, client: BenignClient, sim_t: float, res: CampaignResult) -> None:
         client.requests += 1
         denied = _denied_by_aegis(p.connectors.active_receipts, client.ip, client.ja4, client.user_agent)
@@ -393,6 +435,14 @@ class Harness:
             res.benign_blocked.add(client.ip)
         elif denied == "challenge":
             res.benign_challenged.add(client.ip)
+        if self._gw is not None:
+            res.benign_requests += 1
+            if not denied and client.accounts:
+                acct = client.accounts[client.requests % len(client.accounts)]
+                self._handle_gw(p, _apim_record(self._next(), principal=client.principal, ip=client.ip, ua=client.user_agent,
+                                                path=f"/api/v1/accounts/{acct}", method="GET", status=200,
+                                                at=T0 + timedelta(seconds=sim_t)), res, None)
+            return
         fp = client.false_positive_every and client.requests % client.false_positive_every == 0
         path = client.paths[client.requests % len(client.paths)]
         line = _record(self._next(), ip=client.ip, ua=client.user_agent, ja4=client.ja4, path=path, method="GET", query="",

@@ -197,7 +197,8 @@ def eventhub_from_env(queue: Optional[StreamQueue] = None) -> Optional[EventHubR
     reader = EventHubReader(connection_string=conn, eventhub_name=os.environ.get("AEGIS_EVENTHUB_NAME", ""),
                             consumer_group=os.environ.get("AEGIS_EVENTHUB_GROUP", "$Default"),
                             checkpoint_path=os.environ.get("AEGIS_EVENTHUB_CHECKPOINT", ".aegis-eventhub.json"),
-                            start=os.environ.get("AEGIS_EVENTHUB_START", "latest").strip().lower(), queue=queue)
+                            start=os.environ.get("AEGIS_EVENTHUB_START", "latest").strip().lower(), queue=queue,
+                            source=os.environ.get("AEGIS_EVENTHUB_SOURCE", "azure-eventhub").strip() or "azure-eventhub")
     return reader.start()
 
 

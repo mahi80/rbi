@@ -109,6 +109,11 @@ class AlertCheckpoint:
             logger.warning("[ingest] checkpoint write failed: %s", e)
 
 
+#: returned by ``normalize`` when a record was consumed but produced no alert *yet* (a stateful
+#: detector below its threshold) — not counted as invalid
+CONSUMED: dict = {}
+
+
 class BaseConsumer:
     """Common loop: fetch raw records → normalize → dedupe → yield."""
 
@@ -134,6 +139,8 @@ class BaseConsumer:
             except Exception as e:  # noqa: BLE001 — one bad record must not stop the stream
                 self.skipped_invalid += 1
                 logger.warning("[ingest:%s] record dropped: %s", self.name, str(e)[:160])
+                continue
+            if alert is CONSUMED:
                 continue
             if not alert or not alert.get("id"):
                 self.skipped_invalid += 1

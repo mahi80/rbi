@@ -53,7 +53,7 @@ def test_human_approval_mode_is_measurably_slower_than_auto_block():
 
 
 def test_known_gaps_are_reported_not_asserted():
-    for name in ("low_and_slow", "bola_object_walker"):
+    for name in ("low_and_slow", "bola_waf_logs_only"):
         c = next(x for x in CAMPAIGNS if x.name == name)
         assert c.gate is None
         r = Harness(mode="auto", benign=False).run(c)
