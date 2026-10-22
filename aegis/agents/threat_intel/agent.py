@@ -66,7 +66,8 @@ class ThreatIntelAgent:
                            include_tenable: bool = False,
                            tenable_severity: str = "medium",
                            include_nvd: bool = False,
-                           nvd_days: int = 7) -> dict:
+                           nvd_days: int = 7,
+                           publish: bool = False) -> dict:
         """Pull from configured feeds and merge into the store. Returns
         per-source counts plus the resulting store stats.
         """
@@ -84,6 +85,9 @@ class ThreatIntelAgent:
             results["cisa.kev"] = n
         if include_nvd:
             results["nvd"] = int(feeds.pull_nvd(self.cve_intel, days=nvd_days).get("nvd_updated", 0))
+        if publish and self.cve_intel is not None:
+            from .publish import publish_to_dashboard
+            results["published_to_dashboard"] = int(publish_to_dashboard(self.cve_intel).get("published", 0))
         if include_misp:
             iocs = feeds.pull_misp(since=misp_since)
             n = self._store.add_many(iocs)

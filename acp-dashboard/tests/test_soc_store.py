@@ -292,3 +292,63 @@ def test_attach_investigation_merges_into_args_and_keeps_verdict_fields(session)
     assert soc_store.attach_investigation(session, "nope", {}) == (None, "not found")
     big = {"x": "y" * (soc_store.INVESTIGATION_CAP + 1)}
     assert soc_store.attach_investigation(session, a.id, big)[1].startswith("too large")
+
+
+# ── Q ↔ AEGIS bridge: governance events feed + threat-intel ingest ───────────
+
+def _agent(session, aid="ag_1", code="LEN-LOA-01", fw="LangGraph", paused=False):
+    from datetime import datetime, timedelta
+    from db import AgentModel
+    a = AgentModel(id=aid, agent_code=code, name="loan originator", bu="Lending", framework=fw, endpoint="https://loan.example")
+    if paused:
+        a.paused_at = datetime.utcnow() - timedelta(minutes=1); a.paused_reason = "infra_attack: metadata endpoint"; a.paused_by = "rogue_auto_pause"
+    session.add(a); session.commit(); return a
+
+
+def test_governance_events_unions_rogue_blocks_and_pauses_with_watermark(session):
+    import json as _json
+    from datetime import datetime, timedelta
+    import soc_store
+    from db import AuditModel, MascotAlertModel
+    _agent(session, paused=True)
+    t0 = datetime.utcnow() - timedelta(minutes=5)
+    session.add(MascotAlertModel(id="ma_1", severity="CRITICAL", issue_type="infra_attack", agent_id="ag_1", title="Agent attacked infra",
+                                 message="link-local metadata", context_json=_json.dumps({"destination": "169.254.169.254"}), signature="s1", created_at=t0))
+    session.add(MascotAlertModel(id="ma_2", severity="LOW", issue_type="budget", agent_id="ag_1", title="low", message="", signature="s2", created_at=t0))
+    session.add(AuditModel(id="au_1", agent_id="ag_1", tool_name="http.get", bu="Lending", allowed=False, span_type="governance_block",
+                           reason="Q37_INFRA_GUARD (ACP-737): cloud metadata endpoint denied", args_json=_json.dumps({"url": "http://169.254.169.254/"}),
+                           created_at=t0 + timedelta(seconds=10)))
+    session.add(AuditModel(id="au_2", agent_id="ag_1", tool_name="db.query", bu="Lending", allowed=True, span_type="tool_call", created_at=t0 + timedelta(seconds=20)))
+    session.commit()
+    out = soc_store.governance_events(session)
+    kinds = [e["kind"] for e in out["events"]]
+    assert kinds == ["rogue_alert", "governance_block", "agent_paused"]          # oldest first; LOW alert and allowed row excluded
+    rogue, block, pause = out["events"]
+    assert rogue["framework"] == "langgraph" and rogue["agent_code"] == "LEN-LOA-01" and rogue["context"]["destination"] == "169.254.169.254"
+    assert block["control_code"] == "ACP-737" and block["severity"] == "CRITICAL" and block["args"]["url"].startswith("http://169.254")
+    assert pause["reason"].startswith("infra_attack") and pause["paused_by"] == "rogue_auto_pause" and pause["paused"]
+    assert out["next_since"] == pause["ts"]
+    # watermark: nothing new after next_since
+    again = soc_store.governance_events(session, since=out["next_since"])
+    assert again["count"] == 0 and again["next_since"] == out["next_since"]
+    only = soc_store.governance_events(session, kinds=("governance_block",), min_severity="LOW")
+    assert [e["kind"] for e in only["events"]] == ["governance_block"]
+
+
+def test_ingest_advisories_upserts_and_scan_reads_them(session):
+    import soc_store
+    import cyber_threat_impact as cti
+    from db import ThreatIntelFetchedModel
+    advs = [{"id": "KEV-CVE-2026-0001", "category": "supply_chain", "title": "LangGraph RCE", "severity": "critical", "summary": "x",
+             "source": "cisa.kev", "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-0001", "acp_control": "Q37", "published": "2026-10-20",
+             "affects_frameworks": ["langgraph"], "cve_ids": ["CVE-2026-0001"], "kev": True},
+            {"id": "bad"}, "not-a-dict"]
+    res = soc_store.ingest_advisories(session, advs); session.commit()
+    assert res == {"created": 1, "updated": 0, "rejected": 2}
+    row = session.get(ThreatIntelFetchedModel, "KEV-CVE-2026-0001")
+    assert row.severity == "critical" and row.source == "aegis_cve_feeds" and row.data["affects_frameworks"] == ["langgraph"]
+    res = soc_store.ingest_advisories(session, advs[:1]); session.commit()
+    assert res["updated"] == 1
+    merged = cti._load_advisories(session)
+    assert any(a["id"] == "KEV-CVE-2026-0001" for a in merged) and len(merged) > 1          # seed + fetched
+    assert len(cti._load_advisories()) == len(merged) - 1                                   # pure path: seed only

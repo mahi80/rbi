@@ -1769,6 +1769,48 @@ async def soc_list_proposals(status: str | None = None, limit: int = 100, includ
         return JSONResponse({"error": "database unavailable"}, status_code=503)
 
 
+@app.get("/api/soc/events", dependencies=[Depends(require_api_key)])
+async def soc_governance_events(since: str = "", limit: int = 200, min_severity: str = "MEDIUM", kinds: str = ""):
+    """What Q saw on the governed agents, as alerts for the AEGIS SOC: rogue MascotAlerts,
+    allowed=False governance audit rows (Q37 blocks etc.), agent pause events. AEGIS polls this
+    with its last ``next_since`` as the watermark (roadmap: Q ↔ AEGIS bridge)."""
+    import soc_store
+    wanted = tuple(k.strip() for k in kinds.split(",") if k.strip()) or soc_store.EVENT_KINDS
+    try:
+        with _db_session() as s:
+            return soc_store.governance_events(s, since=since or None, limit=limit, min_severity=min_severity, kinds=wanted)
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[soc] events feed failed: {e}", exc_info=True)
+        return JSONResponse({"error": "events feed failed"}, status_code=500)
+
+
+@app.post("/api/cyber-risk/threat-intel/ingest", dependencies=[Depends(require_api_key)])
+async def ingest_threat_intel(request: Request):
+    """AEGIS publishes KEV / NVD / EPSS-derived advisories (with ``affects_frameworks`` from CPE)
+    into the advisory library the hourly threat-impact scan reads."""
+    import soc_store
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    advisories = body.get("advisories") if isinstance(body, dict) else None
+    if not isinstance(advisories, list):
+        return JSONResponse({"error": "advisories must be a list"}, status_code=400)
+    try:
+        with _db_session() as s:
+            res = soc_store.ingest_advisories(s, advisories, source=str(body.get("source") or "aegis_cve_feeds")[:64],
+                                              ttl_days=int(body.get("ttl_days") or 14))
+            s.commit()
+            return {"status": "ok", **res}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[soc] threat-intel ingest failed: {e}", exc_info=True)
+        return JSONResponse({"error": "ingest failed"}, status_code=500)
+
+
 @app.get("/api/soc/rules", dependencies=[Depends(require_api_key)])
 async def soc_rule_feed():
     """Accepted meta-agent proposals as the live rule feed the SOC agents apply (roadmap 3.1)."""

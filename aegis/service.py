@@ -126,7 +126,8 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
     cve_intel = cve_intel_from_env()                     # AEGIS_CVE_INTEL=1 — KEV + NVD + EPSS consumer (cached)
     threat_intel = ThreatIntelAgent(llm=primary, cve_intel=cve_intel)
     threat_intel.refresh_from_feeds(include_mock=include_mock_intel, include_tenable=True,
-                                    include_kev=cve_intel is not None, include_nvd=cve_intel is not None)
+                                    include_kev=cve_intel is not None, include_nvd=cve_intel is not None,
+                                    publish=cve_intel is not None and bool(os.environ.get("ACP_DASHBOARD_URL")))   # KEV/NVD → dashboard advisory library
     threat_intel.distribute_to_perimeter()
     threat_intel.distribute_to_edr()
 
