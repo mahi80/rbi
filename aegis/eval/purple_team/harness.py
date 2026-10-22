@@ -292,7 +292,7 @@ class Harness:
         res = CampaignResult(campaign=campaign.name, mode=self.mode, approval_latency_s=self.approval_latency_s,
                              notes=campaign.notes)
         with tempfile.TemporaryDirectory() as td, _env({**env, "AEGIS_HITL_DIR": str(Path(td) / "hitl"),
-                                                        "AEGIS_CHECKPOINT": str(Path(td) / "cp.json"),
+                                                        "AEGIS_CHECKPOINT": str(Path(td) / "cp.json"), "AEGIS_HITL_STATE": str(Path(td) / "hitl.jsonl"),
                                                         "AEGIS_RECEIPTS_DIR": td, "AEGIS_TI_CACHE": td,
                                                         "ACP_HOME": td}):
             from ...service import build_pipeline

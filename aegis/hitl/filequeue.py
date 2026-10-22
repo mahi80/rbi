@@ -36,8 +36,9 @@ class FileHITL(BaseHITL):
     name = "file"
 
     def __init__(self, directory: Optional[str | Path] = None, *, slack_webhook: Optional[str] = None,
-                 slack_post: Optional[Callable[[str, dict, float], None]] = None, timeout: float = 5.0):
-        super().__init__()
+                 slack_post: Optional[Callable[[str, dict, float], None]] = None, timeout: float = 5.0,
+                 state_path: Optional[str | Path] = None):
+        super().__init__(state_path=state_path)
         self.dir = Path(directory or os.environ.get("AEGIS_HITL_DIR") or Path.cwd() / ".aegis-hitl")
         self.cards = self.dir / "cards.jsonl"
         self.decisions_file = self.dir / "decisions.jsonl"
@@ -45,6 +46,9 @@ class FileHITL(BaseHITL):
         self._slack = slack_post or _slack_post
         self.timeout = timeout
         self._consumed = 0          # byte offset into decisions.jsonl
+
+    def _journal_dir(self) -> Optional[Path]:
+        return self.dir
 
     def _append(self, path: Path, row: dict) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
