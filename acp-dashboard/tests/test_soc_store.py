@@ -352,3 +352,43 @@ def test_ingest_advisories_upserts_and_scan_reads_them(session):
     merged = cti._load_advisories(session)
     assert any(a["id"] == "KEV-CVE-2026-0001" for a in merged) and len(merged) > 1          # seed + fetched
     assert len(cti._load_advisories()) == len(merged) - 1                                   # pure path: seed only
+
+
+# ── AI usage seen by AEGIS's network sensor (alembic 053, RBI FREE-AI Rec 23) ──
+
+def _usage(host="10.20.0.33", endpoint="api.openai.com", status="unregistered", **extra):
+    return {"host": host, "endpoint": endpoint, "provider": "openai", "service": "OpenAI API", "kind": "api",
+            "status": status, "system": "", "first_seen": 1792648800.0, "last_seen": 1792652400.0,
+            "connections": 30, "bytes_out": 15_000_000, **extra}
+
+
+def test_ai_usage_upsert_keeps_the_larger_counters_and_widest_window(session):
+    out, err = soc_store.ingest_ai_usage(session, {"rows": [_usage(), _usage(host="10.30.0.5", endpoint="ACMEBANK-PROD.openai.azure.com",
+                                                                             status="registered", system="SOC-AGENTQ-01")],
+                                                   "agent_name": "SOC-AGENTQ-01"})
+    session.commit()
+    assert err is None and out == {"created": 2, "updated": 0, "skipped": 0}
+    # a re-delivered, older batch never lowers counters or narrows the window
+    out, _ = soc_store.ingest_ai_usage(session, {"rows": [_usage(connections=5, bytes_out=1, first_seen=1792648900.0,
+                                                                 last_seen=1792656000.0)]})
+    session.commit()
+    assert out == {"created": 0, "updated": 1, "skipped": 0}
+    page = soc_store.list_ai_usage(session)
+    row = next(r for r in page["rows"] if r["host"] == "10.20.0.33")
+    assert row["connections"] == 30 and row["bytes_out"] == 15_000_000
+    assert row["first_seen"].startswith("2026-10-22T06:00") and row["last_seen"].startswith("2026-10-22T08:00")
+    assert page["rows"][1]["endpoint"] == "acmebank-prod.openai.azure.com"          # endpoints are lower-cased
+    assert page["stats"] == {"total": 2, "by_status": {"unregistered": 1, "registered": 1}, "hosts_outside_register": 1, "hosts": 2}
+
+
+def test_ai_usage_lists_gaps_first_filters_and_refuses_bad_batches(session):
+    rows = [_usage(host=f"10.20.0.{i}", status=s) for i, s in enumerate(("approved", "registered", "unapproved", "unregistered"))]
+    soc_store.ingest_ai_usage(session, {"rows": rows + [{"host": "", "endpoint": "x", "status": "unregistered"},
+                                                        _usage(status="maybe")]})
+    session.commit()
+    page = soc_store.list_ai_usage(session)
+    assert [r["status"] for r in page["rows"]] == ["unregistered", "unapproved", "registered", "approved"]
+    assert [r["status"] for r in soc_store.list_ai_usage(session, status="unregistered,unapproved")["rows"]] == ["unregistered", "unapproved"]
+    for bad in ({}, {"rows": []}, {"rows": "x"}, {"rows": [_usage()] * (soc_store.AI_USAGE_BATCH_MAX + 1)}, []):
+        got, err = soc_store.ingest_ai_usage(session, bad)
+        assert got is None and err

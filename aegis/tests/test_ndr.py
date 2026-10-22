@@ -425,3 +425,33 @@ def test_egress_benchmark_fixture_preset_passes():
     rep = run("fixture")
     assert rep["pass"], rep
     assert rep["benign"]["malicious"] == 0 and rep["benign"]["containment_proposals"] == 0
+
+
+def test_usage_register_ships_only_changed_rows_to_the_dashboard():
+    shipped: list[list[dict]] = []
+
+    class Sink:
+        def ship_ai_usage(self, rows):
+            shipped.append(rows)
+
+    usage = AiUsageRegister(sink=Sink(), write_every_s=0)
+    det = EgressDetector(ai=AiRegister.load(FIX / "ai_register.sample.csv"), usage=usage)
+    det.observe(tls("10.20.0.33", "api.openai.com", T, dst="198.51.100.50"))
+    assert len(shipped) == 1 and shipped[0][0]["status"] == "unregistered" and shipped[0][0]["endpoint"] == "api.openai.com"
+    usage.write()                                                              # nothing changed since: nothing shipped
+    assert len(shipped) == 1
+    det.observe(tls("10.30.0.5", "acmebank-prod.openai.azure.com", T + 1, dst="198.51.100.40"))
+    assert [(r["host"], r["status"]) for r in shipped[-1]] == [("10.30.0.5", "registered")]
+
+
+def test_dashboard_sink_batches_ai_usage_rows():
+    from aegis.persist.dashboard import DashboardSink
+    calls: list[tuple[str, int]] = []
+
+    def transport(method, url, json_body, headers, timeout):
+        calls.append((url, len(json_body["rows"])))
+        return {"status": "ok"}
+
+    sink = DashboardSink(dashboard_url="https://dashboard.bank.example", api_key="k", sync=True, transport=transport)
+    sink.ship_ai_usage([{"host": f"10.0.0.{i % 250}", "endpoint": f"e{i}.example", "status": "unregistered"} for i in range(1200)])
+    assert calls == [("https://dashboard.bank.example/api/soc/ai-usage", 500)] * 2 + [("https://dashboard.bank.example/api/soc/ai-usage", 200)]

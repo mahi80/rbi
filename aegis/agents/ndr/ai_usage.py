@@ -17,7 +17,8 @@ endpoint is checked against the bank's register:
 for everyone. ``endpoints`` is a ``;``-separated list of hostnames, where a leading ``.``
 approves a suffix. Every sighting is kept in a register of discovered usage. That register is
 written as JSON to ``AEGIS_SHADOW_AI_REGISTER`` and handed to the CISO as evidence of the
-inventory's coverage.
+inventory's coverage. With the dashboard connected, the rows that changed are also shipped to
+``/api/soc/ai-usage``, and ``/ai-registry`` shows them beside the onboarded register.
 
 The provider list covers public, well-known API and chat hostnames. It is extendable with
 ``AEGIS_AI_PROVIDERS_EXTRA`` (JSONL ``{"host", "provider", "label", "kind"}``). It sees only
@@ -247,13 +248,16 @@ class _Usage:
 class AiUsageRegister:
     """Every (host, AI endpoint) pair seen. Bounded; written as JSON for the CISO and the regulator."""
 
-    def __init__(self, *, path: str | Path | None = None, max_rows: int = 20_000, write_every_s: float = 30.0):
+    def __init__(self, *, path: str | Path | None = None, max_rows: int = 20_000, write_every_s: float = 30.0,
+                 sink: Any = None):
         self.path = Path(path) if path else None
         self.max_rows = max_rows
         self.write_every_s = write_every_s
+        self.sink = sink                     # DashboardSink-like: ship_ai_usage(rows) → /api/soc/ai-usage
         self._rows: dict[tuple[str, str], _Usage] = {}
         self._lock = threading.Lock()
         self._dirty = False
+        self._changed: set[tuple[str, str]] = set()
         self._last_write = 0.0
 
     @classmethod
@@ -275,6 +279,7 @@ class AiUsageRegister:
             u.last_seen = max(u.last_seen, ts)
             u.status, u.system = status, system
             self._dirty = True
+            self._changed.add(key)
         self._maybe_write(ts)
         return u, new
 
@@ -288,6 +293,7 @@ class AiUsageRegister:
             u.window.append((ts, max(0, int(out_bytes))))
             u.window = [(t, b) for t, b in u.window if ts - t <= window_s][-4096:]
             self._dirty = True
+            self._changed.add((host, endpoint))
             total = sum(b for _, b in u.window)
         self._maybe_write(ts)
         return total
@@ -297,11 +303,22 @@ class AiUsageRegister:
             return sorted((u.to_dict() for u in self._rows.values()), key=lambda r: (r["status"] == "approved", r["host"], r["endpoint"]))
 
     def _maybe_write(self, ts: float) -> None:
-        if self.path is None or not self._dirty or time.time() - self._last_write < self.write_every_s:
+        if (self.path is None and self.sink is None) or not self._dirty or time.time() - self._last_write < self.write_every_s:
             return
         self.write()
 
     def write(self) -> None:
+        """Write the register file and ship the rows that changed since the last write."""
+        with self._lock:
+            changed = [self._rows[k].to_dict() for k in self._changed if k in self._rows]
+            self._changed.clear()
+        if self.sink is not None and changed:
+            try:
+                self.sink.ship_ai_usage(changed)
+            except Exception as e:  # noqa: BLE001 — the dashboard is a mirror; the file stays the record
+                logger.warning("[ndr:ai] shipping %d AI-usage rows failed: %s", len(changed), str(e)[:120])
+        self._last_write = time.time()
+        self._dirty = False
         if self.path is None:
             return
         rows = self.rows()

@@ -1733,6 +1733,41 @@ async def soc_list_receipts(limit: int = 200, cursor: str | None = None, since: 
         return JSONResponse({"error": "database unavailable"}, status_code=503)
 
 
+@app.post("/api/soc/ai-usage", dependencies=[Depends(require_api_key)])
+async def soc_ingest_ai_usage(request: Request):
+    """AEGIS ships its discovered-AI-usage register here (upsert on host + endpoint — RBI FREE-AI Rec 23)."""
+    import soc_store
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+    try:
+        with _db_session() as s:
+            counts, err = soc_store.ingest_ai_usage(s, body, agent_id=_soc_agent_id(body))
+            if counts is None:
+                return JSONResponse({"error": str(err)}, status_code=400)
+            s.commit()
+            return {"status": "ok", **counts}
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[soc] ai-usage ingest failed: {e}", exc_info=True)
+        return JSONResponse({"error": "ingest failed"}, status_code=500)
+
+
+@app.get("/api/soc/ai-usage", dependencies=[Depends(require_api_key)])
+async def soc_list_ai_usage(status: str | None = None, limit: int = 500):
+    """AI services the network sensor saw in use, the gaps in the register first (``/ai-registry``)."""
+    import soc_store
+    try:
+        with _db_session() as s:
+            return soc_store.list_ai_usage(s, status=status, limit=limit)
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+
+
 @app.post("/api/soc/proposals", dependencies=[Depends(require_api_key)])
 async def soc_ingest_proposal(request: Request):
     """AEGIS meta-agent ships every queued proposal here (idempotent on integrity_hash)."""

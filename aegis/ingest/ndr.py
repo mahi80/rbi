@@ -222,6 +222,7 @@ class NdrConsumer(BaseConsumer):
 
 _shared: EgressDetector | None = None
 _ioc_store: Any = None
+_sink: Any = None
 
 
 def set_ioc_store(store: Any) -> None:
@@ -232,11 +233,21 @@ def set_ioc_store(store: Any) -> None:
         _shared.ioc_store = store
 
 
+def set_sink(sink: Any) -> None:
+    """The dashboard sink: discovered AI usage is mirrored to ``/api/soc/ai-usage`` (``/ai-registry``)."""
+    global _sink
+    _sink = sink
+    if _shared is not None:
+        _shared.usage.sink = sink
+
+
 def shared_detector() -> EgressDetector:
     """One detector per process, so pushed and file-read sensor events share their state."""
     global _shared
     if _shared is None:
         _shared = EgressDetector.from_env(ioc_store=_ioc_store)
+        if _sink is not None:
+            _shared.usage.sink = _sink
     return _shared
 
 
@@ -251,4 +262,4 @@ def reset_shared_detector() -> None:
     _shared = None
 
 
-__all__ = ["NdrConsumer", "flush", "normalize", "reset_shared_detector", "set_ioc_store", "shared_detector"]
+__all__ = ["NdrConsumer", "flush", "normalize", "reset_shared_detector", "set_ioc_store", "set_sink", "shared_detector"]
