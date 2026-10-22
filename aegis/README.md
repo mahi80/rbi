@@ -83,6 +83,7 @@ Prove it behaves:
 python -m aegis.eval.run                       # 37 historical verdicts + 9 prompt-injection cases
 python -m aegis.eval.investigation_quality     # walkers / planner / loop / twin on 6 scripted worlds
 python -m aegis.eval.fault_injection           # the whole pipeline with each dependency failing in turn
+python -m aegis.eval.purple_team               # adaptive AI-agent attackers vs AEGIS: detect, contain, collateral
 pytest aegis/tests -q                          # ~270 tests
 ```
 
@@ -209,6 +210,28 @@ as an `auto-shadow` receipt and still goes to a human — the shadow report scor
 against their decisions before anyone turns it `live`. This is separate from
 `AEGIS_ENFORCEMENT_MODE`, so flipping challenge / throttle live never makes blocks autonomous.
 Containment (isolate, revoke, lock, rotate) is always a human.
+
+**Measured, not claimed** — `python -m aegis.eval.purple_team` (`eval/purple_team/`) runs
+scripted adaptive attackers through the real pipeline with the mock Cloudflare tenant in live
+enforcement, with customers interleaved, and prints per campaign: the step and simulated second
+of the first `malicious` verdict, when the client was contained (its next request denied by
+AEGIS and no later success), requests that reached the application (and how many after
+detection), sensitive endpoints reached, collateral on customers, and pipeline cost per event.
+It compares `auto-block` with `human@300s` (a simulated analyst approving every block five
+minutes later). The gated rows fail CI:
+
+| campaign | auto-block | human @ 300 s |
+|---|---|---|
+| rotating SQLi agent (8-IP pool, one UA) | detected step 5, contained step 6, **0 sensitive reached** | detected step 5, never contained, 3 sensitive reached |
+| UA-rotating scanner | contained step 6 | contained step 6 — the bare-fingerprint *challenge* is auto-safe, so it needs no human |
+| browser-driven agent (shares the customers' JA4) | contained step 9 via its retry-pool IPs, 0 sensitive | never contained |
+| honeytoken touch | contained on the next request | never contained |
+| customers only | nothing enforced, nothing malicious | — |
+
+Reported but not gated (known gaps with the mock first-pass model): **credential stuffing**,
+**BOLA object walking** (needs API-gateway context) and **low-and-slow** (one request every
+2.5 min) reach the application undetected. Numbers above are with `LLM_BACKEND=mock`; run with a
+real backend to measure the model, and with `--approval-latency` for the bank's real SOC cadence.
 
 Sandbox: `WAF_EVENT_FILE=aegis/ingest/fixtures/agentic_rotation.jsonl` holds a rotating agent,
 a patient human and a crowd of customers on a shared browser build; run it with
@@ -479,7 +502,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | `persist/`, `evolve/`, `shadow/` | dashboard sink, rule feed, shadow report |
 | `dataset/`, `finetune/` | training data, QLoRA trainer, gate, retrain loop |
 | `meta_agent/` | proposals from eval failures |
-| `eval/` | every gate listed above, plus the corpora |
+| `eval/` | every gate listed above, the purple-team benchmark (`purple_team/`), plus the corpora |
 | `intel/`, `compliance/` | CERT-In draft, FS-ISAC STIX bundle, regulator report |
 | `healing/`, `mtd/`, `rl/`, `edge/` | self-healing pipeline, moving-target defense, RL research stack, Go data-plane skeleton |
 
@@ -502,6 +525,9 @@ Roadmap and decision log: `docs/plans/aegis-production-roadmap.md`.
   Event Hub) reach a verdict in milliseconds; polled sources (Sentinel, Splunk) still wait for
   the poll interval, and vendor-side batching adds its own delay (Logpush ships every few
   seconds, Firehose buffers 60 s by default — set its buffer interval to the minimum).
+- **Credential stuffing, BOLA walking and low-and-slow campaigns are undetected** with the mock
+  first-pass model (the purple-team report shows it): no rate-based fast path, no API-gateway
+  owner context yet.
 - **Benign-sharing of a fingerprint is judged from what reaches AEGIS** (security events, not
   all traffic); `AEGIS_FP_ALLOW` and the shadow window are the safety net until then.
 - RL (`rl/`) and MTD are research components, not on the verdict path.

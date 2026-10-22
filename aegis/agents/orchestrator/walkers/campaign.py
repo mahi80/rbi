@@ -14,6 +14,7 @@ cheap enough for the hot path (in-memory, O(window)).
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections import deque
@@ -226,24 +227,56 @@ def _adaptation(events: list[_Event]) -> dict:
     is a mutation. Median seconds-to-retry separates an agent (seconds) from a human (minutes)."""
     # only attack-shaped requests count: a customer's page view that happens to share a
     # fingerprint (or a NAT IP) with a blocked client is not that client "coming back"
+    current = events[-1] if events else None
     evs = sorted((e for e in events if _attack_shaped(e)), key=lambda e: e.ts)
     stops = [e for e in evs if e.blocked is True]
     retries: list[float] = []
     rot = mut = 0
+    current_is_retry = False
+    retry_ips: list[str] = []
     for e in evs:
-        prior = [b for b in stops if b.ts <= e.ts and b is not e and e.ts - b.ts <= ADAPT_WINDOW_S]
+        # a retry is the *same client coming back for the same thing*: within the window after a
+        # stop, on the same endpoint template (object ids normalised) — or from the stopped IP
+        # itself. Another client's unrelated false positive on a different endpoint is not one.
+        prior = [b for b in stops if b.ts <= e.ts and b is not e and e.ts - b.ts <= ADAPT_WINDOW_S
+                 and (_path_key(e.endpoint) == _path_key(b.endpoint) or (e.ip and e.ip == b.ip))]
         if not prior:
             continue
-        b = prior[-1]
+        # the stop this retry answers: the latest on the same endpoint template (same IP first,
+        # then same user agent), else the latest from the same IP
+        same_path = [x for x in prior if _path_key(x.endpoint) == _path_key(e.endpoint)]
+        b = (next((x for x in reversed(same_path) if x.ip and x.ip == e.ip), None)
+             or next((x for x in reversed(same_path) if x.ua and x.ua == e.ua), None)
+             or (same_path[-1] if same_path else prior[-1]))
         retries.append(e.ts - b.ts)
         if e.ip and b.ip and e.ip != b.ip:
             rot += 1
         if (e.text, e.waf_sig, e.endpoint) != (b.text, b.waf_sig, b.endpoint):
             mut += 1
+        for ip in (b.ip, e.ip):                      # both ends of the retry belong to the client
+            if ip and ip not in retry_ips:
+                retry_ips.append(ip)
+        if e is current:
+            current_is_retry = True
     retries.sort()
+    # ``current_is_retry``: the request being judged is itself an attack-shaped retry after a stop.
+    # Without it a customer's page view sharing a fingerprint (or a NAT) with the attacker would
+    # inherit the group's verdict — found by the purple-team benchmark (browser-driven agent).
+    # ``retry_ips``: every IP the client retried from — the pool it will rotate back to.
     return {"stops": len(stops), "retries_after_stop": len(retries), "ip_rotations_after_stop": rot,
-            "mutations_after_stop": mut,
+            "mutations_after_stop": mut, "current_is_retry": current_is_retry, "retry_ips": retry_ips[:32],
             "median_seconds_to_retry": round(retries[len(retries) // 2], 1) if retries else None}
+
+
+_NUMERIC_SEG = re.compile(r"^\d+$")
+_ID_SEG = re.compile(r"^[0-9a-fA-F-]{16,}$")
+
+
+def _path_key(endpoint: str) -> str:
+    """Endpoint template: no query string, numeric / id-shaped segments normalised."""
+    path = str(endpoint).split("?", 1)[0]
+    parts = [("{n}" if _NUMERIC_SEG.match(p) else "{id}" if _ID_SEG.match(p) else p) for p in path.split("/")]
+    return "/".join(parts)
 
 
 def _sequential(endpoints: set[str]) -> bool:

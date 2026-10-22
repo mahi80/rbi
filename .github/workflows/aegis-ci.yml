@@ -54,6 +54,17 @@ jobs:
       - name: Fault-injection gate (every dependency failing in turn — survives / safe / loud)
         run: python -m aegis.eval.fault_injection
 
+      - name: Purple-team gate (adaptive AI-agent attackers — detect / contain / zero collateral)
+        run: python -m aegis.eval.purple_team --json purple-team.json
+
+      - name: Upload purple-team results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: purple-team-results
+          path: purple-team.json
+          if-no-files-found: ignore
+
       - name: Hypothesis property-based tests
         run: |
           pip install hypothesis

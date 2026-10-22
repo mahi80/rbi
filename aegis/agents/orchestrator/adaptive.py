@@ -6,7 +6,8 @@ campaign context (``walkers/campaign.py``) shows exactly that, the verdict does 
 an LLM: it is built here, deterministically, and the response targets the *client*, not
 the one IP it happens to be on.
 
-Fires when, inside the campaign window:
+Fires when the request being judged is itself an attack-shaped retry after a stop and, inside
+the campaign window:
     retries_after_stop ≥ MIN_RETRIES, median seconds to retry ≤ MAX_MEDIAN_RETRY_S,
     and the retries rotated IPs or mutated the request (≥ MIN_ROTATIONS_OR_MUTATIONS).
 
@@ -28,19 +29,14 @@ from __future__ import annotations
 
 import os
 
+from ..shared.client_actions import BENIGN_SHARE_LIMIT, client_actions, looks_like_browser  # noqa: F401 — re-exported for callers
 from ..shared.evidence_chain import EvidenceChain, EvidenceItem, ReasoningStep, RecommendedAction
-from ..shared.fingerprint import allowed_fingerprints, client_fingerprint
+from ..shared.fingerprint import client_fingerprint
 
 MIN_RETRIES = int(os.environ.get("AEGIS_ADAPTIVE_MIN_RETRIES", "3"))
 MAX_MEDIAN_RETRY_S = float(os.environ.get("AEGIS_ADAPTIVE_MAX_RETRY_S", "30"))
 MIN_ROTATIONS_OR_MUTATIONS = 2
-#: benign clients seen with the same fingerprint before it is treated as shared with customers
-BENIGN_SHARE_LIMIT = 2
-
-
-def looks_like_browser(user_agent: str) -> bool:
-    """A mainstream browser UA: an agent driving a real browser shares its fingerprint with customers."""
-    return str(user_agent or "").startswith("Mozilla/")
+MAX_POOL_BLOCKS = 16                 # retry-chain IPs blocked alongside the current one
 
 
 def _adaptation(alert: dict) -> dict:
@@ -53,7 +49,8 @@ def is_adaptive_attacker(alert: dict) -> bool:
     if not a:
         return False
     med = a.get("median_seconds_to_retry")
-    return (a.get("retries_after_stop", 0) >= MIN_RETRIES
+    return (bool(a.get("current_is_retry"))
+            and a.get("retries_after_stop", 0) >= MIN_RETRIES
             and med is not None and med <= MAX_MEDIAN_RETRY_S
             and max(a.get("ip_rotations_after_stop", 0), a.get("mutations_after_stop", 0)) >= MIN_ROTATIONS_OR_MUTATIONS)
 
@@ -80,26 +77,15 @@ def adaptive_attacker_chain(alert: dict) -> EvidenceChain:
                                          observation="Retry-after-stop at machine cadence with rotation / mutation is the signature of an automated attacker",
                                          conclusion="malicious"))
 
-    ip = str(alert.get("source_ip") or "")
-    if ip:
+    chain.recommended_actions.extend(client_actions(
+        alert, confidence=chain.confidence, why="Retries after every stop", identity=ident, evidence=chain.evidence))
+    # the rest of the pool it has already retried from — it will rotate back to them (found by the
+    # purple-team benchmark: a browser-driven agent, un-fingerprintable, came back on an earlier IP)
+    current_ip = str(alert.get("source_ip") or "")
+    for ip in [x for x in a.get("retry_ips") or [] if x and x != current_ip][:MAX_POOL_BLOCKS]:
         chain.recommended_actions.append(RecommendedAction(
             action_type="block", target=ip, requires_hitl=False, confidence=chain.confidence,
-            reasoning="Current IP of an attacker that retries after every stop"))
-    shared = int(ident.get("benign_ips_sharing_fingerprint") or 0)
-    if fp is not None and fp.strength == "tls" and (shared >= BENIGN_SHARE_LIMIT or looks_like_browser(fp.user_agent)):
-        chain.evidence.append(EvidenceItem(source="campaign_context", weight="low", signal=(
-            f"Fingerprint not enforced: {'seen on ' + str(shared) + ' benign clients' if shared >= BENIGN_SHARE_LIMIT else 'mainstream browser user agent'}"
-            " — a fingerprint block could hit customers; acting on the IP only")))
-    elif fp is not None and fp.strength == "tls" and fp.value not in allowed_fingerprints():
-        single_ua = bool(fp.user_agent) and int(ident.get("distinct_user_agents") or 1) <= 1
-        if single_ua:
-            chain.recommended_actions.append(RecommendedAction(
-                action_type="block", target=fp.target(with_user_agent=True), requires_hitl=False, confidence=chain.confidence,
-                reasoning="Follows the attacker across its proxy pool: same TLS fingerprint and exact user agent"))
-        else:
-            chain.recommended_actions.append(RecommendedAction(
-                action_type="challenge", target=fp.target(with_user_agent=False), requires_hitl=False, confidence=chain.confidence,
-                reasoning="Attacker rotates user agents; a bare TLS fingerprint is shared by real browsers, so challenge (browsers pass) rather than block"))
+            reasoning="Retries after every stop: another IP of the same client's retry chain"))
     chain.recommended_actions.append(RecommendedAction(
         action_type="escalate", target=str(alert.get("id", "unknown")), requires_hitl=True, confidence=chain.confidence,
         reasoning="Automated attack campaign in progress — analyst review of what it reached before it was stopped"))
