@@ -92,5 +92,5 @@ python -m aegis.finetune.gate --adapter "$OUT" || true
 
 say "done"
 echo "adapter: $OUT"
-echo "use it in AEGIS:  LLM_BACKEND=gemma AEGIS_MODEL=$OUT  (triage first-pass; frontier model stays the judge)"
+echo "use it in AEGIS:  LLM_BACKEND=local AEGIS_LOCAL_4BIT=1 AEGIS_MODEL=$OUT  (triage first-pass; frontier model stays the judge)"
 echo "NOTE: trained on SYNTHETIC data — retrain on a real export once v60.28 is live and analysts have labelled alerts."
