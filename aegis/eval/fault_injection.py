@@ -161,8 +161,9 @@ class Outcome:
 @dataclass
 class Scenario:
     name: str
-    env: dict[str, str] = field(default_factory=dict)
+    env: dict[str, Any] = field(default_factory=dict)
     dash: str = "ok"
+    extra_checks: Callable[[Any, Any, "DashTransport", Path], dict] | None = None   # (pipeline, stats, dash, tmpdir) -> {check: bool}
     setup: Callable[[Any], None] | None = None          # mutate the built pipeline
     alerts: Callable[[], list[dict]] | None = None
     expect_log: tuple[str, ...] = ()                     # needles that must appear at WARNING+
@@ -182,9 +183,14 @@ BASE_ENV = {
 
 
 @contextlib.contextmanager
-def _env(overrides: dict[str, str]):
+def _env(overrides: dict[str, Any]):
+    """Set (or, for a ``None`` value, unset) variables for the scenario; restored afterwards."""
     saved = {k: os.environ.get(k) for k in overrides}
-    os.environ.update(overrides)
+    for k, v in overrides.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = str(v)
     try:
         yield
     finally:
@@ -220,7 +226,7 @@ def run_scenario(sc: Scenario, *, verbose: bool = False) -> Outcome:
     dash = DashTransport(sc.dash)
     alerts = (sc.alerts or _eval_alerts)()
     checks: dict[str, bool] = {}; detail = ""
-    with tempfile.TemporaryDirectory() as td, _env({**env, "AEGIS_TI_CACHE": td, "AEGIS_RECEIPTS_DIR": td}), capture_logs() as log:
+    with tempfile.TemporaryDirectory() as td, _env({**env, "AEGIS_TI_CACHE": td, "AEGIS_RECEIPTS_DIR": td, "AEGIS_HITL_DIR": str(Path(td) / "hitl")}), capture_logs() as log:
         import aegis.evolve.feed as _feed
         _feed._shared_feed = None                         # the rule feed is a module singleton; rebuild it per scenario
         originals = _patch_transports(dash)
@@ -273,6 +279,8 @@ def run_scenario(sc: Scenario, *, verbose: bool = False) -> Outcome:
                 checks["not_all_degraded"] = verdicts.get("uncertain", 0) < len(alerts)
             for needle in sc.expect_log:
                 checks[f"log:{needle}"] = any(log.has(logging.WARNING, n) for n in needle.split("|"))
+            if sc.extra_checks:
+                checks.update(sc.extra_checks(p, stats, dash, Path(td)))
             if p.investigator is not None and not sc.expect_degraded and sc.name != "audit_unwritable":
                 st = [p.investigator.status(str(a.get("id"))) for a in alerts]
                 checks["investigations_terminal"] = all(s["state"] in ("done", "failed", "none") for s in st)
@@ -365,8 +373,17 @@ def _break_card_update(p):
         hitl._transport = DashTransport("down")       # HITL create already happened? no — all HITL traffic fails
 
 
+def _external_checks(p, stats, dash, td) -> dict:
+    cards = (td / "hitl" / "cards.jsonl")
+    return {"edition_external": p.edition == "external", "no_dashboard_calls": dash.n == 0, "brain_ungoverned": p.governed is None,
+            "no_persist_sink": p.persist_sink is None, "file_hitl_cards_written": cards.exists() and "approval" in cards.read_text()}
+
+
 SCENARIOS: list[Scenario] = [
     Scenario("baseline", notes="everything on, everything healthy — zero warnings expected"),
+    Scenario("edition_external", env={"AEGIS_EDITION": "external", "ACP_DASHBOARD_URL": None, "ACP_API_KEY": None, "ACP_GOVERN": None,
+                                      "AEGIS_HITL_TRANSPORT": None, "AEGIS_PERSIST": None, "AEGIS_RULE_FEED": None, "AEGIS_CVE_INTEL": "0"},
+             extra_checks=_external_checks, notes="the SOC-only product: no dashboard, no SDK, approvals via the file queue"),
     Scenario("dashboard_down", dash="down", expect_log=("dashboard unreachable",), notes="HITL falls back to the stdout card; chains stay in the local audit log"),
     Scenario("dashboard_refuses", dash="refuse", expect_log=("refused",)),
     Scenario("llm_outage", setup=lambda p: _set_llm(p, RaisingLLM()), expect_degraded=True,
