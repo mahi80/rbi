@@ -28,6 +28,7 @@ from ..export import TRIAGE_SYSTEM_PROMPT
 from ..schema import fingerprint, split_for
 from ..synth import ALWAYS_HITL
 from . import _products as P
+from .tls_identity import ct_event, tls_block
 
 LABEL_SOURCE = "public:products"
 ORIGIN = "products/v1"
@@ -78,6 +79,13 @@ def waf(r: random.Random, val_pct: int) -> dict:
     base["distinct_usernames_attempted"] = distinct_users
     if pt:
         base["pentest_window"] = {"ticket": f"PT-{r.randint(1000, 9999)}", "source_in_approved_range": r.random() < .85}
+    proxy = r.random() < .15
+    tls, tls_sig = tls_block(r, user_agent=base.get("user_agent", ""), tokens=False,
+                             context={"known_inspection_proxy": "Zscaler ZIA egress"} if proxy else {})
+    base["tls_identity"] = tls
+    if proxy:
+        base["source_known_inspection_proxy"] = "Zscaler ZIA egress"
+    tls_strong = [t for t in tls_sig if t[1] == "strong"]; tls_weak = [t for t in tls_sig if t[1] == "weak"]
     ip = base.get("client_ip") or base.get("ip_client")
     # ---- policy: the combination decides
     if pt and base["pentest_window"]["source_in_approved_range"]:
@@ -115,6 +123,21 @@ def waf(r: random.Random, val_pct: int) -> dict:
         sig = [f"{cls} {action} at {rate}/min", f"bot class {bot}", f"target {url}"]
         acts = _acts([("throttle", ip), ("monitor", url), ("notify_user", "app-owner")]); tech = ["T1190"]
         why = f"{cls} traffic at a moderate rate with mixed indicators — enough to throttle and watch the endpoint, not enough to call it a confirmed attack."
+    # TLS identity corroborates: a lying client turns a probe into an attacker, a clean one adds nothing
+    sig += [f"tls: {t[0]}" for t in tls_strong + tls_weak] + [f"not a signal: {t[0]}" for t in tls_sig if t[1] == "none"][:1]
+    tech += [t[2] for t in tls_strong if t[2] and t[2] not in tech]
+    if tls_strong and v == "suspicious":
+        v, c = "malicious", r.uniform(.84, .94)
+        acts = _acts([("block", ip), ("snapshot_forensic", url), ("notify_user", "app-owner")])
+        why += f" The TLS identity settles it: {tls_strong[0][0]} — a client that lies about what it is, combined with the probe, is an attacker, not a scanner."
+    elif tls_strong and v == "benign" and not pt:
+        v, c = "suspicious", r.uniform(.58, .72)
+        acts = _acts([("throttle", ip), ("monitor", ip)])
+        why = f"Traffic itself is unremarkable, but {tls_strong[0][0]}. One strong identity signal: throttle and watch for a second."
+    elif len(tls_weak) >= 2 and v == "benign" and not pt:
+        v, c = "suspicious", r.uniform(.55, .66)
+        acts = _acts([("monitor", ip)])
+        why = f"Weak TLS signals only ({tls_weak[0][0]}; {tls_weak[1][0]}) — watch, nothing more."
     return _row(base, v, c, sig, acts, tech, why, f"waf/{vendor}", val_pct)
 
 
@@ -540,7 +563,67 @@ def xsoar_native(r: random.Random, val_pct: int) -> dict:
     return _row(alert, v, c, sig, acts, tech, why, f"xsoar/{itype}", val_pct)
 
 
-PROFILES = {"waf": waf, "zia": zia, "zpa": zpa, "mdi": mdi, "mdca": mdca, "mdo": mdo, "sophos_fw": sophos_fw, "xsoar": xsoar_native}
+# --------------------------------------------------------------------------- forged tokens / mTLS at the API gateway
+
+def token_forgery(r: random.Random, val_pct: int) -> dict:
+    gw = r.choice(("Apigee", "Kong Gateway", "AWS API Gateway", "Azure APIM"))
+    ua = r.choice(("okhttp/4.12 (Android 14)", "Mozilla/5.0 (Windows NT 10.0; Win64) Chrome/130", "python-requests/2.32", "curl/8.4.0"))
+    rotation = r.random() < .15; monitor = r.random() < .1
+    ctx = {}
+    if rotation: ctx["key_rotation_window"] = True
+    if monitor: ctx["monitor_allowlisted"] = True
+    tls, sig_t = tls_block(r, user_agent=ua, tokens=True, mtls=r.random() < .5, context=ctx)
+    ip = P._ip_ext(r); principal = P._user(r)
+    a = {"source": gw, "api": r.choice(("/v2/accounts/{id}", "/v2/transfer", "/v2/cards/{id}", "/v2/kyc/{id}")), "client_ip": ip,
+         "principal_id": principal, "user_agent": ua, "tls_identity": tls, "requests_15m": r.randint(3, 900),
+         "responses_401_15m": tls["tokens"]["signature_failures_15m"] if "tokens" in tls else 0,
+         "responses_200_15m": r.randint(0, 50), "response_time_ms": r.randint(20, 300)}
+    if rotation: a["context"] = {"key_rotation_window": {"started_minutes_ago": r.randint(1, 20), "old_kid": "k-2026-09"}}
+    if monitor: a["context"] = {**a.get("context", {}), "synthetic_monitor": {"vendor": "Datadog Synthetics", "allowlisted_source": True}}
+    strong = [t for t in sig_t if t[1] == "strong"]; weak = [t for t in sig_t if t[1] == "weak"]; none = [t for t in sig_t if t[1] == "none"]
+    sig = [f"strong: {t[0]}" for t in strong] + [f"weak: {t[0]}" for t in weak] + (["not signals: " + "; ".join(t[0] for t in none[:2])] if none else [])
+    tech = list(dict.fromkeys(t[2] for t in strong if t[2]))
+    if len(strong) >= 2 or (len(strong) == 1 and len(weak) >= 2):
+        v, c = "malicious", r.uniform(.86, .96)
+        acts = _acts([("block", ip), ("revoke_sessions", principal), ("rotate_credential", "api-signing-key" if any("confusion" in t[0] or "alg=none" in t[0] for t in strong) else principal), ("notify_user", "iam-team")])
+        why = (f"Forged identity at the gateway: {strong[0][0]}; " + (strong[1][0] if len(strong) > 1 else f"{weak[0][0]}; {weak[1][0]}") +
+               ". A client that forges tokens or presents keys that are not ours is an attacker by construction; block, revoke, and rotate what it touched.")
+    elif len(strong) == 1 or len(weak) >= 2:
+        v, c = "suspicious", r.uniform(.56, .74)
+        acts = _acts([("throttle", ip), ("challenge", principal), ("monitor", principal)])
+        why = (f"One identity signal ({strong[0][0] if strong else weak[0][0] + '; ' + weak[1][0]}) — a misconfigured client and an attacker look the same here; throttle and step up before blocking.")
+    else:
+        v, c = "benign", r.uniform(.8, .93)
+        acts = _acts([("allow", principal)])
+        why = ("Tokens verify, certificate is ours, fingerprint matches the client" + (" — failures are the key-rotation cache, expected" if rotation else "") + ". No action.")
+    return _row(a, v, c, sig, acts, tech, why, "gateway/token-forgery", val_pct)
+
+
+def ct_watch(r: random.Random, val_pct: int) -> dict:
+    a, sig_t, domain = ct_event(r)
+    a = {**a, "observed_by": r.choice(("crt.sh poll", "Sentinel CT connector", "Censys watch"))}
+    strong = [t for t in sig_t if t[1] == "strong"]; weak = [t for t in sig_t if t[1] == "weak"]; none = [t for t in sig_t if t[1] == "none"]
+    sig = [f"strong: {t[0]}" for t in strong] + [f"weak: {t[0]}" for t in weak] + ([f"not signals: {none[0][0]}"] if none else [])
+    tech = list(dict.fromkeys(t[2] for t in strong if t[2]))
+    if len(strong) >= 2:
+        key_leak = a["event"] == "cert_seen_on_host"
+        v, c = "malicious", r.uniform(.86, .96)
+        acts = _acts([("rotate_credential", f"{domain} private key"), ("escalate", "ciso"), ("notify_user", "ca-contact")] if key_leak
+                     else [("escalate", "ciso"), ("notify_user", "ca-contact"), ("block", domain)])
+        why = (f"{strong[0][0]}; {strong[1][0]}. " + ("Our key is being used where we are not: treat the private key as compromised — rotate, then ask the CA to revoke."
+               if key_leak else "A certificate for our name from a CA we never use, with no ACME account of ours behind it, is impersonation in progress: escalate and get it revoked."))
+    elif strong:
+        v, c = "suspicious", r.uniform(.6, .76)
+        acts = _acts([("monitor", domain), ("notify_user", "brand-protection"), ("block", domain)])
+        why = f"{strong[0][0]}. Lookalike certificates precede phishing campaigns; block the domain at the proxy and hand it to brand protection — nothing of ours is compromised."
+    else:
+        v, c = "benign", r.uniform(.82, .94)
+        acts = _acts([("allow", domain)])
+        why = "Our CA, our ACME account, on schedule — the renewal we planned."
+    return _row(a, v, c, sig, acts, tech, why, "ct/watch", val_pct)
+
+
+PROFILES = {"waf": waf, "token_forgery": token_forgery, "ct_watch": ct_watch, "zia": zia, "zpa": zpa, "mdi": mdi, "mdca": mdca, "mdo": mdo, "sophos_fw": sophos_fw, "xsoar": xsoar_native}
 
 
 _VERDICT_MIX = {"benign": 0.35, "suspicious": 0.35, "malicious": 0.30}

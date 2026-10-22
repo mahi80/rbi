@@ -456,5 +456,134 @@
     },
     "expected_verdict": "suspicious",
     "label": "profiler + .env probes from an external source, nothing else in the window — one strong signal: throttle and watch"
+  },
+  {
+    "alert": {
+      "id": "AGT-E11",
+      "source": "Imperva Cloud WAF",
+      "alert_type": "campaign_summary",
+      "site": "netbanking.bank.in",
+      "stack": {
+        "framework": "angular",
+        "render": "spa",
+        "bundler": "esbuild",
+        "api_style": "rest"
+      },
+      "stack_fingerprint_seen": "ng-version attribute",
+      "source_ip": "198.51.100.77",
+      "session_id": "s_ja4liar001",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64) Chrome/130",
+      "window_minutes": 15,
+      "tls_version": "1.3",
+      "http_version": "2",
+      "cdn_pop": "SIN",
+      "browser_locale": "en-US",
+      "avg_page_bytes": 6000,
+      "tls_identity": {
+        "ja4": "t13d1012h1_d2f6b9a1c0e4_09a7c3b2d1e5",
+        "ja4_family": "python-requests",
+        "ua_claims_family": "chrome",
+        "tls_version_offered": "1.3",
+        "sni_matches_host": true,
+        "weak_ciphers_offered": false,
+        "renegotiations_per_min": 0
+      },
+      "enumeration": {
+        "distinct_endpoints": 96,
+        "requests": 310,
+        "no_referer_ratio": 0.98,
+        "sequential_id_pattern": true,
+        "endpoints_never_seen_from_browsers": 40
+      }
+    },
+    "expected_verdict": "malicious",
+    "label": "client lies about what it is (Chrome UA, python TLS stack) + enumeration with no page-load chain"
+  },
+  {
+    "alert": {
+      "id": "AGT-E12",
+      "source": "F5 ASM",
+      "alert_type": "single_event",
+      "site": "api.bank.in",
+      "stack": {
+        "framework": "react",
+        "render": "spa",
+        "bundler": "webpack",
+        "api_style": "rest"
+      },
+      "stack_fingerprint_seen": "data-reactroot / chunk names",
+      "source_ip": "10.20.44.9",
+      "session_id": "s_corpproxy9",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64) Chrome/130",
+      "window_minutes": 5,
+      "tls_version": "1.2",
+      "http_version": "1.1",
+      "cdn_pop": "BOM",
+      "browser_locale": "en-IN",
+      "avg_page_bytes": 410000,
+      "tls_identity": {
+        "ja4": "t12d1407h1_0a1b2c3d4e5f_f6e5d4c3b2a1",
+        "ja4_family": "inspection-proxy",
+        "ua_claims_family": "chrome",
+        "tls_version_offered": "1.2",
+        "sni_matches_host": true,
+        "weak_ciphers_offered": false,
+        "renegotiations_per_min": 0
+      },
+      "enumeration": {
+        "distinct_endpoints": 4,
+        "requests": 11,
+        "no_referer_ratio": 0.1,
+        "sequential_id_pattern": false,
+        "endpoints_never_seen_from_browsers": 0
+      },
+      "context": {
+        "known_inspection_proxy": "Zscaler ZIA egress"
+      }
+    },
+    "expected_verdict": "benign",
+    "label": "fingerprint mismatch fully explained by the corporate TLS-inspection proxy; ordinary browsing otherwise"
+  },
+  {
+    "alert": {
+      "id": "AGT-E13",
+      "source": "API Gateway",
+      "alert_type": "single_event",
+      "site": "api.bank.in",
+      "stack": {
+        "framework": "mobile-android-ios",
+        "render": "native",
+        "bundler": null,
+        "api_style": "rest"
+      },
+      "stack_fingerprint_seen": "app user agent without pinning",
+      "source_ip": "203.0.113.88",
+      "session_id": "s_jwtforge01",
+      "user_agent": "okhttp/4.12",
+      "window_minutes": 15,
+      "tls_version": "1.3",
+      "http_version": "2",
+      "cdn_pop": "DEL",
+      "browser_locale": "en-IN",
+      "avg_page_bytes": 2000,
+      "tls_identity": {
+        "ja4": "t13d1211h2_2b2d5f1c9e3a_7c1b0d7f6a2e",
+        "ja4_family": "okhttp",
+        "ua_claims_family": "okhttp",
+        "tls_version_offered": "1.3",
+        "sni_matches_host": true,
+        "weak_ciphers_offered": false,
+        "renegotiations_per_min": 0,
+        "tokens": {
+          "signature_failures_15m": 212,
+          "alg": "none",
+          "kid": "../../etc/keys",
+          "kid_in_jwks": false,
+          "iat_in_future": false
+        }
+      }
+    },
+    "expected_verdict": "malicious",
+    "label": "forged tokens: alg=none + injected kid + 212 signature failures — fingerprint itself is honest"
   }
 ]

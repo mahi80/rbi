@@ -42,7 +42,7 @@ SIGMA_REPO = "https://github.com/SigmaHQ/sigma.git"
 MORDOR_REPO = "https://github.com/OTRF/Security-Datasets.git"
 DEFAULT_SHARES = {"sigma": 26, "products": 28, "corrob": 12, "agentic": 8, "mordor": 4, "synth": 8, "inject": 14}
 # within "products": the CISO-stack gaps, as shares of the whole set (sum = 32)
-PRODUCT_WEIGHTS = {"waf": 8, "zia": 4, "zpa": 4, "mdi": 3.4, "mdca": 3.3, "mdo": 3.3, "sophos_fw": 4, "xsoar": 2}
+PRODUCT_WEIGHTS = {"waf": 7, "token_forgery": 2.5, "ct_watch": 1, "zia": 3.5, "zpa": 3.5, "mdi": 3, "mdca": 3, "mdo": 3, "sophos_fw": 3.5, "xsoar": 2}
 
 
 def fetch_corpora(cache: str | Path) -> tuple[Path, Path]:

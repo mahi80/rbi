@@ -42,6 +42,7 @@ from ..export import TRIAGE_SYSTEM_PROMPT
 from ..schema import fingerprint, split_for
 from ..synth import ALWAYS_HITL
 from . import _products as P
+from .tls_identity import tls_block
 
 LABEL_SOURCE = "public:agentic"
 ORIGIN = "agentic/v1"
@@ -109,15 +110,17 @@ def build(r: random.Random) -> tuple[dict, list[Sig], dict]:
     window = r.choice((5, 15, 30, 60))
     s: list[Sig] = []
     # ---- contexts (benign look-alikes) ----
-    ctx = {"pentest": r.random() < .10, "monitor": r.random() < .12, "dev_range": r.random() < .12, "deploy": r.random() < .10}
+    ctx = {"pentest": r.random() < .10, "monitor": r.random() < .12, "dev_range": r.random() < .12, "deploy": r.random() < .10,
+           "proxy": r.random() < .10}
     ctx_block = {
         "pentest": {"recon", "enumeration", "automation", "waf", "access", "speed"},
-        "monitor": {"enumeration", "automation"},
+        "monitor": {"enumeration", "automation", "tls"},
         "dev_range": {"recon"},
         "deploy": {"integrity", "automation", "enumeration", "speed"},
+        "proxy": {"tls"},
     }
     sections = {k: r.random() < p for k, p in (("recon", .55), ("enumeration", .6), ("automation", .55), ("waf", .5),
-                                                 ("access", .35), ("integrity", .3), ("egress", .3))}
+                                                 ("access", .35), ("integrity", .3), ("egress", .3), ("tls", .45))}
     single = r.random() < .25                     # a single-event alert rather than a campaign window
     if single:
         keep = r.choice([k for k, v in sections.items() if v] or ["enumeration"])
@@ -234,6 +237,15 @@ def build(r: random.Random) -> tuple[dict, list[Sig], dict]:
             s.append(Sig(f"{posts} post(s) to a {age}-day-old domain", "weak", "egress", "T1071.001"))
         else:
             s.append(Sig("egress to established domains only", "none", "egress"))
+    # ---- TLS / key identity ----
+    if sections["tls"]:
+        tctx = {}
+        if ctx["proxy"]: tctx["known_inspection_proxy"] = "Zscaler ZIA egress"
+        if ctx["monitor"]: tctx["monitor_allowlisted"] = True
+        blk, tsig = tls_block(r, user_agent=a["user_agent"], context=tctx)
+        a["tls_identity"] = blk
+        for text, strength, tech in tsig:
+            s.append(Sig(text, strength, "tls", tech))
     # ---- speed (only meaningful for a window with recon + something later) ----
     later = any(sections[k] for k in ("waf", "access", "integrity", "egress"))
     if not single and sections["recon"] and later:
@@ -256,6 +268,8 @@ def build(r: random.Random) -> tuple[dict, list[Sig], dict]:
         c["source_in_dev_range"] = True
     if ctx["deploy"]:
         c["deploy_window"] = {"release": f"v{r.randint(40, 90)}.{r.randint(0, 30)}", "ci_runner_source": True, "started_minutes_ago": r.randint(1, 40)}
+    if ctx["proxy"]:
+        c["known_inspection_proxy"] = "Zscaler ZIA egress"
     if c:
         a["context"] = c
     return a, s, {k: v for k, v in ctx_block.items() if ctx[k]}
@@ -269,7 +283,7 @@ def decide(a: dict, s: list[Sig], neutralise: dict[str, set], r: random.Random):
     none = [x for x in s if x.strength == "none"]
     texts = [f"strong: {x.text}" for x in strong] + [f"weak: {x.text}" for x in weak]
     ctx_names = {"pentest": "approved pen-test window", "monitor": "allow-listed synthetic monitor",
-                 "dev_range": "developer VPN range", "deploy": "release deploy window"}
+                 "dev_range": "developer VPN range", "deploy": "release deploy window", "proxy": "known TLS-inspection proxy"}
     for k in neutralise:
         texts.append(f"context: {ctx_names[k]} explains " + ", ".join(sorted({x.category for x in dropped if x.category in neutralise[k]}) or ["nothing here"]))
     texts.append("not signals: " + "; ".join(x.text for x in none[:3]))
