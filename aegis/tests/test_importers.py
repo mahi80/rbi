@@ -234,7 +234,7 @@ def test_products_cover_every_ciso_platform_with_balanced_verdicts():
     assert expected <= set(by_src)
     for src in expected:                                                   # every product sees all three verdicts
         assert by_src[src] == {"benign", "suspicious", "malicious"}, (src, by_src[src])
-    assert set(PROFILES) == {"waf", "zia", "zpa", "mdi", "mdca", "mdo", "sophos_fw", "xsoar"}
+    assert set(PROFILES) == {"waf", "token_forgery", "ct_watch", "zia", "zpa", "mdi", "mdca", "mdo", "sophos_fw", "xsoar"}
 
 
 def test_products_verdict_is_a_combination_not_one_field():
@@ -395,3 +395,52 @@ def test_build_mixed_includes_agentic_and_excludes_agentic_eval(corpora):
     assert st["by_source"].get("public:agentic", 0) >= 60
     held = {fingerprint(c["alert"]) for c in json.loads((HERE / "agentic_chains" / "cases.json").read_text())}
     assert not any(fingerprint(_alert(r_)) in held for r_ in rows)
+
+
+# ---------------- TLS / key identity ----------------
+def test_tls_block_grades_identity_and_contexts_neutralise():
+    from aegis.dataset.importers.tls_identity import ct_event, tls_block
+    r = random.Random(3)
+    seen = set(); neutral = 0
+    for _ in range(400):
+        blk, sig = tls_block(r, user_agent="Mozilla/5.0 (Windows NT 10.0; Win64) Chrome/130")
+        assert blk["ja4"] and blk["ja4_family"] and blk["ua_claims_family"] == "chrome"
+        for text, strength, _t in sig:
+            assert strength in ("strong", "weak", "none")
+            seen.add(text.split(" ")[0] + strength)
+        if blk["ja4_family"] not in ("chrome", "headless-chrome") and blk["ja4_family"] != "inspection-proxy":
+            assert any("lying" in t[0] or "tooling" in t[0] for t in sig if t[1] == "strong")
+    for _ in range(200):
+        blk, sig = tls_block(r, user_agent="Mozilla/5.0 (Windows NT 10.0; Win64) Chrome/130", tokens=True,
+                             context={"known_inspection_proxy": "Zscaler ZIA egress", "key_rotation_window": True})
+        if blk["ja4_family"] == "inspection-proxy":
+            assert all(t[1] == "none" for t in sig if "proxy" in t[0]); neutral += 1
+        if "tokens" in blk and blk["tokens"]["signature_failures_15m"] >= 50:
+            assert any("rotation" in t[0] and t[1] == "none" for t in sig)
+    assert neutral >= 5
+    kinds = {ct_event(r)[0]["event"] for _ in range(50)}
+    assert kinds == {"precert_logged", "cert_seen_on_host"}
+
+
+def test_products_token_forgery_and_ct_watch_profiles():
+    from aegis.dataset.importers.products_gen import generate_products
+    rows = generate_products(2400, seed=11)
+    prof = {}
+    for row in rows:
+        a, t = _alert(row), _target(row); p = row["provenance"]["profile"]
+        prof.setdefault(p.split("/")[0], set()).add(t["verdict"])
+        if p == "gateway/token-forgery":
+            assert "tls_identity" in a
+            if t["verdict"] == "malicious":
+                assert any(x["action_type"] in ("rotate_credential", "revoke_sessions") for x in t["recommended_actions"])
+        if p == "ct/watch":
+            assert a["source"] == "Certificate Transparency Monitor"
+            if a["event"] == "cert_seen_on_host":
+                assert t["verdict"] == "malicious" and any("private key" in x["target"] for x in t["recommended_actions"])
+            if a["matches_renewal_schedule"]:
+                assert t["verdict"] == "benign"
+        if p.startswith("waf/"):
+            assert "tls_identity" in a
+            if a.get("source_known_inspection_proxy"):
+                assert not any("interception" in s_ for s_ in t["key_signals"])
+    assert prof["gateway"] == prof["ct"] == {"benign", "suspicious", "malicious"}
