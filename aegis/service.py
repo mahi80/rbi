@@ -40,6 +40,7 @@ from aegis.agents.email.agent import EmailAgent
 from aegis.agents.mobile.agent import MobileAgent
 from aegis.agents.orchestrator.agent import SOCOrchestrator
 from aegis.agents.orchestrator.swarm import swarm_from_env
+from aegis.agents.orchestrator.walkers.investigation import investigator_from_env
 from aegis.agents.perimeter.agent import PerimeterAgent
 from aegis.agents.response.agent import ResponseAgent
 from aegis.agents.response.connectors import registry_from_env
@@ -76,6 +77,7 @@ class Pipeline:
     rules_report: Any = None
     primary_name: str = ""
     primary_model: str = ""
+    investigator: Any = None            # post-verdict async tier (AEGIS_INVESTIGATE=1), roadmap 2.4b / 2.5
 
     @property
     def swarm_on(self) -> bool:
@@ -130,9 +132,12 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
     rules_report = sync_rules_from_env()                 # Phase 3.1 — accepted rules before the first alert
     governed = govern_soc(orch, response=response)       # Phase 0.1 — the brain is a governed ACP agent
     orch = swarm_from_env(orch, guard=governed.guard if governed else None, ioc_store=threat_intel.store)
+    record = getattr(orch, "record", None)
+    investigator = investigator_from_env(guard=governed.guard if governed else None, record=record if callable(record) else None)
     return Pipeline(orch=orch, response=response, audit=audit, audit_path=audit_path, threat_intel=threat_intel,
                     connectors=connectors, receipt_log=receipt_log, persist_sink=persist_sink, governed=governed,
-                    rules_report=rules_report, primary_name=primary.name, primary_model=primary.model)
+                    rules_report=rules_report, primary_name=primary.name, primary_model=primary.model,
+                    investigator=investigator)
 
 
 @dataclass
@@ -144,6 +149,7 @@ class CycleStats:
     rolled_back: int = 0
     errors: int = 0
     seconds: float = 0.0
+    investigations: int = 0
     verdicts: dict[str, int] = field(default_factory=dict)
 
     def line(self) -> str:
@@ -175,6 +181,13 @@ def run_cycle(p: Pipeline, alerts: Iterator[dict] | None = None, *, max_alerts: 
             stats.errors += 1
             logger.exception("[service] alert %s failed", alert.get("id"))
             continue
+        if p.investigator is not None:
+            # async tier: the verdict and the HITL card are out; the blast graph attaches afterwards
+            try:
+                if p.investigator.submit(alert, chain) is not None:
+                    stats.investigations += 1
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[service] investigation submit failed for %s: %s", alert.get("id"), e)
         stats.executed += len(summary.executed)
         stats.hitl_queued += len(summary.hitl_queue)
         stats.verdicts[chain.verdict] = stats.verdicts.get(chain.verdict, 0) + 1
