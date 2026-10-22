@@ -1,0 +1,30 @@
+"""Blast radius as a graph walk (roadmap 2.5) + the post-verdict investigation tier (2.4b).
+
+Today's ``worker_blast_radius`` reads the entities *in the alert* — one hop, no lookups. A real
+blast radius is a graph walk from those seeds across the vendor stack:
+
+    identity     user → sessions, tokens, devices, groups, consented apps, admin roles
+    endpoint     host → child processes, lateral logons from it, files written, other hosts
+    network      host/IP → internal flows, DNS, rules touched
+    cloud        principal → keys, roles assumed, resources, buckets opened
+    data         user → tables, downloads, DLP hits in the window
+    transaction  account → beneficiaries, mule fan-in, linked accounts
+
+Each walker is 2 hops, time-boxed, and talks to a :class:`TelemetrySource` (a mock tenant until
+the real connectors exist — same pattern as the 1.2 vendor connectors). Edges merge into one
+:class:`BlastGraph`; nodes are scored by distance × asset sensitivity; the result is one
+evidence item ("radius: N accounts, M hosts, K critical assets reached, earliest touch T−x")
+plus ``chain.metadata["blast_graph"]`` for the mitigation planner (2.6) and the twin (2.9).
+
+It runs in the **async investigation tier**: :class:`Investigator` takes a sealed chain after the
+verdict is out, walks, re-seals the chain with the graph attached, and never changes the verdict
+(the swarm's confirming-evidence rule still applies only to intel / decoy hits).
+"""
+
+from .graph import BlastGraph, Edge, Node
+from .investigation import Investigator, investigate
+from .sources import MockTenant, TelemetrySource
+from .walk import DEFAULT_WALKERS, Walker, run_walkers
+
+__all__ = ["BlastGraph", "DEFAULT_WALKERS", "Edge", "Investigator", "MockTenant", "Node", "TelemetrySource",
+           "Walker", "investigate", "run_walkers"]
