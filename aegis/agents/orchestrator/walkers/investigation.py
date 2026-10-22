@@ -19,6 +19,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
 from ...shared.evidence_chain import EvidenceChain, EvidenceItem, ReasoningStep
+from .mitigation import attach_plan, plan_mitigation
 from .sources import MockTenant, TelemetrySource
 from .walk import DEFAULT_WALKERS, run_walkers
 
@@ -28,7 +29,8 @@ INVESTIGATE_VERDICTS = frozenset({"suspicious", "malicious", "uncertain"})
 
 def investigate(alert: dict, chain: EvidenceChain, source: TelemetrySource, *, guard: Any = None,
                 hops: int = 2, max_seconds: float = 10.0, record: Optional[Callable[[dict, EvidenceChain], Any]] = None) -> dict:
-    """Walk, attach, re-record. Returns the graph summary. Verdict untouched by construction."""
+    """Walk, plan the minimum cut, attach both, re-record. Returns the graph summary (+ ``mitigation``).
+    Verdict untouched by construction; the plan only adds RecommendedActions under the HITL policy."""
     verdict_before = chain.verdict
     rep = run_walkers(alert, source, walkers=DEFAULT_WALKERS, hops=hops, max_seconds=max_seconds, guard=guard)
     g = rep.graph; s = g.summary()
@@ -49,6 +51,12 @@ def investigate(alert: dict, chain: EvidenceChain, source: TelemetrySource, *, g
                     + (f"; top cut candidate: {s['choke_edges'][0]['edge']} (protects {s['choke_edges'][0]['n']})" if s["choke_edges"] else "")
                     + f". Verdict unchanged ({verdict_before}); reach is impact, not likelihood."),
     ))
+    plan = plan_mitigation(g)
+    from .walk import seeds_from
+    ip_seed = next((nid for nid, t in seeds_from(alert) if t == "ip"), None)
+    acct_seed = next((nid for nid, t in seeds_from(alert) if t == "account"), None)
+    attach_plan(chain, g, plan, source_ip=ip_seed, principal=acct_seed)
+    s["mitigation"] = plan.to_dict()
     assert chain.verdict == verdict_before
     if record is not None:
         try:

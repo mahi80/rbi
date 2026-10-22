@@ -67,7 +67,9 @@ def test_investigate_attaches_graph_never_changes_verdict_and_records():
     assert chain.verdict == "suspicious" and recorded == [alert["id"]]
     assert "blast_graph" in chain.metadata and chain.metadata["investigation"]["tier"] == "async"
     assert any(ev.source == "investigation.blast_graph" for ev in chain.evidence)
-    assert chain.reasoning[-1].action == "investigate_blast_radius" and "Verdict unchanged" in chain.reasoning[-1].conclusion
+    steps = [r.action for r in chain.reasoning]
+    assert "investigate_blast_radius" in steps and steps[-1] == "plan_mitigation"
+    assert "Verdict unchanged" in next(r for r in chain.reasoning if r.action == "investigate_blast_radius").conclusion
     assert s["nodes_reached"] == chain.metadata["blast_graph"]["summary"]["nodes_reached"]
 
 
@@ -81,3 +83,52 @@ def test_investigator_background_tier_only_for_triggering_verdicts():
     assert fut is fut2                                                                   # idempotent per alert id
     inv.drain(); st = inv.status(alert["id"])
     assert st["state"] == "done" and st["summary"]["edges"] >= 1 and chain.verdict == "malicious"
+
+
+# ---------------- 2.6 mitigation = minimum cut ----------------
+def test_plan_prefers_one_cheap_cut_over_many_expensive_ones():
+    from aegis.agents.orchestrator.walkers import plan_mitigation
+    g = BlastGraph(); g.seed("u1", "account")
+    # one session fans out to three critical assets; locking the account would also work but costs more
+    g.add([Edge("u1", "holds_session", "s1", source="identity", b_type="session"),
+           Edge("s1", "lateral_to", "JMP-1", source="endpoint", b_type="jump_host"),
+           Edge("s1", "lateral_to", "DC-1", source="endpoint", b_type="domain_controller"),
+           Edge("s1", "connected_to", "cbs-db", source="network", b_type="core_banking_db"),
+           Edge("u1", "member_of", "role-admin", source="identity", b_type="admin_role")])
+    p = plan_mitigation(g)
+    assert p.steps and p.steps[0].action_type == "revoke_sessions" and p.steps[0].target == "u1"
+    assert set(p.steps[0].protects) == {"JMP-1", "DC-1", "cbs-db"} and p.steps[0].radius_reduction == 3
+    assert p.steps[0].requires_hitl and p.steps[0].rollback
+    assert "role-admin" not in p.protected                      # admin_role (0.8) sits below the critical line; not a target
+    assert len(p.steps) == 1 and not p.unprotected and p.efficiency > 1.0   # one action, not three
+    assert "Mitigation plan" in p.signal()
+
+
+def test_plan_fallback_isolates_host_when_no_cut_exists_and_empty_when_nothing_critical():
+    from aegis.agents.orchestrator.walkers import plan_mitigation
+    g = BlastGraph(); g.seed("LT-9", "host")
+    g.add([Edge("LT-9", "resolved", "cbs-db", source="network", b_type="core_banking_db")])   # 'resolved' severs the domain, not the path
+    p = plan_mitigation(g)
+    assert any(s.action_type in ("block", "isolate") for s in p.steps) and p.protected == ["cbs-db"] or p.unprotected == ["cbs-db"]
+    quiet = BlastGraph(); quiet.seed("u2", "account"); quiet.add([Edge("u2", "logged_on", "LT-1", b_type="host")])
+    assert plan_mitigation(quiet).steps == [] and "nothing to cut" in plan_mitigation(quiet).note
+
+
+def test_investigate_attaches_plan_and_actions_under_hitl_policy():
+    alert = _cases()[4]["alert"]
+    chain = EvidenceChain(alert_id=alert["id"], verdict="malicious", confidence=0.9, investigated_by="t")
+    before = len(chain.recommended_actions)
+    investigate(alert, chain, MockTenant(spread=.7))
+    assert "mitigation_plan" in chain.metadata and chain.verdict == "malicious"
+    added = chain.recommended_actions[before:]
+    assert added and added[0].action_type in ("throttle", "challenge") and not added[0].requires_hitl   # immediate auto-safe first
+    for a in added:
+        if a.action_type in ("block", "isolate", "lock_account", "revoke_sessions", "hold", "rotate_credential", "block_export"):
+            assert a.requires_hitl
+    assert len({(a.action_type, a.target) for a in chain.recommended_actions}) == len(chain.recommended_actions)   # deduplicated
+    assert chain.reasoning[-1].action == "plan_mitigation"
+
+
+def test_q30_allowlist_includes_walkers():
+    from aegis.governance import _walker_tools
+    assert set(_walker_tools()) == {"walker.identity", "walker.endpoint", "walker.network", "walker.cloud", "walker.data", "walker.transaction"}
