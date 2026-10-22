@@ -455,3 +455,51 @@ def test_dashboard_sink_batches_ai_usage_rows():
     sink = DashboardSink(dashboard_url="https://dashboard.bank.example", api_key="k", sync=True, transport=transport)
     sink.ship_ai_usage([{"host": f"10.0.0.{i % 250}", "endpoint": f"e{i}.example", "status": "unregistered"} for i in range(1200)])
     assert calls == [("https://dashboard.bank.example/api/soc/ai-usage", 500)] * 2 + [("https://dashboard.bank.example/api/soc/ai-usage", 200)]
+
+
+# ------------------------------------------------------------- hardening --
+
+def test_bad_files_and_a_dead_dashboard_degrade_loudly_not_fatally(tmp_path, caplog):
+    import logging
+    caplog.set_level(logging.WARNING)
+    assert TlsIntel().load(tmp_path / "missing.jsonl") == 0
+    assert AiRegister.load(tmp_path / "missing.csv").rows == []
+    blocker = tmp_path / "a-file"
+    blocker.write_text("x")
+
+    class DeadSink:
+        def ship_ai_usage(self, rows):
+            raise ConnectionError("dashboard down")
+
+    usage = AiUsageRegister(path=blocker / "sub" / "shadow.json", write_every_s=0, sink=DeadSink())   # parent is a file
+    det = EgressDetector(usage=usage)
+    assert [a["alert_type"] for a in det.observe(tls("10.20.0.33", "api.openai.com", T, dst="198.51.100.50"))] == ["shadow_ai"]
+    text = caplog.text
+    assert "unreadable" in text and "shipping 1 AI-usage rows failed" in text and "register write" in text
+
+
+def test_malformed_sensor_records_are_bounded_or_skipped():
+    huge = "x" * 100_000
+    lines = ["not json", "[]", '"str"', "42", json.dumps({"id.orig_h": 5, "id.resp_h": None, "ts": "yesterday"}),
+             json.dumps({"_path": "conn", "ts": 1e30, "uid": "u", "id.orig_h": "10.0.0.5", "id.resp_h": "203.0.113.5",
+                         "id.resp_p": "443", "orig_bytes": "1e400", "service": "ssl"}),
+             json.dumps({"event_type": "tls", "src_ip": "10.0.0.5", "dest_ip": "203.0.113.5", "tls": "oops"}),
+             json.dumps({"records": [{"_path": "ssl", "ts": T, "uid": "u2", "id.orig_h": "10.0.0.5", "id.resp_h": "203.0.113.5",
+                                      "server_name": huge}]})]
+    det = EgressDetector()
+    c = NdrConsumer(detector=det, checkpoint=AlertCheckpoint())
+    assert list(c.iter_alerts(lines=lines)) == [] and c.stats["invalid"] == 1
+    ev = normalize({"_path": "ssl", "ts": T, "id.orig_h": "10.0.0.5", "id.resp_h": "203.0.113.5", "server_name": huge,
+                    "cert_chain_fps": [huge] * 40})
+    assert len(ev["sni"]) == 255 and len(ev["cert_fps"]) == 16 and all(len(f) == 255 for f in ev["cert_fps"])
+    assert normalize({"_path": "conn", "ts": 1e30, "uid": "u", "id.orig_h": "10.0.0.5", "id.resp_h": "203.0.113.5",
+                      "orig_bytes": -9})["bytes_out"] == 0
+    assert all(len(k) <= 255 for k in det._prev)                                # nothing unbounded reached state
+
+
+def test_a_malformed_egress_alert_still_gets_a_chain():
+    for egress in ({}, {"finding": "shadow_ai", "level": "x"}, {"signals": [{"weight": "strong"}, "junk", {"weight": "bogus"}]},
+                   {"signals": [{"name": "intel", "weight": "confirmed"}], "intel": {"confidence": "NaN"}}, {"dst_ips": "x"}):
+        for kind in ("tls_beacon", "tls_exfil", "tls_known_bad", "shadow_ai"):
+            c = egress_chain({"id": "a", "alert_type": kind, "source_ip": "10.0.0.5", "egress": egress})
+            assert c.verdict in ("suspicious", "malicious") and 0.0 <= c.confidence <= 1.0 and c.recommended_actions

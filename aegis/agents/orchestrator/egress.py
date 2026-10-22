@@ -23,6 +23,8 @@ data may be leaving through a public AI service.
 
 from __future__ import annotations
 
+import math
+
 from ..shared.evidence_chain import (
     EvidenceChain,
     EvidenceItem,
@@ -33,21 +35,52 @@ from ..shared.evidence_chain import (
 _FINDINGS = frozenset({"tls_known_bad", "tls_beacon", "tls_exfil", "shadow_ai"})
 
 
+_WEIGHTS = frozenset({"confirmed", "strong", "medium", "weak"})
+
+
 def is_egress_finding(alert: dict) -> bool:
     return alert.get("alert_type") in _FINDINGS and isinstance(alert.get("egress"), dict)
+
+
+def _num(v: object, default: float) -> float:
+    try:
+        f = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return f if math.isfinite(f) else default
+
+
+def _clean(alert: dict) -> dict:
+    """The egress block with its shape enforced. Findings normally come from the detector, but an
+    already-normalised alert can also arrive through ``/ingest/alerts``: a malformed one must
+    still produce a chain, never crash the fast path."""
+    e = alert.get("egress") if isinstance(alert.get("egress"), dict) else {}
+    sig = []
+    for s in e.get("signals") if isinstance(e.get("signals"), list) else []:
+        if isinstance(s, dict):
+            w = str(s.get("weight") or "weak")
+            sig.append({"name": str(s.get("name") or "signal")[:64], "weight": w if w in _WEIGHTS else "weak",
+                        "detail": str(s.get("detail") or "")[:300]})
+    intel = e.get("intel") if isinstance(e.get("intel"), dict) else {}
+    return {**{k: v for k, v in e.items() if isinstance(k, str)},
+            "finding": str(alert.get("alert_type")), "level": max(1, int(_num(e.get("level"), 1))), "signals": sig[:32],
+            "intel": {**intel, "confidence": min(0.98, max(0.0, _num(intel.get("confidence"), 0.9)))} if intel else {},
+            "dst_ips": [str(x)[:64] for x in (e.get("dst_ips") if isinstance(e.get("dst_ips"), list) else [])][:8],
+            "shadow_ai": e.get("shadow_ai") if isinstance(e.get("shadow_ai"), dict) else {},
+            "destination": str(e.get("destination") or "")[:255], "client_shape": str(e.get("client_shape") or "")}
 
 
 def egress_verdict(e: dict) -> tuple[str, float, str]:
     """(verdict, confidence, why) from the detector's weighted signals."""
     if e.get("finding") == "shadow_ai":
-        return ("suspicious", 0.70, "AI service used by an unregistered host, with a bulk upload") if int(e.get("level") or 1) > 1 \
+        return ("suspicious", 0.70, "AI service used by an unregistered host, with a bulk upload") if _num(e.get("level"), 1) > 1 \
             else ("suspicious", 0.55, "AI service used outside the AI inventory")
     sig = e.get("signals") or []
     confirmed = [s for s in sig if s.get("weight") == "confirmed"]
     strong = [s for s in sig if s.get("weight") == "strong"]
     weaker = [s for s in sig if s.get("weight") in ("medium", "weak")]
     if confirmed:
-        conf = max(0.90, float((e.get("intel") or {}).get("confidence") or 0.9))
+        conf = max(0.90, _num((e.get("intel") or {}).get("confidence"), 0.9))
         return "malicious", min(0.98, conf + (0.04 if strong else 0.0)), "the server's certificate or name is a known-bad indicator"
     if len(strong) >= 2:
         return "malicious", 0.90, "two independent strong signals: " + ", ".join(s["name"] for s in strong)
@@ -61,8 +94,8 @@ def egress_verdict(e: dict) -> tuple[str, float, str]:
 
 
 def egress_chain(alert: dict) -> EvidenceChain:
-    e = alert["egress"]
-    finding = str(e.get("finding"))
+    e = _clean(alert)
+    finding = e["finding"]
     host, dest = str(alert.get("source_ip") or ""), str(e.get("destination") or alert.get("sni") or alert.get("dest_ip") or "")
     verdict, conf, why = egress_verdict(e)
     chain = EvidenceChain(alert_id=str(alert.get("id", "unknown")), investigated_by="egress", verdict=verdict, confidence=conf)

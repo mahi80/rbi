@@ -52,6 +52,7 @@ import logging
 import os
 import statistics
 import threading
+import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -272,7 +273,12 @@ class EgressDetector:
         if not src or not dst or not self._is_internal(src) or self._is_internal(dst) or src in self.allow_hosts:
             self.stats["skipped"] += 1                     # egress only: internal → external
             return []
-        ts = float(ev.get("ts") or 0.0)
+        try:
+            ts = float(ev.get("ts") or 0.0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        if not 946_684_800.0 <= ts <= 4_102_444_800.0:       # absent / absurd → arrival time
+            ts = time.time()
         out: list[dict] = []
         with self._lock:
             if kind in ("tls", "flow"):

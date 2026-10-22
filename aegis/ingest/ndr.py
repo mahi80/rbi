@@ -42,7 +42,18 @@ from .base import CONSUMED, AlertCheckpoint, BaseConsumer
 logger = logging.getLogger("aegis.ingest.ndr")
 
 
+_TS_MIN, _TS_MAX = 946_684_800.0, 4_102_444_800.0        # 2000-01-01 … 2100-01-01
+
+
 def _ts(v: Any) -> float | None:
+    """Epoch (s or ms) or ISO text → epoch seconds; ``None`` when absent, unreadable or absurd."""
+    t = _ts_raw(v)
+    return t if t is not None and _TS_MIN <= t <= _TS_MAX else None
+
+
+def _ts_raw(v: Any) -> float | None:
+    if isinstance(v, bool):
+        return None
     if isinstance(v, (int, float)):
         return float(v) / (1000.0 if v > 1e11 else 1.0)
     if isinstance(v, str) and v:
@@ -76,8 +87,8 @@ def _g(rec: dict, *keys: str) -> Any:
 
 def _int(v: Any) -> int:
     try:
-        return int(float(v))
-    except (TypeError, ValueError):
+        return max(0, min(int(float(v)), 10**13))          # bytes / ports: never negative, never absurd
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -160,6 +171,24 @@ def _generic(rec: dict) -> dict | None:
             "cert_sha1": str(rec.get("cert_sha1") or ""), "bytes_out": _int(out_b), "bytes_in": _int(in_b), "tls": True}
 
 
+_CAPS = {"sni": 255, "subject": 512, "issuer": 512, "validation": 128, "version": 32, "service": 32, "sensor": 24}
+
+
+def _bound(ev: dict) -> dict | None:
+    """Every string a record can put into detector state is capped; addresses must be strings."""
+    for k in ("src", "dst"):
+        if k in ev and not isinstance(ev[k], str):
+            return None
+    for k, v in list(ev.items()):
+        if isinstance(v, str):
+            ev[k] = v[:_CAPS.get(k, 128)]
+        elif isinstance(v, list):
+            ev[k] = [str(x)[:255] for x in v[:16]]
+        elif k in ("subject", "issuer") and v is not None:
+            ev[k] = str(v)[:512]
+    return ev
+
+
 def normalize(record: dict) -> dict | None:
     """Vendor record → one NDR event (``kind`` tls | conn | x509 | flow), or ``None``."""
     if not isinstance(record, dict):
@@ -171,7 +200,7 @@ def normalize(record: dict) -> dict | None:
         ev = _zeek(record)
     else:
         ev = _generic(record)
-    if ev is None:
+    if ev is None or _bound(ev) is None:
         return None
     if ev.get("ts") is None:
         import time as _time
