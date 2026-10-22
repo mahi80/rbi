@@ -1336,6 +1336,25 @@ def _json(d: dict) -> str:
     return json.dumps(d, indent=2)
 
 
+def _promoted_model() -> str | None:
+    """Adapter path from the retrain pipeline's promotion pointer (``AEGIS_MODEL_POINTER``), if any."""
+    ptr = os.environ.get("AEGIS_MODEL_POINTER", "")
+    if not ptr:
+        return None
+    try:
+        import json as _json
+        with open(ptr, encoding="utf-8") as fh:
+            cur = _json.load(fh)
+        adapter = cur.get("adapter")
+        if adapter and os.path.isdir(adapter):
+            _log.info("using promoted triage model %s (run %s, approved by %s)", adapter, cur.get("run"), cur.get("approved_by"))
+            return adapter
+        _log.warning("AEGIS_MODEL_POINTER %s names no usable adapter; falling back to AEGIS_MODEL", ptr)
+    except Exception as exc:  # noqa: BLE001 — a bad pointer keeps the configured model, never the SOC down
+        _log.warning("AEGIS_MODEL_POINTER unreadable (%s); falling back to AEGIS_MODEL", exc)
+    return None
+
+
 def get_client(
     prefer: Optional[str] = None,
     *,
@@ -1355,9 +1374,11 @@ def get_client(
     if pref == "mock":
         inner = MockClient()
     elif pref in ("gemma", "local"):
-        # AEGIS_MODEL may name a HF id, a local snapshot or a fine-tuned LoRA adapter directory
+        # AEGIS_MODEL may name a HF id, a local snapshot or a fine-tuned LoRA adapter directory;
+        # AEGIS_MODEL_POINTER names the retrain pipeline's current.json (roadmap 3.5) — the
+        # human-promoted adapter wins, so a promotion takes effect at the next restart, not by editing env
         try:
-            inner = GemmaClient(model=model or os.environ.get("AEGIS_MODEL") or "google/gemma-2-9b-it")
+            inner = GemmaClient(model=model or _promoted_model() or os.environ.get("AEGIS_MODEL") or "google/gemma-2-9b-it")
         except Exception as exc:  # noqa: BLE001
             _log.warning("GemmaClient unavailable (%s) — falling back to mock", exc)
             inner = MockClient()
