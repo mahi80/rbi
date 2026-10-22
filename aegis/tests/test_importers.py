@@ -282,7 +282,7 @@ def test_corroboration_rule_counts_independent_strong_signals():
         per_domain.setdefault(prov["domain"], set()).add(t["verdict"])
         assert "detection" not in json.dumps(a).lower() or a["source"]          # no rule/detection name field
         if t["verdict"] == "malicious":
-            assert prov["strong"] >= 2
+            assert prov["strong"] >= 2 or (prov["strong"] == 1 and prov["weak"] >= 2)
             assert all(x["requires_hitl"] for x in t["recommended_actions"] if x["action_type"] in ("lock_account", "revoke_sessions", "block", "hold", "block_export"))
             assert "corroborate" in t["rationale"]
         if t["verdict"] == "benign":
@@ -303,6 +303,33 @@ def test_corroboration_approved_change_neutralises_only_change_signals():
     assert decide(b2, r)[0] == "suspicious"                                      # logging-off is not covered by a ticket
     b3 = Built({**base, "operator_source": "internet"}, b.signals, [("hold", "x")], [("hold", "x")], "x", "netpolicy")
     assert decide(b3, r)[0] == "malicious"                                       # ticket from the wrong place does not count
+
+
+def test_corroboration_one_strong_plus_two_weak_is_malicious_and_distractors_are_named():
+    from aegis.dataset.importers.corroboration import Built, Sig, decide
+    r = random.Random(2)
+    b = Built({}, [Sig("9 MFA failures before success", "strong", "T1621"), Sig("sign-in at 02:00", "weak"),
+                   Sig("new device", "weak"), Sig("screen size", "none")], [("lock_account", "u")], [("challenge", "u")], "u", "identity")
+    v, _, sig, acts, _, why = decide(b, r)
+    assert v == "malicious" and "corroborated by two independent weak" in why
+    assert any(x.startswith("not signals:") for x in sig) and "Ordinary fields" in why
+    b1 = Built({}, [Sig("one MFA failure", "weak"), Sig("screen size", "none"), Sig("sessions within baseline", "none")],
+               [("lock_account", "u")], [("challenge", "u")], "u", "identity")
+    v1, _, sig1, acts1, _, why1 = decide(b1, r)
+    assert v1 == "benign" and "not signals" in why1 and any(x["action_type"] == "allow" for x in acts1)
+
+
+def test_identity_rows_use_raw_values_in_three_vocabularies():
+    from aegis.dataset.importers.corroboration import identity
+    r = random.Random(8)
+    shapes = set(); derived = 0
+    for _ in range(300):
+        b = identity(r)
+        shapes.add("flat" if "prev_geo" in b.alert else "raw" if "geographicalContext" in json.dumps(b.alert) else "nested")
+        assert not any(k in b.alert for k in ("login_region", "device_trust", "impossible_travel"))   # no pre-derived flags
+        derived += any("impossible travel" in s.text and "km" in s.text for s in b.signals)
+        assert any(s.strength == "none" for s in b.signals)                                           # distractors always present
+    assert shapes == {"flat", "raw", "nested"} and derived >= 50
 
 
 def test_build_mixed_has_corroboration_share(corpora):

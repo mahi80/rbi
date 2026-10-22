@@ -256,7 +256,7 @@ def materialise(rule: SigmaRule, r: random.Random, kind: str = "positive") -> Ma
             return None
         f = r.choice(list(event))
         event[f] = _benign_value(r, f)
-        notes.append(f"required field '{f}' carries an ordinary value; the rule fired on a loose correlation")
+        notes.append(f"the '{f}' condition matched on an everyday value, so the rule fired on a loose correlation")
     return Materialised(event=event, kind=kind, notes=notes)
 
 
@@ -373,7 +373,7 @@ def rule_to_rows(rule: SigmaRule, r: random.Random, *, variants: int = 3, benign
     rows = []
     for _ in range(variants):
         if r.random() * 100 < benign_pct:
-            kind = "filter_hit" if r.random() < .6 else "near_miss"
+            kind = "filter_hit" if r.random() < .75 else "near_miss"     # near-miss kept rare: its phrasing is easy to over-learn
         else:
             kind = "positive"
         m = materialise(rule, r, kind)

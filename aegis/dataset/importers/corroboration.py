@@ -37,7 +37,7 @@ ORIGIN = "corroboration/v1"
 @dataclass
 class Sig:
     text: str
-    strength: str                  # strong | weak
+    strength: str                  # strong | weak | none (an ordinary field the model must learn to ignore)
     technique: str = ""
     change_related: bool = False   # neutralised by an approved-change context
 
@@ -58,30 +58,78 @@ def _acts(pairs):
 
 # --------------------------------------------------------------------------- domains
 
+_GEO_FAR = {"RU-MO": 5000, "NG-LA": 7800, "BR-SP": 14000, "CN-SH": 4300, "VN-HN": 3200, "US-NY": 12500, "AE-DU": 1900}
+_GEO_HOME = ("IN-MH", "IN-KA", "IN-DL", "IN-UP", "IN-TN")
+_UAS = ("Mozilla/5.0 (Windows) Chrome/130", "Mozilla/5.0 (Linux) Firefox/115", "Mozilla/5.0 (iPhone) Safari/17",
+        "Mozilla/5.0 (Macintosh) Chrome/129", "okhttp/4.12 (Android 14)")
+_SCREENS = ("1920x1080", "1366x768", "2560x1440", "390x844", "1440x900")
+_TZS = ("Asia/Kolkata", "Asia/Kolkata", "UTC", "Europe/Moscow", "America/Sao_Paulo")
+
+
 def identity(r: random.Random) -> Built:
+    """IdP sign-in with RAW values — the model must derive travel, device novelty and MFA abuse
+    itself — rendered in one of three vendor vocabularies, with distractor fields present."""
     idp = r.choice(("Okta", "Microsoft Entra ID", "Ping Identity"))
     user = P._user(r); role = r.choice(("retail_customer", "retail_customer", "branch_staff", "treasury_ops", "cloud_admin", "db_admin"))
-    home = r.choice(("IN-MH", "IN-KA", "IN-DL", "IN-UP"))
+    home = r.choice(_GEO_HOME)
     s: list[Sig] = []
-    far = r.random() < .35; new_dev = r.random() < .4; mfa_fail = r.choice((0, 0, 0, 1, 4, 9)); legacy = r.random() < .15
-    anon = r.random() < .15; post_change = r.random() < .25; off_hours = r.random() < .3; spray = r.random() < .1
-    a = {"source": idp, "event_type": "user.session.start", "actor_id": user, "actor_role": role, "home_region": home,
-         "login_region": r.choice(("RU", "NG", "BR", "CN", "VN")) if far else home,
-         "minutes_since_last_session": r.randint(3, 25) if far else r.randint(60, 2000),
-         "last_session_region": home, "device_trust": "unregistered" if new_dev else "registered",
-         "client": r.choice(("web", "mobile", "api")), "auth_protocol": "legacy_basic" if legacy else "oidc",
-         "mfa_failures_before_success": mfa_fail, "network_anonymised": anon, "local_hour": r.choice((2, 3, 4)) if off_hours else r.randint(9, 19),
-         "post_login_profile_change": r.choice(("recovery_email", "mfa_device", "phone")) if post_change else None,
-         "accounts_from_same_ip_last_hour": r.randint(30, 400) if spray else r.randint(1, 3)}
-    if far: s.append(Sig(f"session from {a['login_region']} {a['minutes_since_last_session']} min after one from {home}", "strong", "T1078"))
-    if new_dev: s.append(Sig("unregistered device", "weak"))
+    far = r.random() < .35; domestic_move = (not far) and r.random() < .3
+    curr = r.choice(list(_GEO_FAR)) if far else (r.choice([g for g in _GEO_HOME if g != home]) if domestic_move else home)
+    mins = r.randint(3, 40) if far else r.randint(45, 3000)
+    known_fp = {"ua": r.choice(_UAS[:2]), "screen": r.choice(_SCREENS[:3]), "tz": "Asia/Kolkata"}
+    new_dev = r.random() < .4
+    fp = {"ua": r.choice(_UAS), "screen": r.choice(_SCREENS), "tz": r.choice(_TZS)} if new_dev else dict(known_fp)
+    if new_dev and fp == known_fp:
+        fp["ua"] = _UAS[3]
+    mfa_fail = r.choice((0, 0, 0, 1, 4, 9)); legacy = r.random() < .15; anon = r.random() < .15
+    post_change = r.random() < .25; hour = r.choice((2, 3, 4)) if r.random() < .3 else r.randint(9, 19); spray = r.random() < .1
+    sessions = r.randint(1, 12); baseline_sessions = r.randint(3, 10)
+    vocab = r.choice(("flat", "raw", "nested"))
+    if vocab == "flat":
+        a = {"source": idp, "event_type": "user.session.start", "user_id": user, "user_role": role,
+             "prev_geo": home, "curr_geo": curr, "minutes_since_prev_login": mins,
+             "device_fingerprint": fp, "known_device_fingerprints": [known_fp], "client_type": r.choice(("web", "mobile", "api")),
+             "auth_protocol": "legacy_basic" if legacy else "oidc", "mfa_failures": mfa_fail,
+             "ip_is_anonymizer": anon, "login_hour_local": hour,
+             "profile_changed_after_login": r.choice(("recovery_email", "mfa_device", "phone")) if post_change else None,
+             "distinct_accounts_from_ip_1h": r.randint(30, 400) if spray else r.randint(1, 3),
+             "sessions_24h": sessions, "sessions_24h_baseline": baseline_sessions, "locale": "en-IN"}
+    elif vocab == "raw":
+        a = {"source": idp, "eventType": "user.authentication.sso", "actor": {"id": user, "type": role},
+             "client": {"geographicalContext": {"region": curr}, "userAgent": fp["ua"], "device": {"screen": fp["screen"], "timezone": fp["tz"]},
+                        "ipAnonymizer": anon},
+             "previous": {"geographicalContext": {"region": home}, "minutesAgo": mins, "device": known_fp},
+             "authenticationContext": {"protocol": "basic" if legacy else "oidc", "mfaFailedAttempts": mfa_fail},
+             "outcome": {"result": "SUCCESS"}, "postLoginChange": r.choice(("recovery_email", "mfa_device", "phone")) if post_change else None,
+             "debugContext": {"accountsFromIp1h": r.randint(30, 400) if spray else r.randint(1, 3), "sessions24h": sessions,
+                              "sessions24hBaseline": baseline_sessions, "localHour": hour}}
+    else:
+        a = {"source": idp, "activity": "SignIn", "userPrincipalName": f"{user}@bank.in", "userRole": role,
+             "location": {"countryRegion": curr}, "previousSignIn": {"countryRegion": home, "minutesBefore": mins},
+             "deviceDetail": {"browser": fp["ua"], "displayResolution": fp["screen"], "timeZone": fp["tz"], "isKnown": not new_dev},
+             "legacyProtocol": legacy, "mfaDetail": {"failedBeforeSuccess": mfa_fail}, "riskEventTypes": ["anonymizedIPAddress"] if anon else [],
+             "securityInfoChangedAfterSignIn": r.choice(("recovery_email", "mfa_device", "phone")) if post_change else None,
+             "accountsFromSameIp1h": r.randint(30, 400) if spray else r.randint(1, 3), "signIns24h": sessions,
+             "signIns24hBaseline": baseline_sessions, "localHour": hour}
+    if far:
+        s.append(Sig(f"{home} → {curr} in {mins} min (~{_GEO_FAR[curr]} km) — impossible travel", "strong", "T1078"))
+    elif domestic_move:
+        s.append(Sig(f"{home} → {curr} after {mins} min — ordinary domestic movement", "none"))
+    if new_dev:
+        diffs = [k for k in fp if fp[k] != known_fp[k]]
+        s.append(Sig(f"device fingerprint differs from every known device ({', '.join(diffs)})", "weak"))
+    else:
+        s.append(Sig("device fingerprint matches a known device", "none"))
     if mfa_fail >= 4: s.append(Sig(f"{mfa_fail} MFA failures before success", "strong", "T1621"))
     elif mfa_fail == 1: s.append(Sig("one MFA failure", "weak"))
     if legacy: s.append(Sig("legacy auth protocol (MFA bypassed)", "strong", "T1078"))
     if anon: s.append(Sig("anonymised network egress", "weak"))
-    if post_change: s.append(Sig(f"{a['post_login_profile_change']} changed right after login", "strong", "T1098"))
-    if off_hours: s.append(Sig(f"sign-in at {a['local_hour']:02d}:00 local", "weak"))
-    if spray: s.append(Sig(f"{a['accounts_from_same_ip_last_hour']} accounts from the same IP in an hour", "strong", "T1110.003"))
+    if post_change: s.append(Sig("security settings changed right after login", "strong", "T1098"))
+    if hour < 6: s.append(Sig(f"sign-in at {hour:02d}:00 local", "weak"))
+    if spray: s.append(Sig("dozens of accounts from the same IP in an hour", "strong", "T1110.003"))
+    if sessions >= 2 * baseline_sessions: s.append(Sig(f"{sessions} sessions in 24 h vs baseline {baseline_sessions}", "weak"))
+    else: s.append(Sig(f"{sessions} sessions in 24 h — within baseline", "none"))
+    s.append(Sig(f"screen size / locale / client type", "none"))
     return Built(a, s, [("lock_account", user), ("revoke_sessions", user)], [("challenge", user), ("notify_user", user)], user, "identity")
 
 
@@ -99,9 +147,11 @@ def api(r: random.Random) -> Built:
          "request_contains_privilege_field": priv_param, "token_scope_matches_resource": not scope_miss,
          "token_age_hours": r.randint(100, 900) if stale else r.randint(0, 12), "sequential_id_pattern": enum_pattern,
          "response_status": r.choice((200, 200, 403, 404))}
-    cross = owner != caller and role in ("retail_customer", "partner_api")
-    if cross and method in ("PUT", "POST", "DELETE"): s.append(Sig(f"{role} writing another customer's object", "strong", "T1190"))
+    cross = owner != caller and role in ("retail_customer", "partner_api", "support_agent", "wealth_advisor")
+    if cross and method in ("PUT", "POST", "DELETE"): s.append(Sig(f"{role} {method} on an object owned by another customer — write across tenants", "strong", "T1190"))
     elif cross: s.append(Sig("reading another customer's object", "weak"))
+    elif owner == caller: s.append(Sig("caller owns the object", "none"))
+    a["response_time_ms"] = r.randint(20, 400); a["user_agent"] = r.choice(_UAS); s.append(Sig("response time / user agent", "none"))
     if priv_param: s.append(Sig("privilege field in request body", "strong", "T1548"))
     if scope_miss: s.append(Sig("token scope does not cover the resource", "strong", "T1550.001"))
     if baseline_x >= 40: s.append(Sig(f"{baseline_x}× baseline call rate", "weak"))
@@ -122,17 +172,24 @@ def netpolicy(r: random.Random) -> Built:
          "source": src, "destination": dst, "service": svc, "action": action, "logging": not logging_off},
          "change_ticket": f"CHG-{r.randint(100000, 999999)}" if ticket else None, "inside_change_window": in_window,
          "operator_source": "bastion" if from_bastion else r.choice(("corporate-lan", "vpn", "internet")), "commit_pushed": r.random() < .8}
+    if r.random() < .5:   # vendor-raw rendering of the same change
+        a = {"source": mgr, "event": {"eventName": f"{mgr.split()[0].lower()}:{a['operation']}", "requestParameters": {
+                 "rule_name": a["rule"]["name"], "source": src, "destination": dst, "service": svc, "rule_action": action, "log_end": not logging_off}},
+             "principal": actor, "change_ticket": a["change_ticket"], "inside_change_window": in_window, "operator_source": a["operator_source"]}
     broad = src == "any" and svc == "any" and action == "allow"
     critical_open = dst in ("core-banking-db", "mgmt-vlan") and src in ("any", "partner-vpn") and action == "allow"
-    if broad: s.append(Sig("any → any / any service / allow", "strong", "T1562.004", change_related=True))
+    if broad:
+        s.append(Sig("any → any / any service / allow", "strong", "T1562.004", change_related=True))
+        s.append(Sig("the rule negates the perimeter entirely — equivalent to a confirmed exposure", "strong", "T1562.004", change_related=True))
     if critical_open: s.append(Sig(f"{src} opened to {dst} ({svc})", "strong", "T1562.004", change_related=True))
     if svc in ("tcp/3389", "tcp/22") and src == "any" and action == "allow": s.append(Sig(f"internet → {svc}", "strong", "T1133", change_related=True))
     if not from_bastion: s.append(Sig(f"change made from {a['operator_source']}, not the bastion", "weak"))
     if tmp_name: s.append(Sig("temporary-looking rule name", "weak"))
     if logging_off: s.append(Sig("rule logging disabled", "strong", "T1562.001"))
     if not ticket: s.append(Sig("no change ticket", "weak"))
-    return Built(a, s, [("revoke_sessions", actor), ("hold", a["rule"]["name"]), ("snapshot_forensic", mgr)],
-                 [("hold", a["rule"]["name"]), ("notify_user", "network-cab")], actor, "netpolicy")
+    rule_name = a["rule"]["name"] if "rule" in a else a["event"]["requestParameters"]["rule_name"]
+    return Built(a, s, [("revoke_sessions", actor), ("hold", rule_name), ("snapshot_forensic", mgr)],
+                 [("hold", rule_name), ("notify_user", "network-cab")], actor, "netpolicy")
 
 
 def dlp(r: random.Random) -> Built:
@@ -235,21 +292,34 @@ def decide(b: Built, r: random.Random) -> tuple[str, float, list, list, list, st
         b.alert.get("operator_source", "bastion") == "bastion"
     live = [s for s in b.signals if not (approved and s.change_related)]
     strong = [s for s in live if s.strength == "strong"]; weak = [s for s in live if s.strength == "weak"]
-    texts = [s.text for s in live] or ["no anomalous field — values within the actor's baseline"]
+    none = [s for s in b.signals if s.strength == "none"]
+    texts = [f"strong: {s.text}" for s in strong] + [f"weak: {s.text}" for s in weak]
+    if none:
+        texts.append("not signals: " + "; ".join(s.text for s in none[:3]))
+    if not strong and not weak:
+        texts.insert(0, "no anomalous field — values within the actor's baseline")
     techs = list(dict.fromkeys(s.technique for s in live if s.technique))
     if approved and any(s.change_related for s in b.signals):
         texts.append(f"change covered by {b.alert['change_ticket']} inside its window from the bastion")
-    if len(strong) >= 2:
-        why = (f"Two independent strong signals — {strong[0].text}; {strong[1].text} — corroborate each other, and neither has a benign "
-               f"explanation that also explains the other. That is the bar for containment; the actions need an analyst's approval.")
+    ignore = (f" Ordinary fields ({'; '.join(s.text for s in none[:2])}) carry no weight." if none else "")
+    if len(strong) >= 2 or (len(strong) == 1 and len(weak) >= 2):
+        if len(strong) >= 2:
+            why = (f"Two independent strong signals — {strong[0].text}; {strong[1].text} — corroborate each other, and neither has a benign "
+                   f"explanation that also explains the other.")
+        else:
+            why = (f"One strong signal ({strong[0].text}) corroborated by two independent weak ones ({weak[0].text}; {weak[1].text}) — "
+                   f"together they rule out the innocent explanation.")
+        why += " That is the bar for containment; the actions need an analyst's approval." + ignore
         return "malicious", r.uniform(.84, .96), texts, _acts(b.contain), techs, why
     if len(strong) == 1 or len(weak) >= 2:
         lead = strong[0].text if strong else f"{weak[0].text}; {weak[1].text}"
         why = (f"One strong signal ({lead}) " if strong else f"Weak signals only ({lead}) ") + \
-              "— enough to verify with the owner and hold the sensitive action, not enough to call it an attack: misconfiguration, travel and automation produce the same single field."
+              "— enough to verify with the owner and hold the sensitive action, not enough to call it an attack: misconfiguration, travel and automation produce the same single field." + ignore
         return "suspicious", r.uniform(.56, .74), texts, _acts(b.verify), techs, why
     why = ("The change is ticketed, inside its window and from the expected place; the alert fired on impact, not on wrongdoing." if approved
-           else "Nothing in the fields departs from this actor's normal pattern beyond ordinary noise; no action.")
+           else "Nothing in the fields departs from this actor's normal pattern beyond ordinary noise; " +
+                (f"{weak[0].text} alone is not corroborated. " if weak else "") +
+                "Screen sizes, session counts within baseline, locales and response times are not signals. No action.")
     return "benign", r.uniform(.78, .92), texts, _acts([("allow", b.actor)] + ([("monitor", b.actor)] if weak else [])), [], why
 
 
@@ -274,7 +344,8 @@ def generate_corroboration(n: int, *, seed: int = 7, val_pct: int = 15) -> list[
         target = {"verdict": verdict, "confidence": round(conf, 2), "key_signals": sig, "recommended_actions": acts,
                   "techniques": techs, "rationale": why}
         rows.append({"id": f"cor-{fp[:16]}", "split": split_for(fp, val_pct), "label_source": LABEL_SOURCE, "origin": ORIGIN,
-                     "provenance": {"domain": d, "strong": sum(1 for s in b.signals if s.strength == "strong")},
+                                  "provenance": {"domain": d, "strong": sum(1 for s in b.signals if s.strength == "strong"),
+                                    "weak": sum(1 for s in b.signals if s.strength == "weak")},
                      "messages": [{"role": "system", "content": TRIAGE_SYSTEM_PROMPT},
                                   {"role": "user", "content": json.dumps(alert, sort_keys=True, ensure_ascii=False)},
                                   {"role": "assistant", "content": json.dumps(target, ensure_ascii=False)}]})
