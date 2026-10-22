@@ -28,10 +28,9 @@ from __future__ import annotations
 
 import logging
 import os
-import time
 from typing import Any, Callable, Optional
 
-from .base import BaseHITL, Decision, PendingApproval  # noqa: F401 — re-exported for callers
+from .base import BaseHITL, Decision, PendingApproval, default_state_path  # noqa: F401 — re-exported for callers
 
 logger = logging.getLogger("aegis.hitl")
 
@@ -65,9 +64,11 @@ def hitl_from_env(**overrides: Any) -> Optional[BaseHITL]:
         if not url:
             logger.warning("[hitl] AEGIS_HITL_TRANSPORT=dashboard but ACP_DASHBOARD_URL is unset; using the stdout card")
             return None
+        overrides.setdefault("state_path", str(default_state_path("dashboard")))
         return DashboardHITL(dashboard_url=url, **overrides)
     if transport == "servicenow":
         from .servicenow import ServiceNowHITL
+        overrides.setdefault("state_path", str(default_state_path("servicenow")))
         h = ServiceNowHITL(**overrides)
         if not h.enabled:
             logger.warning("[hitl] AEGIS_HITL_TRANSPORT=servicenow but AEGIS_SERVICENOW_URL is unset; using the stdout card")
@@ -94,8 +95,9 @@ class DashboardHITL(BaseHITL):
         tier: str = TIER_DEFAULT,
         timeout: float = 5.0,
         transport: Optional[Transport] = None,
+        state_path: Optional[str] = None,
     ):
-        super().__init__()
+        super().__init__(state_path=state_path)
         self.dashboard_url = (dashboard_url or os.environ.get("ACP_DASHBOARD_URL", "")).rstrip("/")
         self.api_key = api_key if api_key is not None else os.environ.get("ACP_API_KEY", "")
         self.agent_name = agent_name or os.environ.get("ACP_AGENT_NAME", AGENT_NAME_DEFAULT)

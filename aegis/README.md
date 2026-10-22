@@ -346,6 +346,13 @@ detection on the web tier.
 | `file` | append `{"approval_id","status","decided_by"}` to `decisions.jsonl`; optional `AEGIS_SLACK_WEBHOOK` notify. `AEGIS_HITL_DIR` |
 | `stdout` | printed card |
 
+Open approvals **survive a restart**: every filed-but-undecided card (action, sealed chain,
+ticket / row id) is written to `pending-<transport>.json` (`AEGIS_HITL_STATE`, else
+`AEGIS_HITL_DIR`, else `ACP_HOME/aegis-hitl`, else `~/.aegis/hitl`; the file transport keeps it
+next to its queue files) and restored when the service comes back, so a decision made while
+AEGIS was down executes on the first cycle after. A corrupt state file means a clean start; an
+unwritable one is an `ERROR` line, never a lost card.
+
 **3. Response connectors** — shadow first, always:
 
 ```
@@ -433,6 +440,8 @@ fault is logged at WARNING or above).
 | Voter down | counted as dissent → HITL | `WARNING [voter] no usable vote` |
 | Dashboard down / refusing | stdout card; local audit stays authoritative; last good rules kept | `WARNING [hitl] … unreachable`, `[persist] … failed` (then one summary line per minute) |
 | ServiceNow down | stdout card; pending approvals kept | `WARNING [hitl:servicenow] could not file approval` |
+| Service restart mid-incident | pending approvals restored from `pending-<transport>.json`; decisions made meanwhile execute on the first cycle | `INFO [hitl:<transport>] restored N pending approval(s)` |
+| Approval state unwritable (disk full) | the card is still filed; open cards would not survive a restart | `ERROR [hitl:<transport>] could not write pending-approval state` |
 | Audit log unwritable | **fails closed** — no audit row, no action | `ERROR [service] alert X failed` — page on this |
 | Telemetry source down | walk reports the error; verdict unchanged | `WARNING [walker.<name>] query failed` |
 | Governance pause / block | workers, walkers, twin skipped; first-pass verdict stands | `WARNING [swarm.<w>] skipped by governance` |
@@ -473,7 +482,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | Sources | `AEGIS_SOURCES`, `AEGIS_CHECKPOINT`, `AEGIS_POLL_SECONDS`, `AEGIS_MAX_ALERTS_PER_CYCLE`, Sentinel / Splunk / WAF / ACP variables above |
 | Push / stream | `AEGIS_INGEST_HTTP`, `AEGIS_INGEST_BIND`, `AEGIS_INGEST_TOKEN`, `AEGIS_INGEST_MAX_MB`, `AEGIS_STREAM_CAPACITY`, `AEGIS_EVENTHUB_CONN`, `AEGIS_EVENTHUB_NAME`, `AEGIS_EVENTHUB_GROUP`, `AEGIS_EVENTHUB_START`, `AEGIS_EVENTHUB_CHECKPOINT` |
 | Investigation | `AEGIS_CAMPAIGN_CONTEXT`, `AEGIS_CAMPAIGN_WINDOW_MIN`, `AEGIS_SWARM`, `AEGIS_SWARM_MAX_WORKERS`, `AEGIS_SWARM_MAX_SECONDS`, `AEGIS_INVESTIGATE`, `AEGIS_INVESTIGATE_MAX_SECONDS`, `AEGIS_INVESTIGATE_WORKERS`, `AEGIS_TWIN`, `AEGIS_TWIN_PERSONAS`, `AEGIS_TWIN_ROUNDS`, `AEGIS_MOCK_SPREAD` |
-| Approvals | `AEGIS_HITL_TRANSPORT`, `AEGIS_HITL_DIR`, `AEGIS_SLACK_WEBHOOK`, `AEGIS_SERVICENOW_*` |
+| Approvals | `AEGIS_HITL_TRANSPORT`, `AEGIS_HITL_DIR`, `AEGIS_HITL_STATE`, `AEGIS_SLACK_WEBHOOK`, `AEGIS_SERVICENOW_*` |
 | Response | `AEGIS_ENFORCEMENT_MODE`, `AEGIS_PROTECTED_TARGETS`, `AEGIS_WAF_*`, `AEGIS_SOAR_*`, `AEGIS_RECEIPTS`, `AEGIS_RECEIPTS_PATH` |
 | Agentic attackers | `AEGIS_AUTO_BLOCK` (`off` · `shadow` · `live`), `AEGIS_AUTO_BLOCK_MIN_CONF`, `AEGIS_AUTO_BLOCK_TTL`, `AEGIS_AUTO_BLOCK_MAX_PER_HOUR`, `AEGIS_FP_ALLOW`, `AEGIS_ADAPTIVE_MIN_RETRIES`, `AEGIS_ADAPTIVE_MAX_RETRY_S`, `AEGIS_AWS_WAF_RULE_GROUP` |
 | Intel | `AEGIS_CVE_INTEL`, `NVD_API_KEY`, `AEGIS_TI_CACHE`, `AEGIS_INTEL_MOCK`, `AEGIS_STACKS` |

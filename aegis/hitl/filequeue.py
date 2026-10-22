@@ -19,7 +19,7 @@ import os
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 
 from .base import BaseHITL, PendingApproval
 
@@ -36,9 +36,11 @@ class FileHITL(BaseHITL):
     name = "file"
 
     def __init__(self, directory: Optional[str | Path] = None, *, slack_webhook: Optional[str] = None,
-                 slack_post: Optional[Callable[[str, dict, float], None]] = None, timeout: float = 5.0):
-        super().__init__()
+                 slack_post: Optional[Callable[[str, dict, float], None]] = None, timeout: float = 5.0,
+                 state_path: Optional[str | Path] = None):
         self.dir = Path(directory or os.environ.get("AEGIS_HITL_DIR") or Path.cwd() / ".aegis-hitl")
+        # the file transport always persists next to its queue files: cards.jsonl, decisions.jsonl, pending.json
+        super().__init__(state_path=state_path if state_path is not None else self.dir / "pending.json")
         self.cards = self.dir / "cards.jsonl"
         self.decisions_file = self.dir / "decisions.jsonl"
         self.slack_webhook = slack_webhook if slack_webhook is not None else os.environ.get("AEGIS_SLACK_WEBHOOK", "")
