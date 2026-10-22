@@ -39,10 +39,12 @@ class ThreatIntelAgent:
     name = "threat_intel"
 
     def __init__(self, llm: Optional[LLMClient] = None,
-                 store: Optional[IOCStore] = None):
+                 store: Optional[IOCStore] = None,
+                 cve_intel: Optional[object] = None):
         self._llm = llm
         self._store = store or IOCStore()
         self._system = _build_system_prompt()
+        self.cve_intel = cve_intel          # cve_feeds.CveIntel (KEV + NVD + EPSS); shared with vuln_discovery
 
     # ---- Service surface --------------------------------------------
 
@@ -61,7 +63,9 @@ class ThreatIntelAgent:
                            include_rf: bool = False,
                            rf_entity_types: Optional[list[str]] = None,
                            include_tenable: bool = False,
-                           tenable_severity: str = "medium") -> dict:
+                           tenable_severity: str = "medium",
+                           include_nvd: bool = False,
+                           nvd_days: int = 7) -> dict:
         """Pull from configured feeds and merge into the store. Returns
         per-source counts plus the resulting store stats.
         """
@@ -74,9 +78,11 @@ class ThreatIntelAgent:
             n = self._store.add_many(iocs)
             results[f"stix:{url}"] = n
         if include_kev:
-            iocs = feeds.pull_cisa_kev()
+            iocs = feeds.pull_cisa_kev(self.cve_intel)
             n = self._store.add_many(iocs)
             results["cisa.kev"] = n
+        if include_nvd:
+            results["nvd"] = int(feeds.pull_nvd(self.cve_intel, days=nvd_days).get("nvd_updated", 0))
         if include_misp:
             iocs = feeds.pull_misp(since=misp_since)
             n = self._store.add_many(iocs)

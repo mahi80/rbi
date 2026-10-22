@@ -24,6 +24,7 @@ live image (see §2).
 | **WSL local run** (`run-wsl.sh`, local-only) | ✅ working end-to-end on your Ubuntu-24.04 WSL |
 | **Claude Docs**: "Agent Q — Autonomous SOC Architecture", "ACP Local Setup on WSL Ubuntu" | ✅ written |
 | Tests on `main` @ `337c845` | SDK **686/686**, dashboard **847/847**, verifier gate green |
+| **2026-10-22 addendum (§0b)**: data + first gate PASS, swarm Phase 2, retrain loop, HITL card, KEV/NVD — PRs #118–#145 | ✅ merged; AEGIS **195** tests |
 
 ---
 
@@ -52,6 +53,27 @@ Everything below §1 still holds; this is what came after it. Full per-step stat
 | #109 | main | **3.2** `aegis/dataset/` — scrubbed alert snapshot captured into every sealed chain (`metadata.alert`), dashboard `GET /api/soc/dataset` (chains ⋈ analyst decisions), `python -m aegis.dataset export/verify` → `records.jsonl` + SFT views + manifest; eval corpora held out as the test split |
 
 All verified live against a local dashboard (approvals, audit rows, persisted chains, dataset export with analyst decisions). Prod is still `v60.27-monolith` — the `v60.28` deploy now also needs `alembic upgrade head` (052) and the **loanapp pin on the sdk 0.8.3 commit (`e9c3956`)**. Remaining AEGIS items: 1.2/1.3 vendor connectors (need a WAF test tenant + SOAR key from Mahi — the 1.5 shadow window starts with the first one), 2.4 live-LLM swarm timing (needs an API key), 3.3 fine-tune (needs the data 3.2 now collects — starts accumulating once `v60.28` is live).
+
+## 0b. Addendum 2026-10-21 → 22: realistic training data, first gate PASS, swarm Phase 2 complete, retrain loop, KEV/NVD
+
+Everything in §0 still holds. Full per-step status + decision log: `docs/plans/aegis-production-roadmap.md` (read the 2026-10-22 entries). All on `main`, nothing deployed.
+
+| PR | What |
+|---|---|
+| #118–#130 | 3.3 fine-tune pipeline (`aegis/finetune/`: QLoRA Qwen3-8B on the RTX 4080, `run_local.sh`, gate = 37 historical + 9 injection + tracked corpora) and **`aegis.dataset build-public`** — realistic data from SigmaHQ + OTRF + product-native envelopes for the whole CISO stack (CrowdStrike, Sophos, Defender/Sentinel/MDI/MDCA/MDO, Zscaler ZIA/ZPA, Imperva/F5, XSOAR) + corroboration rows (≥2 strong signals rule) + injection; four label-leak classes found by reading `gate.json → raw_for_misses` and fixed |
+| #131–#134 | agentic-attacker corpus (`importers/agentic.py`, 11 client stacks as *context*, `eval/agentic_chains` 13 cases tracked), TLS identity rows (fake-cert / token-forgery / CT watch), endpoint rows (sensor tamper, ransomware canary, infostealer, removable media, mobile posture, kiosk; `eval/endpoint_chains` 8 tracked) |
+| — | **First gate PASS** — `triage-qwen3-8b-public-v3`: historical **33/37**, injection **9/9** (= live sonnet baseline 32/37). Mahi is running **public-v4** (50k × 2 epochs, ~15 h) — read its gate line when pasted |
+| #135, #137 | runtime loads a LoRA adapter (`LLM_BACKEND=local AEGIS_LOCAL_4BIT=1 AEGIS_MODEL=<adapter>`); walkers + twin in the Q30 allowlist |
+| #136, #138, #140, #141 | **Phase 2 swarm complete on the mock tenant**: 2.4b tiered latency (inline enrichers ≤ 60 s; async `Investigator`), 2.5 six walkers → `BlastGraph` + `choke_edges`, 2.6 min-cut `plan_mitigation` (HITL policy, rollback, immediate auto-safe), 2.7 `ContainmentLoop` off HITL decisions, 2.8b campaign context before triage, 2.9 attacker-simulation twin (exposure vs with-plan → `plan_effectiveness`), `python -m aegis.eval.investigation_quality` CI gate 6/6 |
+| #139 | `RESUME=1` / `--resume` for a died training run |
+| #142 | **2.8c** `vuln_discovery/client_exposure.py` 14 per-stack checks → findings; **2.8d** stack canaries in the honeytoken registry (`AEGIS_STACKS=react,django,…`) |
+| #143 | **3.5 retrain pipeline** `python -m aegis.finetune.retrain run|shadow|propose|sync|promote|status` — export → build → train → gate → shadow (only on analyst decisions newer than the export) → `model_promotion` proposal in the approvals queue → `sync` moves `$RUNS/retrain/current.json`; service reads `AEGIS_MODEL_POINTER` |
+| #144 | **HITL card shows the investigation**: `POST /api/approvals/{id}/context`, `components/InvestigationPanel.tsx` (blast graph by hop, plan table, twin bars, containment timeline) |
+| #145 | **CISA KEV + NVD 2.0 + EPSS consumer** `threat_intel/cve_feeds.py` (`AEGIS_CVE_INTEL=1`, `NVD_API_KEY`, cache `~/.cache/aegis-threat-intel`); `dependency_scan(manifest, intel=…)` live CPE matches |
+
+**Env flags added this stretch** (SOC host): `AEGIS_INVESTIGATE=1`, `AEGIS_INVESTIGATE_MAX_SECONDS`, `AEGIS_INVESTIGATE_WORKERS`, `AEGIS_TWIN=1` (+`_PERSONAS`, `_ROUNDS`), `AEGIS_CAMPAIGN_CONTEXT=1` (+`_WINDOW_MIN`), `AEGIS_MOCK_SPREAD` (mock tenant only), `AEGIS_STACKS`, `AEGIS_CVE_INTEL=1`, `NVD_API_KEY`, `AEGIS_TI_CACHE`, `AEGIS_MODEL_POINTER`.
+
+**Still blocked on inputs (unchanged):** real `TelemetrySource` adapters (walkers run on `MockTenant`), vendor WAF/SOAR tenant + key (1.2 live smoke, 1.5 window), analyst-labelled export (needs `v60.28` live), `terraform apply` for the sandbox (1.6).
 
 ## 1. What is on `main` now (merge order #92 → #93 → #91 → #94 → #95 → #96)
 

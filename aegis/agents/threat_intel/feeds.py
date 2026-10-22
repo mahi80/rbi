@@ -6,8 +6,8 @@ skeleton we ship:
   - A mock seed (curated tiny IOC list) so the demo runs offline.
   - A real STIX 2.1 puller via plain urllib (no taxii2-client dep)
     that handles the bundle / indicator pattern shape.
-  - Hooks for FS-ISAC and CISA KEV (KEV is already in
-    aegis/agents/vuln_discovery/threat_intel.py — reused here).
+  - CISA KEV + NVD 2.0 + EPSS through the cached consumer in cve_feeds.py
+    (KEV entries become CVE-class IOCs; NVD records feed vuln_discovery).
 
 All pullers return Iterable[IOC] so the IOCStore.add_many() pipeline is
 uniform regardless of source.
@@ -159,21 +159,19 @@ def pull_tenable(*, severity_threshold: str = "medium",
 
 # ---- CISA KEV bridge -------------------------------------------------
 
-def pull_cisa_kev() -> list[IOC]:
-    """Pull the CISA KEV catalog and emit CVE-class IOCs.
+def pull_cisa_kev(intel: "Optional[object]" = None) -> list[IOC]:
+    """Pull the CISA KEV catalog and emit CVE-class IOCs with rich tags (vendor/product/due
+    date/ransomware/CVSS band) through the cached ``cve_feeds.CveIntel`` consumer. Pass an
+    existing consumer to share its cache; otherwise one is created from the environment."""
+    from .cve_feeds import CveIntel
+    ti = intel if isinstance(intel, CveIntel) else CveIntel()
+    ti.refresh_kev()
+    return ti.iocs()
 
-    Reuses the existing fetcher in vuln_discovery/threat_intel.py so we
-    don't duplicate the network code.
-    """
-    try:
-        from aegis.agents.vuln_discovery.threat_intel import fetch_kev_catalog
-    except ImportError:
-        _log.warning("vuln_discovery.threat_intel not available")
-        return []
-    cves = fetch_kev_catalog()
-    now = time.time()
-    return [
-        IOC(kind="cve", value=cve, confidence=0.99, source="cisa.kev",
-            tags=("known-exploited",), last_seen=now)
-        for cve in cves
-    ]
+
+def pull_nvd(intel: "Optional[object]" = None, *, days: int = 7) -> dict:
+    """Incremental NVD 2.0 pull (+ EPSS for the KEV set). NVD records are CVE knowledge, not
+    IOCs — they live in the consumer and feed vuln_discovery; returns the refresh counts."""
+    from .cve_feeds import CveIntel
+    ti = intel if isinstance(intel, CveIntel) else CveIntel()
+    return {"nvd_updated": ti.refresh_nvd(days=days), "epss_added": ti.refresh_epss(), "last_error": ti.last_error}

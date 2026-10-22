@@ -49,6 +49,7 @@ from aegis.agents.response.receipts import receipt_log_from_env
 from aegis.agents.shared.audit import AuditLog
 from aegis.agents.shared.llm_client import get_client, get_voter_client
 from aegis.agents.threat_intel.agent import ThreatIntelAgent
+from aegis.agents.threat_intel.cve_feeds import cve_intel_from_env
 from aegis.agents.transaction.agent import TransactionAgent
 from aegis.agents.wireless.agent import WirelessAgent
 from aegis.evolve import sync_from_env as sync_rules_from_env
@@ -118,8 +119,10 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
     connectors = registry_from_env(on_receipt=[receipt_log] if receipt_log else [])
     response = ResponseAgent(self_healing=SelfHealingPipeline(), hitl=hitl_from_env(), connectors=connectors)
 
-    threat_intel = ThreatIntelAgent(llm=primary)
-    threat_intel.refresh_from_feeds(include_mock=include_mock_intel, include_tenable=True)
+    cve_intel = cve_intel_from_env()                     # AEGIS_CVE_INTEL=1 — KEV + NVD + EPSS consumer (cached)
+    threat_intel = ThreatIntelAgent(llm=primary, cve_intel=cve_intel)
+    threat_intel.refresh_from_feeds(include_mock=include_mock_intel, include_tenable=True,
+                                    include_kev=cve_intel is not None, include_nvd=cve_intel is not None)
     threat_intel.distribute_to_perimeter()
     threat_intel.distribute_to_edr()
 
