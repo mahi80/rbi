@@ -197,6 +197,7 @@ def _cloudflare(obj: dict) -> Optional[tuple[dict, Any]]:
         "asn": g("ClientASN", "clientAsn"),
         "ja4": g("JA4", "ja4"), "ja3": g("JA3Hash", "ja3Hash"),
         "bot_score": obj.get("BotScore") if isinstance(obj.get("BotScore"), int) else None,
+        "http_status": obj.get("EdgeResponseStatus") if isinstance(obj.get("EdgeResponseStatus"), int) else None,
     }
     if isinstance(obj.get("WAFAttackScore"), (int, float)):
         alert["waf_attack_score"] = obj["WAFAttackScore"]

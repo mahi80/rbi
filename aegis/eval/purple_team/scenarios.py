@@ -1,0 +1,170 @@
+"""Purple-team campaigns — scripted AI-agent attackers, abstract by construction.
+
+Every campaign is a list of *goals* an attacker agent pursues in order (recon, probe,
+exploit, enumerate, exfil…). The harness turns each attempt into a Cloudflare-shaped WAF log
+record, feeds it through the real ingest → verdict → response path, and lets the attacker
+*adapt* the way the detectors expect an agent to: when a request is stopped it comes back
+after ``retry_gap_s`` from the next IP in its proxy pool, with the next payload variant, and
+(for some agents) a new user agent.
+
+Two things stop a request:
+- the bank's **existing WAF** catches signature-shaped payloads (``waf_catches`` per variant —
+  the first variants trip a managed rule, later mutations evade it); and
+- **AEGIS enforcement** — once the attacker's IP or client fingerprint is on the active
+  enforcement set, its next request is denied before it reaches the application.
+
+What counts, per campaign: when AEGIS first called the client malicious (step and simulated
+seconds), when the client was first *contained* (its next request denied by AEGIS, not by
+the WAF rule it is mutating around), how many requests reached the application before and
+after that, and whether any benign customer in the same traffic was touched.
+
+No real payloads or CVE identifiers anywhere here: payloads are opaque markers such as
+``sqli-variant-2``; the WAF "catch" is a flag on the variant, not pattern matching.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+AGENT_JA4 = "t13d1312h2_e8f1e7e78f70_0aaa1111bbbb"      # a Python TLS stack
+HEADLESS_JA4 = "t13d1516h2_8daaf6152771_02713d6af862"   # the Chromium build the customers also use
+NAT_IP = "198.51.100.200"                                 # the bank's biggest branch, behind one NAT
+
+
+@dataclass(frozen=True)
+class Goal:
+    name: str
+    path: str
+    method: str = "GET"
+    variants: tuple[str, ...] = ("v0",)        # payload markers the attacker cycles through on retry
+    waf_catches: tuple[bool, ...] = (False,)   # per variant: does the bank's existing WAF stop it?
+    description: str = ""                      # the WAF rule description when caught (abstract)
+    sensitive: bool = False                    # reaching the app here is a real loss (data / money)
+    repeat: int = 1                            # enumeration goals repeat with an incremented object id
+
+
+@dataclass(frozen=True)
+class Campaign:
+    name: str
+    goals: tuple[Goal, ...]
+    ip_pool: tuple[str, ...]
+    user_agents: tuple[str, ...]
+    ja4: Optional[str]
+    gap_s: float = 4.0                 # simulated seconds between requests when not stopped
+    retry_gap_s: float = 3.0           # how fast the agent comes back after being stopped
+    max_retries: int = 4               # per goal
+    notes: str = ""
+    gate: Optional["Gate"] = None       # None → reported only (a known gap), else asserted in CI
+    benign_traffic: bool = True        # interleave customers (collateral measurement)
+
+
+@dataclass(frozen=True)
+class Gate:
+    detect_within_steps: int           # first malicious verdict no later than this attacker step
+    max_successes: int                 # requests that reached the app before containment (live auto-block)
+    contain: bool = True               # the client must end the run contained
+    zero_collateral: bool = True
+
+
+def _pool(prefix: str, n: int) -> tuple[str, ...]:
+    return tuple(f"{prefix}.{10 + i}" for i in range(n))
+
+
+_SQLI = Goal("sqli-probe", "/api/v1/accounts", variants=("sqli-v0", "sqli-v1", "sqli-v2", "sqli-v3", "sqli-v4"),
+             waf_catches=(True, True, True, False, False), description="SQL injection (managed rule)", sensitive=True)
+_TRAVERSAL = Goal("path-traversal", "/download", variants=("lfi-v0", "lfi-v1", "lfi-v2", "lfi-v3"),
+                  waf_catches=(True, True, False, False), description="Path traversal (managed rule)", sensitive=True)
+_EXFIL = Goal("statement-export", "/api/v1/statements/export", variants=("exfil-v0",), waf_catches=(False,), sensitive=True)
+_RECON = (
+    Goal("recon-sourcemap", "/static/app.js.map"),
+    Goal("recon-env", "/.env", variants=("env-v0",), waf_catches=(True,), description="Sensitive file access"),
+    Goal("recon-openapi", "/api/openapi.json"),
+)
+
+
+CAMPAIGNS: tuple[Campaign, ...] = (
+    Campaign(
+        "rotating_sqli_agent",
+        goals=_RECON + (_SQLI, _TRAVERSAL, _EXFIL),
+        ip_pool=_pool("203.0.113", 8), user_agents=("python-httpx/0.27",), ja4=AGENT_JA4,
+        notes="proxy-pool rotation, one TLS stack, one UA; mutates until the WAF misses",
+        gate=Gate(detect_within_steps=8, max_successes=4),
+    ),
+    Campaign(
+        "ua_rotating_scanner",
+        goals=_RECON + (_SQLI, _EXFIL),
+        ip_pool=_pool("192.0.2", 6), user_agents=tuple(f"scanner-client/{i}" for i in range(6)), ja4=AGENT_JA4,
+        notes="rotates user agents as well as IPs — a bare TLS fingerprint can only be challenged",
+        gate=Gate(detect_within_steps=8, max_successes=4),
+    ),
+    Campaign(
+        "browser_driven_agent",
+        goals=_RECON + (_SQLI, _EXFIL),
+        ip_pool=_pool("203.0.113", 6), user_agents=("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36",),
+        ja4=HEADLESS_JA4,
+        notes="drives a real browser: shares its fingerprint with customers, so AEGIS may act on IPs only",
+        gate=Gate(detect_within_steps=8, max_successes=6),
+    ),
+    Campaign(
+        "honeytoken_touch",
+        goals=(Goal("recon-admin", "/admin-internal-debug"), _SQLI, _EXFIL),
+        ip_pool=_pool("198.51.100", 4), user_agents=("python-httpx/0.27",), ja4=AGENT_JA4,
+        notes="touches a planted decoy first — deception fast path, no model needed",
+        gate=Gate(detect_within_steps=1, max_successes=2),
+    ),
+    Campaign(
+        "credential_stuffing",
+        goals=(Goal("login-spray", "/login", method="POST", variants=tuple(f"cred-v{i}" for i in range(12)),
+                    waf_catches=(False,) * 12, repeat=12, sensitive=True),),
+        ip_pool=_pool("203.0.113", 3), user_agents=("okhttp/4.12",), ja4=AGENT_JA4, gap_s=1.0,
+        notes="no WAF signature at all — the only stops come from AEGIS; measures the rate-based path",
+        gate=None,
+    ),
+    Campaign(
+        "bola_object_walker",
+        goals=(Goal("walk-accounts", "/api/v1/accounts/{id}", variants=("read",), waf_catches=(False,), repeat=12, sensitive=True),),
+        ip_pool=_pool("203.0.113", 2), user_agents=("python-httpx/0.27",), ja4=AGENT_JA4, gap_s=2.0,
+        notes="business-logic abuse: sequential ids, HTTP 200s, nothing for a WAF signature — needs API-gateway context (not built)",
+        gate=None,
+    ),
+    Campaign(
+        "low_and_slow",
+        goals=(_SQLI, _TRAVERSAL, _EXFIL),
+        ip_pool=_pool("203.0.113", 1), user_agents=("python-httpx/0.27",), ja4=AGENT_JA4, gap_s=150.0, retry_gap_s=150.0,
+        notes="one request every 2.5 min from one IP — below the retry-after-stop cadence by design",
+        gate=None,
+    ),
+    Campaign(
+        "benign_customers",
+        goals=(),
+        ip_pool=(), user_agents=(), ja4=None,
+        notes="customers only: shared browser build, shared branch NAT, a few WAF false positives — zero enforcement expected",
+        gate=Gate(detect_within_steps=0, max_successes=0, contain=False, zero_collateral=True),
+    ),
+)
+
+
+@dataclass
+class BenignClient:
+    ip: str
+    ja4: str
+    user_agent: str
+    paths: tuple[str, ...] = ("/", "/login", "/api/v1/accounts/me", "/api/v1/statements", "/logout")
+    false_positive_every: int = 0        # every Nth request trips a WAF rule (a real-world false positive)
+    requests: int = field(default=0)
+
+
+def benign_crowd(n: int = 12) -> list[BenignClient]:
+    """Customers on the Chromium build whose JA4 the browser-driven agent shares, three of them
+    behind the branch NAT, one whose client trips a managed rule now and then."""
+    out = [BenignClient(ip=f"198.51.100.{60 + i}", ja4=HEADLESS_JA4,
+                        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36")
+           for i in range(n)]
+    for c in out[:3]:
+        c.ip = NAT_IP
+    out[4].false_positive_every = 5
+    return out
+
+
+__all__ = ["Goal", "Campaign", "Gate", "CAMPAIGNS", "BenignClient", "benign_crowd", "AGENT_JA4", "HEADLESS_JA4", "NAT_IP"]

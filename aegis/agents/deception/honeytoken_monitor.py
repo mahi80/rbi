@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..shared.client_actions import client_actions
 from ..shared.evidence_chain import (
     EvidenceChain,
     EvidenceItem,
@@ -107,15 +108,14 @@ class HoneytokenMonitor:
                 conclusion="Legitimate users never touch decoys; treat as confirmed intrusion.",
             )
         )
-        chain.recommended_actions.append(
-            RecommendedAction(
-                action_type="block",
-                target=str(alert.get("source_ip") or "unknown"),
-                reasoning=f"Honeytoken touch is high-confidence intrusion signal ({token.id})",
-                requires_hitl=True,
-                confidence=0.97,
-            )
-        )
+        # the client, not just its current IP: a rotating agent walks around a single IP block
+        # (found by the purple-team benchmark); same safety rules as the adaptive fast path
+        actions = client_actions(alert, confidence=0.97, why=f"Honeytoken {token.id} touched", evidence=chain.evidence)
+        if not actions:
+            actions = [RecommendedAction(action_type="block", target=str(alert.get("source_ip") or "unknown"),
+                                         reasoning=f"Honeytoken touch is high-confidence intrusion signal ({token.id})",
+                                         requires_hitl=True, confidence=0.97)]
+        chain.recommended_actions.extend(actions)
         chain.recommended_actions.append(
             RecommendedAction(
                 action_type="isolate",
