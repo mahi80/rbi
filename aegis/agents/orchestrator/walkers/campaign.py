@@ -14,6 +14,7 @@ cheap enough for the hot path (in-memory, O(window)).
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -24,12 +25,15 @@ from datetime import datetime
 from typing import Any
 
 from ...shared.fingerprint import client_fingerprint
+from ...shared.tls_client import TlsEstate, spoofed_browser
 from .walk import SEED_KEYS
 
 #: a stop (block / challenge) followed within this many seconds by another attempt from the same
 #: client counts as "adapted after block" — humans pause; agents retry immediately
 ADAPT_WINDOW_S = 120
 _EMPTY_VALUES = frozenset({"", "-", "?", "none", "null", "unknown", "anonymous", "n/a"})
+#: vendor actions that mean "let through untouched" — only those events teach the TLS model
+_ALLOW_ACTIONS = frozenset({"allow", "allowed", "pass", "skip", "none", "noaction"})
 
 _RECON_HINTS = (".map", "/.env", "swagger", "openapi", "graphql", "__schema", "/admin", "phpinfo", "/.git", "telescope",
                 "_profiler", "/api/schema", "debug", "actuator", "asset-manifest")
@@ -100,9 +104,11 @@ class _Event:
 
 @dataclass
 class EventStore:
-    """Bounded per-key ring buffers of recent events."""
+    """Bounded per-key ring buffers of recent events, plus what the estate's benign traffic
+    says about each TLS fingerprint (``tls``, outlives the window — see ``shared/tls_client.py``)."""
     window_min: int = 30
     max_per_key: int = 500
+    tls: TlsEstate = field(default_factory=TlsEstate.from_env)
     _rings: dict[str, deque] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -125,6 +131,14 @@ class EventStore:
             for k in keys:
                 ring = self._rings.setdefault(k, deque(maxlen=self.max_per_key))
                 ring.append(ev)
+        fp = client_fingerprint(alert)
+        if fp is not None and fp.kind == "ja4":
+            # only requests the edge let through untouched teach the model what customers present
+            benign = ev.blocked is False and str(alert.get("action") or "allow").strip().lower() in _ALLOW_ACTIONS
+            try:
+                self.tls.observe(fp.value, ev.ua, ev.ip, benign=benign, now=ev.ts)
+            except Exception as e:  # noqa: BLE001 — learning is a bonus, never a blocker
+                logging.getLogger("aegis.campaign").debug("[campaign] TLS learning skipped: %s", str(e)[:120])
         return keys
 
     def recent(self, key: str, before_ts: float, window_min: int | None = None) -> list[_Event]:
@@ -188,9 +202,18 @@ def campaign_summary(alert: dict, store: EventStore, *, min_events: int = 3, win
                      blocked=alert.get("blocked") if isinstance(alert.get("blocked"), bool) else None,
                      status=None, owner_mismatch=False, ua=str(alert.get("user_agent") or ""), referer=None,
                      ip=_ip(alert), fp=fp.key if fp else "")
-    summary["identity"] = _identity(events + [current], fp)
+    known: set[str] = set()
+    if fp is not None and fp.kind == "ja4":
+        try:
+            known = store.tls.benign_ips(fp.value)
+        except Exception:  # noqa: BLE001
+            known = set()
+    summary["identity"] = _identity(events + [current], fp, known_benign_ips=known)
     summary["adaptation"] = _adaptation(events + [current])
-    summary["auth_burst"] = _auth_burst(events + [current], current)
+    # a consistent browser user agent is a population, not a client: every customer on the same
+    # browser build shares fingerprint + user agent, so a login burst is counted per IP + UA then
+    population = current.ua.startswith("Mozilla/") and spoofed_browser(alert) is None
+    summary["auth_burst"] = _auth_burst(events + [current], current, browser_population=population)
     if recon_hits and (sigs or cross or passed_sensitive):
         first_recon = min(e.ts for e in events if e.endpoint in recon_hits)
         first_attack = min((e.ts for e in events if (e.waf_sig and e.waf_sig.lower() != "none") or e.owner_mismatch), default=None)
@@ -204,10 +227,12 @@ def _attack_shaped(e: _Event) -> bool:
     return e.blocked is True or (e.blocked is None and bool(e.waf_sig) and e.waf_sig.lower() != "none")
 
 
-def _identity(events: list[_Event], fp) -> dict:
+def _identity(events: list[_Event], fp, *, known_benign_ips: set[str] | None = None) -> dict:
     """Who the client is across the IPs it used: fingerprint, IP rotation, UA rotation — and how
     many *benign* clients share the fingerprint (a TLS fingerprint is shared by every user of the
-    same browser build; one seen on customer traffic must never be enforced)."""
+    same browser build; one seen on customer traffic must never be enforced). ``known_benign_ips``
+    is the estate's long memory of the fingerprint (``store.tls``): a partner whose job runs
+    hourly is outside a 30-minute window but must still never be challenged."""
     same = [e for e in events if fp is not None and e.fp == fp.key]
     hostile = [e for e in (same or events) if _attack_shaped(e)]
     ips = {e.ip for e in hostile if e.ip}
@@ -215,8 +240,12 @@ def _identity(events: list[_Event], fp) -> dict:
     out: dict[str, Any] = {"distinct_source_ips": len(ips), "distinct_user_agents": len(uas)}
     if fp is not None:
         benign_ips = {e.ip for e in same if e.ip and e.blocked is False} - ips
+        # the exact client (fingerprint *and* user agent): what a composite enforcement target hits
+        client_ips = {e.ip for e in same if e.ip and e.blocked is False and e.ua == fp.user_agent} - ips
         out.update({"fingerprint": fp.key, "fingerprint_strength": fp.strength,
-                    "events_with_fingerprint": len(same), "benign_ips_sharing_fingerprint": len(benign_ips)})
+                    "events_with_fingerprint": len(same), "benign_ips_sharing_fingerprint": len(benign_ips),
+                    "benign_ips_sharing_client": len(client_ips),
+                    "known_benign_ips_for_fingerprint": len(set(known_benign_ips or ()) - ips)})
     return out
 
 
@@ -275,25 +304,32 @@ _AUTH_PATH = re.compile(r"/(log-?in|sign-?in|log-?on|auth(enticate)?|oauth2?/tok
 _WRITE = {"POST", "PUT", "PATCH"}
 
 
-def _auth_burst(events: list[_Event], current: _Event) -> dict:
+def is_auth_write(method: str, endpoint: str) -> bool:
+    """An auth-form submission: POST / PUT / PATCH to a login, token, OTP or password endpoint."""
+    return str(method or "").upper() in _WRITE and bool(_AUTH_PATH.search(str(endpoint or "").split("?", 1)[0]))
+
+
+def _auth_burst(events: list[_Event], current: _Event, *, browser_population: bool = False) -> dict:
     """Credential stuffing / OTP brute force: one client submitting an auth form at machine rate.
 
     "One client" is strict on purpose — same TLS fingerprint *and* user agent, or same IP *and*
     user agent — so the customers behind a branch NAT (one IP, many browsers) never add up.
+    When the user agent is a real browser's (``browser_population``), fingerprint + user agent
+    is every customer on that browser build, so the client is IP + user agent instead.
     Only writes (POST / PUT / PATCH) to auth endpoints count; loading the login page does not."""
-    def is_auth_write(e: _Event) -> bool:
-        return e.method.upper() in _WRITE and bool(_AUTH_PATH.search(str(e.endpoint).split("?", 1)[0]))
+    by_fp = bool(current.fp) and not browser_population
 
     def same_client(e: _Event) -> bool:
-        if current.fp and e.fp:
+        if by_fp and e.fp:
             return e.fp == current.fp and e.ua == current.ua
         return bool(current.ip) and e.ip == current.ip and e.ua == current.ua
 
-    out: dict[str, Any] = {"current_is_auth_write": is_auth_write(current), "attempts": 0, "window_s": AUTH_BURST_WINDOW_S,
-                           "client": "fingerprint+ua" if current.fp else "ip+ua"}
+    out: dict[str, Any] = {"current_is_auth_write": is_auth_write(current.method, current.endpoint), "attempts": 0,
+                           "window_s": AUTH_BURST_WINDOW_S, "client": "fingerprint+ua" if by_fp else "ip+ua"}
     if not out["current_is_auth_write"]:
         return out
-    hits = [e for e in events if current.ts - AUTH_BURST_WINDOW_S <= e.ts <= current.ts and is_auth_write(e) and same_client(e)]
+    hits = [e for e in events if current.ts - AUTH_BURST_WINDOW_S <= e.ts <= current.ts
+            and is_auth_write(e.method, e.endpoint) and same_client(e)]
     gaps = sorted(b.ts - a.ts for a, b in zip(sorted(hits, key=lambda e: e.ts), sorted(hits, key=lambda e: e.ts)[1:]))
     out.update({"attempts": len(hits), "distinct_ips": len({e.ip for e in hits if e.ip}),
                 "median_gap_s": round(gaps[len(gaps) // 2], 1) if gaps else None,
@@ -322,8 +358,18 @@ def _sequential(endpoints: set[str]) -> bool:
 
 
 def attach_campaign_context(alert: dict, store: EventStore, **kw) -> dict:
-    """Record the alert, then return a copy carrying ``campaign_context`` when history warrants it.
-    The original dict is never mutated (it is what gets audited as received)."""
+    """Judge the client's TLS handshake against the browser it claims (``tls_client``, before the
+    request teaches the model anything), record the alert, then return a copy carrying
+    ``campaign_context`` when history warrants it. The original dict is never mutated (it is what
+    gets audited as received)."""
+    fp = client_fingerprint(alert)
+    if fp is not None and fp.kind == "ja4":
+        try:
+            check = store.tls.assess(fp.value, fp.user_agent)
+        except Exception:  # noqa: BLE001 — a bonus, never a blocker
+            check = None
+        if check is not None:
+            alert = {**alert, "tls_client": check.to_dict()}
     store.add(alert)
     summary = campaign_summary(alert, store, **kw)
     if summary is None:
@@ -331,4 +377,4 @@ def attach_campaign_context(alert: dict, store: EventStore, **kw) -> dict:
     return {**alert, "campaign_context": summary}
 
 
-__all__ = ["EventStore", "attach_campaign_context", "campaign_summary"]
+__all__ = ["EventStore", "attach_campaign_context", "campaign_summary", "is_auth_write"]

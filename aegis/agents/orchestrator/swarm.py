@@ -339,6 +339,8 @@ class SwarmOrchestrator:
             except Exception as e:  # noqa: BLE001 — context is a bonus, never a blocker
                 logger.debug("[swarm] campaign context skipped: %s", str(e)[:120])
         chain = self._orch.handle(alert)
+        if isinstance(alert.get("tls_client"), dict) and "tls_client" not in chain.metadata:
+            chain.metadata["tls_client"] = alert["tls_client"]
         if "campaign_context" in alert:
             cc = alert["campaign_context"]
             chain.metadata["campaign_context"] = {k: cc[k] for k in ("events_in_window", "window_minutes", "enumeration", "waf", "timeline", "identity", "adaptation") if k in cc}

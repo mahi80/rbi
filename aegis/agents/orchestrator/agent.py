@@ -22,6 +22,7 @@ from ..shared.targets import resolve_action_targets
 from .adaptive import adaptive_attacker_chain, is_adaptive_attacker
 from .auth_abuse import auth_burst_chain, is_auth_burst
 from .bola import is_object_walk, object_walk_chain
+from .spoofed_client import is_spoofed_client, spoofed_client_chain
 from ..shared.audit import AuditLog
 from ..shared.evidence_chain import (
     EvidenceChain,
@@ -163,6 +164,13 @@ class SOCOrchestrator:
                 obs.record_alert_processed("auth_burst")
                 obs.record_verdict(chain.verdict, "auth_burst")
                 sp.attributes["specialist"] = "auth_burst"
+                sp.attributes["verdict"] = chain.verdict
+            # Fast-path: automation claiming to be a browser its TLS handshake cannot be, attacking or logging in.
+            elif is_spoofed_client(alert):
+                chain = spoofed_client_chain(alert)
+                obs.record_alert_processed("spoofed_client")
+                obs.record_verdict(chain.verdict, "spoofed_client")
+                sp.attributes["specialist"] = "spoofed_client"
                 sp.attributes["verdict"] = chain.verdict
             else:
                 try:
