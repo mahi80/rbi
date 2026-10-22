@@ -38,6 +38,7 @@ ActionType = Literal[
     "rotate_credential",
     "escalate_to_hr",
     "snapshot_forensic",
+    "block_egress",
 ]
 
 # Valid values derived from the Literals above so the defensive coercion

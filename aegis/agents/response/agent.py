@@ -37,6 +37,7 @@ _ALWAYS_HITL_ACTIONS = {
     "trigger_self_heal", "kill_process", "quarantine_file",
     "escalate_to_fraud_team", "hold",
     "block_export",          # DLP: irreversible-ish, queue for HITL
+    "block_egress",          # NDR: an egress proxy / firewall change belongs to that team
     "recall_message",        # Email: visible to recipients, queue
     "rotate_credential",
     "escalate_to_hr",        # DLP/insider: HR + legal involvement

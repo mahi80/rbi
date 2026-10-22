@@ -105,6 +105,11 @@ class Pipeline:
                 + (" — event hub reader on" if self.eventhub is not None else ""))
 
     def close(self) -> None:
+        try:
+            from aegis.ingest.ndr import flush
+            flush()                                      # the discovered-AI-usage register, if NDR ran
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[service] AI usage register flush failed: %s", e)
         for r in (self.push_server, self.eventhub):
             if r is not None:
                 try:
@@ -145,6 +150,8 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
                                     publish=cve_intel is not None and bool(os.environ.get("ACP_DASHBOARD_URL")))   # KEV/NVD → dashboard advisory library
     threat_intel.distribute_to_perimeter()
     threat_intel.distribute_to_edr()
+    from aegis.ingest.ndr import set_ioc_store
+    set_ioc_store(threat_intel.store)                    # the network sensor's egress detector checks feed domains / IPs too
 
     orch: Any = SOCOrchestrator(
         primary_llm=primary, voter_llm=voter,

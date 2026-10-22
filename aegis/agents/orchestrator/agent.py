@@ -22,6 +22,7 @@ from ..shared.targets import resolve_action_targets
 from .adaptive import adaptive_attacker_chain, is_adaptive_attacker
 from .auth_abuse import auth_burst_chain, is_auth_burst
 from .bola import is_object_walk, object_walk_chain
+from .egress import egress_chain, is_egress_finding
 from .spoofed_client import is_spoofed_client, spoofed_client_chain
 from ..shared.audit import AuditLog
 from ..shared.evidence_chain import (
@@ -157,6 +158,13 @@ class SOCOrchestrator:
                 obs.record_alert_processed("object_walk")
                 obs.record_verdict(chain.verdict, "object_walk")
                 sp.attributes["specialist"] = "object_walk"
+                sp.attributes["verdict"] = chain.verdict
+            # Fast-path: an egress finding from the network sensor (beacon, exfiltration, known-bad TLS, shadow AI).
+            elif is_egress_finding(alert):
+                chain = egress_chain(alert)
+                obs.record_alert_processed("egress")
+                obs.record_verdict(chain.verdict, "egress")
+                sp.attributes["specialist"] = "egress"
                 sp.attributes["verdict"] = chain.verdict
             # Fast-path: one client submitting an auth form at machine rate (credential stuffing).
             elif is_auth_burst(alert):

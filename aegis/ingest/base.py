@@ -142,18 +142,21 @@ class BaseConsumer:
                 continue
             if alert is CONSUMED:
                 continue
-            if not alert or not alert.get("id"):
-                self.skipped_invalid += 1
-                continue
-            key = f"{self.name}:{alert['id']}"
-            if not self.checkpoint.mark(key):
-                self.skipped_duplicates += 1
-                continue
-            ts = alert.get("timestamp")
-            if ts:
-                self.checkpoint.advance(self.name, str(ts))
-            self.yielded += 1
-            yield alert
+            # a stateful detector (object walk, NDR egress) may emit several findings for one
+            # event, or none: a list is yielded item by item, an empty list is "consumed"
+            for one in (alert if isinstance(alert, list) else [alert]):
+                if not one or not one.get("id"):
+                    self.skipped_invalid += 1
+                    continue
+                key = f"{self.name}:{one['id']}"
+                if not self.checkpoint.mark(key):
+                    self.skipped_duplicates += 1
+                    continue
+                ts = one.get("timestamp")
+                if ts:
+                    self.checkpoint.advance(self.name, str(ts))
+                self.yielded += 1
+                yield one
 
     @property
     def stats(self) -> dict:
