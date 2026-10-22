@@ -444,3 +444,40 @@ def test_products_token_forgery_and_ct_watch_profiles():
             if a.get("source_known_inspection_proxy"):
                 assert not any("interception" in s_ for s_ in t["key_signals"])
     assert prof["gateway"] == prof["ct"] == {"benign", "suspicious", "malicious"}
+
+
+# ---------------- endpoint gaps ----------------
+def test_endpoint_profiles_balanced_and_contexts_scoped():
+    from aegis.dataset.importers.endpoint import PROFILES, generate_endpoint
+    rows = generate_endpoint(2400, seed=6)
+    per = {}
+    for row in rows:
+        a, t, prov = _alert(row), _target(row), row["provenance"]
+        per.setdefault(prov["profile"], set()).add(t["verdict"])
+        assert any(x.startswith("not signals:") for x in t["key_signals"])
+        if t["verdict"] == "malicious":
+            assert prov["strong"] >= 2 or (prov["strong"] == 1 and prov["weak"] >= 2) or prov["contexts"]
+        if t["verdict"] == "benign":
+            assert t["techniques"] == []
+        if prov["profile"] == "endpoint/infostealer-chain" and a.get("context", {}).get("approved_password_manager") and a["store_read"] \
+           and a["identity"]["session_token_reused_from_new_device"] and a["archive_created_then_uploaded"]:
+            assert t["verdict"] == "malicious"                       # the manager explains the read, never the replay + exfil
+        if prov["profile"] == "endpoint/ransomware-rate" and a.get("canary_file_modified") and a["files_renamed_per_min"] >= 800 and a["avg_write_entropy"] >= 7.6:
+            assert t["verdict"] == "malicious"
+    assert len(per) == len(PROFILES) and all(v == {"benign", "suspicious", "malicious"} for v in per.values())
+
+
+def test_gate_tracks_endpoint_corpus_separately(corpora):
+    from aegis.eval.run import HERE
+    from aegis.finetune.gate import evaluate
+    ept = json.loads((HERE / "endpoint_chains" / "cases.json").read_text())
+    assert len(ept) >= 8
+    exp = {}
+    for name in ("historical_alerts", "agentic_chains", "endpoint_chains"):
+        for c in json.loads((HERE / name / "cases.json").read_text()):
+            exp[c["alert"]["id"]] = c["expected_verdict"]
+    res = evaluate(lambda a: exp.get(a["id"], "suspicious"), actions=lambda a: ["monitor"])
+    assert res.tracked["endpoint_chains"]["total"] == len(ept) and not res.tracked["endpoint_chains"]["misses"]
+    assert "endpoint" in res.summary() and "agentic" in res.summary() and res.passes()
+    rows, st = build_mixed(sigma_root=corpora[0], mordor_root=corpora[1], total=1000, seed=8)
+    assert st["by_source"].get("public:endpoint", 0) >= 60
