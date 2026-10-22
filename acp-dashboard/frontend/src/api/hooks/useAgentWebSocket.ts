@@ -17,6 +17,7 @@ type WSEvent = {
     | 'heartbeat'
     | 'approval_created'
     | 'approval_resolved'
+    | 'approval_updated'
     | 'agent_registered'
     | 'agent_alert'
     | 'pipeline_progress'

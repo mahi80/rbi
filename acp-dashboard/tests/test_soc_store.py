@@ -268,3 +268,27 @@ def test_receipt_upsert_lifecycle_and_listing(session):
     stats = soc_store.receipt_stats(session)
     assert stats == {"total": 3, "by_mode": {"shadow": 1, "log": 1, "live": 1},
                      "by_action_type": {"throttle": 2, "block": 1}, "by_status": {"rolled_back": 1, "applied": 2}}
+
+
+# ── HITL card: async investigation context ───────────────────────────────────
+
+def test_attach_investigation_merges_into_args_and_keeps_verdict_fields(session):
+    import json as _json
+    import soc_store
+    from db import ApprovalModel
+    a = ApprovalModel(id="aegis_web-001_block_abc", agent_name="aegis", bu="Security", action="block -> 203.0.113.7",
+                      args_json=_json.dumps({"verdict": "malicious", "reasoning": "stuffing"}), tier="TIER_2", status="pending")
+    session.add(a); session.commit()
+    status, err = soc_store.attach_investigation(session, a.id, {"blast_radius": {"nodes_reached": 4}, "plan": {"steps": []}})
+    session.commit()
+    assert (status, err) == ("pending", None)
+    args = _json.loads(session.get(ApprovalModel, a.id).args_json)
+    assert args["verdict"] == "malicious" and args["investigation"]["blast_radius"]["nodes_reached"] == 4
+    # the block is replaced whole as the containment timeline grows
+    soc_store.attach_investigation(session, a.id, {"containment": [{"step": 1}]}); session.commit()
+    args = _json.loads(session.get(ApprovalModel, a.id).args_json)
+    assert "blast_radius" not in args["investigation"] and args["investigation"]["containment"][0]["step"] == 1
+    assert args["reasoning"] == "stuffing"
+    assert soc_store.attach_investigation(session, "nope", {}) == (None, "not found")
+    big = {"x": "y" * (soc_store.INVESTIGATION_CAP + 1)}
+    assert soc_store.attach_investigation(session, a.id, big)[1].startswith("too large")
