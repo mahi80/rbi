@@ -118,8 +118,8 @@ CAMPAIGNS: tuple[Campaign, ...] = (
         goals=(Goal("login-spray", "/login", method="POST", variants=tuple(f"cred-v{i}" for i in range(12)),
                     waf_catches=(False,) * 12, repeat=12, sensitive=True),),
         ip_pool=_pool("203.0.113", 3), user_agents=("okhttp/4.12",), ja4=AGENT_JA4, gap_s=1.0,
-        notes="no WAF signature at all — the only stops come from AEGIS; measures the rate-based path",
-        gate=None,
+        notes="no WAF signature at all — stopped by the auth-burst fast path (challenge + throttle, no block)",
+        gate=Gate(detect_within_steps=9, max_successes=9),
     ),
     Campaign(
         "bola_object_walker",

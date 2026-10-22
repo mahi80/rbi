@@ -20,6 +20,7 @@ from ..transaction.agent import TransactionAgent
 from ..wireless.agent import WirelessAgent
 from ..shared.targets import resolve_action_targets
 from .adaptive import adaptive_attacker_chain, is_adaptive_attacker
+from .auth_abuse import auth_burst_chain, is_auth_burst
 from ..shared.audit import AuditLog
 from ..shared.evidence_chain import (
     EvidenceChain,
@@ -147,6 +148,13 @@ class SOCOrchestrator:
                 obs.record_alert_processed("adaptive_attacker")
                 obs.record_verdict(chain.verdict, "adaptive_attacker")
                 sp.attributes["specialist"] = "adaptive_attacker"
+                sp.attributes["verdict"] = chain.verdict
+            # Fast-path: one client submitting an auth form at machine rate (credential stuffing).
+            elif is_auth_burst(alert):
+                chain = auth_burst_chain(alert)
+                obs.record_alert_processed("auth_burst")
+                obs.record_verdict(chain.verdict, "auth_burst")
+                sp.attributes["specialist"] = "auth_burst"
                 sp.attributes["verdict"] = chain.verdict
             else:
                 try:

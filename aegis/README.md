@@ -152,6 +152,8 @@ degraded. The service banner starts with the edition, e.g. `[external] … ungov
      already happened, so the chain is built from the control evidence.
    - **Adaptive attacker** (`orchestrator/adaptive.py`): a client stopped by the WAF that comes
      back within seconds from new IPs with changed requests — see the next section.
+   - **Credential stuffing** (`orchestrator/auth_abuse.py`): one client submitting an auth form
+     at machine rate.
 4. **Triage** — the fine-tuned model (or a frontier model) routes to a specialist or closes.
 5. **Specialist** — one of ten domain agents runs its deterministic tools (decode layers, IP
    reputation, impossible travel, MFA fatigue, BOLA / enumeration, process trees, mule
@@ -226,11 +228,19 @@ minutes later). The gated rows fail CI:
 | UA-rotating scanner | contained step 6 | contained step 6 — the bare-fingerprint *challenge* is auto-safe, so it needs no human |
 | browser-driven agent (shares the customers' JA4) | contained step 9 via its retry-pool IPs, 0 sensitive | never contained |
 | honeytoken touch | contained on the next request | never contained |
+| credential stuffing (3-IP pool, one client) | detected at attempt 8, contained at 9 — challenge + throttle, no block | same (challenge is auto-safe) |
 | customers only | nothing enforced, nothing malicious | — |
 
-Reported but not gated (known gaps with the mock first-pass model): **credential stuffing**,
-**BOLA object walking** (needs API-gateway context) and **low-and-slow** (one request every
-2.5 min) reach the application undetected. Numbers above are with `LLM_BACKEND=mock`; run with a
+Reported but not gated (known gaps with the mock first-pass model): **BOLA object walking**
+(needs API-gateway context) and **low-and-slow** (one request every 2.5 min) reach the
+application undetected.
+
+**Credential stuffing** (`orchestrator/auth_abuse.py`) has its own fast path: auth-form writes
+(POST/PUT/PATCH to login / token / OTP / password endpoints) from **one client** — same TLS
+fingerprint *and* user agent, or same IP *and* user agent, so a branch NAT never adds up — at
+≥ `AEGIS_AUTH_BURST_MIN` (8) in 60 s → `malicious`, `throttle` the IP, `challenge` the client
+(fingerprint + UA when it is not a browser, else the IP), `escalate` to review which accounts
+were tried. No block: a customer on a bad link pays a challenge, not access. Numbers above are with `LLM_BACKEND=mock`; run with a
 real backend to measure the model, and with `--approval-latency` for the bank's real SOC cadence.
 
 Sandbox: `WAF_EVENT_FILE=aegis/ingest/fixtures/agentic_rotation.jsonl` holds a rotating agent,
@@ -480,7 +490,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | Investigation | `AEGIS_CAMPAIGN_CONTEXT`, `AEGIS_CAMPAIGN_WINDOW_MIN`, `AEGIS_SWARM`, `AEGIS_SWARM_MAX_WORKERS`, `AEGIS_SWARM_MAX_SECONDS`, `AEGIS_INVESTIGATE`, `AEGIS_INVESTIGATE_MAX_SECONDS`, `AEGIS_INVESTIGATE_WORKERS`, `AEGIS_TWIN`, `AEGIS_TWIN_PERSONAS`, `AEGIS_TWIN_ROUNDS`, `AEGIS_MOCK_SPREAD` |
 | Approvals | `AEGIS_HITL_TRANSPORT`, `AEGIS_HITL_DIR`, `AEGIS_HITL_STATE`, `AEGIS_SLACK_WEBHOOK`, `AEGIS_SERVICENOW_*` |
 | Response | `AEGIS_ENFORCEMENT_MODE`, `AEGIS_PROTECTED_TARGETS`, `AEGIS_WAF_*`, `AEGIS_SOAR_*`, `AEGIS_RECEIPTS`, `AEGIS_RECEIPTS_PATH` |
-| Agentic attackers | `AEGIS_AUTO_BLOCK` (`off` · `shadow` · `live`), `AEGIS_AUTO_BLOCK_MIN_CONF`, `AEGIS_AUTO_BLOCK_TTL`, `AEGIS_AUTO_BLOCK_MAX_PER_HOUR`, `AEGIS_FP_ALLOW`, `AEGIS_ADAPTIVE_MIN_RETRIES`, `AEGIS_ADAPTIVE_MAX_RETRY_S`, `AEGIS_AWS_WAF_RULE_GROUP` |
+| Agentic attackers | `AEGIS_AUTO_BLOCK` (`off` · `shadow` · `live`), `AEGIS_AUTO_BLOCK_MIN_CONF`, `AEGIS_AUTO_BLOCK_TTL`, `AEGIS_AUTO_BLOCK_MAX_PER_HOUR`, `AEGIS_FP_ALLOW`, `AEGIS_ADAPTIVE_MIN_RETRIES`, `AEGIS_ADAPTIVE_MAX_RETRY_S`, `AEGIS_AUTH_BURST_MIN`, `AEGIS_AWS_WAF_RULE_GROUP` |
 | Intel | `AEGIS_CVE_INTEL`, `NVD_API_KEY`, `AEGIS_TI_CACHE`, `AEGIS_INTEL_MOCK`, `AEGIS_STACKS` |
 | ACP | `ACP_DASHBOARD_URL`, `ACP_API_KEY`, `ACP_GOVERN`, `ACP_AGENT_CODE`, `ACP_BU`, `ACP_RATE_LIMIT`, `AEGIS_PERSIST`, `AEGIS_RULE_FEED`, `AEGIS_ACP_MIN_SEVERITY`, `AEGIS_ACP_KINDS` |
 | Data | `AEGIS_DATASET_CAPTURE`, `AEGIS_DATASET_SALT`, `AEGIS_AUDIT_PATH`, `AEGIS_LOG_LEVEL` |
@@ -530,9 +540,9 @@ Roadmap and decision log: `docs/plans/aegis-production-roadmap.md`.
   Event Hub) reach a verdict in milliseconds; polled sources (Sentinel, Splunk) still wait for
   the poll interval, and vendor-side batching adds its own delay (Logpush ships every few
   seconds, Firehose buffers 60 s by default — set its buffer interval to the minimum).
-- **Credential stuffing, BOLA walking and low-and-slow campaigns are undetected** with the mock
-  first-pass model (the purple-team report shows it): no rate-based fast path, no API-gateway
-  owner context yet.
+- **BOLA walking and low-and-slow campaigns are undetected** with the mock first-pass model
+  (the purple-team report shows it): no API-gateway owner context yet, and one request every
+  few minutes is below every cadence signal by design.
 - **Benign-sharing of a fingerprint is judged from what reaches AEGIS** (security events, not
   all traffic); `AEGIS_FP_ALLOW` and the shadow window are the safety net until then.
 - RL (`rl/`) and MTD are research components, not on the verdict path.

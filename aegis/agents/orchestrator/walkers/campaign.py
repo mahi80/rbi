@@ -184,12 +184,13 @@ def campaign_summary(alert: dict, store: EventStore, *, min_events: int = 3, win
     }
     fp = client_fingerprint(alert)
     current = _Event(ts=t, alert_id=str(alert.get("id", "")), source="", endpoint=str(alert.get("url") or ""),
-                     method="", text=_text(alert), waf_sig=str(alert.get("attack_type") or ""),
+                     method=str(alert.get("http_method") or alert.get("method") or "").upper(), text=_text(alert), waf_sig=str(alert.get("attack_type") or ""),
                      blocked=alert.get("blocked") if isinstance(alert.get("blocked"), bool) else None,
                      status=None, owner_mismatch=False, ua=str(alert.get("user_agent") or ""), referer=None,
                      ip=_ip(alert), fp=fp.key if fp else "")
     summary["identity"] = _identity(events + [current], fp)
     summary["adaptation"] = _adaptation(events + [current])
+    summary["auth_burst"] = _auth_burst(events + [current], current)
     if recon_hits and (sigs or cross or passed_sensitive):
         first_recon = min(e.ts for e in events if e.endpoint in recon_hits)
         first_attack = min((e.ts for e in events if (e.waf_sig and e.waf_sig.lower() != "none") or e.owner_mismatch), default=None)
@@ -266,6 +267,38 @@ def _adaptation(events: list[_Event]) -> dict:
     return {"stops": len(stops), "retries_after_stop": len(retries), "ip_rotations_after_stop": rot,
             "mutations_after_stop": mut, "current_is_retry": current_is_retry, "retry_ips": retry_ips[:32],
             "median_seconds_to_retry": round(retries[len(retries) // 2], 1) if retries else None}
+
+
+AUTH_BURST_WINDOW_S = 60
+_AUTH_PATH = re.compile(r"/(log-?in|sign-?in|log-?on|auth(enticate)?|oauth2?/token|token|otp|mfa|2fa|verify-?otp|"
+                        r"password|passwd|reset-?password|forgot-?password)(/|$)", re.I)
+_WRITE = {"POST", "PUT", "PATCH"}
+
+
+def _auth_burst(events: list[_Event], current: _Event) -> dict:
+    """Credential stuffing / OTP brute force: one client submitting an auth form at machine rate.
+
+    "One client" is strict on purpose — same TLS fingerprint *and* user agent, or same IP *and*
+    user agent — so the customers behind a branch NAT (one IP, many browsers) never add up.
+    Only writes (POST / PUT / PATCH) to auth endpoints count; loading the login page does not."""
+    def is_auth_write(e: _Event) -> bool:
+        return e.method.upper() in _WRITE and bool(_AUTH_PATH.search(str(e.endpoint).split("?", 1)[0]))
+
+    def same_client(e: _Event) -> bool:
+        if current.fp and e.fp:
+            return e.fp == current.fp and e.ua == current.ua
+        return bool(current.ip) and e.ip == current.ip and e.ua == current.ua
+
+    out: dict[str, Any] = {"current_is_auth_write": is_auth_write(current), "attempts": 0, "window_s": AUTH_BURST_WINDOW_S,
+                           "client": "fingerprint+ua" if current.fp else "ip+ua"}
+    if not out["current_is_auth_write"]:
+        return out
+    hits = [e for e in events if current.ts - AUTH_BURST_WINDOW_S <= e.ts <= current.ts and is_auth_write(e) and same_client(e)]
+    gaps = sorted(b.ts - a.ts for a, b in zip(sorted(hits, key=lambda e: e.ts), sorted(hits, key=lambda e: e.ts)[1:]))
+    out.update({"attempts": len(hits), "distinct_ips": len({e.ip for e in hits if e.ip}),
+                "median_gap_s": round(gaps[len(gaps) // 2], 1) if gaps else None,
+                "endpoints": sorted({_path_key(e.endpoint) for e in hits})[:4]})
+    return out
 
 
 _NUMERIC_SEG = re.compile(r"^\d+$")
