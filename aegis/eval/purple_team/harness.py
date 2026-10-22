@@ -45,8 +45,13 @@ HOST = "netbanking.bank.example"
 MAX_STEPS = 80
 GIVE_UP_AFTER = 10            # consecutive AEGIS denials before the attacker abandons the campaign
 
+#: model selection is taken from the caller's environment (``LLM_BACKEND=local AEGIS_MODEL=<adapter>``
+#: to measure a fine-tuned first pass); with no ``LLM_BACKEND`` set the run is the deterministic mock
+MODEL_KEYS = ("LLM_BACKEND", "AEGIS_MODEL", "AEGIS_LOCAL_4BIT", "AEGIS_MODEL_POINTER", "AEGIS_VOTER_BACKEND",
+              "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_MODEL")
+
 BASE_ENV: dict[str, Any] = {
-    "LLM_BACKEND": "mock", "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "AEGIS_EDITION": "external",
+    "AEGIS_EDITION": "external",
     "ACP_DASHBOARD_URL": None, "ACP_API_KEY": None, "ACP_GOVERN": None, "AEGIS_PERSIST": None, "AEGIS_RULE_FEED": None,
     "AEGIS_HITL_TRANSPORT": "file", "AEGIS_SWARM": "0", "AEGIS_INVESTIGATE": "0", "AEGIS_TWIN": "0",
     "AEGIS_CAMPAIGN_CONTEXT": "1", "AEGIS_CVE_INTEL": "0", "AEGIS_INTEL_MOCK": "1", "AEGIS_PII_TOKENIZATION": "0",
@@ -275,6 +280,21 @@ class CampaignResult:
 
 # -------------------------------------------------------------- harness --
 
+def model_env() -> dict[str, Any]:
+    """The model the caller asked for, or the mock (with cloud keys blanked so nothing leaves the box)."""
+    import os
+    chosen = {k: os.environ[k] for k in MODEL_KEYS if os.environ.get(k)}
+    if chosen.get("LLM_BACKEND", "mock").strip().lower() == "mock":
+        return {"LLM_BACKEND": "mock", "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": ""}
+    return chosen
+
+
+def model_label() -> str:
+    env = model_env()
+    backend = env.get("LLM_BACKEND", "mock")
+    return backend if backend == "mock" else f"{backend}:{env.get('AEGIS_MODEL') or env.get('ANTHROPIC_MODEL') or 'default'}"
+
+
 class Harness:
     def __init__(self, *, mode: str = "auto", approval_latency_s: float = 300.0, benign: bool = True,
                  env: Optional[dict[str, Any]] = None, verbose: bool = False):
@@ -288,7 +308,7 @@ class Harness:
         self._n = 0
 
     def run(self, campaign: Campaign) -> CampaignResult:
-        env = {**BASE_ENV, "AEGIS_AUTO_BLOCK": "live" if self.mode == "auto" else "shadow", **self.env_extra}
+        env = {**BASE_ENV, **model_env(), "AEGIS_AUTO_BLOCK": "live" if self.mode == "auto" else "shadow", **self.env_extra}
         res = CampaignResult(campaign=campaign.name, mode=self.mode, approval_latency_s=self.approval_latency_s,
                              notes=campaign.notes)
         with tempfile.TemporaryDirectory() as td, _env({**env, "AEGIS_HITL_DIR": str(Path(td) / "hitl"),
@@ -448,7 +468,7 @@ def _fmt_step(a: Optional[Attempt]) -> str:
 def render(results: list[CampaignResult]) -> str:
     header = (f"  {'campaign':<22} {'mode':<11} {'detect@step':<12} {'by':<18} {'contain@step':<13} {'reached app':<12} "
               f"{'sensitive':>9} {'collateral':>10} {'p50 ms':>7}  gate")
-    lines = ["=== Purple team: adaptive attacker vs AEGIS (mock LLM unless LLM_BACKEND says otherwise) ===", header]
+    lines = [f"=== Purple team: adaptive attacker vs AEGIS — model {model_label()} ===", header]
     for r in results:
         mode = "auto-block" if r.mode == "auto" else f"human@{r.approval_latency_s:.0f}s"
         coll = len(r.benign_blocked) + len(r.benign_challenged)

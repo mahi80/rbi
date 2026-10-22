@@ -195,3 +195,15 @@ def test_auth_burst_ignores_nat_customers_page_loads_and_a_human_retyping():
     tries = [_login(i, "203.0.113.6", "Mozilla/5.0 (Mac)", t0 + timedelta(seconds=10 * i)) for i in range(4)]
     cur = _login(99, "203.0.113.6", "Mozilla/5.0 (Mac)", t0 + timedelta(seconds=45))
     assert not is_auth_burst({**cur, "campaign_context": _burst_after(tries, cur)})
+
+def test_model_selection_comes_from_the_callers_environment(monkeypatch):
+    from aegis.eval.purple_team.harness import model_env, model_label
+    monkeypatch.delenv("LLM_BACKEND", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-be-used")
+    assert model_env() == {"LLM_BACKEND": "mock", "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": ""} and model_label() == "mock"
+    monkeypatch.setenv("LLM_BACKEND", "local")
+    monkeypatch.setenv("AEGIS_MODEL", "/runs/triage-qwen3-8b-public-v4")
+    monkeypatch.setenv("AEGIS_LOCAL_4BIT", "1")
+    env = model_env()
+    assert env["LLM_BACKEND"] == "local" and env["AEGIS_MODEL"].endswith("public-v4") and env["AEGIS_LOCAL_4BIT"] == "1"
+    assert model_label() == "local:/runs/triage-qwen3-8b-public-v4"
