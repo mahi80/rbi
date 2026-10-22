@@ -134,7 +134,7 @@ class Investigator:
         for f in futs:
             try:
                 f.result(timeout=timeout)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110 — failures were already logged by _run(); drain only waits
                 pass
 
 

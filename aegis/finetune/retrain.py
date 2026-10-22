@@ -27,18 +27,18 @@ Weekly cron on the GPU box:  ``0 2 * * 1  cd ~/rbi && python -m aegis.finetune.r
 
 from __future__ import annotations
 
+import logging
 import argparse
 import hashlib
 import json
-import os
-import shutil
 import subprocess
 import sys
-import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
+
+logger = logging.getLogger("aegis.retrain")
 
 SHADOW_MIN_N = 20
 SHADOW_TOLERANCE = 0.02          # candidate may trail the current model by at most 2 points of agreement
@@ -180,7 +180,8 @@ def _shadow_rows(export_dir: Path) -> list[dict]:
             continue
         try:
             alert = json.loads(row["messages"][1]["content"]); verdict = json.loads(row["messages"][2]["content"])["verdict"]
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — a malformed export row is skipped, counted in the log
+            logger.debug("[retrain] skipped malformed shadow row %s: %s", row.get("id"), exc)
             continue
         out.append({"id": row.get("id"), "alert": alert, "analyst_verdict": verdict})
     return out

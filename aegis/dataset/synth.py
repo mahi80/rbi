@@ -43,6 +43,7 @@ held-out eval set only.
 
 from __future__ import annotations
 
+import logging
 import json
 import random
 from dataclasses import dataclass
@@ -50,6 +51,8 @@ from datetime import UTC, datetime, timedelta
 
 from .export import TRIAGE_SYSTEM_PROMPT
 from .schema import SCHEMA_VERSION, fingerprint, split_for
+
+logger = logging.getLogger("aegis.dataset.synth")
 
 ORIGIN = "synthetic/v2"      # v2: decorrelated priority fields, instruction-text injections, no crutch fields
 LABEL_SOURCE = "synthetic"
@@ -530,8 +533,8 @@ def _eval_fingerprints() -> set:
                 for case in json.loads(p.read_text(encoding="utf-8")):
                     if isinstance(case.get("alert"), dict):
                         out.add(fingerprint(case["alert"]))
-    except Exception:  # noqa: BLE001 — the guard is best-effort; synthetic ids are random anyway
-        pass
+    except Exception as exc:  # noqa: BLE001 — the guard is best-effort; synthetic ids are random anyway
+        logger.warning("[dataset] eval fingerprint guard incomplete: %s", exc)
     return out
 
 

@@ -29,7 +29,6 @@ from aegis.agents.shared.evidence_chain import (
     RecommendedAction,
 )
 from aegis.agents.shared.tenant import (
-    DEFAULT_TENANT,
     Tenant,
     TenantContext,
     TenantedIOCStore,

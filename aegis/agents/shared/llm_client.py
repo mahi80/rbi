@@ -1390,7 +1390,8 @@ def get_client(
             if model:
                 kwargs["model"] = model
             inner = AnthropicClient(**kwargs)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            _log.error("AnthropicClient unavailable (%s: %s) — primary LLM is now the MOCK client; verdicts are placeholders until this is fixed", type(exc).__name__, str(exc)[:160])
             inner = MockClient()
     else:
         inner = MockClient()
@@ -1453,7 +1454,8 @@ def get_voter_client(
         try:
             from .pii_tokenizing_client import TokenizingLLMClient
             return TokenizingLLMClient(inner)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            _log.error("PII tokenization wrapper unavailable (%s: %s) — voter runs WITHOUT PII tokenization", type(exc).__name__, str(exc)[:160])
             return inner
     return inner
 
@@ -1466,6 +1468,8 @@ def _alt_anthropic_or_mock(budget: Optional[TokenBudget], primary_model: str) ->
     resistance.
     """
     if not os.environ.get("ANTHROPIC_API_KEY"):
+        _log.log(logging.INFO if os.environ.get("LLM_BACKEND", "auto").lower() == "mock" else logging.WARNING,
+                 "no ANTHROPIC_API_KEY — voter is the MOCK client (no real second opinion)")
         return MockClient()
     # Pick a model different from the primary
     voter_model = "claude-opus-4-7" if "sonnet" in primary_model else "claude-sonnet-4-6"
@@ -1474,7 +1478,8 @@ def _alt_anthropic_or_mock(budget: Optional[TokenBudget], primary_model: str) ->
         if budget is not None:
             kwargs["budget"] = budget
         return AnthropicClient(**kwargs)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _log.error("alt Anthropic voter unavailable (%s: %s) — voter is the MOCK client", type(exc).__name__, str(exc)[:160])
         return MockClient()
 
 

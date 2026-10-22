@@ -24,7 +24,6 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Optional
 
 
 _log = logging.getLogger("aegis.castle")
@@ -93,7 +92,7 @@ class CastleClient:
                     backoff *= 2
                     continue
                 raise
-            except (urllib.error.URLError, TimeoutError) as exc:
+            except (urllib.error.URLError, TimeoutError):
                 if attempt == self._max_retries:
                     raise
                 sleep_s = backoff * (0.5 + random.random())

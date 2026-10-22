@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .graph import BlastGraph, Edge
 from .sources import TelemetrySource
+
+logger = logging.getLogger("aegis.walkers")
 
 # alert keys that seed each entity type (vendor vocabularies from the training data + eval cases)
 SEED_KEYS = {
@@ -132,6 +135,7 @@ def run_walkers(alert: dict, source: TelemetrySource, *, walkers: dict[str, Walk
             try:
                 guard.pre_tool_call(f"walker.{name}", {"alert_id": str(alert.get("id", "?")), "walker": name})
             except Exception as e:  # noqa: BLE001 — governance block (incl. pause-gate) skips the walker
+                logger.warning("[walker.%s] skipped by governance on alert %s: %s", name, alert.get("id", "?"), str(e)[:120])
                 report[name] = {"skipped": f"governance: {str(e)[:100]}", "edges": 0}; continue
         active[name] = w
     # hop-outer loop: every walker expands the frontier each hop, so a node found by one walker
@@ -156,7 +160,9 @@ def run_walkers(alert: dict, source: TelemetrySource, *, walkers: dict[str, Walk
                 try:
                     report[name]["edges"] += g.add(w.step(source, n.id, n.type, window_min))
                 except Exception as e:  # noqa: BLE001 — one bad query is a note, not a failed walk
-                    report[name]["error"] = f"{type(e).__name__}: {str(e)[:100]}"
+                    if "error" not in report[name]:        # first failure per walker is logged; the rest are counted
+                        logger.warning("[walker.%s] query failed on %s %s: %s: %s", name, n.type, n.id[:40], type(e).__name__, str(e)[:120])
+                    report[name]["error"] = f"{type(e).__name__}: {str(e)[:100]}"; report[name]["errors"] = report[name].get("errors", 0) + 1
             report[name]["elapsed_ms"] += int((time.time() - t1) * 1000)
     for name, w in active.items():
         g.walkers_run.append(name)
@@ -165,8 +171,8 @@ def run_walkers(alert: dict, source: TelemetrySource, *, walkers: dict[str, Walk
         if guard is not None:
             try:
                 guard.post_tool_call(f"walker.{name}", result={"edges": report[name]["edges"]}, success=True)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 — post-hook only
+                logger.debug("[acp] post_tool_call failed for walker.%s: %s", name, exc)
     return WalkReport(g, int((time.time() - t0) * 1000), report)
 
 

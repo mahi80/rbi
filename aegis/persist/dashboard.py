@@ -181,6 +181,18 @@ class DashboardSink:
             finally:
                 self._q.task_done()
 
+    def _warn_throttled(self, msg: str, *args: Any) -> None:
+        """A dashboard outage fails every call; log the first at WARNING, then one summary line per
+        minute (with the count since), the rest at DEBUG — ``failed`` / ``last_error`` keep the truth."""
+        now = time.time()
+        last = getattr(self, "_last_warn", 0.0)
+        if now - last >= 60.0:
+            since = self.failed - getattr(self, "_failed_at_warn", 0)
+            logger.warning(msg + (f" ({since} failures since last notice)" if since > 1 else ""), *args)
+            self._last_warn, self._failed_at_warn = now, self.failed
+        else:
+            logger.debug(msg, *args)
+
     def _send(self, path: str, body: dict) -> Optional[dict]:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -190,12 +202,12 @@ class DashboardSink:
         except Exception as e:  # noqa: BLE001 — outage is a runtime condition, not a crash
             self.failed += 1
             self.last_error = f"{type(e).__name__}: {str(e)[:160]}"
-            logger.warning("[persist] %s failed: %s", path, self.last_error)
+            self._warn_throttled("[persist] %s failed: %s", path, self.last_error)
             return None
         if data.get("error"):
             self.failed += 1
             self.last_error = str(data["error"])[:200]
-            logger.warning("[persist] %s refused: %s", path, self.last_error)
+            self._warn_throttled("[persist] %s refused: %s", path, self.last_error)
             return None
         self.shipped += 1
         return data

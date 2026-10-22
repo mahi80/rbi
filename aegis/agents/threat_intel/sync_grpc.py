@@ -19,12 +19,9 @@ region workload identity cert (SPIFFE / Istio).
 from __future__ import annotations
 
 import logging
-import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional
 
-from .store import IOC, IOCStore
+from .store import IOCStore
 from .sync import export_for_peer as _http_export
 
 

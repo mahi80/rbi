@@ -6,17 +6,19 @@ deterministic canned responses so the demo runs without API access.
 """
 from __future__ import annotations
 
+import logging
 import json
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Literal, Optional
 
 from aegis.agents.shared.injection_defense import wrap_untrusted
 from aegis.agents.shared.llm_client import LLMClient, parse_json
 
 from .hyperparams import PPOHyperparams, parse_hyperparams_json
 from .reward_spec import RewardSpec, parse_spec_json
+
+logger = logging.getLogger("aegis.rl_generator")
 
 
 _SYSTEM_FILE = Path(__file__).parent / "prompts" / "proposer_system.md"
@@ -157,7 +159,8 @@ def propose(threat_observation: dict, *,
     try:
         resp = llm.complete(system, user, max_tokens=1024)
         obj = parse_json(resp.text)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[rl_generator] LLM proposal failed (%s: %s); using mock proposal", type(exc).__name__, str(exc)[:120])
         return _mock_proposal(threat_observation, current)
 
     change_type = obj.get("change_type", "no_change")

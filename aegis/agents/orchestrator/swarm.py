@@ -393,18 +393,20 @@ class SwarmOrchestrator:
             try:
                 self._guard.pre_tool_call(tool, meta)
             except Exception as e:  # noqa: BLE001 — a governance block (incl. pause-gate) skips the worker
+                logger.warning("[swarm.%s] skipped by governance on alert %s: %s", name, meta["alert_id"], str(e)[:120])
                 return WorkerResult(name, skipped=True, note=f"governance: {str(e)[:120]}", elapsed_ms=0)
         try:
             res = self._workers[name](alert, chain, ctx)
         except Exception as e:  # noqa: BLE001 — one worker's crash is a result, not the swarm's
+            logger.warning("[swarm.%s] crashed on alert %s: %s: %s", name, meta["alert_id"], type(e).__name__, str(e)[:160])
             res = WorkerResult(name, error=f"{type(e).__name__}: {str(e)[:160]}")
         res.elapsed_ms = int((time.time() - t0) * 1000)
         if self._guard is not None:
             try:
                 self._guard.post_tool_call(tool, result={"evidence": len(res.evidence), "note": res.note[:120]},
                                            success=not res.error, error=res.error or None)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 — the pre-call already governed the worker; a post-hook failure is logged, not fatal
+                logger.debug("[acp] post_tool_call failed for %s: %s", tool, exc)
         return res
 
     def _merge(self, chain: EvidenceChain, results: list[WorkerResult], started: float) -> None:

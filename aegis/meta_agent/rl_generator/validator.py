@@ -17,7 +17,7 @@ ValidationResult that the queue records for HITL review.
 from __future__ import annotations
 
 import random
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 from .reward_spec import RewardSpec, reward
 

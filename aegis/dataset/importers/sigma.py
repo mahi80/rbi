@@ -93,7 +93,7 @@ def load_rules(root: str | Path) -> list[SigmaRule]:
     for p in sorted(base.rglob("*.yml")):
         try:
             d = yaml.safe_load(p.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 — a malformed community file is skipped, not fatal
+        except Exception:  # noqa: BLE001, S112 — a malformed community file is skipped, not fatal
             continue
         if not isinstance(d, dict) or not isinstance(d.get("detection"), dict) or "condition" not in d["detection"]:
             continue

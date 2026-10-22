@@ -28,6 +28,7 @@ weight or exclude a source. The eval fingerprints are excluded unconditionally.
 
 from __future__ import annotations
 
+import logging
 import json
 import random
 import subprocess
@@ -41,6 +42,8 @@ from .endpoint import generate_endpoint
 from .mordor import generate_mordor, load_scenarios
 from .products_gen import generate_products
 from .sigma import generate_sigma, load_rules
+
+logger = logging.getLogger("aegis.dataset.mix")
 
 SIGMA_REPO = "https://github.com/SigmaHQ/sigma.git"
 MORDOR_REPO = "https://github.com/OTRF/Security-Datasets.git"
@@ -72,8 +75,8 @@ def _eval_fps() -> set[str]:
             if p.exists():
                 for c in json.loads(p.read_text(encoding="utf-8")):
                     out.add(fingerprint(c["alert"]))
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 — eval guard is best-effort; the trainer refuses eval fingerprints again at load
+        logger.warning("[dataset] eval fingerprint guard incomplete: %s", exc)
     return out
 
 

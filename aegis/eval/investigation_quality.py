@@ -21,7 +21,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass, field
 
-from aegis.agents.orchestrator.walkers import BlastGraph, ContainmentLoop, Edge, investigate, run_walkers
+from aegis.agents.orchestrator.walkers import ContainmentLoop, Edge, investigate
 from aegis.agents.shared.evidence_chain import EvidenceChain
 
 

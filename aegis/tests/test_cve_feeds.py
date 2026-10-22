@@ -2,7 +2,6 @@
 
 import json
 
-import pytest
 
 from aegis.agents.threat_intel import feeds
 from aegis.agents.threat_intel.agent import ThreatIntelAgent

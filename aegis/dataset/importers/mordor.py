@@ -17,9 +17,9 @@ row says so in ``provenance.telemetry``.
 
 from __future__ import annotations
 
+import logging
 import json
 import random
-import re
 import zipfile
 from pathlib import Path
 
@@ -29,6 +29,8 @@ from ..schema import fingerprint, split_for
 from ..synth import ALWAYS_HITL
 from . import _products as P
 from .sigma import _TACTIC_ACTIONS, _targets
+
+logger = logging.getLogger("aegis.dataset.mordor")
 
 LABEL_SOURCE = "public:mordor"
 ORIGIN = "security-datasets"
@@ -52,7 +54,7 @@ def load_scenarios(root: str | Path) -> list[dict]:
     for p in sorted(meta.glob("*.yaml")):
         try:
             d = yaml.safe_load(p.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S112 — one unreadable community file is skipped; counts are reported by the importer
             continue
         if not isinstance(d, dict) or not d.get("attack_mappings"):
             continue
@@ -89,7 +91,7 @@ def _telemetry(zpath: Path | None, r: random.Random) -> tuple[dict, str]:
                             break
                         try:
                             e = json.loads(line)
-                        except Exception:  # noqa: BLE001
+                        except Exception:  # noqa: BLE001, S112 — a bad JSONL line in a 200k-line dump is skipped
                             continue
                         eid = e.get("EventID") or e.get("eventName") or e.get("event_id")
                         if eid is not None:
@@ -108,8 +110,8 @@ def _telemetry(zpath: Path | None, r: random.Random) -> tuple[dict, str]:
                     span = f"{min(ts)[:19]} .. {max(ts)[:19]}"
                 return ({"event_count": events, "distinct_event_ids": len(ids), "log_channels": sorted(srcs)[:8],
                          "time_span": span}, "real")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 — unreadable scenario file → synthetic volume stats
+            logger.debug("[dataset] mordor scenario stats unavailable: %s", exc)
     return ({"event_count": r.randint(80, 9000), "distinct_event_ids": r.randint(3, 40),
              "log_channels": r.sample(("Microsoft-Windows-Sysmon/Operational", "Security", "Microsoft-Windows-PowerShell/Operational",
                                        "aws.cloudtrail", "auditd", "System"), r.randint(1, 3)),

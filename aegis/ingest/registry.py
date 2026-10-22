@@ -51,5 +51,5 @@ def sources_from_env() -> list[tuple[str, Iterator[dict]]]:
             else:
                 logger.warning("[ingest] unknown source %r skipped", name)
         except Exception as e:  # noqa: BLE001 — one broken source must not take the others down
-            logger.error("[ingest] source %s failed to start: %s", name, str(e)[:200])
+            logger.error("[ingest] source %s failed to start: %s", name, str(e)[:200], exc_info=True)
     return out

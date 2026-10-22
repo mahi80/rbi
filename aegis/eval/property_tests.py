@@ -35,7 +35,6 @@ Run:
 from __future__ import annotations
 
 import sys
-from typing import Optional
 
 if hasattr(sys.stdout, "reconfigure"):
     try:

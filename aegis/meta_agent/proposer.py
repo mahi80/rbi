@@ -6,16 +6,18 @@ proposal `recommend_accept` when both concur.
 """
 from __future__ import annotations
 
+import logging
 import json
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from aegis.agents.shared.injection_defense import wrap_untrusted
 from aegis.agents.shared.llm_client import LLMClient, parse_json
 
 from .observer import FailurePattern
+
+logger = logging.getLogger("aegis.meta_agent.proposer")
 
 
 _SYSTEM_FILE = Path(__file__).parent / "prompts" / "proposer_system.md"
@@ -147,7 +149,8 @@ def propose(failures: list[FailurePattern], *, llm: Optional[LLMClient] = None,
     try:
         resp = llm.complete(system, user, max_tokens=2048)
         obj = parse_json(resp.text)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — heuristic proposals keep the loop alive
+        logger.warning("[meta_agent] LLM proposer failed (%s: %s); using heuristic fallback proposals", type(exc).__name__, str(exc)[:120])
         return _fallback_proposals(failures)
 
     raw_props = obj.get("proposals") or []
@@ -163,7 +166,8 @@ def propose(failures: list[FailurePattern], *, llm: Optional[LLMClient] = None,
                 evidence_case_ids=list(raw.get("evidence_case_ids") or []),
                 metadata={"source": "llm"},
             ))
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — one malformed proposal is skipped
+            logger.debug("[meta_agent] skipped malformed LLM proposal: %s", exc)
             continue
     if not proposals:
         return _fallback_proposals(failures)

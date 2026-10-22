@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import io
 
-import pytest
 
 from aegis.agents.response.agent import ResponseAgent
 from aegis.agents.response.connectors import (
-    Connector, ConnectorError, ConnectorRegistry, LoggingConnector, Receipt, enforcement_mode,
+    Connector, ConnectorError, ConnectorRegistry, LoggingConnector, enforcement_mode,
 )
 from aegis.agents.shared.evidence_chain import EvidenceChain, RecommendedAction
 

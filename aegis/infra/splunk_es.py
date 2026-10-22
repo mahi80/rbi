@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 import urllib.parse
 import urllib.request
 from typing import Iterator, Optional

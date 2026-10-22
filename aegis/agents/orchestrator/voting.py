@@ -10,11 +10,14 @@ Dissent demotes the verdict's confidence and forces HITL.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from ..shared.evidence_chain import EvidenceChain
 from ..shared.injection_defense import wrap_untrusted
 from ..shared.llm_client import LLMClient, parse_json
+
+logger = logging.getLogger("aegis.voter")
 
 
 @dataclass
@@ -56,14 +59,16 @@ def vote(voter_llm: LLMClient, chain: EvidenceChain) -> VoteResult:
         f"{wrapped.wrapped}\n\n"
         "Concur or dissent?"
     )
-    resp = voter_llm.complete(_VOTER_SYSTEM, user_msg, max_tokens=256)
     try:
+        resp = voter_llm.complete(_VOTER_SYSTEM, user_msg, max_tokens=256)
         parsed = parse_json(resp.text)
         concur = bool(parsed.get("concur", False))
         reason = str(parsed.get("reason", ""))
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — a failed or unreachable voter is a dissent, not a dropped verdict
+        logger.warning("[voter] no usable vote for alert %s (%s: %s); defaulting to dissent",
+                       getattr(chain, "alert_id", "?"), type(exc).__name__, str(exc)[:120])
         concur = False
-        reason = "Voter failed to produce valid JSON; defaulting to dissent"
+        reason = f"Voter unavailable or produced no valid JSON ({type(exc).__name__}); defaulting to dissent"
 
     if concur:
         final_conf = chain.confidence

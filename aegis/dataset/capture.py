@@ -14,12 +14,15 @@ capped (``ALERT_SNAPSHOT_CAP``); ``AEGIS_DATASET_CAPTURE=0`` turns it off.
 
 from __future__ import annotations
 
+import logging
 import json
 import os
 from datetime import datetime, timezone
 from typing import Any
 
 from .scrub import Scrubber, scrubber_from_env
+
+logger = logging.getLogger("aegis.dataset.capture")
 
 SNAPSHOT_SCHEMA = "aegis.alert-snapshot/1"
 ALERT_SNAPSHOT_CAP = 16 * 1024   # bytes of JSON per captured alert
@@ -106,5 +109,5 @@ def attach(chain: Any, alert: dict) -> None:
         meta = getattr(chain, "metadata", None)
         if isinstance(meta, dict):
             meta[METADATA_KEY] = capture_alert(alert)
-    except Exception:  # noqa: BLE001 — a capture failure must never cost a verdict
-        pass
+    except Exception as exc:  # noqa: BLE001 — a capture failure must never cost a verdict
+        logger.warning("[dataset] alert snapshot not captured for %s (%s: %s)", getattr(chain, "alert_id", "?"), type(exc).__name__, str(exc)[:120])

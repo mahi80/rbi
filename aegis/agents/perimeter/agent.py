@@ -6,6 +6,7 @@ and parses a verdict back into a structured EvidenceChain.
 """
 from __future__ import annotations
 
+import logging
 import json
 from pathlib import Path
 
@@ -19,6 +20,8 @@ from ..shared.injection_defense import SYSTEM_PROMPT_PREAMBLE, wrap_untrusted
 from ..shared.llm_client import LLMClient, parse_json, complete_for_json
 from . import tools
 from ..shared.tool_exec import defensive_investigate
+
+logger = logging.getLogger("aegis.perimeter")
 
 
 _SYSTEM_PROMPT_FILE = Path(__file__).parent / "system_prompt.md"
@@ -147,7 +150,8 @@ class PerimeterAgent:
 
         try:
             verdict = parse_json(resp.text)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — recorded as a reasoning step + logged, never a crash
+            logger.warning("[%s] LLM verdict unparsable for alert %s (%s: %s)", self.name, alert.get("id", "?"), type(exc).__name__, str(exc)[:120])
             chain.reasoning.append(
                 ReasoningStep(
                     step=len(chain.reasoning) + 1,

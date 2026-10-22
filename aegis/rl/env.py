@@ -23,7 +23,7 @@ Reward (asymmetric per the plan — FP costs less than FN):
 from __future__ import annotations
 
 import random
-from typing import Any, Optional
+from typing import Optional
 
 
 def _try_import_gym():

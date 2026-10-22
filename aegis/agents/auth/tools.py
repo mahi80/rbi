@@ -184,7 +184,7 @@ def mfa_failure_pattern(failure_history: list[float]) -> ToolResult:
 def run_all_tools(alert: dict) -> list[ToolResult]:
     # Lazy import — biometrics module re-exports the same ToolResult
     # shape so the auth agent's _summarize() picks it up uniformly.
-    from .biometrics import behavioral_baseline_diff, privileged_user_baseline_check
+    from .biometrics import privileged_user_baseline_check
     results = [
         impossible_travel(
             alert.get("prev_geo"),

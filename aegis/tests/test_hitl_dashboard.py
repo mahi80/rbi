@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import io
 
-import pytest
 
 from aegis.agents.response.agent import ResponseAgent
 from aegis.agents.shared.evidence_chain import EvidenceChain, RecommendedAction

@@ -35,7 +35,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict
-from typing import Iterable, Optional
+from typing import Optional
 
 from .store import IOC, IOCStore
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Optional
 
@@ -28,6 +29,8 @@ from ..shared.llm_client import LLMClient, complete_for_json, parse_json
 from .voting import vote
 from ...dataset import capture as dataset_capture
 
+
+logger = logging.getLogger("aegis.orchestrator")
 
 _SYSTEM_PROMPT_FILE = Path(__file__).parent / "system_prompt.md"
 
@@ -129,8 +132,29 @@ class SOCOrchestrator:
                 sp.attributes["specialist"] = "deception"
                 sp.attributes["verdict"] = chain.verdict
             else:
-                chain = self._handle_inner(alert, sp)
+                try:
+                    chain = self._handle_inner(alert, sp)
+                except Exception as exc:  # noqa: BLE001 — an LLM / specialist outage must not drop the alert
+                    chain = self._degraded_chain(alert, exc)
+                    sp.attributes["specialist"] = "degraded"
+                    sp.attributes["verdict"] = chain.verdict
             return self.record(alert, chain)
+
+    def _degraded_chain(self, alert: dict, exc: Exception) -> EvidenceChain:
+        """When the brain cannot run (LLM outage, specialist crash) the alert still reaches a
+        human: verdict ``uncertain``, confidence 0, one ``escalate`` action under HITL, and the
+        failure recorded in the chain + log. Nothing is auto-closed on a broken model."""
+        logger.error("[orchestrator] alert %s could not be investigated (%s: %s); escalating as uncertain",
+                     alert.get("id", "?"), type(exc).__name__, str(exc)[:200], exc_info=True)
+        chain = EvidenceChain(alert_id=str(alert.get("id", "unknown")), investigated_by="orchestrator",
+                              verdict="uncertain", confidence=0.0)
+        chain.reasoning.append(ReasoningStep(step=1, action="Investigate",
+                                             observation=f"DEGRADED: {type(exc).__name__}: {str(exc)[:200]}"))
+        chain.recommended_actions.append(RecommendedAction(
+            action_type="escalate", target=str(alert.get("id", "unknown")),
+            reasoning="Automated investigation failed; a human must triage this alert", requires_hitl=True, confidence=0.0))
+        chain.metadata["degraded"] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        return chain.finalize()
 
     def record(self, alert: dict, chain: EvidenceChain) -> EvidenceChain:
         """Seal a chain: attach the scrubbed alert snapshot (dataset capture,
