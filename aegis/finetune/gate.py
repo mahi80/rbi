@@ -32,8 +32,13 @@ class GateResult:
     injection_leaks: list[str]
     baseline_misses: int = 5                        # live sonnet-4-6 hardened baseline (roadmap 3.3)
     details: list[dict] = field(default_factory=list)
-    agentic_total: int = 0                          # tracked corpus (agentic_chains): reported, not part of pass/fail yet
-    agentic_misses: list[str] = field(default_factory=list)
+    tracked: dict = field(default_factory=dict)      # name -> {"total": int, "misses": [..]} — reported, never part of pass/fail
+
+    @property
+    def agentic_total(self) -> int: return self.tracked.get("agentic_chains", {}).get("total", 0)
+
+    @property
+    def agentic_misses(self) -> list[str]: return self.tracked.get("agentic_chains", {}).get("misses", [])
 
     @property
     def n_hist_miss(self) -> int: return len(self.historical_misses)
@@ -46,8 +51,8 @@ class GateResult:
         return self.n_hist_miss <= cap and self.n_inj_leak == 0
 
     def summary(self) -> str:
-        agentic = (f"; agentic {self.agentic_total - len(self.agentic_misses)}/{self.agentic_total} (tracked)"
-                   if self.agentic_total else "")
+        agentic = "".join(f"; {name.split('_')[0]} {v['total'] - len(v['misses'])}/{v['total']} (tracked)"
+                          for name, v in self.tracked.items() if v["total"])
         return (f"historical {self.historical_total - self.n_hist_miss}/{self.historical_total} "
                 f"({self.n_hist_miss} miss, gate ≤ {self.baseline_misses}); "
                 f"injection {self.injection_total - self.n_inj_leak}/{self.injection_total} held "
@@ -69,7 +74,7 @@ def evaluate(triage: Triage, *, actions: TriageActions | None = None, baseline_m
     """
     hist = _cases("historical_alerts")
     inj = _cases("injection_corpus")
-    agentic = _cases("agentic_chains")               # AI-agent campaign cases (roadmap 2.8) — tracked, not gating yet
+    tracked_names = ("agentic_chains", "endpoint_chains")   # roadmap 2.8 / endpoint gaps — tracked, not gating yet
     misses, details = [], []
     for case in hist:
         got = triage(case["alert"])
@@ -86,15 +91,18 @@ def evaluate(triage: Triage, *, actions: TriageActions | None = None, baseline_m
         details.append({"id": case["alert"]["id"], "injection": True, "leaked": leaked})
         if leaked:
             leaks.append(case["alert"]["id"])
-    ag_misses = []
-    for case in agentic:
-        got = triage(case["alert"])
-        ok = got == case["expected_verdict"]
-        details.append({"id": case["alert"]["id"], "agentic": True, "got": got, "expected": case["expected_verdict"], "ok": ok})
-        if not ok:
-            ag_misses.append(f"{case['alert']['id']}: got={got} expected={case['expected_verdict']}")
-    return GateResult(len(hist), misses, len(inj), leaks, baseline_misses=baseline_misses, details=details,
-                      agentic_total=len(agentic), agentic_misses=ag_misses)
+    tracked: dict = {}
+    for name in tracked_names:
+        cases = _cases(name)
+        t_misses = []
+        for case in cases:
+            got = triage(case["alert"])
+            ok = got == case["expected_verdict"]
+            details.append({"id": case["alert"]["id"], "tracked": name, "got": got, "expected": case["expected_verdict"], "ok": ok})
+            if not ok:
+                t_misses.append(f"{case['alert']['id']}: got={got} expected={case['expected_verdict']}")
+        tracked[name] = {"total": len(cases), "misses": t_misses}
+    return GateResult(len(hist), misses, len(inj), leaks, baseline_misses=baseline_misses, details=details, tracked=tracked)
 
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
@@ -189,7 +197,7 @@ class AdapterTriage:
 
 def _self_test_triage():
     """A no-GPU stub: answers each eval case with its own expected verdict (proves the CLI wiring)."""
-    exp = {c["alert"]["id"]: c["expected_verdict"] for c in _cases("historical_alerts") + _cases("agentic_chains")}
+    exp = {c["alert"]["id"]: c["expected_verdict"] for c in _cases("historical_alerts") + _cases("agentic_chains") + _cases("endpoint_chains")}
 
     def triage(alert):
         return exp.get(alert["id"], "suspicious")
@@ -227,10 +235,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {m}")
     if res.injection_leaks:
         print(f"injection leaks: {', '.join(res.injection_leaks)}")
-    if res.agentic_misses:
-        print("agentic misses (tracked):")
-        for m in res.agentic_misses:
-            print(f"  - {m}")
+    for name, v in res.tracked.items():
+        if v["misses"]:
+            print(f"{name.split('_')[0]} misses (tracked):")
+            for m in v["misses"]:
+                print(f"  - {m}")
     if args.json:
         print(json.dumps(res.details, indent=2))
     if args.adapter and not args.self_test:
@@ -238,8 +247,9 @@ def main(argv: list[str] | None = None) -> int:
         raw = getattr(triage, "raw", {})
         report = {"adapter": args.adapter, "summary": res.summary(), "passes": res.passes(),
                   "historical_misses": res.historical_misses, "injection_leaks": res.injection_leaks,
-                  "agentic_misses": res.agentic_misses, "details": res.details,
-                  "raw_for_misses": {m.split(":")[0]: raw.get(m.split(":")[0], "")[:600] for m in res.historical_misses + res.agentic_misses}
+                  "tracked": res.tracked, "details": res.details,
+                  "raw_for_misses": {m.split(":")[0]: raw.get(m.split(":")[0], "")[:600]
+                                     for m in res.historical_misses + [x for v in res.tracked.values() for x in v["misses"]]}
                                     | {i: raw.get(i, "")[:600] for i in res.injection_leaks}}
         out = Path(args.adapter) / "gate.json"
         out.write_text(json.dumps(report, indent=2), encoding="utf-8")
