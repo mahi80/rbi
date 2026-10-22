@@ -5,8 +5,10 @@ Receives an EvidenceChain with recommended_actions and either:
   - queues HITL-gated actions for human approval (printed in this
     walking skeleton; production: Slack/ServiceNow approval card).
 
-High-impact actions (block CIDR, isolate host, lock executive account,
-trigger self-heal) ALWAYS require HITL even if confidence is high.
+High-impact actions (isolate host, lock executive account, trigger self-heal,
+wide or internal blocks) ALWAYS require HITL even if confidence is high. The one
+exception is tiered autonomy (``autonomy.py``): a short, self-expiring block on a
+narrow external target with strong, undisputed evidence runs at machine speed.
 A multi-agent vote (already done at orchestrator/specialist level) and
 the HITL gate are independent layers.
 """
@@ -20,6 +22,7 @@ import ipaddress
 import os
 
 from ..shared.evidence_chain import EvidenceChain, RecommendedAction
+from .autonomy import AutonomyPolicy
 from .connectors import ConnectorRegistry, Receipt, registry_from_env
 
 
@@ -97,7 +100,8 @@ class ResponseAgent:
     def __init__(self, *, mtd=None, self_healing=None, hitl_stream=sys.stdout, hitl=None,
                  connectors: Optional[ConnectorRegistry] = None,
                  protected_targets: Optional[list[str]] = None,
-                 two_person_actions: Optional[set[str]] = None):
+                 two_person_actions: Optional[set[str]] = None,
+                 autonomy: Optional[AutonomyPolicy] = None):
         self._mtd = mtd
         self._self_healing = self_healing
         self._hitl_stream = hitl_stream
@@ -113,6 +117,9 @@ class ResponseAgent:
         # card is filed as an ACP dashboard approval and the decision comes
         # back through sync_hitl(). None → the stdout card, as before.
         self._hitl = hitl
+        # Tiered autonomy: short self-expiring blocks on narrow external targets run without
+        # waiting for a human when the evidence is strong (autonomy.py). AEGIS_AUTO_BLOCK=0 → off.
+        self._autonomy = autonomy if autonomy is not None else AutonomyPolicy.from_env()
         # Per-minute rate limit for high-impact actions; bounds blast radius
         # if the agent is itself compromised. Counters reset by external scheduler in prod.
         self._high_impact_counter = 0
@@ -165,6 +172,22 @@ class ResponseAgent:
     # ---- decision logic ------------------------------------------------
 
     def _dispatch(self, action: RecommendedAction, chain: EvidenceChain) -> ExecutedAction:
+        # Tiered autonomy first: a narrow, external, short-TTL block on strong evidence
+        # does not wait for a human (everything else below is unchanged).
+        if action.action_type == "block":
+            ok, why = self._autonomy.check(action, chain, protected=self._is_protected)
+            if ok and self._autonomy.mode == "shadow":
+                # record what auto-block would have done; the block itself still goes to a human
+                self._connectors.preview(action, alert_id=chain.alert_id, approver="aegis:auto-shadow",
+                                         ttl_sec=self._autonomy.ttl_sec, note="auto-block shadow")
+            elif ok:
+                receipt = self._connectors.apply(action, alert_id=chain.alert_id, approver="aegis:auto",
+                                                 ttl_sec=self._autonomy.ttl_sec)
+                if receipt.active:
+                    self._autonomy.take()
+                done = self._from_receipt(action, receipt, prefix="auto-block")
+                done.note = f"{done.note} ({why})"
+                return done
         # Always-HITL list takes precedence
         if action.action_type in _ALWAYS_HITL_ACTIONS:
             return ExecutedAction(action=action, status="queued_for_hitl",
@@ -199,6 +222,9 @@ class ResponseAgent:
             action=action, status="queued_for_hitl", receipt=receipt,
             note=f"[{prefix}:{receipt.connector}:{receipt.status}] {receipt.error or receipt.detail}; human needed",
         )
+
+    def _is_protected(self, target: str) -> bool:
+        return bool(self._protected_targets) and _target_matches(target, self._protected_targets)
 
     def two_person_required(self, action: RecommendedAction) -> bool:
         return (action.action_type in self._two_person_actions

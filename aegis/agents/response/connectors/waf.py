@@ -38,6 +38,7 @@ import logging
 import os
 from typing import Any, Optional
 
+from ...shared.fingerprint import is_fingerprint_target
 from .base import Connector, ConnectorError, Receipt
 from .http import Transport, call, httpx_transport
 
@@ -70,6 +71,9 @@ class ImpervaWafConnector(Connector):
 
     name = "imperva"
     actions = frozenset(IMPERVA_ACTIONS)
+
+    def supports_target(self, target: str) -> bool:
+        return not is_fingerprint_target(target)   # IP / CIDR only; fingerprints go to a WAF that matches them
 
     def __init__(self, *, site_id: str, api_id: str, api_key: str, base_url: str = IMPERVA_DEFAULT_BASE,
                  rate_limit_per_min: int = 60, transport: Optional[Transport] = None, **kw: Any):
@@ -118,6 +122,9 @@ class F5WafConnector(Connector):
 
     name = "f5"
     actions = frozenset(F5_ACTIONS)
+
+    def supports_target(self, target: str) -> bool:
+        return not is_fingerprint_target(target)   # IP / CIDR only; fingerprints go to a WAF that matches them
 
     def __init__(self, *, base_url: str, policy_id: str, username: str = "", password: str = "",
                  token: str = "", transport: Optional[Transport] = None, verify_tls: bool = True, **kw: Any):

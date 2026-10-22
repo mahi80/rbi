@@ -123,6 +123,12 @@ class Connector:
     def supports(self, action_type: str) -> bool:
         return action_type in self.actions
 
+    def supports_target(self, target: str) -> bool:
+        """Whether this connector can act on this *kind* of target (an IP, a client
+        fingerprint ``fp:…``, a host name …). Vendor connectors narrow it; the registry
+        routes an action to the first connector that supports both its type and its target."""
+        return True
+
     def idempotency_key(self, action: Any) -> str:
         raw = f"{self.name}:{action.action_type}:{str(action.target).strip().lower()}"
         return hashlib.sha256(raw.encode()).hexdigest()[:24]
@@ -132,6 +138,13 @@ class Connector:
         now = self._clock()
         ttl = self.default_ttl_sec if ttl_sec is None else int(ttl_sec)
         key = self.idempotency_key(action)
+        if self.supports(action.action_type) and not self.supports_target(str(action.target)):
+            return self._record(Receipt(
+                receipt_id=_rid(), connector=self.name, action_type=action.action_type,
+                target=str(action.target), idempotency_key=key, status=STATUS_UNSUPPORTED,
+                dry_run=self.dry_run, applied_at=now, expires_at=None, alert_id=alert_id,
+                approver=approver, error=f"{self.name} cannot {action.action_type} this kind of target",
+            ))
         if not self.supports(action.action_type):
             return self._record(Receipt(
                 receipt_id=_rid(), connector=self.name, action_type=action.action_type,
@@ -163,6 +176,21 @@ class Connector:
         with self._lock:
             if receipt.active:
                 self._active[key] = receipt
+        return self._record(receipt)
+
+    def preview(self, action: Any, *, alert_id: str = "", approver: str = "", ttl_sec: Optional[int] = None,
+                note: str = "") -> Receipt:
+        """A dry-run receipt for what ``apply`` would do — never calls the vendor and never
+        becomes an active enforcement (used to score a policy before it acts, e.g. auto-block)."""
+        now = self._clock()
+        ttl = self.default_ttl_sec if ttl_sec is None else int(ttl_sec)
+        target_ok = self.supports(action.action_type) and self.supports_target(str(action.target))
+        receipt = Receipt(
+            receipt_id=_rid(), connector=self.name, action_type=action.action_type, target=str(action.target),
+            idempotency_key=self.idempotency_key(action), status=STATUS_DRY_RUN if target_ok else STATUS_UNSUPPORTED,
+            dry_run=True, applied_at=now, expires_at=now + ttl if ttl > 0 else None, alert_id=alert_id, approver=approver,
+            detail=f"[{note or 'preview'}] would {action.action_type} {action.target} via {self.name}" + (f" for {ttl}s" if ttl > 0 else ""),
+            error="" if target_ok else f"{self.name} cannot {action.action_type} this target")
         return self._record(receipt)
 
     def renew(self, receipt: Receipt, ttl_sec: Optional[int] = None) -> Receipt:
@@ -295,8 +323,23 @@ class ConnectorRegistry:
                 return c
         return self.fallback
 
+    def route_action(self, action: Any) -> Connector:
+        """First connector supporting the action type *and* its target kind. When some
+        connector takes the type but none can act on the target (a fingerprint on an
+        IP-only WAF) that connector is returned, and its receipt says ``unsupported`` —
+        the action parks for a human instead of being "done" by the logging fallback."""
+        target = str(action.target)
+        typed = [c for c in self._connectors if c.supports(action.action_type)]
+        for c in typed:
+            if c.supports_target(target):
+                return c
+        return typed[0] if typed else self.fallback
+
     def apply(self, action: Any, **ctx: Any) -> Receipt:
-        return self._emit("apply", self.route(action.action_type).apply(action, **ctx))
+        return self._emit("apply", self.route_action(action).apply(action, **ctx))
+
+    def preview(self, action: Any, **ctx: Any) -> Receipt:
+        return self._emit("preview", self.route_action(action).preview(action, **ctx))
 
     def rollback(self, receipt: Receipt, *, reason: str = "") -> Receipt:
         for c in self.connectors:
