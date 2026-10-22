@@ -6,6 +6,7 @@ const EVENT_QUERY_MAP: Record<string, string[][]> = {
   heartbeat:           [['agents'], ['cost-summary'], ['controls'], ['drift'], ['sessions']],
   approval_created:    [['approvals']],
   approval_resolved:   [['approvals']],
+  approval_updated:    [['approvals']],
   agent_registered:    [['agents']],
   agent_alert:         [['agents'], ['cost-summary']],
   cyber_risk_changed:        [['cyber-risk'], ['agents']],

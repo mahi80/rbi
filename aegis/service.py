@@ -54,7 +54,7 @@ from aegis.agents.wireless.agent import WirelessAgent
 from aegis.evolve import sync_from_env as sync_rules_from_env
 from aegis.governance import govern_soc
 from aegis.healing.pipeline import SelfHealingPipeline
-from aegis.hitl import hitl_from_env
+from aegis.hitl import hitl_from_env, investigation_card
 from aegis.persist import sink_from_env
 
 logger = logging.getLogger("aegis.service")
@@ -135,8 +135,12 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
     governed = govern_soc(orch, response=response)       # Phase 0.1 — the brain is a governed ACP agent
     orch = swarm_from_env(orch, guard=governed.guard if governed else None, ioc_store=threat_intel.store)
     record = getattr(orch, "record", None)
+    hitl = getattr(response, "_hitl", None)
+    # the async tier updates the HITL card in place (blast radius / plan / twin) once it finishes
+    on_done = (lambda alert, chain, summary: hitl.attach_investigation(chain.alert_id, investigation_card(chain))) \
+        if hitl is not None and hasattr(hitl, "attach_investigation") else None
     investigator = investigator_from_env(guard=governed.guard if governed else None, record=record if callable(record) else None,
-                                         llm=getattr(orch, "_primary", None))
+                                         llm=getattr(orch, "_primary", None), on_done=on_done)
     containment = (ContainmentLoop(investigator.source, guard=governed.guard if governed else None,
                                    record=record if callable(record) else None) if investigator is not None else None)
     return Pipeline(orch=orch, response=response, audit=audit, audit_path=audit_path, threat_intel=threat_intel,
@@ -206,7 +210,12 @@ def run_cycle(p: Pipeline, alerts: Iterator[dict] | None = None, *, max_alerts: 
         stats.decisions = len(decisions)
         if p.containment is not None and decisions:
             try:
-                stats.containment_checks = len(p.containment.on_decisions(decisions))
+                entries = p.containment.on_decisions(decisions)
+                stats.containment_checks = len(entries)
+                hitl = getattr(p.response, "_hitl", None)
+                if entries and hitl is not None and hasattr(hitl, "attach_investigation"):
+                    for aid, chain in p.containment.tracked_chains(d.alert_id for d in decisions):
+                        hitl.attach_investigation(aid, investigation_card(chain))     # containment timeline onto the card
             except Exception as e:  # noqa: BLE001
                 logger.warning("[service] containment loop failed: %s", e)
     except Exception as e:  # noqa: BLE001

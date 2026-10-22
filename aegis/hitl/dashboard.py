@@ -9,6 +9,7 @@ decision back:
 
     request()  POST /api/approvals/create   one card = one approval request
     sync()     GET  /api/approvals/{id}/status
+    attach_investigation()  POST /api/approvals/{id}/context   async tier updates the card in place
                approved → ResponseAgent.approve(action, approver=<decider>)
                rejected → recorded, never executed
 
@@ -152,6 +153,27 @@ class DashboardHITL:
     def status(self, approval_id: str) -> dict:
         return self._transport("GET", f"{self.dashboard_url}/api/approvals/{approval_id}/status",
                                None, self._headers(), self.timeout)
+
+    def attach_investigation(self, alert_id: str, card: Optional[dict]) -> int:
+        """Update every pending card for ``alert_id`` in place with the async tier's result
+        (blast radius, plan, twin, containment). Returns how many cards were updated; the
+        dashboard merges it into ``args.investigation`` and pushes ``approval_updated``."""
+        if not self.enabled or not card:
+            return 0
+        ids = [aid for aid, p in self._pending.items() if p.alert_id == str(alert_id)]
+        n = 0
+        for aid in ids:
+            try:
+                data = self._transport("POST", f"{self.dashboard_url}/api/approvals/{aid}/context",
+                                       {"investigation": card}, self._headers(), self.timeout)
+            except Exception as e:  # noqa: BLE001 — the card keeps its verdict-time content
+                logger.warning("[hitl] could not update card %s: %s", aid, str(e)[:160]); continue
+            if data.get("error"):
+                logger.warning("[hitl] card update refused for %s: %s", aid, str(data["error"])[:160]); continue
+            n += 1
+        if n:
+            logger.info("[hitl] investigation attached to %d card(s) for alert %s", n, alert_id)
+        return n
 
     def sync(self, response_agent: Any, *, max_age_sec: Optional[float] = None) -> list[Decision]:
         """Poll every pending approval once; execute the approved ones through

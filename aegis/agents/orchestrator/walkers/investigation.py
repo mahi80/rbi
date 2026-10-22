@@ -78,8 +78,9 @@ class Investigator:
     def __init__(self, source: TelemetrySource | None = None, *, guard: Any = None, max_workers: int = 2,
                  hops: int = 2, max_seconds: float = 10.0, record: Optional[Callable[[dict, EvidenceChain], Any]] = None,
                  verdicts: frozenset[str] = INVESTIGATE_VERDICTS, twin: bool = False, twin_personas: int = 60,
-                 twin_rounds: int = 12, llm: Any = None):
+                 twin_rounds: int = 12, llm: Any = None, on_done: Optional[Callable[[dict, EvidenceChain, dict], Any]] = None):
         self.source = source or MockTenant()
+        self.on_done = on_done            # e.g. update the HITL card in place (aegis.service)
         self._guard = guard; self.hops = hops; self.max_seconds = max_seconds; self._record = record
         self.twin = twin; self.twin_personas = twin_personas; self.twin_rounds = twin_rounds; self._llm = llm
         self.verdicts = frozenset(verdicts)
@@ -109,6 +110,11 @@ class Investigator:
                             twin=self.twin, twin_personas=self.twin_personas, twin_rounds=self.twin_rounds, llm=self._llm)
             with self._lock:
                 self._jobs[aid].update(state="done", finished=time.time(), summary=s)
+            if self.on_done is not None:
+                try:
+                    self.on_done(alert, chain, s)
+                except Exception as e:  # noqa: BLE001 — a card update failure never fails the investigation
+                    logger.warning("[investigation] on_done hook failed for %s: %s", aid, e)
             return s
         except Exception as e:  # noqa: BLE001
             with self._lock:
@@ -132,7 +138,7 @@ class Investigator:
                 pass
 
 
-def investigator_from_env(*, guard: Any = None, record: Any = None, llm: Any = None) -> Optional[Investigator]:
+def investigator_from_env(*, guard: Any = None, record: Any = None, llm: Any = None, on_done: Any = None) -> Optional[Investigator]:
     """``AEGIS_INVESTIGATE=1`` (default off) turns the tier on; ``AEGIS_INVESTIGATE_MAX_SECONDS`` caps a walk;
     ``AEGIS_TWIN=1`` adds the attacker-simulation twin (``AEGIS_TWIN_PERSONAS``, ``AEGIS_TWIN_ROUNDS``)."""
     import os
@@ -143,7 +149,7 @@ def investigator_from_env(*, guard: Any = None, record: Any = None, llm: Any = N
                         max_seconds=float(os.environ.get("AEGIS_INVESTIGATE_MAX_SECONDS", "10")),
                         max_workers=int(os.environ.get("AEGIS_INVESTIGATE_WORKERS", "2")),
                         twin=on("AEGIS_TWIN"), twin_personas=int(os.environ.get("AEGIS_TWIN_PERSONAS", "60")),
-                        twin_rounds=int(os.environ.get("AEGIS_TWIN_ROUNDS", "12")), llm=llm)
+                        twin_rounds=int(os.environ.get("AEGIS_TWIN_ROUNDS", "12")), llm=llm, on_done=on_done)
 
 
 __all__ = ["INVESTIGATE_VERDICTS", "Investigator", "investigate", "investigator_from_env"]

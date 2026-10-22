@@ -516,3 +516,34 @@ def receipt_stats(session) -> dict:
         by_action[action or ""] = by_action.get(action or "", 0) + 1
         by_status[status or ""] = by_status.get(status or "", 0) + 1
     return {"total": len(rows), "by_mode": by_mode, "by_action_type": by_action, "by_status": by_status}
+
+
+# ── HITL card: async investigation context (AEGIS roadmap 2.4b) ──────────────
+
+INVESTIGATION_CAP = 64_000
+
+
+def attach_investigation(session, approval_id: str, investigation: dict) -> tuple[Optional[str], Optional[str]]:
+    """Merge the AEGIS async tier's result into ``ApprovalModel.args_json['investigation']``.
+
+    Verdict-time fields in ``args`` are never touched; the block is replaced whole on each call
+    (the tier re-sends the full card as the containment timeline grows). Returns
+    ``(approval status, None)`` or ``(None, error)``.
+    """
+    from db import ApprovalModel
+    raw = json.dumps(investigation)
+    if len(raw) > INVESTIGATION_CAP:
+        return None, f"too large ({len(raw)} B > {INVESTIGATION_CAP} B cap)"
+    a = session.get(ApprovalModel, approval_id)
+    if a is None:
+        return None, "not found"
+    try:
+        args = json.loads(a.args_json or "{}")
+    except Exception:  # noqa: BLE001
+        args = {}
+    if not isinstance(args, dict):
+        args = {"_args": args}
+    args["investigation"] = investigation
+    a.args_json = json.dumps(args)
+    session.add(a)
+    return a.status, None

@@ -11,6 +11,7 @@ import {
 import { useApprovals, useApproveAction, useRejectAction } from '../api/hooks/useApprovals';
 import { useAgents } from '../api/hooks/useAgents';
 import { StatusBadge, TierBadge, RiskBadge } from '../components/StatusBadge';
+import { InvestigationPanel, type Investigation } from '../components/InvestigationPanel';
 import type { Approval, Agent } from '../api/types';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
@@ -204,9 +205,12 @@ export default function Approvals() {
             try {
               parsed = typeof item.args === 'string' ? JSON.parse(item.args) : item.args;
             } catch { parsed = {}; }
-            const entries = Object.entries(parsed);
-            if (entries.length === 0) return null;
+            const investigation = parsed.investigation as Investigation | undefined;
+            const entries = Object.entries(parsed).filter(([k]) => k !== 'investigation');
+            if (entries.length === 0 && !investigation) return null;
             return (
+              <>
+              {investigation && typeof investigation === 'object' && <InvestigationPanel inv={investigation} />}
               <div style={{ background: '#f8fafc', borderRadius: 6, padding: '6px 10px', marginTop: 2 }}>
                 <Text strong style={{ fontSize: 10, color: '#374151' }}>Action Parameters:</Text>
                 <div style={{ fontSize: 10, fontFamily: 'monospace', color: '#4b5563', marginTop: 2 }}>
@@ -215,6 +219,7 @@ export default function Approvals() {
                   ))}
                 </div>
               </div>
+              </>
             );
           })()}
 

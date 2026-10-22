@@ -4371,6 +4371,36 @@ async def create_approval(request: Request):
     return {"status": "pending", "approval_id": approval_id}
 
 
+@app.post("/api/approvals/{approval_id}/context", dependencies=[Depends(require_api_key)])
+async def approval_attach_context(approval_id: str, request: Request):
+    """AEGIS async investigation tier updates a pending HITL card in place (roadmap 2.4b):
+    blast radius, mitigation plan, twin, containment. Merged into ``args.investigation``;
+    the verdict-time fields are never touched. Idempotent; resolved cards are updated too
+    (the containment timeline lands after approval)."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+    inv = body.get("investigation") if isinstance(body, dict) else None
+    if not isinstance(inv, dict):
+        return JSONResponse({"error": "investigation must be an object"}, status_code=400)
+    import soc_store
+    try:
+        with _db_session() as s:
+            status, err = soc_store.attach_investigation(s, approval_id, inv)
+            if err:
+                code = 404 if err == "not found" else 413 if err.startswith("too large") else 500
+                return JSONResponse({"error": err, "approval_id": approval_id}, status_code=code)
+            s.commit()
+    except RuntimeError:
+        return JSONResponse({"error": "database unavailable"}, status_code=503)
+    except Exception as e:
+        logger.warning(f"[Approval] DB error attaching context to {approval_id}: {e}")
+        return JSONResponse({"error": "Failed to update approval"}, status_code=500)
+    await _broadcast_event("approval_updated", {"id": approval_id, "investigation": True})
+    return {"status": status, "approval_id": approval_id, "updated": True}
+
+
 @app.get("/api/approvals/{approval_id}/status")
 async def approval_status(approval_id: str):
     """Agents poll this to check if their approval was granted/rejected."""

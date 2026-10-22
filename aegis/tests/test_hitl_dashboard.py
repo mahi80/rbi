@@ -144,3 +144,74 @@ def test_no_transport_keeps_the_old_behaviour():
     assert "[HITL APPROVAL REQUEST]" in out.getvalue()
     assert agent.sync_hitl() == []
     assert len(summary.hitl_queue) == 1
+
+
+# ── async tier updates the card in place (roadmap 2.4b / HITL card rendering) ──
+
+def test_investigation_card_is_compact_abstract_and_capped():
+    from aegis.hitl import investigation_card
+    chain = _chain("web-009")
+    assert investigation_card(chain) is None                                   # async tier has not run
+    chain.metadata["blast_graph"] = {
+        "nodes": [{"id": f"n{i}", "type": "host", "distance": i % 3, "sensitivity": 0.3} for i in range(300)]
+                 + [{"id": "cbs-db", "type": "core_banking_db", "distance": 2, "sensitivity": 1.0}],
+        "edges": [{"a": f"n{i}", "relation": "lateral_to", "b": f"n{i+1}", "ts": "", "confidence": 1.0, "source": "endpoint", "b_type": "host"} for i in range(299)],
+        "summary": {"nodes_reached": 301, "counts": {"hosts": 300, "data": 1},
+                    "critical_assets_reached": [{"id": "cbs-db", "type": "core_banking_db", "distance": 2}],
+                    "choke_edges": [{"edge": "n1 -lateral_to-> n2", "protects": ["cbs-db"], "n": 1, "source": "endpoint"}],
+                    "walkers": ["identity", "endpoint"], "truncated": [], "earliest_touch": None}}
+    chain.metadata["mitigation_plan"] = {"steps": [{"order": 1, "action_type": "isolate", "target": "n1", "why": "w", "protects": ["cbs-db"],
+                                                     "radius_reduction": 1, "disruption": 0.6, "rollback": "r", "requires_hitl": True, "edge": ""}],
+                                         "protected": ["cbs-db"], "unprotected": [], "disruption": 0.6, "efficiency": 1.67, "candidates_considered": 3, "note": ""}
+    chain.metadata["twin"] = {"personas": 60, "rounds": 12, "crown_rate": 0.7, "with_plan": {"crown_rate": 0.1}, "plan_effectiveness": 0.86,
+                              "median_rounds_to_crown": 4, "by_archetype": {"apt_operator": {"n": 60, "crown": 42}}, "ranked_cuts": [], "persona_source": "evidence"}
+    chain.metadata["containment"] = [{"step": 1, "action": "isolate", "target": "n1", "critical_before": ["cbs-db"], "critical_after": [],
+                                      "nodes_before": 301, "nodes_after": 4, "shrank": True, "new_nodes": []}]
+    chain.metadata["campaign_context"] = {"events_in_window": 40, "window_minutes": 30, "sources": ["waf"], "enumeration": {"distinct_endpoints": 33},
+                                          "automation": {"requests_per_min": 12.0}, "waf": {"blocked": 3, "attack_classes": ["sqli"]},
+                                          "access": {"cross_owner_reads": 5, "cross_owner_writes": 0}, "timeline": {"span_minutes": 29.5, "first_event_at": "t0"}}
+    import json as _json
+    card = investigation_card(chain)
+    assert card["verdict"] == "malicious"
+    assert card["blast_radius"]["critical"][0]["id"] == "cbs-db" and card["blast_radius"]["choke_edges"][0]["protects"] == ["cbs-db"]
+    assert card["blast_radius"]["nodes"][0]["d"] == 0 and len(card["blast_radius"]["nodes"]) <= 60     # seeds first, capped
+    assert card["plan"]["steps"][0] == {"n": 1, "action": "isolate", "target": "n1", "why": "w", "protects": ["cbs-db"], "reduction": 1,
+                                        "disruption": 0.6, "rollback": "r", "hitl": True}
+    assert card["twin"]["exposure"] == 0.7 and card["twin"]["with_plan"] == 0.1 and card["twin"]["plan_effectiveness"] == 0.86
+    assert card["containment"][0]["shrank"] and card["containment"][0]["before"] == 1 and card["containment"][0]["after"] == 0
+    assert card["campaign"]["events"] == 40 and card["campaign"]["attack_classes"] == ["sqli"]
+    assert len(_json.dumps(card)) <= 24_000
+    assert "alert" not in card and "payload" not in _json.dumps(card)
+
+
+def test_attach_investigation_updates_every_pending_card_for_the_alert():
+    from aegis.hitl import investigation_card
+
+    class Dash(FakeDashboard):
+        def __call__(self, method, url, json_body, headers, timeout):
+            if url.endswith("/context"):
+                self.calls.append((method, url, json_body, headers)); return {"status": "pending", "updated": True}
+            return super().__call__(method, url, json_body, headers, timeout)
+
+    dash = Dash(); hitl = _hitl(dash)
+    chain = _chain("web-010")
+    for a in chain.recommended_actions:
+        hitl.request(a, chain)
+    other = _chain("web-011"); hitl.request(other.recommended_actions[0], other)
+    chain.metadata["mitigation_plan"] = {"steps": [], "protected": [], "unprotected": [], "disruption": 0, "efficiency": 0, "candidates_considered": 0, "note": ""}
+    n = hitl.attach_investigation("web-010", investigation_card(chain))
+    ctx = [c for c in dash.calls if c[1].endswith("/context")]
+    assert n == 2 and len(ctx) == 2 and all("web-010" in c[1] for c in ctx)
+    assert all(c[2]["investigation"]["plan"] is not None and c[3]["X-API-Key"] == "k3y" for c in ctx)
+    assert hitl.attach_investigation("web-010", None) == 0
+    assert _hitl(FakeDashboard(fail=True)).attach_investigation("web-010", {"x": 1}) == 0     # down dashboard: card keeps verdict-time content
+
+
+def test_investigator_on_done_hook_feeds_the_card(monkeypatch):
+    from aegis.agents.orchestrator.walkers import Investigator, MockTenant
+    seen = []
+    inv = Investigator(MockTenant(spread=0.5), on_done=lambda alert, chain, s: seen.append((chain.alert_id, "blast_graph" in chain.metadata)))
+    chain = _chain("web-012")
+    fut = inv.submit({"id": "web-012", "source": "WAF", "source_ip": "203.0.113.7", "user_id": "u1"}, chain)
+    assert fut is not None; fut.result(timeout=30); inv.drain()
+    assert seen == [("web-012", True)]

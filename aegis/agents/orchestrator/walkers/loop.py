@@ -61,6 +61,17 @@ class ContainmentLoop:
         with self._lock:
             self._tracked[str(chain.alert_id)] = (alert, chain)
 
+    def tracked_chains(self, alert_ids) -> list[tuple[str, EvidenceChain]]:
+        """(alert_id, chain) for the tracked alerts among ``alert_ids`` — the chains whose
+        ``metadata.containment`` the HITL card should now show."""
+        with self._lock:
+            out = []; seen = set()
+            for aid in alert_ids:
+                aid = str(aid)
+                if aid in self._tracked and aid not in seen:
+                    seen.add(aid); out.append((aid, self._tracked[aid][1]))
+            return out
+
     def after_action(self, alert_id: str, action_type: str, target: str) -> Optional[LoopEntry]:
         """Called once an approved action has executed. Re-walk, compare, re-plan if needed."""
         with self._lock:
