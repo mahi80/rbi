@@ -2,10 +2,10 @@
 
 ## Primary Repository
 - **Repo**: `mahi80/rbi` (private) — the **only** repo for all ACP work
-- **Branch**: `main` — acp-sdk **0.8.3**, alembic head **052**, SDK 700 + dashboard 860 + AEGIS 90 pytest green (2026-10-21), 8 frameworks verified, Scope D complete
+- **Branch**: `main` — acp-sdk **0.8.3**, alembic head **052**, SDK 700 + dashboard 860 + AEGIS 271 pytest green (2026-10-22, head `50bcdc6`), 8 frameworks verified, Scope D complete
 - **Loan app**: `mahi80/loanapp` — LEN-LOA-01 LangGraph app, ACP-governed on `main` since loanapp PR #1 (2026-10-20, env-gated via `ACP_DASHBOARD_URL`)
 - **Public repo `mahi80/AgentControl`**: being deleted, will rebuild after credit card agent is done
-- **Latest handoff**: `NEXT_SESSION.md` (session 2026-10-20 → 21, §0 evening addendum) — read it first; this file is the long-lived reference
+- **Latest handoff**: `NEXT_SESSION.md` (session 2026-10-20 → 22; §0c = the 2026-10-22 afternoon, PRs #146–#152) — read it first; this file is the long-lived reference
 
 ## Session 2026-10-20 — what changed on `main` (NOT yet in the live image)
 Six squash-merged PRs; prod still runs `v60.27-monolith` built before them → **`v60.28` rebuild + redeploy pending** (your registry/VM login).
@@ -22,7 +22,7 @@ Six squash-merged PRs; prod still runs `v60.27-monolith` built before them → *
 - `acp-dashboard/` — FastAPI backend + React 19 frontend (32 pages, 0 TS errors)
 - `acp-license-server/` — License generation (RSA-4096), NOT shared with clients
 - `acp-evolve/` — Genetic algorithm evolution (on feat/evolution-ui branch, not merged)
-- `aegis/` — Agent Q autonomous-SOC subsystem (on `main` since 2026-10-21): orchestrator + 10 specialists + `agents/orchestrator/swarm.py` (fan-out), `governance.py` (ACP-governed), `hitl/` (dashboard approvals), `persist/` (chains → dashboard), `ingest/` (Sentinel, WAF, Splunk consumers), `agents/response/connectors/` (enforcement contract, shadow mode; Imperva/F5 WAF + XSOAR/Sentinel SOAR connectors with mock tenants), `evolve/` (accepted proposals applied at runtime), `meta_agent/` (self-evolving proposals), `dataset/` (training-set capture + export), `shadow/` (receipts vs. analyst decisions), `eval/` (CI gate). Roadmap: `docs/plans/aegis-production-roadmap.md`
+- `aegis/` — Agent Q autonomous-SOC subsystem (on `main` since 2026-10-21): orchestrator + 10 specialists + `agents/orchestrator/swarm.py` (fan-out), `governance.py` (ACP-governed), `edition.py` (`AEGIS_EDITION=external|soc|full`), `hitl/` (dashboard | ServiceNow | file | stdout transports), `persist/` (chains → dashboard), `ingest/` (Sentinel, Splunk, ACP governance events, WAF: Imperva / F5 / Cloudflare / AWS / Azure), `agents/response/connectors/` (enforcement contract, shadow mode; Imperva / F5 / Cloudflare / AWS WAF / Azure WAF + XSOAR / Sentinel SOAR connectors with mock tenants), `agents/orchestrator/adaptive.py` + `agents/response/autonomy.py` (client-fingerprint following, retry-after-stop fast path, tiered auto-block `AEGIS_AUTO_BLOCK` default shadow), `evolve/` (accepted proposals applied at runtime), `meta_agent/` (self-evolving proposals), `dataset/` (training-set capture + export), `shadow/` (receipts vs. analyst decisions), `eval/` (CI gates: historical + injection, investigation quality, fault injection, property tests). Roadmap: `docs/plans/aegis-production-roadmap.md`; reader docs `aegis/README.md`, `docs/operations.md`, `docs/roadmap.md`
 - `scripts/verify_acp_integration.py` — Scope D verifier (8 frameworks end-to-end)
 - `.github/workflows/acp-verifier.yml` — CI gate (pytest + 8-framework matrix)
 
