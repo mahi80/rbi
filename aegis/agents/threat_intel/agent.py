@@ -10,8 +10,7 @@ LLM surface (advisory analyst):
 """
 from __future__ import annotations
 
-import json
-from dataclasses import asdict
+import logging
 from pathlib import Path
 from typing import Optional
 
@@ -26,6 +25,8 @@ from ..shared.llm_client import LLMClient, parse_json
 
 from . import feeds
 from .store import IOC, IOCStore
+
+logger = logging.getLogger("aegis.threat_intel")
 
 
 _SYSTEM_PROMPT_FILE = Path(__file__).parent / "system_prompt.md"
@@ -160,7 +161,8 @@ class ThreatIntelAgent:
         )
         try:
             parsed = parse_json(resp.text)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — recorded as a reasoning step + logged, never a crash
+            logger.warning("[%s] LLM advisory analysis unparsable for %s (%s: %s)", self.name, advisory_id, type(exc).__name__, str(exc)[:120])
             chain.reasoning.append(ReasoningStep(
                 step=len(chain.reasoning) + 1,
                 action="Parse LLM verdict",
@@ -183,7 +185,8 @@ class ThreatIntelAgent:
                 if ioc.kind and ioc.value:
                     self._store.add(ioc)
                     added += 1
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 — one malformed IOC from the LLM is skipped, the rest are kept
+                logger.debug("[threat_intel] skipped malformed IOC from LLM: %s", exc)
                 continue
         chain.reasoning.append(ReasoningStep(
             step=len(chain.reasoning) + 1,

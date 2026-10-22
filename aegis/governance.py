@@ -299,7 +299,8 @@ def _response_tools() -> list[str]:
 def _swarm_tools() -> list[str]:
     try:
         from aegis.agents.orchestrator.swarm import DEFAULT_WORKERS
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[acp] swarm workers not importable (%s); they will be absent from the Q30 allowlist", exc)
         return []
     return [f"swarm.{name}" for name in DEFAULT_WORKERS]
 
@@ -307,7 +308,8 @@ def _swarm_tools() -> list[str]:
 def _walker_tools() -> list[str]:
     try:
         from aegis.agents.orchestrator.walkers.walk import DEFAULT_WALKERS
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[acp] walkers not importable (%s); they will be absent from the Q30 allowlist", exc)
         return []
     return [f"walker.{name}" for name in DEFAULT_WALKERS] + ["twin.simulate"]
 
@@ -340,7 +342,7 @@ def govern_soc(orch: Any, response: Any | None = None) -> GovernedSOC | None:
     try:
         from acp import get_guard, govern
     except ImportError as e:
-        logger.error("ACP governance requested but acp-sdk is not installed (%s); SOC runs UNGOVERNED", e)
+        logger.error("ACP governance requested but acp-sdk is not installed (%s); SOC runs UNGOVERNED", e)  # noqa: TRY400 — ImportError needs no traceback
         return None
 
     settings = governance_settings()
@@ -359,7 +361,7 @@ def govern_soc(orch: Any, response: Any | None = None) -> GovernedSOC | None:
         )
         guard = get_guard(governed_obj)
     except Exception as e:  # noqa: BLE001 — never take the SOC down over governance wiring
-        logger.error("acp.govern() failed for %s (%s); SOC runs UNGOVERNED", settings["agent_code"], e)
+        logger.error("acp.govern() failed for %s (%s); SOC runs UNGOVERNED", settings["agent_code"], e, exc_info=True)
         return None
     if guard is None or not hasattr(guard, "begin_task"):
         logger.error("acp-sdk >= 0.8.2 required (get_guard / begin_task missing); SOC runs UNGOVERNED")

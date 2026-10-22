@@ -29,7 +29,7 @@ import sys
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 from aegis.agents.shared.audit import AuditLog
 

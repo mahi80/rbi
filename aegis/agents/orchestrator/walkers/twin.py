@@ -18,6 +18,7 @@ Design constraints (all enforced here):
 
 from __future__ import annotations
 
+import logging
 import json
 import random
 import time
@@ -26,6 +27,8 @@ from typing import Any
 
 from ...shared.evidence_chain import EvidenceChain, EvidenceItem, ReasoningStep
 from .graph import CRITICAL, BlastGraph, Edge
+
+logger = logging.getLogger("aegis.twin")
 
 MOVES = ("move", "escalate", "collect", "exfil", "persist", "wait")
 # relation -> which move it represents to an attacker; drives persona preference
@@ -147,6 +150,8 @@ def simulate(g: BlastGraph, personas: list[Persona], *, rounds: int = 12, seed: 
     for e in g.edges:
         adj.setdefault(e.a, []).append(e)
     seeds = [n.id for n in g.nodes.values() if n.distance == 0] or list(g.nodes)[:1]
+    if not seeds:                                   # nothing to seed from (alert carried no entity) → empty report
+        return TwinReport(0, rounds)
     contained = contained or set(); pending_cuts = pending_cuts or set()
     rep = TwinReport(len(personas), rounds)
     for i, p in enumerate(personas):
@@ -203,6 +208,7 @@ def run_twin(alert: dict, chain: EvidenceChain, g: BlastGraph, *, llm: Any = Non
         try:
             guard.pre_tool_call("twin.simulate", {"alert_id": str(alert.get("id", "?")), "personas": personas, "rounds": rounds})
         except Exception as e:  # noqa: BLE001 — governance block skips the twin entirely
+            logger.warning("[twin] skipped by governance on alert %s: %s", alert.get("id", "?"), str(e)[:120])
             chain.metadata["twin"] = {"skipped": f"governance: {str(e)[:120]}"}
             return TwinReport(0, 0)
     r = random.Random(seed)
@@ -245,8 +251,8 @@ def run_twin(alert: dict, chain: EvidenceChain, g: BlastGraph, *, llm: Any = Non
     if guard is not None:
         try:
             guard.post_tool_call("twin.simulate", result={"crown_rate": rep.crown_rate()}, success=True)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 — post-hook only; the simulation already ran under the pre-call
+            logger.debug("[acp] post_tool_call failed for twin.simulate: %s", exc)
     return rep
 
 

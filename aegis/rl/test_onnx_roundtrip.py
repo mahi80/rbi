@@ -32,7 +32,7 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from .baseline import _generate_dataset, _FEATURE_NAMES
+from .baseline import _generate_dataset
 
 
 def main() -> int:

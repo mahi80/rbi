@@ -128,7 +128,7 @@ def span(name: str, **attributes: Any):
             for k, v in attributes.items():
                 try:
                     otel_span.set_attribute(k, v)
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001, S110 — an unserialisable span attribute is dropped, the span is kept
                     pass
             try:
                 yield record

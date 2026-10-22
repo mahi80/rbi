@@ -6,6 +6,7 @@ so any modification of an earlier entry breaks the chain.
 """
 from __future__ import annotations
 
+import logging
 import hashlib
 import json
 import threading
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import Optional
 
 from .evidence_chain import EvidenceChain
+
+logger = logging.getLogger("aegis.audit")
 
 
 _LOCK = threading.Lock()
@@ -52,8 +55,8 @@ class AuditLog:
         if self._sink is not None:
             try:
                 self._sink.ship_chain(chain, prev_hash=prev)
-            except Exception:  # noqa: BLE001 — persistence must never break the investigation
-                pass
+            except Exception as exc:  # noqa: BLE001 — persistence must never break the investigation
+                logger.warning("[audit] chain %s not shipped to the dashboard (%s: %s); local audit log is still authoritative", getattr(chain, "alert_id", "?"), type(exc).__name__, str(exc)[:120])
         return chain
 
     def verify(self) -> bool:

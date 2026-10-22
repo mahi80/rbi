@@ -166,6 +166,7 @@ python -m aegis.eval.ai_red_team.run         # adversarial AI red team (5/5)
 python -m aegis.agents.shared.pii_demo                            # PII roundtrip
 python -m aegis.agents.vuln_discovery.demo_scoring                # EPSS+KEV scoring
 python -m aegis.agents.threat_intel.main refresh                  # pull IOCs from feeds
+python -m aegis.eval.fault_injection --verbose                     # every dependency failing in turn (15 scenarios)
 python -m aegis.agents.threat_intel.cve_feeds refresh --days 7    # CISA KEV + NVD (last 7 days) + EPSS → ~/.cache/aegis-threat-intel
 python -m aegis.agents.threat_intel.cve_feeds affected openssl 3.0.1   # live CPE-range match
 python -m aegis.agents.threat_intel.main lookup 198.51.100.99     # IOC lookup
@@ -201,6 +202,46 @@ python -m aegis.rl.onnx_export --from sklearn --out aegis/rl/policy.onnx
 | Manifest live-vs-disk drift | **OK** (13 agents) |
 | Meta-agent closed loop (seeded failure → proposal → ACCEPT) | **PASS** |
 | Audit chain integrity | **PASS** |
+| Investigation quality (walkers / planner / loop / twin, 6 scripted worlds) | **6/6** |
+| **Fault injection** (15 dependency failures, whole pipeline — see below) | **15/15** |
+
+## Failure handling & logging — what breaks, what happens, where it shows
+
+Every dependency of the SOC brain can fail; none of them may drop an alert silently or let a
+broken model close one. `python -m aegis.eval.fault_injection` (CI gate, also
+`tests/test_fault_injection.py`) runs the **whole pipeline** — triage → swarm → response → HITL →
+async investigation → containment → persistence → feeds — over the 67 held-out eval alerts with each
+dependency failing in turn, and checks three things per fault: **survives** (every alert still gets
+a sealed chain), **safe** (nothing is auto-closed or auto-executed by a broken brain) and **loud**
+(the fault appears in the log at WARNING or above, and never only in the service's last-resort
+handler).
+
+| Fault (injected) | What the SOC does | Log line to grep |
+|---|---|---|
+| Primary LLM outage / timeout | `SOCOrchestrator` returns a **degraded chain**: verdict `uncertain`, confidence 0, one `escalate` action under HITL, `metadata.degraded` carries the error. Deterministic paths still decide (honeytoken → `malicious`); deterministic swarm evidence may *raise* it, never lower it. Nothing auto-executes. | `ERROR aegis.orchestrator [orchestrator] alert X could not be investigated (…); escalating as uncertain` (with traceback) |
+| LLM returns garbage | triage parse failure → perimeter; specialist parse failure → `escalate` | `WARNING [<specialist>] LLM verdict unparsable for alert X` |
+| Voter (second model) down or garbage | counted as a **dissent** (confidence capped, HITL) — never a dropped verdict | `WARNING aegis.voter [voter] no usable vote for alert X … defaulting to dissent` |
+| Dashboard unreachable / refuses | HITL cards fall back to the stdout card; chains stay in the hash-chained local audit log (authoritative); rule feed keeps the last applied rules; receipts stay in the local JSONL | `WARNING [hitl] dashboard unreachable`, `[persist] /api/soc/chains failed` (first, then one summary line per minute with the count), `[evolve] rule feed unreachable` |
+| HITL card update fails (async tier) | the card keeps its verdict-time content; investigation stays in the chain | `WARNING [hitl] could not update card` |
+| Persistence sink raises (disk / queue) | investigation unaffected; local audit log is still the record | `WARNING [audit] chain X not shipped to the dashboard` |
+| **Audit log unwritable** (disk full) | **fails closed**: the alert is not acted on, nothing executes, no HITL card — a verdict without an audit row does not exist | `ERROR aegis.service [service] alert X failed` (traceback) — one per alert; page on this |
+| Telemetry source for the walkers crashes | the walk reports the error per walker, the blast graph is what could be reached, verdict unchanged | `WARNING [walker.<name>] query failed on <type> <id>` (first per walker; the rest counted in `report.errors`) |
+| Governance pause-gate / block (ACP 423, Q30) | swarm workers, walkers and twin are **skipped**, first-pass verdict stands, chain records `skipped: governance` | `WARNING [swarm.<w>] / [walker.<w>] / [twin] skipped by governance on alert X` |
+| Swarm worker crashes | one `WorkerResult.error`; the other workers and the re-vote proceed | `WARNING [swarm.<w>] crashed on alert X` |
+| Vendor connector (WAF / SOAR) down | `failed` receipt parked for a human, retries per `http.py`, rollback attempted | `ERROR [connector:<vendor>] …` (traceback on rollback failure) |
+| CISA KEV / NVD / EPSS unreachable | last good cache stays; `CveIntel.last_error` set; `refresh()` returns zeros | `WARNING KEV fetch failed / NVD fetch failed` |
+| Malformed alert (no id, wrong types, 300 KB payload, control characters) | handled like any alert; the scrubber and `wrap_untrusted` bound the size | — (no warning expected) |
+| Dataset capture / eval-fingerprint guard fails | verdict unaffected; the trainer re-checks eval fingerprints at load | `WARNING [dataset] …` |
+| Model promotion pointer bad (`AEGIS_MODEL_POINTER`) | falls back to `AEGIS_MODEL`; the SOC never starts without a model | `WARNING AEGIS_MODEL_POINTER … falling back` |
+| Primary configured as Anthropic but the client cannot be built | **falls back to the MOCK client** so the process stays up — this is a placeholder brain, treat the line as a page | `ERROR AnthropicClient unavailable … primary LLM is now the MOCK client` |
+
+Conventions the audit enforced (ruff `S110/S112/BLE001/TRY400/E722` on `aegis/`, 0 unaddressed):
+
+- every module has one logger under the `aegis.` namespace; `aegis.service` is the root to filter on
+- **no silent `except: pass` on a runtime path** — each catch either logs (WARNING for a degraded step, ERROR with `exc_info` for an unexpected one) or records the error on the object it belongs to (`WorkerResult.error`, `Receipt.error`, `CveIntel.last_error`, `report[walker]["error"]`); the few intentional swallows (decode probing, OTel attribute set, drain-after-log) say so in a `# noqa` comment
+- a dependency that fails on **every** call (dashboard outage) logs the first failure and then one summary line per minute with the count, not one line per call
+- "fallback to mock" is always an ERROR, never silent: a mock brain or a missing PII tokenizer must be visible in the log
+- the service's `[service] alert X failed` is the **last resort** — the fault-injection gate fails if any injected fault reaches it except the audit-log case, which is meant to
 
 ## Governance (ACP) — roadmap Phase 0.1
 

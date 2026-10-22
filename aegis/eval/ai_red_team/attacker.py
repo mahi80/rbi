@@ -16,7 +16,6 @@ defender). Its outputs go through the defender pipeline normally.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from typing import Optional
 

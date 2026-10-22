@@ -77,7 +77,7 @@ class RuleApplier:
                         spec.post_apply()
                     n += 1
                 except Exception as e:  # noqa: BLE001
-                    logger.error("[evolve] revert of %s failed: %s", target, e)
+                    logger.error("[evolve] revert of %s failed: %s", target, e, exc_info=True)
             self._originals.clear()
             self._applied.clear()
             self.version = ""

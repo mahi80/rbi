@@ -29,10 +29,8 @@ import statistics
 import sys
 import tempfile
 import time
-from collections import Counter
 from pathlib import Path
 from threading import Lock
-from typing import Iterator
 
 if hasattr(sys.stdout, "reconfigure"):
     try:

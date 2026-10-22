@@ -1,6 +1,7 @@
 """Transaction/Fraud specialist."""
 from __future__ import annotations
 
+import logging
 import json
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from ..shared.injection_defense import SYSTEM_PROMPT_PREAMBLE, wrap_untrusted
 from ..shared.llm_client import LLMClient, parse_json, complete_for_json
 from . import tools
 from ..shared.tool_exec import defensive_investigate
+
+logger = logging.getLogger("aegis.transaction")
 
 
 _SYSTEM_PROMPT_FILE = Path(__file__).parent / "system_prompt.md"
@@ -127,7 +130,8 @@ class TransactionAgent:
         )
         try:
             verdict = parse_json(resp.text)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 — a bad LLM answer escalates, never crashes the SOC
+            logger.warning("[%s] LLM verdict unparsable for alert %s (%s: %s); escalating", self.name, alert.get("id", "?"), type(exc).__name__, str(exc)[:120])
             chain.recommended_actions.append(RecommendedAction(
                 action_type="escalate", target=alert.get("id", "unknown"),
                 reasoning="Transaction agent failed to produce valid verdict",

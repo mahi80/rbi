@@ -49,7 +49,7 @@ def decode_payload(raw: str) -> ToolResult:
         decoded_url = urllib.parse.unquote_plus(raw)
         if decoded_url != raw:
             layers.append(decoded_url)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 — decode probing: failure is the common case, not an error
         pass
     # Try base64 on substrings that look like base64
     for token in re.findall(r"[A-Za-z0-9+/=]{16,}", raw):
@@ -57,7 +57,7 @@ def decode_payload(raw: str) -> ToolResult:
             decoded_b64 = base64.b64decode(token, validate=True).decode("utf-8", errors="ignore")
             if decoded_b64 and decoded_b64 != token:
                 layers.append(decoded_b64)
-        except Exception:
+        except Exception:  # noqa: BLE001, S112 — not base64; try the next token
             continue
     # Comment-stripping evasion (UNI/**/ON SELECT -> UNION SELECT)
     extra_layers = []

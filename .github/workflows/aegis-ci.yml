@@ -51,6 +51,9 @@ jobs:
       - name: Investigation quality gate (walkers / planner / loop / twin)
         run: python -m aegis.eval.investigation_quality
 
+      - name: Fault-injection gate (every dependency failing in turn — survives / safe / loud)
+        run: python -m aegis.eval.fault_injection
+
       - name: Hypothesis property-based tests
         run: |
           pip install hypothesis

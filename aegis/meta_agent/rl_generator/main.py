@@ -18,9 +18,7 @@ production-shape data-residency path; default is mock for offline demo.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
-from dataclasses import asdict
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):

@@ -16,7 +16,6 @@ the walking skeleton.
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 
 from .env import make_env

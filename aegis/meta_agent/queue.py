@@ -11,6 +11,7 @@ archive (mark the entry rejected with a reason).
 """
 from __future__ import annotations
 
+import logging
 import hashlib
 import json
 import threading
@@ -20,6 +21,8 @@ from typing import Optional
 
 from .proposer import Proposal
 from .validator import ValidationResult
+
+logger = logging.getLogger("aegis.meta_agent.queue")
 
 
 _LOCK = threading.Lock()
@@ -62,8 +65,8 @@ class ProposalQueue:
         if self._sink is not None:
             try:
                 self._sink.ship_proposal(proposal, validation, h, prev_hash=prev, status="pending_hitl")
-            except Exception:  # noqa: BLE001 — persistence must never break the meta-agent run
-                pass
+            except Exception as exc:  # noqa: BLE001 — persistence must never break the meta-agent run
+                logger.warning("[meta_agent] proposal %s not shipped to the dashboard (%s: %s)", h[:12], type(exc).__name__, str(exc)[:120])
         return h
 
     def verify(self) -> bool:

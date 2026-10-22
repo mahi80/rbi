@@ -179,7 +179,7 @@ class Connector:
             except Exception as e:  # noqa: BLE001
                 receipt.status = STATUS_FAILED
                 receipt.error = f"rollback {type(e).__name__}: {str(e)[:200]}"
-                logger.error("[connector:%s] rollback of %s failed: %s", self.name, receipt.receipt_id, receipt.error)
+                logger.error("[connector:%s] rollback of %s failed: %s", self.name, receipt.receipt_id, receipt.error, exc_info=True)
                 return self._record(receipt)
         else:
             receipt.detail = f"[shadow] would roll back {receipt.action_type} {receipt.target}"
