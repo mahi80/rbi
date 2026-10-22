@@ -46,6 +46,7 @@ class VulnDiscoveryAgent:
             'configs': [{...}, ...],
             'code_paths': [{path, snippet, context}, ...],
             'supply_chain_events': [{...}, ...],
+            'deployables': [{stack, build_files, routes, settings, ...}, ...],   # see client_exposure.py
         }
         """
         findings: list[tools.Finding] = []
@@ -58,6 +59,10 @@ class VulnDiscoveryAgent:
             scope.get("cicd_workflows", []),
             scope.get("cicd_runners", []),
         ))
+        # 2.8c: client-exposure checklist per deployable (what an attacker's agent harvests first)
+        from .client_exposure import client_exposure_scan
+        for dep in scope.get("deployables", []):
+            findings.extend(client_exposure_scan(dep))
         # Sort by risk_score desc so top-priority findings lead the evidence chain
         findings.sort(key=lambda f: (f.risk_score or 0.0), reverse=True)
 

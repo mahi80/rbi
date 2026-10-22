@@ -232,7 +232,8 @@ def test_twin_is_abstract_deterministic_and_governed():
            Edge("LT-1", "resolved", "young-domain", source="network", b_type="domain")])
     ps = [Persona(f"p{i}", "apt_operator", "persist", .5, .8, ARCHETYPES["apt_operator"]["weights"]) for i in range(40)]
     a = simulate(g, ps, rounds=6, seed=3); b = simulate(g, ps, rounds=6, seed=3)
-    assert a.to_dict() == b.to_dict() and a.crown_rate() > 0.3                                 # deterministic, reaches the crown
+    _nt = lambda d: {k: v for k, v in d.items() if k != "elapsed_ms"}                            # noqa: E731 — wall clock is not part of the outcome
+    assert _nt(a.to_dict()) == _nt(b.to_dict()) and a.crown_rate() > 0.3                        # deterministic, reaches the crown
     held = simulate(g, ps, rounds=6, seed=3, pending_cuts={"s1 -lateral_to-> JMP-1"})
     assert held.crown_rate() < a.crown_rate()                                                # a pending cut holds futures
     contained = simulate(g, ps, rounds=6, seed=3, contained={"s1"})

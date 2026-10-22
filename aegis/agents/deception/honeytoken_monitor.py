@@ -44,11 +44,27 @@ _DEFAULT_REGISTRY: list[Honeytoken] = [
 ]
 
 
+def registry_with_stacks(stacks: list[str] | None = None, base: list[Honeytoken] | None = None) -> list[Honeytoken]:
+    """Default registry plus the 2.8d per-stack canaries (fake source map, decoy bundle key,
+    dummy admin/export route, ...) for each framework the bank runs. ``stacks`` may also come
+    from ``AEGIS_STACKS`` (comma-separated)."""
+    import os
+    from ..vuln_discovery.client_exposure import canaries_for
+    out = list(base if base is not None else _DEFAULT_REGISTRY)
+    stacks = stacks if stacks is not None else [s for s in os.environ.get("AEGIS_STACKS", "").split(",") if s.strip()]
+    seen = {t.value for t in out}
+    for s in stacks:
+        for t in canaries_for(s.strip()):
+            if t.value not in seen:
+                seen.add(t.value); out.append(t)
+    return out
+
+
 class HoneytokenMonitor:
     name = "deception"
 
     def __init__(self, registry: list[Honeytoken] | None = None):
-        self._registry = registry or list(_DEFAULT_REGISTRY)
+        self._registry = registry or registry_with_stacks()
 
     def alert_touches_decoy(self, alert: dict) -> bool:
         return self._match(alert) is not None
