@@ -53,7 +53,7 @@ def test_human_approval_mode_is_measurably_slower_than_auto_block():
 
 
 def test_known_gaps_are_reported_not_asserted():
-    for name in ("low_and_slow", "bola_object_walker", "credential_stuffing"):
+    for name in ("low_and_slow", "bola_object_walker"):
         c = next(x for x in CAMPAIGNS if x.name == name)
         assert c.gate is None
         r = Harness(mode="auto", benign=False).run(c)
@@ -143,3 +143,55 @@ def test_results_serialise(tmp_path):
     d = r.to_dict()
     json.dumps(d)
     assert d["detected_step"] == 1 and d["detected_by"] == "deception" and d["gate_pass"] is True
+
+
+# ------------------------------------------------- credential stuffing --
+
+def _login(i, ip, ua, at, *, ja4=None, method="POST", path="/login"):
+    e = {"id": f"L{i}", "source_ip": ip, "url": path, "http_method": method, "timestamp": at.isoformat(),
+         "user_agent": ua, "blocked": False, "action": "allow"}
+    if ja4:
+        e["ja4"] = ja4
+    return e
+
+
+def _burst_after(events, current):
+    store = EventStore()
+    for e in events:
+        store.add(e)
+    return campaign_summary(current, store, min_events=1)
+
+
+def test_auth_burst_fires_on_one_client_and_follows_its_fingerprint():
+    from datetime import datetime, timezone
+    from aegis.agents.orchestrator.auth_abuse import auth_burst_chain, is_auth_burst
+    t0 = datetime(2026, 10, 22, 9, 0, tzinfo=timezone.utc)
+    evs = [_login(i, f"203.0.113.{10 + i % 3}", "okhttp/4.12", t0 + timedelta(seconds=i), ja4="t13d_bot") for i in range(8)]
+    cur = _login(99, "203.0.113.10", "okhttp/4.12", t0 + timedelta(seconds=8), ja4="t13d_bot")
+    cc = _burst_after(evs, cur)
+    assert cc["auth_burst"]["attempts"] == 9 and cc["auth_burst"]["distinct_ips"] == 3
+    a = {**cur, "campaign_context": cc}
+    assert is_auth_burst(a)
+    chain = auth_burst_chain(a)
+    acts = {(x.action_type, x.target) for x in chain.recommended_actions}
+    assert ("throttle", "203.0.113.10") in acts and ("challenge", "fp:ja4:t13d_bot;ua:okhttp%2F4.12") in acts
+    assert not any(x.action_type == "block" for x in chain.recommended_actions) and chain.verdict == "malicious"
+
+
+def test_auth_burst_ignores_nat_customers_page_loads_and_a_human_retyping():
+    from datetime import datetime, timezone
+    from aegis.agents.orchestrator.auth_abuse import is_auth_burst
+    t0 = datetime(2026, 10, 22, 9, 0, tzinfo=timezone.utc)
+    nat = "198.51.100.200"
+    # twelve customers behind one branch NAT log in within a minute — different browsers
+    evs = [_login(i, nat, f"Mozilla/5.0 build-{i}", t0 + timedelta(seconds=4 * i)) for i in range(12)]
+    cur = _login(99, nat, "Mozilla/5.0 build-3", t0 + timedelta(seconds=50))
+    assert not is_auth_burst({**cur, "campaign_context": _burst_after(evs, cur)})
+    # a bot hammering GET /login (page loads) is not an auth submission
+    gets = [_login(i, "203.0.113.5", "curl/8", t0 + timedelta(seconds=i), method="GET") for i in range(12)]
+    cur = _login(99, "203.0.113.5", "curl/8", t0 + timedelta(seconds=12), method="GET")
+    assert not is_auth_burst({**cur, "campaign_context": _burst_after(gets, cur)})
+    # one person retyping a password four times
+    tries = [_login(i, "203.0.113.6", "Mozilla/5.0 (Mac)", t0 + timedelta(seconds=10 * i)) for i in range(4)]
+    cur = _login(99, "203.0.113.6", "Mozilla/5.0 (Mac)", t0 + timedelta(seconds=45))
+    assert not is_auth_burst({**cur, "campaign_context": _burst_after(tries, cur)})
