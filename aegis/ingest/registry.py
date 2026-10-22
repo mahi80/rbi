@@ -48,6 +48,13 @@ def sources_from_env() -> list[tuple[str, Iterator[dict]]]:
                     logger.warning("[ingest] waf requested but WAF_EVENT_FILE missing; skipped")
                     continue
                 out.append(("waf", WafConsumer(checkpoint=checkpoint).iter_alerts(path=path)))
+            elif name == "acp":
+                from .acp import AcpGovernanceConsumer
+                c = AcpGovernanceConsumer(checkpoint=checkpoint)
+                if not c.configured:
+                    logger.warning("[ingest] acp requested but ACP_DASHBOARD_URL unset; skipped")
+                    continue
+                out.append(("acp", c.iter_alerts()))
             else:
                 logger.warning("[ingest] unknown source %r skipped", name)
         except Exception as e:  # noqa: BLE001 — one broken source must not take the others down

@@ -430,6 +430,23 @@ reads; set `AEGIS_SOURCES` to pick them (default `sample`):
 | `splunk` | `aegis.infra.splunk_source.SplunkConsumer` | `SPLUNK_URL`, `SPLUNK_TOKEN`, `AEGIS_SPLUNK_SEARCH` |
 | `sentinel` | `aegis.ingest.SentinelConsumer` — Log Analytics query API, KQL over `SecurityAlert`, entity graph folded into `user_id` / `host` / `source_ip` / `url` / `parent_process` / `cmdline` / `file_hash` | `SENTINEL_WORKSPACE_ID`, `SENTINEL_TENANT_ID`, `SENTINEL_CLIENT_ID`, `SENTINEL_CLIENT_SECRET`, optional `SENTINEL_KQL`, `SENTINEL_TIMESPAN` |
 | `waf` | `aegis.ingest.WafConsumer` — Imperva / F5 ASM exports: CEF, F5 `key="value"` remote logging, JSON lines | `WAF_EVENT_FILE` |
+| `acp` | `aegis.ingest.AcpGovernanceConsumer` — **what Q saw on the governed agents** (`GET /api/soc/events`): rogue `MascotAlert`s, `allowed=False` governance audit rows (Q37 blocks …), pause events → alerts carrying `agent_id` / `agent_framework` / `bu` / `host` / `control_code` | `ACP_DASHBOARD_URL`, `ACP_API_KEY`, optional `AEGIS_ACP_MIN_SEVERITY` (MEDIUM), `AEGIS_ACP_KINDS` |
+
+**The Q ↔ AEGIS bridge.** Q (the dashboard) watches the *inside* — your own governed agents;
+AEGIS watches the *outside*. The `acp` source closes the loop in one direction: a LangGraph agent
+that Q37 blocked or the pause-gate stopped becomes a SOC alert, takes the **control-plane fast
+path** (`orchestrator/control_plane.py`: a Q37 block, an `infra_attack` pause or a CRITICAL rogue
+verdict is a *fact*, so the chain is `malicious` from the control evidence — no LLM opinion),
+then goes through the swarm and the async tier like any confirmed intrusion: blast radius (what did
+the agent touch before it was stopped), min-cut plan, HITL card, and campaign context that joins it
+to any external traffic from its host. Lower-severity rogue events (budget runaway, control spikes)
+go through normal triage. In the other direction, `threat_intel/publish.py` turns the live KEV /
+NVD cache into advisories with `affects_frameworks` derived from CPE products
+(`POST /api/cyber-risk/threat-intel/ingest`), so the dashboard's hourly threat-impact scan runs on
+live intel instead of six hand-written entries (on when `AEGIS_CVE_INTEL=1` and a dashboard is
+configured). **Scope note:** Q37 and the threat-impact scan only cover agents that run our SDK;
+an *external* attacker's agent is AEGIS's side alone — agentic-chain detection, stack canaries,
+client-exposure scan, WAF connector.
 
 All consumers de-duplicate through a shared checkpoint (`AEGIS_CHECKPOINT`, default
 `./.aegis-ingest.json`), survive restarts, retry throttling (Sentinel 429/5xx, re-auth

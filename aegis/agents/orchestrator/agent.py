@@ -10,6 +10,7 @@ from ..api_abuse.agent import APIAbuseAgent
 from ..auth.agent import AuthAgent
 from ..cloud_controlplane.agent import CloudControlPlaneAgent
 from ..deception.honeytoken_monitor import HoneytokenMonitor
+from .control_plane import control_plane_chain, is_control_plane_fact
 from ..dlp.agent import DLPAgent
 from ..edr.agent import EDRAgent
 from ..email.agent import EmailAgent
@@ -130,6 +131,13 @@ class SOCOrchestrator:
                 obs.record_alert_processed("deception")
                 obs.record_verdict(chain.verdict, "deception")
                 sp.attributes["specialist"] = "deception"
+                sp.attributes["verdict"] = chain.verdict
+            # Fast-path: ACP control-plane facts (Q37 block, pause, CRITICAL rogue) — no LLM verdict needed.
+            elif is_control_plane_fact(alert):
+                chain = control_plane_chain(alert)
+                obs.record_alert_processed("control_plane")
+                obs.record_verdict(chain.verdict, "control_plane")
+                sp.attributes["specialist"] = "control_plane"
                 sp.attributes["verdict"] = chain.verdict
             else:
                 try:

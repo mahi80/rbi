@@ -547,3 +547,123 @@ def attach_investigation(session, approval_id: str, investigation: dict) -> tupl
     a.args_json = json.dumps(args)
     session.add(a)
     return a.status, None
+
+
+# ── Governance events for the SOC (AEGIS roadmap: Q ↔ AEGIS bridge) ─────────
+#
+# Q watches the governed agents (rogue detectors, Q37 blocks, pause-gate); AEGIS
+# watches the outside. This feed lets AEGIS consume what Q saw as *alerts*, so a
+# paused LangGraph agent gets a blast radius, a containment plan and a HITL card,
+# and is correlated with external traffic from the same host — instead of being
+# a card on the Watch tab that nobody triages.
+
+EVENT_KINDS = ("rogue_alert", "governance_block", "agent_paused")
+_SEV_RANK = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+
+
+def _iso(dt: Optional[datetime]) -> str:
+    return dt.isoformat() if dt else ""
+
+
+def governance_events(session, *, since: Optional[str] = None, limit: int = 200,
+                      min_severity: str = "MEDIUM", kinds: tuple[str, ...] = EVENT_KINDS) -> dict:
+    """Union of (rogue MascotAlerts, allowed=False governance audit rows, agent pause events)
+    newer than ``since`` (ISO), oldest first, as one normalised event shape. ``next_since`` is the
+    newest timestamp returned — the consumer stores it as its watermark."""
+    from db import AgentModel, MascotAlertModel
+    since_dt = None
+    if since:
+        try:
+            since_dt = datetime.fromisoformat(since.replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            since_dt = None
+    limit = max(1, min(int(limit), 1000))
+    min_rank = _SEV_RANK.get(str(min_severity).upper(), 2)
+    agents = {a.id: a for a in session.query(AgentModel).all()}
+    by_code = {a.agent_code: a for a in agents.values() if a.agent_code}
+
+    def agent_bits(aid: Optional[str]) -> dict:
+        a = agents.get(aid) or by_code.get(aid)
+        if a is None:
+            return {"agent_id": aid or "", "agent_name": "", "agent_code": "", "framework": "", "bu": "", "endpoint": ""}
+        return {"agent_id": a.id, "agent_name": a.name or "", "agent_code": a.agent_code or "", "framework": (a.framework or "").lower(),
+                "bu": a.bu or "", "endpoint": a.endpoint or "", "paused": bool(a.paused_at)}
+
+    events: list[dict] = []
+    if "rogue_alert" in kinds:
+        q = session.query(MascotAlertModel)
+        if since_dt:
+            q = q.filter(MascotAlertModel.created_at > since_dt)
+        for r in q.order_by(MascotAlertModel.created_at.asc()).limit(limit).all():
+            if _SEV_RANK.get(str(r.severity).upper(), 0) < min_rank:
+                continue
+            ctx = {}
+            try:
+                ctx = json.loads(r.context_json or "{}")
+            except Exception:  # noqa: BLE001
+                ctx = {}
+            events.append({"id": f"rogue:{r.id}", "kind": "rogue_alert", "ts": _iso(r.created_at), "severity": str(r.severity).upper(),
+                           "issue_type": r.issue_type, "title": r.title or "", "message": (r.message or "")[:2000],
+                           "context": ctx if isinstance(ctx, dict) else {}, "acknowledged": bool(r.acknowledged_at), **agent_bits(r.agent_id)})
+    if "governance_block" in kinds:
+        q = session.query(AuditModel).filter(AuditModel.allowed == False)  # noqa: E712
+        q = q.filter(or_(AuditModel.span_type == "governance_block", AuditModel.span_type == "tool_call"))
+        if since_dt:
+            q = q.filter(AuditModel.created_at > since_dt)
+        for r in q.order_by(AuditModel.created_at.asc()).limit(limit).all():
+            args = {}
+            try:
+                args = json.loads(r.args_json or "{}")
+            except Exception:  # noqa: BLE001
+                args = {}
+            code = ""
+            for tok in str(r.reason or "").replace("(", " ").replace(")", " ").split():
+                if tok.startswith("ACP-") and tok[4:7].isdigit():
+                    code = tok[:7]; break
+            sev = "CRITICAL" if code in ("ACP-737",) or "infra" in str(r.tool_name).lower() else "HIGH"
+            if _SEV_RANK[sev] < min_rank:
+                continue
+            events.append({"id": f"block:{r.id}", "kind": "governance_block", "ts": _iso(r.created_at), "severity": sev,
+                           "control_code": code, "tool_name": r.tool_name or "", "reason": (r.reason or "")[:1000],
+                           "args": args if isinstance(args, dict) else {}, "span_type": r.span_type or "", **agent_bits(r.agent_id)})
+    if "agent_paused" in kinds:
+        q = session.query(AgentModel).filter(AgentModel.paused_at.isnot(None))
+        if since_dt:
+            q = q.filter(AgentModel.paused_at > since_dt)
+        for a in q.order_by(AgentModel.paused_at.asc()).limit(limit).all():
+            events.append({"id": f"pause:{a.id}:{_iso(a.paused_at)}", "kind": "agent_paused", "ts": _iso(a.paused_at), "severity": "CRITICAL",
+                           "reason": (a.paused_reason or "")[:1000], "paused_by": a.paused_by or "", **agent_bits(a.id)})
+    events.sort(key=lambda e: e["ts"])
+    events = events[:limit]
+    return {"events": events, "count": len(events), "next_since": events[-1]["ts"] if events else (since or "")}
+
+
+# ── Threat-intel ingest from AEGIS (KEV / NVD → advisory library) ────────────
+
+ADVISORY_FIELDS = ("id", "category", "title", "severity", "summary", "source", "url", "acp_control", "published",
+                   "affects_frameworks", "affects_mcp_servers", "cve_ids", "cvss", "epss", "kev", "ransomware")
+
+
+def ingest_advisories(session, advisories: list[dict], *, source: str = "aegis_cve_feeds", ttl_days: int = 14) -> dict:
+    """Upsert AEGIS-published advisories into ``threat_intel_fetched`` so the hourly threat-impact
+    scan and Q's intel pulse see live KEV/NVD knowledge with ``affects_frameworks`` filled in."""
+    from datetime import timedelta
+    from db import ThreatIntelFetchedModel
+    now = datetime.utcnow(); n_new = n_upd = n_bad = 0
+    for adv in advisories[:2000]:
+        if not isinstance(adv, dict) or not adv.get("id") or not adv.get("category") or not adv.get("title"):
+            n_bad += 1; continue
+        clean = {k: adv[k] for k in ADVISORY_FIELDS if k in adv}
+        clean["severity"] = str(clean.get("severity", "MEDIUM")).upper()
+        clean.setdefault("affects_frameworks", []); clean.setdefault("affects_mcp_servers", [])
+        row = session.get(ThreatIntelFetchedModel, str(adv["id"])[:128])
+        if row is None:
+            row = ThreatIntelFetchedModel(id=str(adv["id"])[:128], source=source, severity=clean["severity"].lower()[:16],
+                                          category=str(clean["category"])[:64], data_json=json.dumps(clean), fetched_at=now,
+                                          expires_at=now + timedelta(days=ttl_days))
+            session.add(row); n_new += 1
+        else:
+            row.severity = clean["severity"].lower()[:16]; row.category = str(clean["category"])[:64]
+            row.data_json = json.dumps(clean); row.fetched_at = now; row.expires_at = now + timedelta(days=ttl_days); row.source = source
+            n_upd += 1
+    return {"created": n_new, "updated": n_upd, "rejected": n_bad}

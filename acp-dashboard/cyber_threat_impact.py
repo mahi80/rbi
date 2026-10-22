@@ -30,7 +30,7 @@ import os
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
@@ -57,18 +57,31 @@ _SEVERITY_TO_ALERT = {
 }
 
 
-def _load_advisories() -> list[dict[str, Any]]:
-    """Read the curated seed file. Live-fetched intel (mascot_threat_intel)
-    is queried separately by the scheduled tick — this function is for the
-    pure path the unit tests exercise."""
+def _load_advisories(session: Optional[Session] = None) -> list[dict[str, Any]]:
+    """Curated seed file + (when a session is given) the live-fetched and AEGIS-published advisories
+    in ``threat_intel_fetched`` that have not expired; seed wins on id collisions. The unit tests
+    call it without a session for the pure path."""
     seed = Path(__file__).parent / "seed" / "ai_threat_intel.json"
-    if not seed.exists():
-        return []
+    curated: list[dict[str, Any]] = []
+    if seed.exists():
+        try:
+            curated = json.loads(seed.read_text(encoding="utf-8")).get("advisories", []) or []
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[threat_impact] seed load failed: %s", e)
+    if session is None:
+        return curated
     try:
-        return json.loads(seed.read_text(encoding="utf-8")).get("advisories", []) or []
-    except Exception as e:  # noqa: BLE001
-        logger.warning("[threat_impact] seed load failed: %s", e)
-        return []
+        from datetime import datetime as _dt
+        from db import ThreatIntelFetchedModel
+        now = _dt.utcnow()
+        rows = (session.query(ThreatIntelFetchedModel)
+                .filter((ThreatIntelFetchedModel.expires_at.is_(None)) | (ThreatIntelFetchedModel.expires_at > now)).all())
+        fetched = [r.data for r in rows if isinstance(r.data, dict) and r.data.get("id") and r.data.get("category")]
+    except Exception as e:  # noqa: BLE001 — fetched intel is a bonus; the curated seed still scans
+        logger.warning("[threat_impact] fetched advisories unavailable (%s); scanning the curated seed only", e)
+        return curated
+    seen = {a.get("id") for a in curated}
+    return curated + [a for a in fetched if a.get("id") not in seen]
 
 
 def _normalise_mcp_url(url: str) -> str:
@@ -183,7 +196,10 @@ def scan_all_agents(session: Session) -> dict[str, int]:
     import time as _t
     from db import AgentModel, MCPServerTrustModel, MascotAlertModel, AuditModel
 
-    advisories = _load_advisories()
+    try:
+        advisories = _load_advisories(session)
+    except TypeError:                              # tests patch _load_advisories with a zero-arg callable
+        advisories = _load_advisories()
     if not advisories:
         return {"agents": 0, "advisories": 0, "matches": 0, "alerts_written": 0,
                 "deduped": 0, "auto_paused": 0, "elapsed_seconds": 0.0,
