@@ -46,16 +46,17 @@ agents (`full`).
 2. [Editions](#editions)
 3. [How a verdict is reached](#how-a-verdict-is-reached)
 4. [Against AI-agent attackers](#against-ai-agent-attackers) — fingerprints, retry-after-stop, auto-block
-5. [What happens after the verdict](#what-happens-after-the-verdict)
-6. [The model: data, fine-tune, gate, retrain](#the-model-data-fine-tune-gate-retrain)
-7. [Threat intelligence](#threat-intelligence)
-8. [Connecting a bank](#connecting-a-bank) — sources, approvals, connectors, topology
-9. [ACP integration (full edition)](#acp-integration-full-edition)
-10. [Failure handling and logging](#failure-handling-and-logging)
-11. [Evaluation and CI gates](#evaluation-and-ci-gates)
-12. [Configuration reference](#configuration-reference)
-13. [Code map](#code-map)
-14. [Honest limits](#honest-limits)
+5. [What leaves over TLS](#what-leaves-over-tls) — beacons, exfiltration, known-bad servers, shadow AI
+6. [What happens after the verdict](#what-happens-after-the-verdict)
+7. [The model: data, fine-tune, gate, retrain](#the-model-data-fine-tune-gate-retrain)
+8. [Threat intelligence](#threat-intelligence)
+9. [Connecting a bank](#connecting-a-bank) — sources, approvals, connectors, topology
+10. [ACP integration (full edition)](#acp-integration-full-edition)
+11. [Failure handling and logging](#failure-handling-and-logging)
+12. [Evaluation and CI gates](#evaluation-and-ci-gates)
+13. [Configuration reference](#configuration-reference)
+14. [Code map](#code-map)
+15. [Honest limits](#honest-limits)
 
 ---
 
@@ -95,6 +96,7 @@ bank gives you anything:
 | Onboarding step | Real | Sandbox stand-in |
 |---|---|---|
 | Alert feed | `AEGIS_SOURCES=sentinel,waf,splunk` | `AEGIS_SOURCES=sample`, or `WAF_EVENT_FILE=aegis/ingest/fixtures/waf_events.log` (or `cloud_waf_events.jsonl`) with `waf`, or the real-shape Log Analytics fixture in `aegis/ingest/fixtures/` |
+| Network sensor | Zeek / Suricata on the egress tap, or the proxy's logs | `AEGIS_SOURCES=ndr NDR_EVENT_FILE=aegis/ingest/fixtures/ndr/zeek_tls.sample.jsonl` (or `suricata_eve.sample.jsonl`), with `AEGIS_TLS_IOC_FILE` and `AEGIS_AI_REGISTER` from the same folder |
 | Topology for the blast radius | a `TelemetrySource` adapter over Okta / EDR / NetFlow / CBS | `MockTenant` (deterministic world; `AEGIS_MOCK_SPREAD` sets how compromised it looks) |
 | Approvals | ServiceNow / dashboard | `AEGIS_HITL_TRANSPORT=file` (append decisions by hand) |
 | WAF / SOAR | Imperva · F5 · Cloudflare · AWS WAF · Azure WAF · XSOAR · Sentinel playbooks | `AEGIS_WAF_VENDOR=mock` (Imperva), `mock-cloudflare`, `mock-aws`, `mock-azure`; `AEGIS_SOAR_VENDOR=mock` — the *real* connector classes against stateful fakes with 429 / 5xx / dropped connections, lock-token and etag races, bad signatures |
@@ -157,6 +159,8 @@ degraded. The service banner starts with the edition, e.g. `[external] … ungov
    - **BOLA / object walking** (`orchestrator/bola.py`): an alert from the API-gateway detector.
    - **Spoofed browser** (`orchestrator/spoofed_client.py`): a browser user agent on a TLS
      handshake no browser makes, stopped by the WAF or submitting an auth form.
+   - **Egress** (`orchestrator/egress.py`): a beacon, exfiltration, known-bad TLS server or
+     shadow-AI finding from the network sensor — see "What leaves over TLS".
 4. **Triage** — the fine-tuned model (or a frontier model) routes to a specialist or closes.
 5. **Specialist** — one of ten domain agents runs its deterministic tools (decode layers, IP
    reputation, impossible travel, MFA fatigue, BOLA / enumeration, process trees, mule
@@ -322,6 +326,87 @@ Run it with `AEGIS_SOURCES=waf AEGIS_WAF_VENDOR=mock-cloudflare AEGIS_ENFORCEMEN
 python -m aegis.service --once`. The only rule written is one managed challenge on the agent's
 JA4 + user agent (`tests/test_tls_client.py`). Add
 `AEGIS_JA4_DB=aegis/ingest/fixtures/ja4_reference.sample.jsonl` to see reference labels at work.
+
+## What leaves over TLS
+
+The WAF sees attackers coming in. A network sensor on the egress path sees what goes out: an
+implant calling home, a slow drip of data to a host nobody else uses, a desktop pasting into a
+public chatbot. The payloads are encrypted, so AEGIS works from metadata: when, how often, how
+much, to whom, and with which certificate and client TLS stack.
+
+**What it reads** (`ingest/ndr.py`):
+- Zeek JSON logs: `ssl` (SNI, JA4 / JA3 / JA3S, certificate chain, validation), `conn` (bytes
+  each way) and `x509` (subject, issuer, validity, SANs), joined by connection uid and
+  certificate fingerprint.
+- Suricata EVE `tls` + `flow` events, joined by `flow_id`.
+- Any proxy, firewall or Zscaler feed shaped to `src_ip`, `dst_ip`, `sni` / `host`,
+  `bytes_out` and `bytes_in`.
+
+It reads a file (`AEGIS_SOURCES=ndr`, `NDR_EVENT_FILE`), a push (`POST /ingest/ndr?sensor=zeek`)
+or an Event Hub (`AEGIS_EVENTHUB_SOURCE=ndr`). Raw events never reach the model; a bounded
+detector (`agents/ndr/egress.py`) emits findings, and only those reach the orchestrator.
+
+**What it finds**, per (internal host, destination). The destination is the SNI, or the server
+IP when there is none:
+
+| Finding | When | Alone it is |
+|---|---|---|
+| beacon | ≥ 8 handshakes over ≥ 10 min, median interval 5 s – 6 h, jitter (MAD / median) ≤ 0.2 (stricter while the sample is small), to a **rare** destination | suspicious 0.70 (0.60 when the client is a browser: a polling tab) |
+| exfiltration | ≥ 50 MB sent within 6 h and ≥ 5 × what came back, to a rare destination | suspicious 0.70 |
+| known-bad TLS | the server's certificate (SHA1 / SHA256) or name is on the TLS IOC list (`AEGIS_TLS_IOC_FILE`: JSONL, or abuse.ch SSLBL CSV exports), or a feed domain / IP in the threat-intel store; a client JA3 / JA4 or server JA3S match is one strong signal | malicious ≥ 0.90 for a certificate or name |
+| shadow AI | an AI service (OpenAI, Anthropic, Gemini, Vertex, Azure OpenAI, Bedrock, Mistral, Cohere, Groq, DeepSeek, Perplexity, Hugging Face… — public hostnames, extendable) that the host is not registered for in `AEGIS_AI_REGISTER`; a second finding on ≥ 10 MB uploaded within an hour | suspicious 0.55 / 0.70 |
+
+**Rare** means at most `AEGIS_NDR_RARE_MAX_SRCS` (3) internal hosts talk to the destination.
+OS updates, EDR telemetry and chat presence all beacon, from every host, and prevalence is what
+keeps them quiet. Certificate oddities never alert on their own, they corroborate:
+- strong: a tool's default subject (OpenSSL's "Internet Widgits Pty Ltd" and similar);
+- medium: a self-signed certificate;
+- weak: issued days ago, a name mismatch, an untrusted chain, or no SNI.
+
+The verdict follows the corroboration rule the model is trained on. Two strong signals (a beacon
+to a server with a tool-default certificate) give `malicious` 0.90, and one strong plus two
+weaker give 0.85. `malicious` proposes `isolate` the host, `block_egress` the destination and
+`escalate`, all human-approved: egress control is the proxy or firewall team's change, and the
+WAF connectors act on the internet edge. `suspicious` gets `monitor` (auto) and `escalate`.
+
+**Shadow AI → the AI inventory** (RBI FREE-AI Rec 23). `AEGIS_AI_REGISTER` lists the bank's AI
+systems as `host,system,endpoints` (CSV) or JSONL. An empty host approves an endpoint for
+everyone, which is how the enterprise tenant is listed. Every sighting lands in a register of
+discovered usage (`AEGIS_SHADOW_AI_REGISTER`, JSON), marked registered / approved / unapproved /
+unregistered: the coverage evidence a CISO hands the regulator.
+
+**Measured** — `python -m aegis.eval.egress_bench` (CI gate) runs a simulated office through the
+real pipeline: 42 hosts and three hours of Zeek-shaped TLS metadata. Every host beacons to its
+OS vendor, EDR and chat service. Uploads go to the corporate share, and the registered AI
+system calls its tenant. The threats run against that background:
+
+| scenario | found | judged |
+|---|---|---|
+| implant: 60 s ±6 %, TLS 1.2, self-signed, tool-default subject, 2 days old | 13.9 min | malicious 0.90 |
+| implant over TLS 1.3 (no certificate visible): 300 s ±10 % | 37.6 min | suspicious 0.70 |
+| slow exfiltration, ~1 MB/min to a rare storage host | 76.7 min | suspicious 0.75 |
+| a server whose certificate is on the IOC list | first connection | malicious 0.95 |
+| unregistered desktop calling a public AI API, ~15 MB an hour | 0.7 min after it starts; upload at 0.70 | suspicious 0.70 |
+| registered AI system calling a provider outside its approval | first connection | suspicious 0.55 |
+| benign: every host's vendor beacons, file-share uploads, registered / approved AI use | — | nothing |
+| benign: a trader's browser tab polling a niche site every 30 s | yes | suspicious 0.60 — the honest false-positive class |
+
+Every gated scenario was found in all of 12 random worlds, with no `malicious` verdict and no
+containment proposal on a benign host. Reported but not gated:
+- C2 behind a name every host already uses is hidden by prevalence;
+- a single long-held connection makes no new handshakes;
+- a beacon with ±60 % jitter is caught in 5 of 12 worlds, late.
+
+Sample data (`ingest/fixtures/ndr/`, invented values, a 30-minute slice of the same world): the
+same connections as Zeek (`zeek_tls.sample.jsonl`) and Suricata (`suricata_eve.sample.jsonl`),
+the TLS IOC list in both formats (`tls_ioc.sample.jsonl`, `sslbl.sample.csv`), and the AI
+register (`ai_register.sample.csv`). Run `AEGIS_SOURCES=ndr
+NDR_EVENT_FILE=aegis/ingest/fixtures/ndr/zeek_tls.sample.jsonl
+AEGIS_TLS_IOC_FILE=aegis/ingest/fixtures/ndr/sslbl.sample.csv
+AEGIS_AI_REGISTER=aegis/ingest/fixtures/ndr/ai_register.sample.csv
+AEGIS_SHADOW_AI_REGISTER=shadow_ai.json python -m aegis.service --once` and eight findings come
+out, two of them malicious, along with the register (`tests/test_ndr.py`). Regenerate the files
+with `--write-fixtures DIR`.
 
 ---
 
@@ -546,7 +631,9 @@ failure and then one summary per minute.
 | `aegis.finetune.gate` | fine-tuned adapter on the same held-out set + agentic (13) and endpoint (8) chains tracked | ≤ 5 misses, 0 leaks |
 | `aegis.eval.ai_red_team.run` | LLM-driven attacker with one adaptation step | 0 leaks, 0 evasion |
 | `aegis.eval.investigation_quality` | 6 scripted worlds with known ground truth: radius completeness and precision, plan coverage and minimality, HITL policy, loop shrink, twin effectiveness | 6/6 |
-| `aegis.eval.fault_injection` | 16 scenarios incl. the external edition with no dashboard | 16/16 |
+| `aegis.eval.fault_injection` | 18 scenarios incl. the external edition with no dashboard and the push receiver | 18/18 |
+| `aegis.eval.purple_team` | adaptive AI-agent attackers + customers, partner, proxy staff vs the real pipeline (mock Cloudflare, live enforcement) | gated campaigns detected and contained, zero collateral |
+| `aegis.eval.egress_bench` | a simulated office's TLS metadata: implants, exfiltration, known-bad certificate, shadow AI among every-host vendor beacons | 6/6 found as expected, no `malicious` or containment on benign hosts |
 | `aegis.eval.swarm_timing` | live latency and cost per mode | verdict < 60 s |
 | `pytest aegis/tests` | unit + integration | all green |
 | Governed job | historical + injection evals under ACPGuard | no verdict drift, no blocks |
@@ -567,6 +654,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | Approvals | `AEGIS_HITL_TRANSPORT`, `AEGIS_HITL_DIR`, `AEGIS_HITL_STATE`, `AEGIS_SLACK_WEBHOOK`, `AEGIS_SERVICENOW_*` |
 | Response | `AEGIS_ENFORCEMENT_MODE`, `AEGIS_PROTECTED_TARGETS`, `AEGIS_WAF_*`, `AEGIS_SOAR_*`, `AEGIS_RECEIPTS`, `AEGIS_RECEIPTS_PATH` |
 | Agentic attackers | `AEGIS_AUTO_BLOCK` (`off` · `shadow` · `live`), `AEGIS_AUTO_BLOCK_MIN_CONF`, `AEGIS_AUTO_BLOCK_TTL`, `AEGIS_AUTO_BLOCK_MAX_PER_HOUR`, `AEGIS_FP_ALLOW`, `AEGIS_ADAPTIVE_MIN_RETRIES`, `AEGIS_ADAPTIVE_MAX_RETRY_S`, `AEGIS_AUTH_BURST_MIN`, `AEGIS_AWS_WAF_RULE_GROUP`, `AEGIS_JA4_DB`, `AEGIS_TLS_SHARED_UAS`, `AEGIS_TLS_LIBRARY_IPS` |
+| Network sensor (NDR) | `NDR_EVENT_FILE`, `AEGIS_INTERNAL_NETS`, `AEGIS_TLS_IOC_FILE`, `AEGIS_AI_REGISTER`, `AEGIS_SHADOW_AI_REGISTER`, `AEGIS_AI_PROVIDERS_EXTRA`, `AEGIS_NDR_RARE_MAX_SRCS`, `AEGIS_NDR_BEACON_MIN_CONN`, `AEGIS_NDR_BEACON_MIN_SPAN_S`, `AEGIS_NDR_BEACON_MAX_JITTER`, `AEGIS_NDR_EXFIL_MIN_MB`, `AEGIS_NDR_EXFIL_WINDOW_S`, `AEGIS_NDR_EXFIL_RATIO`, `AEGIS_NDR_AI_UPLOAD_MB`, `AEGIS_NDR_ALLOW_DOMAINS`, `AEGIS_NDR_ALLOW_HOSTS` |
 | BOLA | `AEGIS_OWNERSHIP_FILE`, `AEGIS_OWNERSHIP_URL`, `AEGIS_OWNERSHIP_TOKEN`, `AEGIS_BOLA_WINDOW_S`, `AEGIS_BOLA_CROSS_MIN`, `AEGIS_BOLA_ATTEMPT_MIN`, `AEGIS_BOLA_DISTINCT_MIN`, `AEGIS_BOLA_EXEMPT_PRINCIPALS`, `AEGIS_APIGW_PRINCIPAL_FIELD`, `APIGW_EVENT_FILE`, `AEGIS_EVENTHUB_SOURCE` |
 | Intel | `AEGIS_CVE_INTEL`, `NVD_API_KEY`, `AEGIS_TI_CACHE`, `AEGIS_INTEL_MOCK`, `AEGIS_STACKS` |
 | ACP | `ACP_DASHBOARD_URL`, `ACP_API_KEY`, `ACP_GOVERN`, `ACP_AGENT_CODE`, `ACP_BU`, `ACP_RATE_LIMIT`, `AEGIS_PERSIST`, `AEGIS_RULE_FEED`, `AEGIS_ACP_MIN_SEVERITY`, `AEGIS_ACP_KINDS` |
@@ -580,8 +668,9 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 |---|---|
 | `service.py` | the long-running SOC process (`build_pipeline`, `run_cycle`, `--once`) |
 | `edition.py` | editions, defaults, contradiction checks |
-| `ingest/` | Sentinel, WAF, ACP consumers; push receiver (`http_push.py`), stream queue (`stream.py`), Event Hub reader (`eventhub.py`); checkpoint |
-| `agents/orchestrator/` | triage, specialist dispatch, voter, fast paths (control-plane, adaptive attacker, credential stuffing, BOLA, spoofed browser), swarm |
+| `ingest/` | Sentinel, WAF, API-gateway, network-sensor (`ndr.py`), ACP consumers; push receiver (`http_push.py`), stream queue (`stream.py`), Event Hub reader (`eventhub.py`); checkpoint |
+| `agents/orchestrator/` | triage, specialist dispatch, voter, fast paths (control-plane, adaptive attacker, credential stuffing, BOLA, spoofed browser, egress), swarm |
+| `agents/ndr/` | egress detector (beacons, exfiltration, certificate oddities), TLS IOC list (`tls_intel.py`), AI-service catalogue + register + discovered usage (`ai_usage.py`) |
 | `agents/orchestrator/walkers/` | campaign context, walkers, blast graph, mitigation planner, twin, containment loop, async investigator |
 | `agents/<domain>/` | perimeter, auth, edr, api_abuse (incl. `object_walk.py` BOLA detector, `ownership.py`), transaction, cloud_controlplane, dlp, email, mobile, wireless |
 | `agents/deception/` | honeytokens, per-stack canaries |
@@ -594,7 +683,7 @@ All run in `.github/workflows/aegis-ci.yml`. Live results: `aegis/eval/results/`
 | `persist/`, `evolve/`, `shadow/` | dashboard sink, rule feed, shadow report |
 | `dataset/`, `finetune/` | training data, QLoRA trainer, gate, retrain loop |
 | `meta_agent/` | proposals from eval failures |
-| `eval/` | every gate listed above, the purple-team benchmark (`purple_team/`), plus the corpora |
+| `eval/` | every gate listed above, the purple-team benchmark (`purple_team/`), the egress benchmark (`egress_bench.py`), plus the corpora |
 | `intel/`, `compliance/` | CERT-In draft, FS-ISAC STIX bundle, regulator report |
 | `healing/`, `mtd/`, `rl/`, `edge/` | self-healing pipeline, moving-target defense, RL research stack, Go data-plane skeleton |
 
@@ -636,4 +725,15 @@ Roadmap and decision log: `docs/plans/aegis-production-roadmap.md`.
   - Quiet requests can teach the model that a lie is normal. That costs detection, never
     collateral.
   - Only the JA4 client fingerprint (BSD-3) is used; JA4S/H/X are FoxIO-licensed and are not.
+- **Egress detection sees metadata from where the sensor sits.**
+  - TLS 1.3 hides the server certificate from a passive sensor, and ECH hides the SNI (the
+    destination becomes an IP).
+  - A TLS-inspecting proxy in front of the sensor hides everything behind it; feed the proxy's
+    own logs instead.
+  - An implant that holds one connection open makes no new handshakes.
+  - C2 behind a name every host uses is hidden by prevalence.
+  - Exfiltration to a sanctioned SaaS that many hosts use is a DLP / CASB question.
+  - Very jittery beacons are caught only sometimes.
+  - Zeek's x509 log carries SHA-256, so list a certificate by SHA-256 or add SHA-1 from
+    `files.log`.
 - RL (`rl/`) and MTD are research components, not on the verdict path.

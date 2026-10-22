@@ -29,7 +29,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 
 from .base import CONSUMED, AlertCheckpoint, BaseConsumer
 
@@ -172,9 +172,11 @@ class StreamConsumer(BaseConsumer):
     def fetch(self, **kwargs) -> Iterator[StreamItem]:
         yield from self.queue.drain(kwargs.get("max_items", self.max_items))
 
-    def normalize(self, item: StreamItem) -> Optional[dict]:
+    def normalize(self, item: StreamItem) -> Any:
         if _is_apigw(item):
             return self._apigw(item)
+        if _is_ndr(item):
+            return self._ndr(item)
         if item.passthrough:
             obj = json.loads(item.line)
             if not isinstance(obj, dict) or not obj.get("id"):
@@ -212,6 +214,35 @@ class StreamConsumer(BaseConsumer):
         if ts is not None:
             alert["ingest_lag_ms"] = max(0, int((item.received_at - ts) * 1000))
         return alert
+
+
+    def _ndr(self, item: StreamItem) -> Any:
+        """Network sensor events feed the egress detector; most produce no alert."""
+        from .ndr import normalize as ndr_normalize, shared_detector
+        try:
+            obj = json.loads(item.line)
+        except json.JSONDecodeError:
+            return None
+        ev = ndr_normalize(obj)
+        if ev is None:
+            return CONSUMED
+        alerts = shared_detector().observe(ev)
+        for alert in alerts:
+            alert["received_at"] = item.received_at
+            alert["ingest_source"] = item.source
+            ts = _vendor_ts(alert)
+            if ts is not None:
+                alert["ingest_lag_ms"] = max(0, int((item.received_at - ts) * 1000))
+        return alerts or CONSUMED
+
+
+def _is_ndr(item: StreamItem) -> bool:
+    if item.passthrough:
+        return False
+    if item.source.startswith("ndr"):
+        return True
+    head = item.line[:300]
+    return '"id.orig_h"' in head or ('"event_type"' in head and ('"tls"' in head or '"flow"' in head) and '"src_ip"' in head)
 
 
 def _is_apigw(item: StreamItem) -> bool:

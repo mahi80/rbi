@@ -11,6 +11,9 @@
     POST /ingest/apigw        API-gateway access logs (Azure APIM, AWS API Gateway, Kong, generic JSON),
                               NDJSON plain or gzip — fed to the object-walk (BOLA) detector; only its
                               alerts reach the orchestrator. ``?gateway=apim`` tags the source.
+    POST /ingest/ndr          network sensor logs (Zeek ssl / conn / x509 JSON, Suricata EVE tls / flow,
+                              generic flow JSON), NDJSON plain or gzip — fed to the egress detector
+                              (beacons, exfiltration, known-bad TLS, shadow AI). ``?sensor=zeek`` tags it.
     POST /ingest/alerts       already-normalised AEGIS alerts, one JSON object per line
                               (custom forwarders, the purple-team harness).
     GET  /ingest/blocklist    the active enforcement set (IPs, CIDRs, client fingerprints)
@@ -272,6 +275,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/ingest/apigw":
                 gw = (parse_qs(parts.query).get("gateway") or [""])[0].strip().lower()[:24]
                 status, out = srv.ingest_waf(body, f"apigw-{gw}" if gw else "apigw")
+            elif path == "/ingest/ndr":
+                sensor = (parse_qs(parts.query).get("sensor") or [""])[0].strip().lower()[:24]
+                status, out = srv.ingest_waf(body, f"ndr-{sensor}" if sensor else "ndr")
             elif path == "/ingest/alerts":
                 status, out = srv.ingest_alerts(body)
             else:

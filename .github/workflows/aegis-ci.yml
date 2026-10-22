@@ -57,12 +57,17 @@ jobs:
       - name: Purple-team gate (adaptive AI-agent attackers — detect / contain / zero collateral)
         run: python -m aegis.eval.purple_team --json purple-team.json
 
-      - name: Upload purple-team results
+      - name: Egress gate (network-sensor TLS — beacons / exfil / known-bad / shadow AI, zero containment on benign)
+        run: python -m aegis.eval.egress_bench --json egress-bench.json
+
+      - name: Upload purple-team and egress results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: purple-team-results
-          path: purple-team.json
+          path: |
+            purple-team.json
+            egress-bench.json
           if-no-files-found: ignore
 
       - name: Hypothesis property-based tests

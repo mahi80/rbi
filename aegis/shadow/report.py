@@ -34,11 +34,11 @@ except Exception:  # noqa: BLE001
     _ALWAYS_HITL_ACTIONS = frozenset({"block", "isolate", "lock_account", "revoke_sessions", "trigger_self_heal",
                                       "kill_process", "quarantine_file", "escalate_to_fraud_team", "hold",
                                       "block_export", "recall_message", "rotate_credential", "escalate_to_hr",
-                                      "snapshot_forensic"})
+                                      "snapshot_forensic", "block_egress"})
 
 #: the order the roadmap flips things live: lowest blast radius first
 FLIP_ORDER = ("throttle", "challenge", "monitor", "notify_user", "redact", "quarantine_message", "force_logout",
-              "block", "block_export", "lock_account", "revoke_sessions", "isolate", "kill_process")
+              "block", "block_egress", "block_export", "lock_account", "revoke_sessions", "isolate", "kill_process")
 
 
 @dataclass

@@ -1,7 +1,7 @@
 {
   "system": "AEGIS",
   "version": "0.1.0",
-  "generated_at": "2026-05-01T09:14:03Z",
+  "generated_at": "2026-10-22T15:46:36Z",
   "spec_url": "https://github.com/mahi80/rbi/tree/Agentic_Endpoint_AEGIS/aegis",
   "agents": [
     {
@@ -219,6 +219,7 @@
       "hitl_gated_actions": [],
       "always_hitl_actions": [
         "block",
+        "block_egress",
         "block_export",
         "escalate_to_fraud_team",
         "escalate_to_hr",
@@ -503,6 +504,7 @@
   ],
   "high_impact_actions": [
     "block",
+    "block_egress",
     "block_export",
     "escalate_to_fraud_team",
     "escalate_to_hr",
