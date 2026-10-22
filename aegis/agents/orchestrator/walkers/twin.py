@@ -209,9 +209,13 @@ def run_twin(alert: dict, chain: EvidenceChain, g: BlastGraph, *, llm: Any = Non
     ps = personas_via_llm(llm, chain, alert, personas, r) or persona_from_evidence(chain, alert, personas, r)
     plan = chain.metadata.get("mitigation_plan", {})
     pending = {e.strip() for st in plan.get("steps", []) for e in st.get("edge", "").split(";") if e.strip()}
-    # two runs: the world as it is (exposure), and with the pending plan steps holding (residual)
+    plan_targets = {str(st["target"]) for st in plan.get("steps", []) if st.get("action_type") in
+                    ("isolate", "block", "lock_account", "revoke_sessions", "kill_process", "rotate_credential", "hold", "block_export", "force_logout")}
+    # two runs: the world as it is (exposure), and with the pending plan executed as intended (residual):
+    # a containment step severs its target's outgoing edges; an edge-level step holds with p = 1 − skill/2
     rep = simulate(g, ps, rounds=rounds, seed=seed, max_seconds=max_seconds / 2, contained=contained)
-    with_plan = simulate(g, ps, rounds=rounds, seed=seed, max_seconds=max_seconds / 2, contained=contained, pending_cuts=pending) if pending else None
+    with_plan = (simulate(g, ps, rounds=rounds, seed=seed, max_seconds=max_seconds / 2, contained=(contained or set()) | plan_targets,
+                          pending_cuts=pending) if (pending or plan_targets) else None)
     d = rep.to_dict()
     if with_plan is not None:
         d["with_plan"] = {"crown_rate": with_plan.crown_rate(), "critical_hit": dict(sorted(with_plan.critical_hit.items(), key=lambda kv: -kv[1])[:5])}

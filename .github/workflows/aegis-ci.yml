@@ -48,6 +48,9 @@ jobs:
       - name: Adversarial AI red-team eval
         run: python -m aegis.eval.ai_red_team.run
 
+      - name: Investigation quality gate (walkers / planner / loop / twin)
+        run: python -m aegis.eval.investigation_quality
+
       - name: Hypothesis property-based tests
         run: |
           pip install hypothesis
