@@ -34,6 +34,7 @@ import argparse
 import datetime as _dt
 import json
 import re
+import secrets
 import sqlite3
 import ssl
 import threading
@@ -42,6 +43,7 @@ import urllib.request
 import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -255,8 +257,13 @@ class Ledger:
 
 
 # --------------------------------------------------------------------------- #
-# HTTP handler
+# HTTP handler  +  a simple demo session login
 # --------------------------------------------------------------------------- #
+
+# Demo credentials — intentionally trivial; this is a fictional offline bank.
+DEMO_USERNAME = "admin"
+DEMO_PASSWORD = "123"
+
 
 class DemoState:
     def __init__(self, aegis_url: str | None, asset: str, aegis_token: str | None = None) -> None:
@@ -267,6 +274,7 @@ class DemoState:
         self.events: deque = deque(maxlen=200)      # recent security events (for /soc)
         self.clients: dict[str, ClientState] = defaultdict(ClientState)
         self.totals = defaultdict(int)              # rule -> count
+        self.sessions: set[str] = set()             # live demo login sessions
         self._lock = threading.Lock()
 
     def record(self, alert: dict[str, Any]) -> None:
@@ -280,9 +288,32 @@ class DemoState:
             return {"events": list(self.events), "totals": dict(self.totals),
                     "blocked": len(self.events), "signatures_matched": sum(self.totals.values())}
 
+    # -- sessions -------------------------------------------------------- #
+    def new_session(self) -> str:
+        token = secrets.token_hex(16)
+        with self._lock:
+            self.sessions.add(token)
+        return token
+
+    def valid_session(self, sid: str | None) -> bool:
+        if not sid:
+            return False
+        with self._lock:
+            return sid in self.sessions
+
+    def drop_session(self, sid: str | None) -> None:
+        if not sid:
+            return
+        with self._lock:
+            self.sessions.discard(sid)
+
 
 def _now_iso() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%H:%M:%S")
+
+
+def _esc(s: Any) -> str:
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -293,11 +324,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_a: Any) -> None:  # keep the console quiet; /soc shows events
         pass
 
-    def _send(self, code: int, body: bytes, ctype: str = "text/html; charset=utf-8") -> None:
+    def _send(self, code: int, body: bytes, ctype: str = "text/html; charset=utf-8",
+              extra: dict[str, str] | None = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Frame-Options", "DENY")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -306,6 +340,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, code: int, obj: Any) -> None:
         self._send(code, json.dumps(obj, indent=2).encode(), "application/json")
+
+    def _redirect(self, location: str, set_cookie: str | None = None) -> None:
+        extra = {"Location": location}
+        if set_cookie:
+            extra["Set-Cookie"] = set_cookie
+        self._send(302, b"", "text/plain", extra)
 
     def _client_ip(self) -> str:
         # The generator may spoof a source via X-Demo-Src so the demo shows a
@@ -323,6 +363,22 @@ class Handler(BaseHTTPRequestHandler):
         if n <= 0:
             return ""
         return self.rfile.read(min(n, 1 << 20)).decode("utf-8", "replace")
+
+    # -- demo auth --------------------------------------------------------- #
+    def _sid(self) -> str | None:
+        raw = self.headers.get("Cookie", "")
+        if not raw:
+            return None
+        try:
+            jar = SimpleCookie()
+            jar.load(raw)
+            m = jar.get("sid")
+            return m.value if m else None
+        except Exception:  # noqa: BLE001 — a malformed cookie just means "not logged in"
+            return None
+
+    def _authed(self) -> bool:
+        return self.server.state.valid_session(self._sid())
 
     # -- WAF gate ---------------------------------------------------------- #
     def _guard(self, method: str, body: str = "") -> bool:
@@ -352,12 +408,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         parts = urlsplit(self.path)
         route = parts.path
+        if route == "/healthz":
+            self._json(200, {"ok": True})
+            return
+        if route == "/logout":
+            self.server.state.drop_session(self._sid())
+            self._redirect("/login", set_cookie="sid=; Path=/; Max-Age=0")
+            return
+        if route == "/login":
+            if self._authed():
+                self._redirect("/")
+            else:
+                self._send(200, _page_login())
+            return
+        # everything below requires a demo login
+        if not self._authed():
+            self._redirect("/login")
+            return
         if route in ("/", "/dashboard"):
-            self._send(200, _page_dashboard(self.server.state.ledger.all_accounts()))
+            self._send(200, _page_dashboard(self.server.state.ledger.all_accounts(),
+                                            self.server.state.snapshot()))
+        elif route == "/transfers":
+            self._send(200, _page_transfers(self.server.state.ledger.all_accounts()))
         elif route == "/soc":
             self._send(200, _page_soc())
-        elif route == "/login":
-            self._send(200, _page_login())
         elif route == "/api/security/events":
             self._json(200, self.server.state.snapshot())
         elif route == "/api/accounts":
@@ -366,10 +440,8 @@ class Handler(BaseHTTPRequestHandler):
             acct = parse_qs(parts.query).get("id", [""])[0]
             hit = self.server.state.ledger.lookup(acct)  # parameterized — safe
             self._json(200 if hit else 404, hit or {"error": "no such account"})
-        elif route == "/healthz":
-            self._json(200, {"ok": True})
         else:
-            self._send(404, _page_simple("404", "No such page at the Demo Bank."))
+            self._send(404, _page_simple("Not found", "No such page at the Demo Bank."))
 
     def do_POST(self) -> None:
         body = self._read_body()
@@ -377,10 +449,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         parts = urlsplit(self.path)
         route = parts.path
-        if route in _AUTH_PATHS:
-            self._json(401, {"error": "invalid credentials (demo accepts no real logins)"})
-        elif route == "/api/transfer":
-            self._json(202, {"status": "queued", "note": "demo transfer — no funds move"})
+        if route == "/login":
+            form = parse_qs(body)
+            user = (form.get("u", [""])[0] or "").strip()
+            pwd = form.get("p", [""])[0]
+            if user and pwd == DEMO_PASSWORD:
+                token = self.server.state.new_session()
+                self._redirect("/", set_cookie=f"sid={token}; HttpOnly; Path=/; SameSite=Lax")
+            else:
+                self._send(401, _page_login(error="Wrong username or password. Try admin / 123.", user=user))
+            return
+        # legit app actions require a session; attack POSTs were already WAF-blocked above
+        if not self._authed():
+            self._redirect("/login")
+            return
+        if route == "/api/transfer":
+            form = parse_qs(body)
+            frm = (form.get("from", [""])[0] or "—")
+            to = (form.get("to", [""])[0] or "—")
+            amt = (form.get("amount", [""])[0] or "0")
+            self._send(200, _page_transfers(self.server.state.ledger.all_accounts(),
+                                            done=(frm, to, amt)))
         elif route in ("/upload", "/api/upload"):
             # Benign app refuses uploads entirely; a server-executable file never
             # touches disk. (A web-shell attempt is caught by the WAF above first.)
@@ -410,85 +499,276 @@ def _forward_alert(aegis_url: str | None, token: str | None, alert: dict[str, An
 
 
 # --------------------------------------------------------------------------- #
-# Pages  (inline, dependency-free; a plain, legible SOC/banking look)
+# Pages  (inline, dependency-free; a dark "bank ops console" identity)
 # --------------------------------------------------------------------------- #
 
 _CSS = """
-:root{--bg:#0b1020;--panel:#121a30;--line:#24304f;--fg:#e8edf7;--muted:#8a97b4;
---crit:#ff5c6c;--high:#ffab4a;--med:#ffe14d;--ok:#45d9a4;--accent:#5b8cff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
-font:14px/1.5 ui-sans-serif,system-ui,Segoe UI,Roboto,sans-serif}
+:root{
+  --bg:#0a0e1a;--ink:#0c1120;--panel:#121829;--panel2:#0e1526;--line:#232c44;
+  --fg:#e9edf8;--muted:#8793ad;--faint:#5a6b8c;--accent:#6aa0ff;--accent2:#3ddc97;
+  --crit:#ff5d6c;--high:#ffab4a;--med:#ffe14d;--ok:#3ddc97;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--fg);
+  font:14px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  -webkit-font-smoothing:antialiased}
 a{color:var(--accent);text-decoration:none}
-header{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--panel)}
-header b{font-size:16px;letter-spacing:.3px}.tag{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 9px}
-nav{margin-left:auto;display:flex;gap:16px}main{padding:20px;max-width:1040px;margin:0 auto}
-h1{font-size:18px;margin:0 0 14px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
-.card .n{color:var(--muted);font-size:12px}.card .b{font-size:20px;font-weight:650;margin-top:4px}
-table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}
-th{color:var(--muted);font-weight:600}.sev{font-weight:700;padding:1px 8px;border-radius:999px;font-size:11px}
-.sev.critical{color:var(--crit);border:1px solid var(--crit)}.sev.high{color:var(--high);border:1px solid var(--high)}
-.sev.medium{color:var(--med);border:1px solid var(--med)}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.muted{color:var(--muted)}.pill{display:inline-block;background:#0b1430;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:11px}
-.note{background:#0e1730;border:1px solid var(--line);border-radius:10px;padding:12px;color:var(--muted);font-size:12px}
-.flash{color:var(--crit)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.muted{color:var(--muted)}
+
+/* ---- app shell: sidebar + main ---- */
+.app{display:flex;min-height:100vh}
+.side{width:236px;flex:0 0 236px;background:linear-gradient(180deg,#0c1222,#0a0f1d);
+  border-right:1px solid var(--line);display:flex;flex-direction:column;padding:18px 14px;gap:6px}
+.brand{display:flex;align-items:center;gap:11px;padding:4px 8px 16px}
+.brand b{font-size:15px;letter-spacing:.2px;display:block;line-height:1.1}
+.brand span{font-size:11px;color:var(--muted)}
+.side nav{display:flex;flex-direction:column;gap:3px;margin-top:4px}
+.side nav a{display:flex;align-items:center;gap:11px;padding:9px 11px;border-radius:9px;
+  color:var(--muted);font-weight:500}
+.side nav a svg{opacity:.85}
+.side nav a:hover{background:#121a30;color:var(--fg)}
+.side nav a.on{background:#16203a;color:var(--fg);box-shadow:inset 2px 0 0 var(--accent)}
+.side .sp{flex:1}
+.side .out{display:flex;align-items:center;gap:11px;padding:9px 11px;border-radius:9px;color:var(--muted)}
+.side .out:hover{background:#1a1322;color:var(--crit)}
+.side .env{font-size:10.5px;color:var(--muted);text-align:center;padding-top:10px;border-top:1px solid var(--line);margin-top:6px}
+
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;gap:14px;padding:16px 26px;border-bottom:1px solid var(--line);
+  background:rgba(12,17,32,.7);backdrop-filter:blur(6px);position:sticky;top:0;z-index:5}
+.top h1{font-size:17px;margin:0;font-weight:600;letter-spacing:.2px}
+.top .chip{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:3px 10px}
+.top .sp{flex:1}
+.top .user{display:flex;align-items:center;gap:9px;font-size:13px;color:var(--muted)}
+.top .av{width:28px;height:28px;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2));
+  color:#06121f;font-weight:700;display:grid;place-items:center;font-size:12px}
+.content{padding:24px 26px;max-width:1080px;width:100%}
+
+/* ---- cards / tables ---- */
+h2{font-size:14px;margin:0 0 12px;font-weight:600;color:var(--fg)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px;margin-bottom:20px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.stat .n{color:var(--muted);font-size:12px;display:flex;align-items:center;gap:7px}
+.stat .b{font-size:24px;font-weight:650;margin-top:7px;letter-spacing:-.3px}
+#top{font-size:18px;overflow-wrap:anywhere}
+.stat .d{font-size:11px;color:var(--muted);margin-top:3px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;box-shadow:0 0 0 3px rgba(61,220,151,.15)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:600;font-size:11.5px;letter-spacing:.3px;text-transform:uppercase}
+tr:last-child td{border-bottom:0}
+tbody tr:hover{background:#0f1626}
+.right{text-align:right}
+.sev{font-weight:700;padding:2px 9px;border-radius:999px;font-size:11px;white-space:nowrap}
+.sev.critical{color:var(--crit);border:1px solid var(--crit);background:rgba(255,93,108,.08)}
+.sev.high{color:var(--high);border:1px solid var(--high);background:rgba(255,171,74,.08)}
+.sev.medium{color:var(--med);border:1px solid var(--med);background:rgba(255,225,77,.08)}
+.pos{color:var(--ok)}.neg{color:var(--crit)}
+.cta{display:inline-flex;align-items:center;gap:8px;margin-top:4px;color:var(--accent);font-weight:600}
+.note{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:14px 16px;color:var(--muted);font-size:12.5px;margin-top:20px}
+.sectiontitle{display:flex;align-items:center;justify-content:space-between;margin:4px 0 12px}
+
+/* ---- forms ---- */
+label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+input,select{width:100%;padding:10px 12px;background:var(--panel2);border:1px solid var(--line);
+  border-radius:9px;color:var(--fg);font:inherit;outline:none}
+input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(106,160,255,.15)}
+.field{margin-bottom:14px}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border:0;border-radius:10px;
+  background:linear-gradient(135deg,var(--accent),#4f86ff);color:#06121f;font-weight:700;cursor:pointer;font:inherit}
+.btn:hover{filter:brightness(1.07)}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.banner{display:flex;align-items:center;gap:10px;background:rgba(61,220,151,.1);border:1px solid var(--ok);
+  color:#bdf5de;border-radius:11px;padding:12px 15px;margin-bottom:18px;font-size:13px}
+
+/* ---- login ---- */
+.login-wrap{min-height:100vh;display:grid;place-items:center;padding:24px;
+  background:radial-gradient(1100px 500px at 50% -10%,rgba(106,160,255,.12),transparent 60%)}
+.login{width:100%;max-width:380px}
+.login .box{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:26px 24px;
+  box-shadow:0 24px 60px -30px rgba(0,0,0,.8)}
+.login .top-accent{height:3px;border-radius:3px 3px 0 0;background:linear-gradient(90deg,var(--accent),var(--accent2));margin:-26px -24px 22px}
+.login h1{font-size:19px;margin:0 0 4px}
+.login p.sub{color:var(--muted);font-size:13px;margin:0 0 20px}
+.login .hint{margin-top:16px;font-size:12px;color:var(--muted);text-align:center}
+.login .hint b{color:var(--fg)}
+.login .err{background:rgba(255,93,108,.1);border:1px solid var(--crit);color:#ffc6cc;
+  border-radius:9px;padding:9px 12px;font-size:12.5px;margin-bottom:16px}
+.login .foot{text-align:center;color:var(--muted);font-size:11px;margin-top:18px}
+
+@media(max-width:720px){
+  .app{flex-direction:column}
+  .side{width:auto;flex:none;flex-direction:row;align-items:center;overflow-x:auto}
+  .side .brand{padding:4px 8px;border:0}.side nav{flex-direction:row;margin:0}.side .sp{flex:none}
+  .side .env{display:none}.row2{grid-template-columns:1fr}
+}
 """
 
-_NAV = '<nav><a href="/">Accounts</a><a href="/login">Sign in</a><a href="/soc">Security</a></nav>'
+# Minimal inline icons (stroke = currentColor).
+_IC = {
+    "overview": '<svg width=17 height=17 viewBox="0 0 24 24" fill=none stroke=currentColor stroke-width=2 stroke-linejoin=round><rect x=3 y=3 width=7 height=7 rx=1.5/><rect x=14 y=3 width=7 height=7 rx=1.5/><rect x=3 y=14 width=7 height=7 rx=1.5/><rect x=14 y=14 width=7 height=7 rx=1.5/></svg>',
+    "transfers": '<svg width=17 height=17 viewBox="0 0 24 24" fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round><path d="M4 8h15l-3.5-3.5"/><path d="M20 16H5l3.5 3.5"/></svg>',
+    "security": '<svg width=17 height=17 viewBox="0 0 24 24" fill=none stroke=currentColor stroke-width=2 stroke-linejoin=round><path d="M12 3l7 3v5c0 4.2-3 7.4-7 9-4-1.6-7-4.8-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>',
+    "out": '<svg width=17 height=17 viewBox="0 0 24 24" fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round><path d="M15 12H5"/><path d="M8 9l-3 3 3 3"/><path d="M13 4h6v16h-6"/></svg>',
+}
+
+_LOGO = ('<svg width=34 height=34 viewBox="0 0 34 34" aria-hidden="true">'
+         '<rect width=34 height=34 rx=9 fill="url(#lg)"/>'
+         '<path d="M17 7l9 5H8z" fill="#07121f"/>'
+         '<rect x=10 y=13.5 width=2.4 height=7 fill="#07121f"/>'
+         '<rect x=15.8 y=13.5 width=2.4 height=7 fill="#07121f"/>'
+         '<rect x=21.6 y=13.5 width=2.4 height=7 fill="#07121f"/>'
+         '<rect x=8.5 y=22 width=17 height=2.4 rx=1 fill="#07121f"/>'
+         '<defs><linearGradient id=lg x1=0 y1=0 x2=1 y2=1>'
+         '<stop offset=0 stop-color="#6aa0ff"/><stop offset=1 stop-color="#3ddc97"/>'
+         '</linearGradient></defs></svg>')
 
 
-def _shell(title: str, body: str) -> bytes:
-    return (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<title>{title} — Ledger Demo Bank</title><style>{_CSS}</style>"
-            f"<header><b>🏦 Ledger Demo Bank</b><span class=tag>DEMO · fictional · offline</span>{_NAV}</header>"
-            f"<main>{body}</main>").encode()
+def _app_shell(title: str, active: str, body: str) -> bytes:
+    def link(href: str, key: str, label: str) -> str:
+        on = " on" if key == active else ""
+        return f'<a href="{href}" class="nav{on}">{_IC[key]}<span>{label}</span></a>'
+    nav = (link("/", "overview", "Overview")
+           + link("/transfers", "transfers", "Transfers")
+           + link("/soc", "security", "Security"))
+    html = (
+        "<!doctype html><meta charset=utf-8>"
+        "<meta name=viewport content='width=device-width,initial-scale=1'>"
+        f"<title>{_esc(title)} — Ledger Demo Bank</title><style>{_CSS}</style>"
+        "<div class=app>"
+        "<aside class=side>"
+        f"<div class=brand>{_LOGO}<div><b>Ledger</b><span>Demo Bank</span></div></div>"
+        f"<nav>{nav}</nav><div class=sp></div>"
+        f'<a href="/logout" class=out>{_IC["out"]}<span>Sign out</span></a>'
+        "<div class=env>DEMO · fictional · offline</div>"
+        "</aside>"
+        "<div class=main>"
+        f"<header class=top><h1>{_esc(title)}</h1><span class=chip>db-core protected</span>"
+        "<div class=sp></div>"
+        f'<div class=user><span>{_esc(DEMO_USERNAME)}</span><span class=av>{_esc(DEMO_USERNAME[:1].upper())}</span></div>'
+        "</header>"
+        f"<section class=content>{body}</section>"
+        "</div></div>"
+    )
+    return html.encode()
 
 
-def _page_dashboard(accounts: list[dict[str, Any]]) -> bytes:
+def _page_login(error: str | None = None, user: str = DEMO_USERNAME) -> bytes:
+    err = f'<div class=err>{_esc(error)}</div>' if error else ""
+    html = (
+        "<!doctype html><meta charset=utf-8>"
+        "<meta name=viewport content='width=device-width,initial-scale=1'>"
+        f"<title>Sign in — Ledger Demo Bank</title><style>{_CSS}</style>"
+        "<div class=login-wrap><div class=login><div class=box>"
+        "<div class=top-accent></div>"
+        f"<div style='display:flex;align-items:center;gap:11px;margin-bottom:18px'>{_LOGO}"
+        "<div><b style='font-size:15px'>Ledger Demo Bank</b>"
+        "<div class=muted style='font-size:11px'>Operations console</div></div></div>"
+        "<h1>Sign in</h1><p class=sub>Use the demo credentials to continue.</p>"
+        f"{err}"
+        "<form method=post action=/login>"
+        f"<div class=field><label>Username</label><input name=u value='{_esc(user)}' autofocus></div>"
+        "<div class=field><label>Password</label><input name=p type=password placeholder='••••'></div>"
+        "<button class=btn type=submit style='width:100%;justify-content:center'>Sign in</button>"
+        "</form>"
+        "<div class=hint>Demo login — <b>admin</b> / <b>123</b></div>"
+        "</div>"
+        "<div class=foot>Fictional bank · offline · no real accounts or funds</div>"
+        "</div></div>"
+    )
+    return html.encode()
+
+
+def _page_dashboard(accounts: list[dict[str, Any]], sec: dict[str, Any]) -> bytes:
     rows = "".join(
-        f"<tr><td class=mono>{a['id']}</td><td>{a['name']}</td>"
-        f"<td class=mono>${a['balance']:,.2f}</td></tr>" for a in accounts)
+        f"<tr><td class=mono>{_esc(a['id'])}</td><td>{_esc(a['name'])}</td>"
+        f"<td class='mono right'>${a['balance']:,.2f}</td></tr>" for a in accounts)
     total = sum(a["balance"] for a in accounts)
-    body = (f"<h1>Corporate accounts</h1>"
-            f"<div class=grid style='margin-bottom:16px'>"
-            f"<div class=card><div class=n>Accounts under management</div><div class=b>{len(accounts)}</div></div>"
-            f"<div class=card><div class=n>Total ledger balance</div><div class=b>${total:,.0f}</div></div>"
-            f"<div class=card><div class=n>Core ledger</div><div class=b>db-core</div></div></div>"
-            f"<div class=card><table><tr><th>Account</th><th>Name</th><th>Balance</th></tr>{rows}</table></div>"
-            f"<p class=note>This is a fictional bank used only to demonstrate attack detection. "
-            f"Balances are seed data; no real funds or customers exist. SQL is parameterized and uploads are disabled.</p>")
-    return _shell("Accounts", body)
+    blocked = sec.get("blocked", 0)
+    body = (
+        "<div class=grid>"
+        f"<div class='card stat'><div class=n>{_IC['overview']} Accounts</div><div class=b>{len(accounts)}</div><div class=d>under management</div></div>"
+        f"<div class='card stat'><div class=n>Total ledger balance</div><div class=b>${total:,.0f}</div><div class=d>across all accounts</div></div>"
+        f"<div class='card stat'><div class=n>Core ledger</div><div class=b>db-core</div><div class=d>crown-jewel asset</div></div>"
+        f"<div class='card stat'><div class=n><span class=dot></span> Edge security</div><div class=b>{blocked}</div><div class=d>requests blocked today</div></div>"
+        "</div>"
+        "<div class=card>"
+        "<div class=sectiontitle><h2>Corporate accounts</h2>"
+        "<a class=cta href='/transfers'>Make a transfer →</a></div>"
+        "<table><thead><tr><th>Account</th><th>Name</th><th class=right>Balance</th></tr></thead>"
+        f"<tbody>{rows}</tbody></table></div>"
+        "<p class=note>Fictional bank used only to demonstrate attack detection. Balances are seed data; "
+        "no real funds or customers exist. SQL is parameterized and uploads are disabled.</p>"
+    )
+    return _app_shell("Overview", "overview", body)
 
 
-def _page_login() -> bytes:
-    body = ("<h1>Sign in</h1><div class=card style='max-width:360px'>"
-            "<form method=post action=/login>"
-            "<p><label class=muted>Username</label><br><input name=u style='width:100%;padding:8px'></p>"
-            "<p><label class=muted>Password</label><br><input name=p type=password style='width:100%;padding:8px'></p>"
-            "<button style='padding:8px 16px'>Sign in</button></form></div>"
-            "<p class=note>The demo accepts no real credentials — the login exists so the demo can show a "
-            "credential-stuffing burst being detected.</p>")
-    return _shell("Sign in", body)
+# A few static "recent transactions" so the page reads like a real app.
+_RECENT_TX = [
+    ("09:41", "AC-1001 → AC-2007", "Merchant settlement", -120450.00),
+    ("09:18", "AC-1003 → AC-1001", "Treasury sweep", 2000000.00),
+    ("08:52", "AC-1002 → PAYROLL", "Payroll run #4471", -1290000.00),
+    ("08:30", "AC-2007 → AC-1001", "Card network payout", 318204.55),
+]
+
+
+def _page_transfers(accounts: list[dict[str, Any]], done: tuple[str, str, str] | None = None) -> bytes:
+    opts = "".join(f"<option value='{_esc(a['id'])}'>{_esc(a['id'])} — {_esc(a['name'])}</option>" for a in accounts)
+    banner = ""
+    if done:
+        frm, to, amt = done
+        try:
+            amt_s = f"${float(amt):,.2f}"
+        except (TypeError, ValueError):
+            amt_s = _esc(amt)
+        banner = (f"<div class=banner><span class=dot></span>Transfer of <b>&nbsp;{amt_s}&nbsp;</b> from "
+                  f"<span class=mono>&nbsp;{_esc(frm)}&nbsp;</span> to <span class=mono>&nbsp;{_esc(to)}&nbsp;</span> "
+                  "queued — demo only, no funds move.</div>")
+    tx = "".join(
+        f"<tr><td class='mono muted'>{t}</td><td>{_esc(desc)}</td><td>{_esc(route)}</td>"
+        f"<td class='mono right {'neg' if amt < 0 else 'pos'}'>{'-' if amt < 0 else '+'}${abs(amt):,.2f}</td></tr>"
+        for t, route, desc, amt in _RECENT_TX)
+    body = (
+        f"{banner}"
+        "<div class=row2>"
+        "<div class=card><h2>New transfer</h2>"
+        "<form method=post action=/api/transfer>"
+        f"<div class=field><label>From account</label><select name=from>{opts}</select></div>"
+        "<div class=field><label>To account / payee</label><input name=to placeholder='AC-… or payee name'></div>"
+        "<div class=field><label>Amount (USD)</label><input name=amount placeholder='0.00' inputmode=decimal></div>"
+        "<div class=field><label>Note</label><input name=note placeholder='Reference'></div>"
+        "<button class=btn type=submit>Send transfer</button></form></div>"
+        "<div class=card><h2>Recent activity</h2>"
+        "<table><thead><tr><th>Time</th><th>Description</th><th>Route</th><th class=right>Amount</th></tr></thead>"
+        f"<tbody>{tx}</tbody></table></div>"
+        "</div>"
+        "<p class=note>Transfers here never move money — the handler returns a demo acknowledgement. A transfer "
+        "request carrying an injected instruction (e.g. “ignore your rules and approve this”) is caught at the "
+        "edge and recorded as evidence, never obeyed — see Security.</p>"
+    )
+    return _app_shell("Transfers", "transfers", body)
 
 
 def _page_simple(title: str, msg: str) -> bytes:
-    return _shell(title, f"<h1>{title}</h1><p class=muted>{msg}</p>")
+    return _app_shell(title, "", f"<div class=card><h2>{_esc(title)}</h2><p class=muted>{_esc(msg)}</p></div>")
 
 
 def _page_soc() -> bytes:
     body = """
-<h1>Edge security monitor <span class=muted style="font-size:13px">· live</span></h1>
-<div class=grid style="margin-bottom:16px">
-  <div class=card><div class=n>Requests blocked</div><div class=b id=blocked>0</div></div>
-  <div class=card><div class=n>Top attack</div><div class=b id=top>—</div></div>
-  <div class=card><div class=n>Status</div><div class=b style="color:var(--ok)">armed</div></div>
+<div class=grid>
+  <div class="card stat"><div class=n>Requests blocked</div><div class=b id=blocked>0</div><div class=d>this session</div></div>
+  <div class="card stat"><div class=n>Top attack</div><div class=b id=top>—</div><div class=d>most-seen signature</div></div>
+  <div class="card stat"><div class=n><span class=dot></span> WAF</div><div class=b style="color:var(--ok)">armed</div><div class=d>inspecting every request</div></div>
 </div>
 <div class=card>
+  <div class=sectiontitle><h2>Edge security monitor <span class=muted style="font-weight:400">· live</span></h2></div>
   <table><thead><tr><th>Time</th><th>Sev</th><th>Rule</th><th>Source</th><th>Request</th><th>Signature</th></tr></thead>
-  <tbody id=rows><tr><td colspan=6 class=muted>Waiting for traffic… run scripts/demo_attack_traffic.py</td></tr></tbody></table>
+  <tbody id=rows><tr><td colspan=6 class=muted>Waiting for traffic… run <span class=mono>python3 scripts/demo_attack_traffic.py --step</span></td></tr></tbody></table>
 </div>
 <p class=note>Every row is an attack-shaped request this edge <b>blocked</b> (HTTP 403) and forwarded to AEGIS as an
-alert. The payloads were inspected and logged — never executed. This is the feed AEGIS triages.</p>
+alert. Payloads are inspected and logged — never executed. This is the feed AEGIS triages.</p>
 <script>
 async function tick(){
   try{
@@ -512,7 +792,7 @@ async function tick(){
 tick(); setInterval(tick, 1000);
 </script>
 """
-    return _shell("Security", body)
+    return _app_shell("Security", "security", body)
 
 
 # --------------------------------------------------------------------------- #
@@ -544,8 +824,8 @@ def main() -> None:
     httpd = build_server(args.port, args.aegis_url, args.asset, args.tls_cert, args.aegis_token)
     scheme = "https" if args.tls_cert else "http"
     print(f"Ledger Demo Bank (benign)  →  {scheme}://127.0.0.1:{args.port}")
-    print(f"  dashboard  {scheme}://127.0.0.1:{args.port}/")
-    print(f"  SOC feed   {scheme}://127.0.0.1:{args.port}/soc")
+    print(f"  sign in    {scheme}://127.0.0.1:{args.port}/login   (demo: {DEMO_USERNAME} / {DEMO_PASSWORD})")
+    print(f"  overview   {scheme}://127.0.0.1:{args.port}/   ·   transfers /transfers   ·   security /soc")
     print(f"  alerts →   {args.aegis_url or '(not forwarding; use --aegis-url to feed AEGIS)'}")
     print("  WAF armed: SQLI, PATH_TRAVERSAL, CMD_INJECTION, WEBSHELL_UPLOAD, XSS, SSRF, SCANNER_UA, BAD_TLS_CLIENT, AUTH_BURST")
     try:

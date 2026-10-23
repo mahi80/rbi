@@ -43,7 +43,7 @@ The point of the demo is detection and response, so the target is built to be th
 AEGIS_EDITION=soc AEGIS_SWARM=1 \
 AEGIS_INGEST_HTTP=1 AEGIS_INGEST_BIND=127.0.0.1:8787 \
 AEGIS_ENFORCEMENT_MODE=shadow AEGIS_WAF_VENDOR=mock AEGIS_SOAR_VENDOR=mock \
-python -m aegis.service --interval 10
+python3 -m aegis.service --interval 10
 ```
 
 The receiver accepts the target's normalized alerts on `POST /ingest/alerts`. On
@@ -53,13 +53,23 @@ the same value to the target with `--aegis-token`.
 ### Terminal 2 — the benign target, forwarding to AEGIS
 
 ```bash
-python scripts/demo_target.py --aegis-url http://127.0.0.1:8787/ingest/alerts
-# dashboard  http://127.0.0.1:8800/         (fictional accounts; db-core is the crown jewel)
-# SOC feed   http://127.0.0.1:8800/soc      (live: every blocked request, newest first)
+python3 scripts/demo_target.py --aegis-url http://127.0.0.1:8787/ingest/alerts
 ```
 
-Open `http://127.0.0.1:8800/soc` on screen — it is the "WAF console" that lights
-up as the attack runs, and it is honest about what it is (a demo edge).
+Then open `http://127.0.0.1:8800/` and **sign in with `admin` / `123`**. It's a
+small ops console:
+
+| Page | URL | What it shows |
+|---|---|---|
+| **Overview** | `/` | fictional corporate accounts; `db-core` is the crown-jewel ledger |
+| **Transfers** | `/transfers` | a transfer form + recent activity (never moves money) |
+| **Security** | `/soc` | the live WAF monitor — every blocked request, newest first |
+
+Keep **Security** (`/soc`) on screen during the attack — it lights up as each
+request is blocked, and it's honest about what it is (a demo edge).
+
+> All commands use `python3`; on a machine where `python` already means Python 3
+> you can drop the `3`. Run them from the repo root (the folder with `aegis/`).
 
 ### Terminal 3 — the console (optional, for the full AEGIS story)
 
@@ -70,7 +80,7 @@ backend, or `scripts/soc_demo.py` for the offline scripted view) exactly as in
 ### Then: launch the attack
 
 ```bash
-python scripts/demo_attack_traffic.py --step     # Enter per stage — best for a live walk-through
+python3 scripts/demo_attack_traffic.py --step    # Enter per stage — best for a live walk-through
 #                                      --pace 2   # hands-free, 2s between stages
 ```
 

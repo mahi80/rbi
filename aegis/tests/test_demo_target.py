@@ -130,3 +130,78 @@ def test_generator_webshell_payload_is_an_inert_marker():
 
 def test_attacker_ip_is_non_routable_test_net():
     assert A.ATTACKER_IP.startswith("203.0.113.")  # RFC 5737 TEST-NET-3
+
+
+# --- the demo login flow (live localhost server, ephemeral port) ----------- #
+
+import threading  # noqa: E402
+import urllib.error  # noqa: E402
+import urllib.request  # noqa: E402
+import contextlib  # noqa: E402
+
+
+@contextlib.contextmanager
+def _server():
+    httpd = T.build_server(0, None, "web-edge-01", None)   # port 0 → ephemeral
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        yield base
+    finally:
+        httpd.shutdown()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a):  # don't follow — we want to see the 302 itself
+        return None
+
+
+def _open(base, path, data=None, cookie=None, follow=False):
+    opener = urllib.request.build_opener(*( [] if follow else [_NoRedirect]))
+    req = urllib.request.Request(base + path, data=data)
+    if cookie:
+        req.add_header("Cookie", cookie)
+    try:
+        r = opener.open(req, timeout=5)
+        return r.status, r.read().decode(), r.headers
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(), e.headers
+
+
+def test_protected_pages_redirect_to_login_when_unauthenticated():
+    with _server() as base:
+        for path in ("/", "/transfers", "/soc", "/api/accounts"):
+            code, _, hdr = _open(base, path)
+            assert code == 302 and hdr.get("Location") == "/login", path
+
+
+def test_login_with_demo_creds_sets_session_and_opens_dashboard():
+    with _server() as base:
+        code, _, hdr = _open(base, "/login", data=b"u=admin&p=123")
+        assert code == 302 and hdr.get("Location") == "/"
+        sc = hdr.get("Set-Cookie", "")
+        assert "sid=" in sc and "HttpOnly" in sc
+        sid = sc.split("sid=")[1].split(";")[0]
+        code, body, _ = _open(base, "/", cookie=f"sid={sid}")
+        assert code == 200 and "Corporate accounts" in body
+
+
+def test_wrong_password_is_rejected():
+    with _server() as base:
+        code, body, _ = _open(base, "/login", data=b"u=admin&p=nope")
+        assert code == 401 and "Wrong username or password" in body
+
+
+def test_forged_session_cookie_is_not_accepted():
+    with _server() as base:
+        code, _, hdr = _open(base, "/", cookie="sid=deadbeefnotreal")
+        assert code == 302 and hdr.get("Location") == "/login"
+
+
+def test_transfer_action_returns_demo_banner_and_moves_no_money():
+    with _server() as base:
+        _, _, hdr = _open(base, "/login", data=b"u=admin&p=123")
+        sid = hdr["Set-Cookie"].split("sid=")[1].split(";")[0]
+        code, body, _ = _open(base, "/api/transfer",
+                              data=b"from=AC-1001&to=AC-2007&amount=50000", cookie=f"sid={sid}")
+        assert code == 200 and "queued" in body and "no funds move" in body
