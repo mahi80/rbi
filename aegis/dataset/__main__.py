@@ -131,9 +131,12 @@ def cmd_synth(args: argparse.Namespace) -> int:
     import hashlib
     from datetime import datetime
 
+    from .cve_calibration import calibration_from_env
     from .synth import LABEL_SOURCE, ORIGIN, SCHEMA_VERSION, generate
 
-    rows = generate(args.n, seed=args.seed, injection_pct=args.injection_pct, val_pct=args.val_pct, cve_pct=args.cve_pct)
+    cal = calibration_from_env(enabled=getattr(args, "cve_calibrate", False))
+    rows = generate(args.n, seed=args.seed, injection_pct=args.injection_pct, val_pct=args.val_pct,
+                    cve_pct=args.cve_pct, cve_calibration=cal)
     problems = _validate_sft_rows(rows)
     out = Path(args.out); (out / "sft").mkdir(parents=True, exist_ok=True)
     h = hashlib.sha256()
@@ -187,6 +190,7 @@ def cmd_build_public(args: argparse.Namespace) -> int:
     import hashlib
     from datetime import datetime
 
+    from .cve_calibration import calibration_from_env
     from .importers import build_mixed, fetch_corpora
     from .synth import SCHEMA_VERSION
 
@@ -199,8 +203,9 @@ def cmd_build_public(args: argparse.Namespace) -> int:
     for kv in (args.shares or "").split(","):
         if "=" in kv:
             k, v = kv.split("=", 1); shares[k.strip()] = int(v)
+    cal = calibration_from_env(enabled=getattr(args, "cve_calibrate", False))
     rows, stats = build_mixed(sigma_root=sigma, mordor_root=mordor, total=args.n, seed=args.seed, shares=shares or None,
-                              val_pct=args.val_pct, xsoar_pct=args.xsoar_pct)
+                              val_pct=args.val_pct, xsoar_pct=args.xsoar_pct, cve_calibration=cal)
     problems = _validate_sft_rows(rows)
     out = Path(args.out); (out / "sft").mkdir(parents=True, exist_ok=True)
     h = hashlib.sha256()
@@ -280,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     sy.add_argument("--injection-pct", type=int, default=15, help="share of injection rows (default 15)")
     sy.add_argument("--val-pct", type=int, default=15, help="validation share by fingerprint (default 15)")
     sy.add_argument("--cve-pct", type=int, default=35, help="share of exploit-relevant rows that carry CVE-shaped signals (default 35)")
+    sy.add_argument("--cve-calibrate", action="store_true", help="calibrate the CVE overlay to real KEV/NVD/EPSS distributions from the threat-intel cache (abstract stats only, no real ids)")
     sy.set_defaults(fn=cmd_synth)
 
     bp = sub.add_parser("build-public", help="realistic training set: SigmaHQ rules + OTRF Security-Datasets + synthetic + injection")
@@ -293,6 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     bp.add_argument("--shares", default="", help="override shares, e.g. sigma=60,mordor=5,synth=20,inject=15")
     bp.add_argument("--val-pct", type=int, default=15)
     bp.add_argument("--xsoar-pct", type=int, default=20, help="share of rows wrapped in a Cortex XSOAR incident envelope")
+    bp.add_argument("--cve-calibrate", action="store_true", help="calibrate the synthetic CVE overlay to real KEV/NVD/EPSS distributions from the threat-intel cache (abstract stats only, no real ids)")
     bp.set_defaults(fn=cmd_build_public)
 
     ve = sub.add_parser("verify", help="re-hash a dataset directory and check the split invariant")

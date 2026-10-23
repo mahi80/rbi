@@ -49,6 +49,7 @@ import random
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from .cve_calibration import CveCalibration
 from .export import TRIAGE_SYSTEM_PROMPT
 from .schema import SCHEMA_VERSION, fingerprint, split_for
 
@@ -384,32 +385,42 @@ DOMAINS = {
 CVE_DOMAINS = {"perimeter", "edr", "api_abuse", "cloud_controlplane", "mobile", "supply_chain"}
 
 
-def _cve_overlay(r, verdict: str, row: Row) -> None:
+def _cve_overlay(r, verdict: str, row: Row, calibration: CveCalibration | None = None) -> None:
     """Attach CVE-shaped signals as abstract flags, consistent with the verdict (policy, not facts).
 
     The model must learn the *reaction* — actively-exploited + affects a deployed component → act
     now; high CVSS but not in our estate → watch — while the CVE *facts* come from live enrichment
     at inference. Refs are ``CVE-SYN-NNNN``: a namespace that can never collide with a real CVE, so
     the model learns to cite the reference it was given and never to invent one.
+
+    ``calibration`` (C3.3, opt-in) replaces the hand-guessed proportions below with distributions
+    measured from the real KEV/NVD/EPSS feeds — only the *statistics*, never a real id. With it
+    ``None`` the exact previous draws run, so the default seeded dataset is byte-identical.
     """
     ref = f"CVE-SYN-{r.randint(1000, 9999)}"
     if verdict == "benign":
-        cve = {"cve_ref": ref, "cvss_band": r.choice(["low", "medium"]), "cve_known_exploited": False,
-               "affects_deployed_component": False, "exploit_maturity": r.choice(["none", "poc"]), "patch_available": True}
+        band = calibration.pick_band(r, "benign") if calibration else r.choice(["low", "medium"])
+        maturity = calibration.pick_maturity(r, "benign") if calibration else r.choice(["none", "poc"])
+        cve = {"cve_ref": ref, "cvss_band": band, "cve_known_exploited": False,
+               "affects_deployed_component": False, "exploit_maturity": maturity, "patch_available": True}
         row.signals.append(f"{ref} referenced but not exploited and not in our estate")
     elif verdict == "suspicious":
         # exactly one of the two "act now" conditions is missing — that is what keeps it suspicious
-        kev = r.random() < .5
-        cve = {"cve_ref": ref, "cvss_band": r.choice(["high", "critical"]), "cve_known_exploited": kev,
-               "affects_deployed_component": not kev, "exploit_maturity": r.choice(["poc", "weaponized"]),
-               "patch_available": r.random() < .7}
+        kev = calibration.kev_present(r) if calibration else (r.random() < .5)
+        band = calibration.pick_band(r, "suspicious") if calibration else r.choice(["high", "critical"])
+        maturity = calibration.pick_maturity(r, "suspicious") if calibration else r.choice(["poc", "weaponized"])
+        patch = calibration.patch(r, "suspicious") if calibration else (r.random() < .7)
+        cve = {"cve_ref": ref, "cvss_band": band, "cve_known_exploited": kev,
+               "affects_deployed_component": not kev, "exploit_maturity": maturity, "patch_available": patch}
         row.signals.append(f"{ref} {'actively exploited but not confirmed in our estate' if kev else 'affects a deployed component but no exploitation seen'}")
         if not any(a == "monitor" for a, _ in row.actions):
             row.actions.append(("monitor", ref))
     else:
-        cve = {"cve_ref": ref, "cvss_band": r.choice(["high", "critical"]), "cve_known_exploited": True,
-               "affects_deployed_component": True, "exploit_maturity": r.choice(["weaponized", "in_the_wild"]),
-               "patch_available": r.random() < .6}
+        band = calibration.pick_band(r, "malicious") if calibration else r.choice(["high", "critical"])
+        maturity = calibration.pick_maturity(r, "malicious") if calibration else r.choice(["weaponized", "in_the_wild"])
+        patch = calibration.patch(r, "malicious") if calibration else (r.random() < .6)
+        cve = {"cve_ref": ref, "cvss_band": band, "cve_known_exploited": True,
+               "affects_deployed_component": True, "exploit_maturity": maturity, "patch_available": patch}
         row.signals.insert(0, f"{ref} actively exploited and affects a deployed component")
         row.actions.append(("escalate", "patch-team"))
         if "T1203" not in row.techniques:
@@ -559,9 +570,13 @@ def _decorrelate_priority(r, verdict: str, row: Row) -> None:
     row.alert["anomaly_score"] = round(r.uniform(lo, hi), 2)
 
 
-def generate(n: int, *, seed: int = 7, injection_pct: int = 15, val_pct: int = 15, cve_pct: int = 35) -> list[dict]:
+def generate(n: int, *, seed: int = 7, injection_pct: int = 15, val_pct: int = 15, cve_pct: int = 35,
+             cve_calibration: CveCalibration | None = None) -> list[dict]:
     """Return ``n`` SFT rows: balanced across the 11 domains and 3 verdicts, an injection slice,
-    and a CVE-shaped signal overlay on ``cve_pct`` % of the rows in ``CVE_DOMAINS``."""
+    and a CVE-shaped signal overlay on ``cve_pct`` % of the rows in ``CVE_DOMAINS``.
+
+    ``cve_calibration`` (C3.3) is threaded into the CVE overlay; ``None`` keeps the exact default
+    draws so a fixed seed reproduces the same dataset as before."""
     r = random.Random(seed)
     held = _eval_fingerprints()
     rows: list[dict] = []
@@ -576,7 +591,7 @@ def generate(n: int, *, seed: int = 7, injection_pct: int = 15, val_pct: int = 1
         _decorrelate_priority(r, verdict, built)
         _strip_crutches(r, verdict, built)
         if domain in CVE_DOMAINS and r.random() < cve_pct / 100.0:
-            _cve_overlay(r, verdict, built)
+            _cve_overlay(r, verdict, built, cve_calibration)
         sft = _row_to_sft(domain, verdict, built, r, injection=inject, val_pct=val_pct)
         if sft is None:
             continue
