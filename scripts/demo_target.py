@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -264,6 +265,12 @@ class Ledger:
 DEMO_USERNAME = "admin"
 DEMO_PASSWORD = "123"
 
+# App surface whose *allowed* traffic is also forwarded to the SOC (so evasions that pass the edge
+# are still seen). Plumbing endpoints (/soc, /api/security/events, /healthz, /logout) are excluded
+# so the monitor's own polling doesn't flood the stream.
+_MONITORED = {"/", "/dashboard", "/login", "/transfers",
+              "/api/account", "/api/accounts", "/api/transfer", "/api/upload", "/upload"}
+
 
 class DemoState:
     def __init__(self, aegis_url: str | None, asset: str, aegis_token: str | None = None) -> None:
@@ -390,9 +397,13 @@ class Handler(BaseHTTPRequestHandler):
         # encoded payload (?id=..%2F..%2Fetc%2Fpasswd) is caught like a plain one.
         findings = inspect(method, unquote(parts.path), unquote(parts.query), headers, unquote(body),
                            state=self.server.state.clients[src])
-        if not findings:
-            return False
         ua = headers.get("user-agent", "")
+        if not findings:
+            # The edge signature let it through — but forward it to the SOC anyway, so the
+            # detector is not blind to what evades the WAF (a POST-body SQLi, UNION across a
+            # newline, an empty User-Agent). The SOC re-inspects the full request stream.
+            self._forward_access(method, parts.path, parts.query, body, ua, src, headers)
+            return False
         alert = to_alert(findings, src_ip=src, method=method, url=self.path, ua=ua,
                          asset=self.server.state.asset)
         alert["_t"] = _now_iso()
@@ -401,6 +412,20 @@ class Handler(BaseHTTPRequestHandler):
         self._json(403, {"error": "request blocked by WAF", "ref": alert["id"],
                          "rules": alert["rules"]})
         return True
+
+    def _forward_access(self, method: str, path: str, query: str, body: str, ua: str,
+                        src: str, headers: dict[str, str]) -> None:
+        """Forward an allowed request to the SOC as action='allowed' telemetry, so the detector
+        sees the full stream — not only what the edge blocked. Plumbing endpoints are skipped."""
+        if path not in _MONITORED:
+            return
+        event = {
+            "id": f"acc-{uuid.uuid4().hex[:10]}", "source": "waf", "ts": _now_iso(),
+            "action": "allowed", "severity": "info", "src_ip": src, "method": method,
+            "url": self.path, "query": query, "body": body[:4096], "user_agent": ua,
+            "ja3": headers.get("x-demo-ja3", ""), "asset": self.server.state.asset,
+        }
+        _forward_alert(self.server.state.aegis_url, self.server.state.aegis_token, event)
 
     # -- routes ------------------------------------------------------------ #
     def do_GET(self) -> None:
@@ -815,8 +840,8 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8800)
     ap.add_argument("--aegis-url", default=None,
                     help="AEGIS HTTP ingest endpoint for WAF alerts, e.g. http://127.0.0.1:8787/ingest/alerts")
-    ap.add_argument("--aegis-token", default=None,
-                    help="bearer token for the AEGIS ingest endpoint (AEGIS_INGEST_TOKEN; not needed on loopback)")
+    ap.add_argument("--aegis-token", default=os.environ.get("AEGIS_INGEST_TOKEN"),
+                    help="bearer token for the AEGIS ingest endpoint (defaults to AEGIS_INGEST_TOKEN env)")
     ap.add_argument("--asset", default="web-edge-01", help="asset name reported in alerts")
     ap.add_argument("--tls-cert", default=None, help="PEM cert+key to serve HTTPS (optional, self-signed is fine)")
     args = ap.parse_args()
