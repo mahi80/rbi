@@ -33,7 +33,8 @@ and not its `git clone` line.
 5. [Air-gap bootstrap](#5-air-gap-bootstrap)
 6. [Network and firewall matrix](#6-network-and-firewall-matrix)
 7. [Verify](#7-verify)
-8. [Honest limits](#8-honest-limits)
+8. [Continuous learning (self-evolving loop)](#8-continuous-learning-self-evolving-loop)
+9. [Honest limits](#9-honest-limits)
 
 ---
 
@@ -258,7 +259,7 @@ env for the SOC host follows the project deploy checklist.
 | `AEGIS_ENFORCEMENT_MODE` | `shadow` | **Keep `shadow`** until the two-week shadow window says otherwise |
 | `AEGIS_AUTO_BLOCK` | `shadow` | Tiered auto-block for fast agent attacks; `off` \| `shadow` \| `live`, default `shadow` |
 | `AEGIS_DATASET_SALT` | `<secret>` | Dataset capture is on by default; the salt pseudonymises captured rows — treat as a secret |
-| `LLM_BACKEND` | `local` | Local HF/PEFT client, no egress (`mock` for smoke) |
+| `LLM_BACKEND` | `local` \| `vllm` | `local` = in-process HF/PEFT, no egress; `vllm` = a served endpoint (§8, for throughput + hot-reload); `mock` for smoke |
 | `AEGIS_MODEL` | `/opt/aegis/models/triage-qwen3-8b` | The adapter / snapshot path |
 | `AEGIS_LOCAL_4BIT` | `1` | 4-bit load on the GPU |
 | `AEGIS_VOTER_BACKEND` | `local` | The different-family (Gemma) voter |
@@ -266,6 +267,10 @@ env for the SOC host follows the project deploy checklist.
 | `AEGIS_INGEST_HTTP` | `1` | Start the push receiver (or just set a bind) |
 | `AEGIS_INGEST_BIND` | `0.0.0.0:8787` | Default bind; put the bank's LB/reverse proxy in front for TLS |
 | `AEGIS_INGEST_TOKEN` | `<secret>` | **Required off loopback**; bearer token on every `/ingest/*` call |
+| `AEGIS_FEED_WATCHDOG` | `1` | Alert when a feed goes **silent** (a dead push feed is not "no attacks"); tune with `AEGIS_FEED_SILENCE_SECONDS` / `AEGIS_FEED_EXPECT`. Exposes `aegis_feed_silent` on `/metrics` |
+| `AEGIS_VLLM_URL` | `http://gpu-host:8000/v1` | With `LLM_BACKEND=vllm`: the served (OpenAI-compatible) endpoint. Also `AEGIS_VLLM_MODEL`, `AEGIS_VLLM_API_KEY` |
+| `AEGIS_HOT_RELOAD` | `1` | **`soc`/`full`** — apply an approved model promotion at runtime, no restart (vllm backend); reads the pointer below (§8) |
+| `AEGIS_MODEL_POINTER` | `/var/lib/aegis/retrain/current.json` | The promotion pointer the retrain loop writes; hot-reload and `local`-backend startup both read it |
 
 Full variable list: [`aegis/README.md` → Configuration reference](../../aegis/README.md#configuration-reference).
 
@@ -343,6 +348,26 @@ BU-head / Developer). Configure it per the SSO section of
 — but deploy the dashboard from the canonical monolith image in this repo, not the retired
 `AgentControl` clone that guide references. The **`external`** edition has no console, so there is
 no SSO to configure; approvals are ServiceNow or the file queue.
+
+### 4g. Agent Q — ask the detection (`soc` / `full`)
+
+The console includes **Agent Q**, a copilot an analyst opens to ask what AEGIS detected, scoped to
+the selected incident ("why flagged?", "what's at risk?", "what should I do?"). By default it answers
+**deterministically from the evidence chain** — verdict, blast radius (reached assets, crown jewels,
+the min-cut choke point), recommended actions, who investigated — so it needs no LLM and can't
+hallucinate facts the chain doesn't contain.
+
+To route **free-text** questions to the bank's own LLM-backed Q (the ACP dashboard's Q chat), set on
+the console host:
+
+| Env | Value | Notes |
+|---|---|---|
+| `AEGIS_ASK_URL` | `https://dashboard.internal/api/…/ask` | The bank's Q endpoint. Unset → deterministic answers only (no egress) |
+| `AEGIS_API_KEY` | `sk-…` | Sent as `X-API-Key` to that endpoint |
+
+The console forwards the question **with the detection as context** and **falls back to the
+deterministic answer** if the endpoint is unreachable. Nothing leaves the console beyond what the
+evidence chain already holds (which is PII-tokenised upstream).
 
 ---
 
@@ -455,7 +480,95 @@ first.
 
 ---
 
-## 8. Honest limits
+## 8. Continuous learning (self-evolving loop)
+
+The triage model keeps improving from two **real** signals — the bank's own analyst decisions and
+the CVE database — and **every weight change is gated by a human**. The model never changes its own
+weights in production; a person signs each promotion, and a hard eval gate runs first.
+
+> **What this is, precisely** (a bank will ask): supervised fine-tuning from analyst-corrected
+> labels plus CVE-calibrated data, with an absolute eval gate, a shadow comparison against the
+> current model, and a **human-approved** promotion. It is **not** autonomous reinforcement learning —
+> the DPO/RL-from-approvals variant is research (`aegis/rl/`), not wired. Nothing self-promotes.
+
+```
+analyst corrections + CVE-calibrated data ─(nightly)→ train → gate → shadow-vs-current
+      → model_promotion proposal → dashboard approvals queue → a human approves
+      → sync writes the pointer + loads the adapter into vLLM → SOC hot-reloads → live, no restart
+```
+
+The trainer runs as its **own process on the GPU/training host** so a fine-tune never blocks the SOC
+triage loop.
+
+### 8a. Trainer daemon (GPU/training host)
+
+`python -m aegis.finetune.trainer_loop` runs two cadences: a slow **train** cadence (produces
+proposals) and a fast **sync** cadence (applies approvals to the live pointer).
+
+| Env | Example | Notes |
+|---|---|---|
+| `AEGIS_TRAINER_LOOP` | `1` | Enable the daemon (refuses to run without it) |
+| `AEGIS_TRAINER_RUNS` | `/var/lib/aegis/retrain` | Run/state/`current.json` live here (share with the SOC host's `AEGIS_MODEL_POINTER`) |
+| `AEGIS_TRAINER_BASE_DATA` | `/opt/aegis/data/public-v5` | Realistic base set the analyst rows are merged into |
+| `AEGIS_TRAINER_PRESET` | `qwen3-8b` | Train preset (`aegis/finetune/config.py`) |
+| `AEGIS_TRAINER_INTERVAL` | `86400` | Train cadence seconds (daily) |
+| `AEGIS_TRAINER_SYNC_INTERVAL` | `300` | Sync cadence seconds (apply approvals within minutes) |
+| `AEGIS_TRAINER_MIN_ROWS` | `50` | Skip a cycle until this many new analyst rows exist |
+| `AEGIS_VLLM_REGISTER` | `1` | After sync, load the promoted LoRA into vLLM so `set_model` resolves |
+| `ACP_DASHBOARD_URL` / `ACP_API_KEY` | | Pull analyst decisions, ship proposals, read approvals |
+
+```ini
+# /etc/systemd/system/aegis-trainer.service  (GPU/training host)
+[Unit]
+Description=AEGIS self-evolving trainer
+After=network-online.target
+[Service]
+Type=simple
+User=aegis
+EnvironmentFile=/etc/aegis/trainer.env
+ExecStart=/opt/aegis/venv/bin/python -m aegis.finetune.trainer_loop
+Restart=always
+RestartSec=30
+[Install]
+WantedBy=multi-user.target
+```
+
+### 8b. The human gate (who promotes)
+
+A trained candidate that passes the gate **and** beats the current model in shadow becomes a
+`model_promotion` proposal in the dashboard approvals queue (`GET /api/soc/proposals`). A **CISO /
+CIO / BU-head** approves it — in the console's model-loop strip, or `POST /api/soc/proposals/{id}/decide`.
+Only an approval lets `sync` write the pointer. Offline fallback: `python -m aegis.finetune.retrain
+promote --approved-by <name> --rationale "<why>"`. Every decision is audited (who + role + rationale).
+
+### 8c. Serving + hot-reload (SOC / inference host)
+
+Serve the model with vLLM for throughput and runtime adapter-swap: `LLM_BACKEND=vllm`,
+`AEGIS_VLLM_URL=http://gpu-host:8000/v1`, and start vLLM with `VLLM_ALLOW_RUNTIME_LORA_UPDATING=1`.
+Set `AEGIS_HOT_RELOAD=1` and point `AEGIS_MODEL_POINTER` at the trainer's `current.json`: an approved
+promotion then swaps the live model **with no restart**. (On the `local` backend a promotion applies
+at the next restart instead — the reload reports that rather than pretending it swapped.)
+
+### 8d. The CVE database (KEV / NVD / EPSS)
+
+AEGIS consumes CISA-KEV + NVD + EPSS as both live enrichment and a training calibration source.
+
+- **Refresh / cache**: `python -m aegis.agents.threat_intel.cve_feeds refresh --days 7` (set
+  `NVD_API_KEY` for the higher NVD rate limit). Set `AEGIS_CVE_INTEL=1` to use it live at inference.
+  Air-gapped: pre-seed the cache (`AEGIS_TI_CACHE`) via the bootstrap in §5 — no feed egress at run time.
+- **Training calibration** (`--cve-calibrate` on `build-public` / `synth`): the synthetic CVE overlay
+  is tuned to the **real** KEV/NVD/EPSS distributions (how often high-severity CVEs are actually
+  exploited, the real CVSS-band spread, exploit-maturity mix). **Only aggregate statistics are
+  used — never a real CVE id/payload in training data**; the real facts arrive via live enrichment at
+  inference, where they stay current. Inspect the derived calibration with
+  `python -m aegis.dataset.cve_calibration`.
+
+Feed egress is the CVE/KEV/NVD/EPSS row in §6; in air-gap it is pre-seeded, so this section needs no
+run-time internet.
+
+---
+
+## 9. Honest limits
 
 These are stated plainly so the bank can plan the onboarding build and set expectations. From
 `aegis/README.md` ("Honest limits" and "Connecting a bank").

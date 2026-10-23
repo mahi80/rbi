@@ -188,12 +188,22 @@ each one:
   how many futures the plan stops — all on the approval card;
 - **responds** through WAF / SOAR connectors in shadow mode until the receipts prove an action safe;
   containment always waits for a human;
-- **learns** from approved and rejected cards through a retrain loop where a model is promoted only
-  by a human.
+- **learns** from approved and rejected cards *and from the CVE database* (CISA-KEV / NVD / EPSS,
+  abstract statistics only — never a real CVE id in training data) through a retrain loop: a candidate
+  must pass a hard gate and beat the current model in shadow, a human approves the promotion, and the
+  live model **hot-reloads with no restart**.
 
 Held-out results: the fine-tuned triage model scores 33/37 historical and 9/9 injection, against the
 frontier baseline's 32/37. A fault-injection gate runs the whole pipeline with each dependency
 failing in turn: no alert is dropped and nothing is auto-closed by a broken model.
+
+The analyst works all of this in a **Next.js + D3 command console** (`soc-console/`) — the live
+blast-radius map, the approve/reject queue, and **Agent Q**, a copilot that answers questions about
+any detection from the evidence chain itself. The triage model is served privately (vLLM); the
+self-evolving trainer runs beside the SOC and promotes only through the human gate; a feed-liveness
+watchdog turns a silent telemetry source into an alert. Connecting all of it to a bank — endpoints,
+IdP login, the learning loop and the CVE feeds — is the **[on-prem deployment
+guide](docs/deploy/onprem-bank.md)**.
 
 Everything about AEGIS — the five-minute offline run, the sandbox that mirrors bank onboarding,
 connecting a bank, every gate and setting: **[`aegis/README.md`](aegis/README.md)**.
@@ -258,6 +268,7 @@ acp-sdk/              Python SDK: 37 controls, 9 framework adapters, scanner, ap
 acp-dashboard/        FastAPI backend + React 19 frontend; alembic migrations; Q (rogue detectors, chat)
 acp-license-server/   license issuance (RSA-4096) — not shipped to customers
 aegis/                AEGIS / Agent Q SOC — see aegis/README.md
+soc-console/          Next.js + D3 analyst console (blast-radius map, HITL, Agent Q) over the dashboard API
 acp-evolve/           genetic-algorithm evolution of detector thresholds
 scripts/              integration verifier, deploy check, demo agent
 deploy/, charts/, infra/   Compose, Helm, Terraform, per-cloud templates, air-gapped bundle, DR
@@ -275,6 +286,7 @@ clients/              sample governed apps
 | AEGIS step-by-step status and decisions | [`docs/plans/aegis-production-roadmap.md`](docs/plans/aegis-production-roadmap.md) |
 | Platform, SDK and scale roadmap | [`docs/roadmap.md`](docs/roadmap.md) |
 | Operating the hosted system | [`docs/operations.md`](docs/operations.md) |
+| Connecting AEGIS to a bank (on-prem) | [`docs/deploy/onprem-bank.md`](docs/deploy/onprem-bank.md) |
 | Current deploy state / session handoff | [`NEXT_SESSION.md`](NEXT_SESSION.md) |
 | SDK reference | [`acp-sdk/README.md`](acp-sdk/README.md) |
 | RBI FREE-AI mapping | [`docs/rbi-free-ai-conformance.md`](docs/rbi-free-ai-conformance.md) |
