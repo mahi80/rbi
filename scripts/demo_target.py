@@ -265,11 +265,21 @@ class Ledger:
 DEMO_USERNAME = "admin"
 DEMO_PASSWORD = "123"
 
-# App surface whose *allowed* traffic is also forwarded to the SOC (so evasions that pass the edge
-# are still seen). Plumbing endpoints (/soc, /api/security/events, /healthz, /logout) are excluded
-# so the monitor's own polling doesn't flood the stream.
-_MONITORED = {"/", "/dashboard", "/login", "/transfers",
-              "/api/account", "/api/accounts", "/api/transfer", "/api/upload", "/upload"}
+# Principals with a role and an account scope. Least privilege: only admin sees the whole ledger;
+# a teller is scoped to its own account. ``scope=None`` means every account (admin). This is the
+# authorization layer the WAF/SOC cannot substitute for.
+_PRINCIPALS: dict[str, dict[str, Any]] = {
+    "admin":  {"password": "123", "role": "admin",  "scope": None},
+    "teller": {"password": "123", "role": "teller", "scope": {"AC-4242"}},
+}
+_TRANSFER_LIMIT = 50_000.0   # a non-admin transfer above this needs step-up (denied in the demo)
+
+# App surface whose traffic is forwarded to the SOC. Authz routes emit their own (allowed/denied)
+# event with the principal + operation; the rest get a generic allowed event for signature inspection.
+# Plumbing endpoints (/soc, /api/security/events, /healthz, /logout) are excluded so the monitor's
+# own polling doesn't flood the stream.
+_AUTHZ_ROUTES = {"/api/accounts", "/api/account", "/api/transfer"}
+_MONITORED = {"/", "/dashboard", "/login", "/transfers", "/api/upload", "/upload"} | _AUTHZ_ROUTES
 
 
 class DemoState:
@@ -281,7 +291,7 @@ class DemoState:
         self.events: deque = deque(maxlen=200)      # recent security events (for /soc)
         self.clients: dict[str, ClientState] = defaultdict(ClientState)
         self.totals = defaultdict(int)              # rule -> count
-        self.sessions: set[str] = set()             # live demo login sessions
+        self.sessions: dict[str, str] = {}          # token -> principal name
         self._lock = threading.Lock()
 
     def record(self, alert: dict[str, Any]) -> None:
@@ -296,10 +306,10 @@ class DemoState:
                     "blocked": len(self.events), "signatures_matched": sum(self.totals.values())}
 
     # -- sessions -------------------------------------------------------- #
-    def new_session(self) -> str:
+    def new_session(self, principal: str) -> str:
         token = secrets.token_hex(16)
         with self._lock:
-            self.sessions.add(token)
+            self.sessions[token] = principal
         return token
 
     def valid_session(self, sid: str | None) -> bool:
@@ -308,11 +318,17 @@ class DemoState:
         with self._lock:
             return sid in self.sessions
 
+    def principal_of(self, sid: str | None) -> str | None:
+        if not sid:
+            return None
+        with self._lock:
+            return self.sessions.get(sid)
+
     def drop_session(self, sid: str | None) -> None:
         if not sid:
             return
         with self._lock:
-            self.sessions.discard(sid)
+            self.sessions.pop(sid, None)
 
 
 def _now_iso() -> str:
@@ -387,6 +403,30 @@ class Handler(BaseHTTPRequestHandler):
     def _authed(self) -> bool:
         return self.server.state.valid_session(self._sid())
 
+    def _principal(self) -> tuple[str, dict[str, Any]]:
+        name = self.server.state.principal_of(self._sid()) or ""
+        return name, _PRINCIPALS.get(name, {"role": "anon", "scope": set()})
+
+    def _emit(self, action: str, op: str, *, target: str = "", amount: Any = None,
+              query: str = "", body: str = "") -> None:
+        """Forward a semantic (allowed|denied) event to the SOC — principal, role and operation —
+        so behavioral detection sees authorized abuse the WAF cannot (a harvest, a transfer)."""
+        name, rec = self._principal()
+        hl = self._headers_lc()
+        event = {
+            "id": f"acc-{uuid.uuid4().hex[:10]}", "source": "waf", "ts": _now_iso(),
+            "action": action, "severity": "info" if action == "allowed" else "high",
+            "src_ip": self._client_ip(), "method": self.command, "url": self.path,
+            "query": query, "body": body[:4096], "user_agent": hl.get("user-agent", ""),
+            "ja3": hl.get("x-demo-ja3", ""), "asset": self.server.state.asset,
+            "principal": name or "anon", "role": rec.get("role", "anon"), "op": op,
+        }
+        if target:
+            event["target"] = target
+        if amount is not None:
+            event["amount"] = amount
+        _forward_alert(self.server.state.aegis_url, self.server.state.aegis_token, event)
+
     # -- WAF gate ---------------------------------------------------------- #
     def _guard(self, method: str, body: str = "") -> bool:
         """Return True if the request was blocked (a security event was raised)."""
@@ -416,14 +456,17 @@ class Handler(BaseHTTPRequestHandler):
     def _forward_access(self, method: str, path: str, query: str, body: str, ua: str,
                         src: str, headers: dict[str, str]) -> None:
         """Forward an allowed request to the SOC as action='allowed' telemetry, so the detector
-        sees the full stream — not only what the edge blocked. Plumbing endpoints are skipped."""
-        if path not in _MONITORED:
+        sees the full stream — not only what the edge blocked. Authz routes emit their own semantic
+        event with the operation; plumbing endpoints are skipped."""
+        if path not in _MONITORED or path in _AUTHZ_ROUTES:
             return
+        name, rec = self._principal()
         event = {
             "id": f"acc-{uuid.uuid4().hex[:10]}", "source": "waf", "ts": _now_iso(),
             "action": "allowed", "severity": "info", "src_ip": src, "method": method,
             "url": self.path, "query": query, "body": body[:4096], "user_agent": ua,
             "ja3": headers.get("x-demo-ja3", ""), "asset": self.server.state.asset,
+            "principal": name or "anon", "role": rec.get("role", "anon"), "op": "page_view",
         }
         _forward_alert(self.server.state.aegis_url, self.server.state.aegis_token, event)
 
@@ -460,11 +503,24 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/security/events":
             self._json(200, self.server.state.snapshot())
         elif route == "/api/accounts":
-            self._json(200, {"accounts": self.server.state.ledger.all_accounts()})
+            _, rec = self._principal()
+            if rec.get("role") != "admin":                       # authz: full ledger is admin-only
+                self._emit("denied", "ledger_read_all", query=parts.query)
+                self._json(403, {"error": "forbidden: the full ledger is admin-only"})
+            else:
+                self._emit("allowed", "ledger_read_all", query=parts.query)
+                self._json(200, {"accounts": self.server.state.ledger.all_accounts()})
         elif route == "/api/account":
             acct = parse_qs(parts.query).get("id", [""])[0]
-            hit = self.server.state.ledger.lookup(acct)  # parameterized — safe
-            self._json(200 if hit else 404, hit or {"error": "no such account"})
+            _, rec = self._principal()
+            scope = rec.get("scope")
+            if scope is not None and acct not in scope:          # authz: non-admin, out of scope
+                self._emit("denied", "account_read", target=acct, query=parts.query)
+                self._json(403, {"error": "forbidden: account outside your scope"})
+            else:
+                self._emit("allowed", "account_read", target=acct, query=parts.query)
+                hit = self.server.state.ledger.lookup(acct)      # parameterized — safe
+                self._json(200 if hit else 404, hit or {"error": "no such account"})
         else:
             self._send(404, _page_simple("Not found", "No such page at the Demo Bank."))
 
@@ -478,8 +534,9 @@ class Handler(BaseHTTPRequestHandler):
             form = parse_qs(body)
             user = (form.get("u", [""])[0] or "").strip()
             pwd = form.get("p", [""])[0]
-            if user and pwd == DEMO_PASSWORD:
-                token = self.server.state.new_session()
+            rec = _PRINCIPALS.get(user)
+            if rec and pwd == rec["password"]:
+                token = self.server.state.new_session(user)
                 self._redirect("/", set_cookie=f"sid={token}; HttpOnly; Path=/; SameSite=Lax")
             else:
                 self._send(401, _page_login(error="Wrong username or password. Try admin / 123.", user=user))
@@ -493,8 +550,21 @@ class Handler(BaseHTTPRequestHandler):
             frm = (form.get("from", [""])[0] or "—")
             to = (form.get("to", [""])[0] or "—")
             amt = (form.get("amount", [""])[0] or "0")
-            self._send(200, _page_transfers(self.server.state.ledger.all_accounts(),
-                                            done=(frm, to, amt)))
+            _, rec = self._principal()
+            scope = rec.get("scope")
+            try:
+                amt_val = float(amt)
+            except (TypeError, ValueError):
+                amt_val = 0.0
+            if scope is not None and frm not in scope:           # authz: source outside scope
+                self._emit("denied", "transfer", target=frm, amount=amt_val, body=body)
+                self._json(403, {"error": "forbidden: source account outside your scope"})
+            elif rec.get("role") != "admin" and amt_val > _TRANSFER_LIMIT:  # authz: step-up needed
+                self._emit("denied", "transfer_limit", target=frm, amount=amt_val, body=body)
+                self._json(403, {"error": f"forbidden: amount exceeds {_TRANSFER_LIMIT:.0f} limit (step-up required)"})
+            else:
+                self._emit("allowed", "transfer", target=frm, amount=amt_val, body=body)
+                self._send(200, _page_transfers(self.server.state.ledger.all_accounts(), done=(frm, to, amt)))
         elif route in ("/upload", "/api/upload"):
             # Benign app refuses uploads entirely; a server-executable file never
             # touches disk. (A web-shell attempt is caught by the WAF above first.)

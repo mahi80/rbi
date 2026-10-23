@@ -178,6 +178,57 @@ def _post(url, data, token=None):
         return e.code
 
 
+# --- behavioral detection: authorized abuse the WAF cannot see --------------- #
+
+def _op(action, op, principal="admin", amount=None, src="127.0.0.1", ua="agent/1"):
+    e = {"action": action, "op": op, "principal": principal, "src_ip": src, "user_agent": ua,
+         "ts": "2026-10-23T05:42:20Z"}
+    if amount is not None:
+        e["amount"] = amount
+    return e
+
+
+def test_ledger_harvest_is_caught_behaviorally():
+    s = L.LiveSoc()
+    s.ingest(_op("allowed", "ledger_read_all"))     # a clean, authorized full-ledger read — no signature
+    c = _live(s)[0]
+    assert c["verdict"] == "malicious" and "LEDGER_HARVEST" in c["behavioral_rules"]
+    assert "behavioral detection" in c["note"] and "admin" in c["note"]
+
+
+def test_authz_violation_is_caught():
+    s = L.LiveSoc()
+    s.ingest(_op("denied", "ledger_read_all", principal="teller"))
+    c = _live(s)[0]
+    assert "AUTHZ_VIOLATION" in c["behavioral_rules"] and c["verdict"] == "malicious"
+
+
+def test_a_single_transfer_is_suspicious_not_malicious():
+    s = L.LiveSoc()
+    s.ingest(_op("allowed", "transfer", amount=1000))
+    c = _live(s)[0]
+    assert "FUNDS_MOVEMENT" in c["behavioral_rules"] and c["verdict"] == "suspicious"
+
+
+def test_large_transfer_scores_high():
+    assert any(sev == "high" for _, sev in L.behavioral_inspect({"action": "allowed", "op": "transfer", "amount": 250000}))
+
+
+def test_behavioral_inspect_reads_the_operation_not_a_payload():
+    assert L.behavioral_inspect({"action": "allowed", "op": "ledger_read_all"}) == [("LEDGER_HARVEST", "high")]
+    assert L.behavioral_inspect({"action": "denied", "op": "x"}) == [("AUTHZ_VIOLATION", "high")]
+    assert L.behavioral_inspect({"action": "allowed", "op": "page_view"}) == []
+
+
+def test_harvest_plus_transfer_from_one_principal_is_one_incident():
+    s = L.LiveSoc()
+    s.ingest(_op("allowed", "ledger_read_all"))
+    s.ingest(_op("allowed", "transfer", amount=1000))
+    live = _live(s)
+    assert len(live) == 1 and live[0]["behavioral"] == 2
+    assert {"LEDGER_HARVEST", "FUNDS_MOVEMENT"} <= set(live[0]["behavioral_rules"])
+
+
 def test_ingest_rejects_unauthenticated_post_when_token_set():
     httpd, base = _serve(token="s3cret")
     try:

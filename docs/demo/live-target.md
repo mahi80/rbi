@@ -107,6 +107,16 @@ host IP split into separate incidents, and each reports `distinct_clients_from_i
 AEGIS raises an **isolate** + **block egress** approval; approve → **CONTAINED**.
 The console auto-refreshes in live mode.
 
+**Beyond signatures — authorized abuse.** The dangerous moves need no payload at
+all: sign in (`admin` / `123`) and read the whole ledger, or move money. The bank
+now has an **authorization layer** (least privilege — the full ledger is admin-only;
+a scoped `teller` principal can touch only its own account), and the SOC does
+**behavioral detection** on the allowed/denied stream — `LEDGER_HARVEST` (a bulk
+ledger read), `FUNDS_MOVEMENT` (a transfer), `AUTHZ_VIOLATION` (an out-of-scope or
+privilege attempt) — each tagged with the `principal`. So an authorized harvest or
+transfer, which carries no attack signature and no WAF can see, still raises an
+incident. (Sign in as `teller` / `123` to watch least-privilege deny the harvest.)
+
 > **Honest about containment:** it is **shadow/mock** — the isolate is *demonstrated*
 > against a mock tenant; it does not kill a live agent. Real enforcement needs a WAF/
 > SOAR connector. `soc_live.py` is also a lightweight correlator (loopback-bound,

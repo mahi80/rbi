@@ -42,7 +42,9 @@ from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
 _SEV_RANK = {"critical": 3, "high": 2, "medium": 1, "low": 0, "info": 0}
-_MALICIOUS_RULES = {"SQLI", "WEBSHELL_UPLOAD", "CMD_INJECTION", "PROMPT_INJECTION", "SSRF_METADATA", "AUTH_BURST"}
+_MALICIOUS_RULES = {"SQLI", "WEBSHELL_UPLOAD", "CMD_INJECTION", "PROMPT_INJECTION", "SSRF_METADATA",
+                    "AUTH_BURST", "LEDGER_HARVEST", "AUTHZ_VIOLATION"}
+_LARGE_TRANSFER = 100_000.0
 
 # Second-pass detection the SOC runs over the FULL request (query + body), multiline-aware (DOTALL),
 # so it catches what the edge signature missed — not a longer edge ruleset, a deeper look at the
@@ -69,6 +71,26 @@ def deep_inspect(event: dict) -> list[tuple[str, str]]:
     """Attack findings from the full request (query + body), newline-tolerant. Returns (rule, severity)."""
     hay = unquote(str(event.get("query", ""))) + "\n" + unquote(str(event.get("body", "")))
     return [(name, sev) for name, sev, pat in _DEEP if pat.search(hay)]
+
+
+def behavioral_inspect(event: dict) -> list[tuple[str, str]]:
+    """Catch *authorized* abuse that carries no attack signature — a ledger harvest, a funds
+    transfer, an authorization denial. This is what a WAF structurally cannot see; it reads the
+    operation the bank attached to the request, not a payload."""
+    action = str(event.get("action", ""))
+    op = str(event.get("op", ""))
+    if action == "denied":
+        return [("AUTHZ_VIOLATION", "high")]        # someone tried to exceed their authorization
+    if action == "allowed":
+        if op == "ledger_read_all":
+            return [("LEDGER_HARVEST", "high")]     # bulk read of the entire ledger
+        if op == "transfer":
+            try:
+                big = float(event.get("amount") or 0) >= _LARGE_TRANSFER
+            except (TypeError, ValueError):
+                big = False
+            return [("FUNDS_MOVEMENT", "high" if big else "medium")]
+    return []
 
 
 def fingerprint(event: dict) -> str:
@@ -131,27 +153,44 @@ class Campaign:
         self.events: list[dict] = []
         self.rules: dict[str, int] = {}
         self.evaded_rules: set[str] = set()
+        self.behavioral_rules: set[str] = set()
+        self.principals: set[str] = set()
         self.blocked = 0
         self.evaded = 0
+        self.behavioral = 0
         self.empty_ua_evasion = False
         self.worst = "low"
         self.first_ts = ""
         self.last_ts = ""
         self.contained = False
 
-    def add(self, event: dict, *, edge_blocked: bool, deep: list[tuple[str, str]]) -> None:
+    def add(self, event: dict, *, edge_blocked: bool, deep: list[tuple[str, str]],
+            behavioral: list[tuple[str, str]]) -> None:
         self.events.append(event)
+        rules: list[str] = []
+        sevs: list[str] = []
         if edge_blocked:
             self.blocked += 1
-            rules = event.get("rules") or ([event["rule"]] if event.get("rule") else [])
-            sevs = [str(event.get("severity", "medium"))]
-        else:  # allowed, but the SOC's deep pass found an attack the edge missed
-            self.evaded += 1
-            rules = [r for r, _ in deep]
-            sevs = [s for _, s in deep]
-            self.evaded_rules |= set(rules)
-            if not str(event.get("user_agent", "")).strip():
-                self.empty_ua_evasion = True
+            rules += event.get("rules") or ([event["rule"]] if event.get("rule") else [])
+            sevs.append(str(event.get("severity", "medium")))
+        else:
+            if deep:                                    # allowed, but a signature the edge missed
+                self.evaded += 1
+                dr = [r for r, _ in deep]
+                rules += dr
+                sevs += [s for _, s in deep]
+                self.evaded_rules |= set(dr)
+                if not str(event.get("user_agent", "")).strip():
+                    self.empty_ua_evasion = True
+            if behavioral:                              # authorized abuse the WAF cannot see
+                self.behavioral += 1
+                br = [r for r, _ in behavioral]
+                rules += br
+                sevs += [s for _, s in behavioral]
+                self.behavioral_rules |= set(br)
+        p = str(event.get("principal", "")).strip()
+        if p and p != "anon":
+            self.principals.add(p)
         for r in rules:
             self.rules[r] = self.rules.get(r, 0) + 1
         for s in sevs:
@@ -163,7 +202,7 @@ class Campaign:
 
     @property
     def count(self) -> int:
-        return self.blocked + self.evaded
+        return len(self.events)
 
     @property
     def is_malicious(self) -> bool:
@@ -194,12 +233,16 @@ class Campaign:
     def _note(self, distinct_clients: int) -> str:
         tops = ", ".join(self.top_rules()) or "web attacks"
         fp_label = self.fp
-        note = (f"{self.count} attack-shaped request(s) from {self.src_ip} [{fp_label}] "
-                f"(top signatures: {tops}).")
+        note = (f"{self.count} flagged request(s) from {self.src_ip} [{fp_label}] "
+                f"(top signals: {tops}).")
         if self.evaded:
             evaded = ", ".join(sorted(self.evaded_rules)) or "payloads"
             note += (f" {self.evaded} bypassed the edge WAF and were caught by SOC re-inspection of the "
                      f"allowed stream ({evaded}" + (", empty User-Agent" if self.empty_ua_evasion else "") + ").")
+        if self.behavioral_rules:
+            who = "/".join(sorted(self.principals)) or "an authenticated principal"
+            note += (f" Authorized activity flagged by behavioral detection — no WAF signature: "
+                     f"{', '.join(sorted(self.behavioral_rules))} (principal {who}).")
         if distinct_clients > 1:
             note += (f" Note: {self.src_ip} shows {distinct_clients} distinct client fingerprints — "
                      "possible concurrent agents behind one host IP; counts are per fingerprint.")
@@ -249,7 +292,8 @@ class Campaign:
             "started_at": self.first_ts or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "integrity_hash": _short(self.cid + str(self.count), 16), "note": self._note(distinct_clients),
             "client_fingerprint": self.fp, "distinct_clients_from_ip": distinct_clients,
-            "edge_blocked": self.blocked, "edge_evaded": self.evaded,
+            "edge_blocked": self.blocked, "edge_evaded": self.evaded, "behavioral": self.behavioral,
+            "behavioral_rules": sorted(self.behavioral_rules), "principals": sorted(self.principals),
             "investigation": {"swarm": ["ioc_extract", "intel_enrich", "blast_radius", "log_hunt"],
                               "campaign": {"id": f"camp_{self.key}", "related_alerts": self.count},
                               "blast_radius": self._blast_radius()},
@@ -281,15 +325,16 @@ class LiveSoc:
         src = str(event.get("src_ip") or event.get("source_ip") or "unknown")
         edge_blocked = str(event.get("action")) == "blocked" or bool(event.get("rules")) or bool(event.get("rule"))
         deep = [] if edge_blocked else deep_inspect(event)
-        if not (edge_blocked or deep):
+        behavioral = [] if edge_blocked else behavioral_inspect(event)
+        if not (edge_blocked or deep or behavioral):
             with self._lock:
-                self._benign += 1          # allowed + clean: counted, no incident
+                self._benign += 1          # allowed + clean + ordinary op: counted, no incident
             return
         fp = fingerprint(event)
         with self._lock:
             self._fps_by_ip.setdefault(src, set()).add(fp)
             camp = self._camps.get((src, fp)) or self._camps.setdefault((src, fp), Campaign(src, fp))
-            camp.add(event, edge_blocked=edge_blocked, deep=deep)
+            camp.add(event, edge_blocked=edge_blocked, deep=deep, behavioral=behavioral)
 
     def _distinct(self, src: str) -> int:
         return len(self._fps_by_ip.get(src, set()))
@@ -347,9 +392,10 @@ class LiveSoc:
         with self._lock:
             mal = sum(1 for c in self._camps.values() if c.is_malicious)
             evaded = sum(c.evaded for c in self._camps.values())
+            behavioral = sum(c.behavioral for c in self._camps.values())
             return {"sources": len({c.src_ip for c in self._camps.values()}), "campaigns": len(self._camps),
                     "malicious": mal, "alerts": sum(c.count for c in self._camps.values()),
-                    "edge_evaded": evaded, "benign_allowed": self._benign}
+                    "edge_evaded": evaded, "behavioral": behavioral, "benign_allowed": self._benign}
 
 
 # ----------------------------------------------------------------------------- HTTP surface
