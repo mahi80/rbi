@@ -1382,6 +1382,20 @@ def get_client(
         except Exception as exc:  # noqa: BLE001
             _log.warning("GemmaClient unavailable (%s) — falling back to mock", exc)
             inner = MockClient()
+    elif pref in ("vllm", "tgi"):
+        # the fine-tuned Qwen served privately over an OpenAI-compatible endpoint (production
+        # throughput path; the local backend is dev/eval). The served model / LoRA-adapter name
+        # comes from AEGIS_VLLM_MODEL (or the `model` arg); mapping a C3-promoted adapter to its
+        # served name is wired with the GPU side, so _promoted_model() (a local path) is not used here.
+        try:
+            from .vllm_client import VLLMClient, VLLMConfig
+            cfg = VLLMConfig.from_env()
+            if model:
+                cfg.model = model
+            inner = VLLMClient(cfg, budget=budget)
+        except Exception as exc:  # noqa: BLE001
+            _log.error("VLLMClient unavailable (%s: %s) — falling back to mock", type(exc).__name__, str(exc)[:160])
+            inner = MockClient()
     elif pref in ("anthropic", "auto") and os.environ.get("ANTHROPIC_API_KEY"):
         try:
             kwargs: dict[str, Any] = {"stream": stream}
