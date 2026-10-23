@@ -71,11 +71,39 @@ request is blocked, and it's honest about what it is (a demo edge).
 > All commands use `python3`; on a machine where `python` already means Python 3
 > you can drop the `3`. Run them from the repo root (the folder with `aegis/`).
 
-### Terminal 3 — the console (optional, for the full AEGIS story)
+### Terminal 3 — the SOC console, **live** from the bank
 
-Point the SOC console at a backend that serves the AEGIS chains (a dashboard
-backend, or `scripts/soc_demo.py` for the offline scripted view) exactly as in
-[`soc-demo.md`](./soc-demo.md). The console and Agent Q are identical either way.
+The console draws incident chains, the blast-radius map, HITL approvals and Agent
+Q. To make it light up from *this bank's real traffic*, run the lightweight live
+backend `scripts/soc_live.py` between the bank and the console — it ingests the
+bank's blocked-request alerts and serves them as live incidents in the console's
+own shape (no dashboard, no Postgres, no GPU, stdlib only):
+
+```bash
+# terminal 3a — the live SOC backend (serves the console + receives the bank's alerts)
+python3 scripts/soc_live.py --port 8799
+
+# point the bank's alerts at it instead of aegis.service:
+#   python3 scripts/demo_target.py --aegis-url http://127.0.0.1:8799/ingest/alerts
+
+# terminal 3b — the console, pointed at the live backend
+cd soc-console
+AEGIS_API_ORIGIN=http://localhost:8799 AEGIS_AUTH_MODE=demo AEGIS_CONSOLE_SECRET=demo \
+AEGIS_DEMO_USER=soc AEGIS_DEMO_PASSWORD=demo AEGIS_DEMO_ROLE=ciso npm run dev
+# open http://localhost:3000, sign in soc / demo
+```
+
+Now attack the bank **from anything** (the generator below, or your own tool):
+each blocked request becomes evidence, AEGIS correlates the source into one
+incident with a blast radius to `db-core`, and raises an **isolate** + **block
+egress** approval. Approve the isolate → the incident flips to **CONTAINED**. The
+console auto-refreshes in live mode, so incidents appear as the attack runs.
+
+> `soc_live.py` is a lightweight correlator so the whole thing runs on a laptop.
+> For the real LLM brain triaging, run `python3 -m aegis.service` and point the
+> console at the production dashboard instead — same console, same shapes.
+> For the fully scripted presenter walk-through, use `scripts/soc_demo.py`
+> ([`soc-demo.md`](./soc-demo.md)).
 
 ### Then: launch the attack
 
