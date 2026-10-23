@@ -121,7 +121,7 @@ dashboard, no `acp-sdk` import.
 | Alert feeds, triage model, swarm, blast radius, plan, twin | ✅ | ✅ | ✅ |
 | WAF / SOAR connectors, shadow mode, receipts | ✅ | ✅ | ✅ |
 | Local hash-chained audit | ✅ authoritative | ✅ | ✅ |
-| Approvals | ServiceNow or file queue (+ Slack notify) | dashboard, ServiceNow or file | dashboard |
+| Approvals | ServiceNow or file queue (+ Slack notify) | dashboard, ServiceNow or file | dashboard, ServiceNow or file |
 | ACP console: cards, chains, shadow report, dataset, model promotion queue | — | ✅ | ✅ |
 | SOC brain governed under ACPGuard | — | — | ✅ |
 | ACP SDK in the customer's own agents, Q37, Q rogue detectors | — | — | ✅ |
