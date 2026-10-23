@@ -35,6 +35,7 @@ export default function HitlPanel({
 }) {
   const [decided, setDecided] = useState<Record<string, Decision>>({});
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [corrected, setCorrected] = useState<Record<string, string>>({});
 
   // seed from already-decided approvals for this chain
   useEffect(() => {
@@ -60,7 +61,9 @@ export default function HitlPanel({
         await fetch(`/api/approvals/${encodeURIComponent(appr.id)}/${status === "approved" ? "approve" : "reject"}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(status === "approved" ? { rationale: note } : { reason: note }),
+          body: JSON.stringify(
+          status === "approved" ? { rationale: note } : { reason: note, corrected_verdict: corrected[k] ?? "" },
+        ),
         });
       } catch {
         /* console degrades to the optimistic state; the card shows "sample stream" context */
@@ -137,6 +140,17 @@ export default function HitlPanel({
                     value={draft[k] ?? ""}
                     onChange={(e) => setDraft((d) => ({ ...d, [k]: e.target.value }))}
                   />
+                  <select
+                    className="btn"
+                    style={{ width: "100%", marginTop: 8, background: "var(--bg)" }}
+                    value={corrected[k] ?? ""}
+                    onChange={(e) => setCorrected((c) => ({ ...c, [k]: e.target.value }))}
+                  >
+                    <option value="">If rejecting — the correct verdict (teaches the model)</option>
+                    <option value="benign">benign</option>
+                    <option value="suspicious">suspicious</option>
+                    <option value="malicious">malicious</option>
+                  </select>
                   <div className="foot">
                     <span className="conf">{Math.round((a.confidence ?? chain.confidence) * 100)}%</span>
                     <span className="btns">

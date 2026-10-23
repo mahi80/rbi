@@ -164,7 +164,7 @@ def test_accepted_rules_feed_is_versioned_and_only_accepted(session):
 
 # ------------------------------------------------------------ dataset feed --
 
-def _approval(session, approval_id, alert_id, integrity_hash, status, action="block", reject_reason=""):
+def _approval(session, approval_id, alert_id, integrity_hash, status, action="block", reject_reason="", corrected_verdict=""):
     from datetime import datetime
     from db import ApprovalModel
     row = ApprovalModel(
@@ -173,6 +173,7 @@ def _approval(session, approval_id, alert_id, integrity_hash, status, action="bl
                               "integrity_hash": integrity_hash}),
         tier="TIER_2", status=status, decided_by="ciso@bank.test",
         decided_at=datetime(2026, 10, 21, 1, 0, 0) if status != "pending" else None, reject_reason=reject_reason,
+        corrected_verdict=corrected_verdict,
     )
     session.add(row)
     return row
@@ -192,7 +193,7 @@ def test_dataset_records_join_decisions_and_paginate(session):
     hitl_audit.record_decision(session, a0, decision="approved", decided_by="ciso@bank.test", role="admin",
                                rationale="confirmed by SOC lead")
     _approval(session, "aegis_al1", "AL-1", rows[1].integrity_hash, "rejected", action="lock_account",
-              reject_reason="known pentest")
+              reject_reason="known pentest", corrected_verdict="benign")
     _approval(session, "aegis_al2", "AL-2", rows[2].integrity_hash, "pending")
     # an approval for AL-3 filed against a *different* chain hash (older row) must not attach
     _approval(session, "aegis_al3", "AL-3", "f" * 64, "approved")
@@ -206,6 +207,7 @@ def test_dataset_records_join_decisions_and_paginate(session):
     assert h0[0]["rationale"] == "confirmed by SOC lead" and h0[0]["action_type"] == "block"
     h1 = page1["records"][1]["human"]
     assert h1[0]["decision"] == "rejected" and h1[0]["rationale"] == "known pentest"
+    assert h1[0]["corrected_verdict"] == "benign"   # the correction surfaces for the retrain export
 
     page2 = soc_store.dataset_records(session, limit=2, cursor=page1["next_cursor"])
     assert [r["chain"]["alert_id"] for r in page2["records"]] == ["AL-2", "AL-3"] and page2["next_cursor"]

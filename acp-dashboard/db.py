@@ -584,6 +584,7 @@ class ApprovalModel(Base):
     decided_by = Column(String(255), default="")
     decided_at = Column(DateTime, nullable=True)
     reject_reason = Column(Text, default="")
+    corrected_verdict = Column(Text, default="")   # on reject: the verdict the analyst says it should have been
     created_at = Column(DateTime, default=datetime.utcnow)
 
     def to_dict(self) -> dict:
@@ -594,6 +595,7 @@ class ApprovalModel(Base):
             "tier": self.tier, "status": self.status,
             "decided_by": self.decided_by, "decided_at": self.decided_at,
             "reject_reason": self.reject_reason,
+            "corrected_verdict": self.corrected_verdict or "",
             "requested_at": self.created_at.timestamp() if self.created_at else time.time(),
         }
 
