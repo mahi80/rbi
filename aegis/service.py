@@ -87,6 +87,22 @@ class Pipeline:
     eventhub: Any = None                # Azure Event Hub reader (AEGIS_SOURCES includes eventhub)
     stream: Any = None                  # the shared StreamQueue the receivers feed; the loop wakes on it
     watchdog: Any = None                # feed-liveness watchdog (AEGIS_FEED_WATCHDOG=1); a silent feed is not "no attacks"
+    model_key: str = ""                 # change-key of the promotion pointer the live model reflects (hot-reload)
+
+    def hot_reload_from_pointer(self) -> Any:
+        """Apply a human-approved model promotion at runtime (AEGIS_HOT_RELOAD). For the vllm
+        backend this swaps the shared primary client in place via set_model — no restart; for
+        the local backend it reports that the promotion applies at restart. Cheap no-op when the
+        pointer is unset or unchanged."""
+        from aegis.finetune.hot_reload import apply_reload, read_pointer
+        result = apply_reload(getattr(self.orch, "_primary", None), self.model_key, read_pointer())
+        if result.mode != "noop":
+            self.model_key = result.key or self.model_key
+        if result.changed:
+            self.primary_model = result.served_model or self.primary_model
+            logger.info("[service] hot-reloaded triage model → run=%s served=%s",
+                        result.run, result.served_model)
+        return result
 
     @property
     def swarm_on(self) -> bool:
@@ -188,11 +204,22 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
         eventhub = eventhub_from_env()
     from aegis.ingest.watchdog import feed_watchdog_from_env
     watchdog = feed_watchdog_from_env()              # a dead feed must page someone, not hide as silence
-    return Pipeline(orch=orch, response=response, audit=audit, audit_path=audit_path, threat_intel=threat_intel,
-                    connectors=connectors, receipt_log=receipt_log, persist_sink=persist_sink, governed=governed,
-                    rules_report=rules_report, primary_name=primary.name, primary_model=primary.model,
-                    investigator=investigator, containment=containment, edition=edition.name,
-                    push_server=push_server, eventhub=eventhub, stream=get_stream(), watchdog=watchdog)
+    p = Pipeline(orch=orch, response=response, audit=audit, audit_path=audit_path, threat_intel=threat_intel,
+                 connectors=connectors, receipt_log=receipt_log, persist_sink=persist_sink, governed=governed,
+                 rules_report=rules_report, primary_name=primary.name, primary_model=primary.model,
+                 investigator=investigator, containment=containment, edition=edition.name,
+                 push_server=push_server, eventhub=eventhub, stream=get_stream(), watchdog=watchdog)
+    # record which promotion the live model reflects, so hot-reload fires only on a CHANGE. The
+    # local backend applied the pointer at startup (via _promoted_model); the vllm backend does
+    # not, so leave its key empty and let the first hot-reload cycle apply the promoted adapter.
+    try:
+        from aegis.finetune.hot_reload import pointer_key, read_pointer, unwrap
+        _ptr = read_pointer()
+        _inner = unwrap(getattr(p.orch, "_primary", None))
+        p.model_key = "" if (_ptr and hasattr(_inner, "set_model")) else pointer_key(_ptr or {})
+    except Exception as exc:  # noqa: BLE001 — pointer init must never block startup
+        logger.warning("[service] hot-reload startup key init failed: %s", exc)
+    return p
 
 
 @dataclass
@@ -330,6 +357,7 @@ class Service:
             logger.info("[service] rule feed %s: %d applied, %d already, %d rejected",
                         r.version, len(r.applied), len(r.already), len(r.rejected))
         stream = self.p.stream
+        hot_reload = os.environ.get("AEGIS_HOT_RELOAD", "").strip().lower() in ("1", "true", "yes", "on")
         while not self._stop:
             stats = run_cycle(self.p, max_alerts=self.max_alerts)
             self.cycles += 1
@@ -344,6 +372,13 @@ class Service:
                     self.p.watchdog.sweep()
                 except Exception as e:  # noqa: BLE001 — watchdog health must never take the SOC down
                     logger.warning("[service] feed watchdog sweep failed: %s", str(e)[:200])
+            if hot_reload:
+                # apply a human-approved promotion the moment `retrain sync` updates the pointer,
+                # without waiting for a restart (vllm backend); cheap no-op when nothing changed
+                try:
+                    self.p.hot_reload_from_pointer()
+                except Exception as e:  # noqa: BLE001 — a reload hiccup must never take the SOC down
+                    logger.warning("[service] hot-reload check failed: %s", str(e)[:200])
             if once or (max_cycles and self.cycles >= max_cycles):
                 break
             deadline = time.time() + self.interval
