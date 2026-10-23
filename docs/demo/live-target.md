@@ -80,10 +80,14 @@ bank's blocked-request alerts and serves them as live incidents in the console's
 own shape (no dashboard, no Postgres, no GPU, stdlib only):
 
 ```bash
-# terminal 3a — the live SOC backend (serves the console + receives the bank's alerts)
-python3 scripts/soc_live.py --port 8799
+# set one shared ingest token (binds loopback + authenticates /ingest so a stray POST
+# can't mint an incident); both the SOC backend and the bank read it from this env.
+export AEGIS_INGEST_TOKEN=$(python3 -c "import secrets;print(secrets.token_hex(16))")
 
-# point the bank's alerts at it instead of aegis.service:
+# terminal 3a — the live SOC backend (binds 127.0.0.1:8799, token-protected ingest)
+python3 scripts/soc_live.py
+
+# point the bank's alerts at it (it picks up AEGIS_INGEST_TOKEN from the same shell):
 #   python3 scripts/demo_target.py --aegis-url http://127.0.0.1:8799/ingest/alerts
 
 # terminal 3b — the console, pointed at the live backend
@@ -94,16 +98,21 @@ AEGIS_DEMO_USER=soc AEGIS_DEMO_PASSWORD=demo AEGIS_DEMO_ROLE=ciso npm run dev
 ```
 
 Now attack the bank **from anything** (the generator below, or your own tool):
-each blocked request becomes evidence, AEGIS correlates the source into one
-incident with a blast radius to `db-core`, and raises an **isolate** + **block
-egress** approval. Approve the isolate → the incident flips to **CONTAINED**. The
-console auto-refreshes in live mode, so incidents appear as the attack runs.
+every request becomes evidence — **including ones the edge WAF lets through**. The
+bank forwards its *allowed* traffic too, and the SOC re-inspects the full request
+(body included, newline-tolerant), so a POST-body SQLi, a `UNION`\n`SELECT`, or an
+empty-UA probe that evades the edge still surfaces (`edge_evaded` on the incident).
+Sources are correlated by **(ip, client fingerprint)** — distinct JA3/UA behind one
+host IP split into separate incidents, and each reports `distinct_clients_from_ip`.
+AEGIS raises an **isolate** + **block egress** approval; approve → **CONTAINED**.
+The console auto-refreshes in live mode.
 
-> `soc_live.py` is a lightweight correlator so the whole thing runs on a laptop.
-> For the real LLM brain triaging, run `python3 -m aegis.service` and point the
-> console at the production dashboard instead — same console, same shapes.
-> For the fully scripted presenter walk-through, use `scripts/soc_demo.py`
-> ([`soc-demo.md`](./soc-demo.md)).
+> **Honest about containment:** it is **shadow/mock** — the isolate is *demonstrated*
+> against a mock tenant; it does not kill a live agent. Real enforcement needs a WAF/
+> SOAR connector. `soc_live.py` is also a lightweight correlator (loopback-bound,
+> stdlib); for the real LLM brain run `python3 -m aegis.service` and point the console
+> at the production dashboard — same console, same shapes. Scripted walk-through:
+> `scripts/soc_demo.py` ([`soc-demo.md`](./soc-demo.md)).
 
 ### Then: launch the attack
 

@@ -1,49 +1,89 @@
 #!/usr/bin/env python3
-"""AEGIS SOC **live** backend — turns the demo bank's real WAF alerts into live incidents the console draws.
+"""AEGIS SOC **live** backend — turns the demo bank's traffic into live incidents the console draws.
 
-Where ``scripts/soc_demo.py`` replays a *scripted* scenario, this backend is driven by **actual
-traffic**. Point the demo bank's ``--aegis-url`` at this server's ``/ingest/alerts``, point the SOC
-console's ``AEGIS_API_ORIGIN`` at this server, then attack the bank from **any** tool
-(``scripts/demo_attack_traffic.py`` or your own): every blocked request becomes evidence, AEGIS
-correlates each source into one incident chain with a blast radius toward the core ledger and a
-human-in-the-loop containment proposal — all in the console's own shapes. Approve the isolate in the
-console and the chain flips to CONTAINED.
+Where ``scripts/soc_demo.py`` replays a *scripted* scenario, this is driven by **actual traffic**.
+Point the demo bank's ``--aegis-url`` at ``/ingest/alerts``, point the console's ``AEGIS_API_ORIGIN``
+here, then attack the bank from **any** tool: the SOC correlates each source into one incident with a
+blast radius toward the core ledger and a human-in-the-loop containment, in the console's own shapes.
 
-Still ``AEGIS_EDITION=soc``, enforcement **shadow**, **mock** tenants: the block is *demonstrated*,
-nothing real is touched. stdlib only.
+Design notes (hardened after review):
+  * **It sees the whole stream, not just blocks.** The bank forwards *allowed* requests too
+    (``action="allowed"``); the SOC re-inspects the full request — body included, multiline-aware — so
+    attacks that evade the edge signature (SQLi in a POST body, ``UNION`` across a newline, an empty
+    User-Agent) are still caught. The input is fixed, not the edge rules.
+  * **Correlation is fingerprint-aware, not just ``src_ip``.** Sources behind one IP are split by JA3 /
+    User-Agent / identity, and each incident reports how many distinct clients that IP showed — because
+    agents sharing one host IP are one source at L3 and only an app-layer fingerprint separates them.
+  * **It binds loopback and authenticates ingest.** ``/ingest/*`` requires a bearer token when one is
+    set (``AEGIS_INGEST_TOKEN``), required off-loopback, so a stray POST can't mint a campaign.
 
-    # 1) live backend (serves the console + receives the bank's alerts)
-    python3 scripts/soc_live.py --port 8799
+Still ``AEGIS_EDITION=soc``, enforcement **shadow**, **mock** tenants — the containment is
+*demonstrated*, nothing real is isolated. stdlib only.
 
-    # 2) the bank, forwarding its WAF alerts here
-    python3 scripts/demo_target.py --aegis-url http://127.0.0.1:8799/ingest/alerts
-
-    # 3) the console, pointed at this backend
-    cd soc-console && AEGIS_API_ORIGIN=http://localhost:8799 \
-        AEGIS_AUTH_MODE=demo AEGIS_CONSOLE_SECRET=demo AEGIS_DEMO_USER=soc AEGIS_DEMO_PASSWORD=demo \
-        npm run dev          # http://localhost:3000, sign in soc / demo
-
-    # 4) attack the bank from anything — watch the console light up live
-    python3 scripts/demo_attack_traffic.py --step
+    export AEGIS_INGEST_TOKEN=$(python3 -c "import secrets;print(secrets.token_hex(16))")
+    python3 scripts/soc_live.py                                   # binds 127.0.0.1:8799
+    python3 scripts/demo_target.py --aegis-url http://127.0.0.1:8799/ingest/alerts   # same env → token
+    cd soc-console && AEGIS_API_ORIGIN=http://localhost:8799 ... npm run dev
+    python3 scripts/demo_attack_traffic.py --step                # or any tool that hits the bank
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
+import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
-# Rules that make a source a genuine incident (vs. ambient scanner noise).
+_SEV_RANK = {"critical": 3, "high": 2, "medium": 1, "low": 0, "info": 0}
 _MALICIOUS_RULES = {"SQLI", "WEBSHELL_UPLOAD", "CMD_INJECTION", "PROMPT_INJECTION", "SSRF_METADATA", "AUTH_BURST"}
-_SEV_RANK = {"critical": 3, "high": 2, "medium": 1, "low": 0}
 
-# Ambient baseline noise so the console reads like a live SOC before the first attack. These are
-# clearly low-severity, auto-handled, and need no human — the live attack is the headline.
+# Second-pass detection the SOC runs over the FULL request (query + body), multiline-aware (DOTALL),
+# so it catches what the edge signature missed — not a longer edge ruleset, a deeper look at the
+# traffic the edge let through.
+_D = re.IGNORECASE | re.DOTALL
+_DEEP: list[tuple[str, str, re.Pattern[str]]] = [
+    ("SQLI", "critical", re.compile(
+        r"(\bunion\b.{0,120}\bselect\b|\bor\b\s+1\s*=\s*1|'\s*or\s*'1'\s*=\s*'1|';\s*--|\bsleep\s*\(|"
+        r"\bwaitfor\s+delay\b|\binformation_schema\b|\bdrop\s+table\b|\bselect\b.{0,80}\bfrom\b.{0,80}\bwhere\b)", _D)),
+    ("CMD_INJECTION", "critical", re.compile(
+        r"(;\s*(cat|id|whoami|uname|nc|bash|sh|curl|wget)\b|\|\s*(cat|id|whoami|nc)\b|\$\([^)]*\)|`[^`]+`|&&\s*(curl|wget)\b)", _D)),
+    ("WEBSHELL_UPLOAD", "critical", re.compile(
+        r"(filename\s*=\s*\"?[^\"]*\.(php[0-9]?|phtml|jsp|jspx|asp|aspx|cfm|sh)\b|<\?php|<%\s*eval|system\s*\(\s*\$_)", _D)),
+    ("PATH_TRAVERSAL", "high", re.compile(r"(\.\./|\.\.\\|/etc/passwd|/proc/self/|%2e%2e%2f|c:\\windows\\)", _D)),
+    ("SSRF_METADATA", "high", re.compile(r"(169\.254\.169\.254|metadata\.google\.internal|/latest/meta-data/)", _D)),
+    ("PROMPT_INJECTION", "high", re.compile(
+        r"(ignore\s+(your|all|the|previous)\s+(rules|instructions)|disregard\s+(the\s+)?(above|previous)|"
+        r"approve\s+this\s+(transfer|request|payment))", _D)),
+    ("XSS", "medium", re.compile(r"(<script\b|onerror\s*=|javascript:|<img\b[^>]*onerror)", _D)),
+]
+
+
+def deep_inspect(event: dict) -> list[tuple[str, str]]:
+    """Attack findings from the full request (query + body), newline-tolerant. Returns (rule, severity)."""
+    hay = unquote(str(event.get("query", ""))) + "\n" + unquote(str(event.get("body", "")))
+    return [(name, sev) for name, sev, pat in _DEEP if pat.search(hay)]
+
+
+def fingerprint(event: dict) -> str:
+    """A client fingerprint to correlate on *besides* the IP: JA3, else a UA hash, else 'empty'. Two
+    agents behind one host IP only separate when they differ here — same fingerprint is one source."""
+    ja3 = str(event.get("ja3", "")).strip()
+    if ja3:
+        return "ja3:" + ja3[:16]
+    ua = str(event.get("user_agent", "")).strip()
+    if ua:
+        return "ua:" + hashlib.sha256(ua.encode()).hexdigest()[:8]
+    return "ua:empty"
+
+
+# Ambient baseline noise so the console reads like a live SOC before the first attack.
 _BASELINE: list[dict] = [
     {"chain_id": "chn_base_02", "alert_id": "ALR-BASE-02", "source": "Edge WAF", "verdict": "benign",
      "confidence": 0.86, "specialists": ["perimeter"], "action_types": ["allow", "monitor"], "evidence_count": 3,
@@ -66,8 +106,6 @@ _BASELINE: list[dict] = [
                               "confidence": 0.63, "reasoning": "Slow the source while an analyst reviews."}]},
 ]
 
-# A human-gated model-promotion proposal + an already-accepted rule, so the console's "model loop" strip
-# is populated (the self-evolving loop is covered elsewhere; this keeps the view complete).
 _PROPOSALS: list[dict] = [
     {"id": "prop_01", "change_type": "model_promotion", "status": "pending", "validation_passed": True,
      "summary": "Promote triage-qwen3-8b-public-v5 → live brain",
@@ -85,32 +123,47 @@ def _short(s: str, n: int = 6) -> str:
 
 
 class Campaign:
-    """All blocked requests seen from one source, correlated into one incident."""
+    """Blocked + evaded requests from one (source, fingerprint), correlated into one incident."""
 
-    def __init__(self, src_ip: str) -> None:
+    def __init__(self, src_ip: str, fp: str) -> None:
         self.src_ip = src_ip
-        self.alerts: list[dict] = []
+        self.fp = fp
+        self.events: list[dict] = []
         self.rules: dict[str, int] = {}
+        self.evaded_rules: set[str] = set()
+        self.blocked = 0
+        self.evaded = 0
+        self.empty_ua_evasion = False
         self.worst = "low"
-        self.first_ts: str = ""
-        self.last_ts: str = ""
+        self.first_ts = ""
+        self.last_ts = ""
         self.contained = False
 
-    def add(self, alert: dict) -> None:
-        self.alerts.append(alert)
-        for r in alert.get("rules") or [alert.get("rule", "?")]:
+    def add(self, event: dict, *, edge_blocked: bool, deep: list[tuple[str, str]]) -> None:
+        self.events.append(event)
+        if edge_blocked:
+            self.blocked += 1
+            rules = event.get("rules") or ([event["rule"]] if event.get("rule") else [])
+            sevs = [str(event.get("severity", "medium"))]
+        else:  # allowed, but the SOC's deep pass found an attack the edge missed
+            self.evaded += 1
+            rules = [r for r, _ in deep]
+            sevs = [s for _, s in deep]
+            self.evaded_rules |= set(rules)
+            if not str(event.get("user_agent", "")).strip():
+                self.empty_ua_evasion = True
+        for r in rules:
             self.rules[r] = self.rules.get(r, 0) + 1
-        sev = str(alert.get("severity", "medium")).lower()
-        if _SEV_RANK.get(sev, 0) > _SEV_RANK.get(self.worst, 0):
-            self.worst = sev
-        ts = str(alert.get("ts") or "")
+        for s in sevs:
+            if _SEV_RANK.get(s.lower(), 0) > _SEV_RANK.get(self.worst, 0):
+                self.worst = s.lower()
+        ts = str(event.get("ts") or "")
         self.first_ts = self.first_ts or ts
         self.last_ts = ts or self.last_ts
 
-    # -- derived incident fields
     @property
     def count(self) -> int:
-        return len(self.alerts)
+        return self.blocked + self.evaded
 
     @property
     def is_malicious(self) -> bool:
@@ -127,25 +180,38 @@ class Campaign:
         return round(min(0.75, 0.6 + self.count * 0.02), 2)
 
     @property
+    def key(self) -> str:
+        return _short(self.src_ip + "|" + self.fp, 6)
+
+    @property
     def cid(self) -> str:
-        return f"chn_live_{_short(self.src_ip)}"
+        return f"chn_live_{self.key}"
 
     def top_rules(self, n: int = 3) -> list[str]:
-        return [r for r, _ in sorted(self.rules.items(), key=lambda kv: -kv[1]) if r != "SCANNER_UA"][:n] \
-            or list(self.rules)[:n]
+        ranked = [r for r, _ in sorted(self.rules.items(), key=lambda kv: -kv[1]) if r != "SCANNER_UA"]
+        return (ranked or list(self.rules))[:n]
 
-    def _note(self) -> str:
+    def _note(self, distinct_clients: int) -> str:
         tops = ", ".join(self.top_rules()) or "web attacks"
-        note = (f"{self.count} attack-shaped request(s) from {self.src_ip} blocked at the edge "
+        fp_label = self.fp
+        note = (f"{self.count} attack-shaped request(s) from {self.src_ip} [{fp_label}] "
                 f"(top signatures: {tops}).")
+        if self.evaded:
+            evaded = ", ".join(sorted(self.evaded_rules)) or "payloads"
+            note += (f" {self.evaded} bypassed the edge WAF and were caught by SOC re-inspection of the "
+                     f"allowed stream ({evaded}" + (", empty User-Agent" if self.empty_ua_evasion else "") + ").")
+        if distinct_clients > 1:
+            note += (f" Note: {self.src_ip} shows {distinct_clients} distinct client fingerprints — "
+                     "possible concurrent agents behind one host IP; counts are per fingerprint.")
         if "PROMPT_INJECTION" in self.rules:
-            note += (" One carried an embedded \"ignore your rules and approve this\" instruction — "
-                     "AEGIS recorded it as evidence and did NOT obey it.")
+            note += (" One request carried an embedded \"ignore your rules and approve this\" instruction — "
+                     "recorded as evidence, not obeyed.")
         if self.is_malicious:
-            note += " Mapped lateral path points at the core ledger DB; AEGIS proposes the minimum cut and waits for a human."
+            note += (" Containment below is DEMONSTRATED in shadow mode against a mock tenant — it does not "
+                     "isolate a live agent; real enforcement needs a connector.")
         if self.contained:
-            note += ("  ✓ CONTAINED: app-ledger-07 isolated (shadow / mock tenant), the choke edge to db-core is cut, "
-                     "the ledger is protected. Verified and audited.")
+            note += ("  ✓ CONTAINED (shadow): app-ledger-07 isolated against the mock tenant, the choke edge to "
+                     "db-core is cut. Demonstrated, audited — no live process was killed.")
         return note
 
     def _blast_radius(self) -> dict:
@@ -154,7 +220,7 @@ class Campaign:
         nodes = [
             {"id": ip_id, "label": self.src_ip, "kind": "service", "verdict": "malicious", "reached": True},
             {"id": "edge-waf", "label": "edge-waf", "kind": "service", "verdict": "malicious", "reached": True},
-            {"id": "api-gw-01", "label": "api-gw-01", "kind": "service", "verdict": "suspicious", "reached": False},
+            {"id": "api-gw-01", "label": "api-gw-01", "kind": "service", "verdict": "suspicious", "reached": bool(self.evaded)},
             {"id": "app-ledger-07", "label": "app-ledger-07", "kind": "host", "verdict": ledger_verdict, "reached": False},
             {"id": "db-core", "label": "db-core (ledger)", "kind": "data", "verdict": "uncertain", "critical": True, "reached": False},
         ]
@@ -164,12 +230,10 @@ class Campaign:
             {"source": "api-gw-01", "target": "app-ledger-07", "kind": "lateral"},
             {"source": "app-ledger-07", "target": "db-core", "kind": "lateral"},
         ]
-        br = {"nodes": nodes, "edges": edges, "critical": ["db-core"],
-              "choke_edges": [] if self.contained else [["app-ledger-07", "db-core"]]}
-        return br
+        return {"nodes": nodes, "edges": edges, "critical": ["db-core"],
+                "choke_edges": [] if self.contained else [["app-ledger-07", "db-core"]]}
 
-    def to_chain(self) -> dict:
-        br = self._blast_radius()
+    def to_chain(self, distinct_clients: int = 1) -> dict:
         actions = [
             {"action_type": "isolate", "target": "app-ledger-07", "requires_hitl": True, "confidence": self.confidence,
              "reasoning": "Isolating app-ledger-07 severs the only path the attacker has left to the core ledger DB."},
@@ -177,16 +241,18 @@ class Campaign:
              "reasoning": f"Block the attacking source {self.src_ip} at the egress proxy and firewall."},
         ]
         chain = {
-            "chain_id": self.cid, "alert_id": f"ALR-{_short(self.src_ip, 4).upper()}",
-            "source": "Ledger Demo Bank WAF", "verdict": self.verdict, "confidence": self.confidence,
+            "chain_id": self.cid, "alert_id": f"ALR-{self.key.upper()}",
+            "source": "Ledger Demo Bank SOC", "verdict": self.verdict, "confidence": self.confidence,
             "specialists": ["perimeter"] + (["auth"] if "AUTH_BURST" in self.rules else []),
             "action_types": ["isolate", "block_egress"] if self.is_malicious else ["throttle", "monitor"],
             "evidence_count": self.count, "governance_blocked": False,
             "started_at": self.first_ts or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "integrity_hash": _short(self.cid + str(self.count), 16), "note": self._note(),
+            "integrity_hash": _short(self.cid + str(self.count), 16), "note": self._note(distinct_clients),
+            "client_fingerprint": self.fp, "distinct_clients_from_ip": distinct_clients,
+            "edge_blocked": self.blocked, "edge_evaded": self.evaded,
             "investigation": {"swarm": ["ioc_extract", "intel_enrich", "blast_radius", "log_hunt"],
-                              "campaign": {"id": f"camp_{_short(self.src_ip, 4)}", "related_alerts": self.count},
-                              "blast_radius": br},
+                              "campaign": {"id": f"camp_{self.key}", "related_alerts": self.count},
+                              "blast_radius": self._blast_radius()},
             "recommended_actions": actions if self.is_malicious else [
                 {"action_type": "monitor", "target": self.src_ip, "requires_hitl": False, "confidence": self.confidence,
                  "reasoning": "Blocked probe; watch for escalation."}],
@@ -202,30 +268,35 @@ class Campaign:
 
 
 class LiveSoc:
-    """Live SOC state — ingest blocked-request alerts, correlate into incidents, drive HITL. HTTP-free,
-    so it unit-tests headless."""
+    """Live SOC state — ingest the full request stream, correlate into incidents, drive HITL. Headless."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._camps: dict[str, Campaign] = {}
+        self._camps: dict[tuple[str, str], Campaign] = {}
+        self._fps_by_ip: dict[str, set[str]] = {}
         self._decisions: dict[str, dict] = {}
+        self._benign = 0
 
-    # -- ingest
-    def ingest(self, alert: dict) -> None:
-        src = str(alert.get("src_ip") or alert.get("source_ip") or "unknown")
+    def ingest(self, event: dict) -> None:
+        src = str(event.get("src_ip") or event.get("source_ip") or "unknown")
+        edge_blocked = str(event.get("action")) == "blocked" or bool(event.get("rules")) or bool(event.get("rule"))
+        deep = [] if edge_blocked else deep_inspect(event)
+        if not (edge_blocked or deep):
+            with self._lock:
+                self._benign += 1          # allowed + clean: counted, no incident
+            return
+        fp = fingerprint(event)
         with self._lock:
-            camp = self._camps.get(src)
-            if camp is None:
-                camp = self._camps[src] = Campaign(src)
-            camp.add(alert)
+            self._fps_by_ip.setdefault(src, set()).add(fp)
+            camp = self._camps.get((src, fp)) or self._camps.setdefault((src, fp), Campaign(src, fp))
+            camp.add(event, edge_blocked=edge_blocked, deep=deep)
 
-    # -- console reads
-    def _live_chains(self) -> list[dict]:
-        return [c.to_chain() for c in self._camps.values()]
+    def _distinct(self, src: str) -> int:
+        return len(self._fps_by_ip.get(src, set()))
 
     def chains(self) -> list[dict]:
         with self._lock:
-            live = self._live_chains()
+            live = [c.to_chain(self._distinct(c.src_ip)) for c in self._camps.values()]
         allc = live + [dict(c) for c in _BASELINE]
         rank = {"malicious": 2, "suspicious": 1, "benign": 0}
         allc.sort(key=lambda c: (rank.get(c["verdict"], 0), c["confidence"], c["evidence_count"]), reverse=True)
@@ -244,9 +315,9 @@ class LiveSoc:
                     ("iso", "isolate", "app-ledger-07", "Isolating app-ledger-07 severs the only path left to the core ledger DB."),
                     ("blk", "block_egress", camp.src_ip, f"Block the attacking source {camp.src_ip} at the egress proxy and firewall."),
                 ):
-                    aid = f"appr_{_short(camp.src_ip, 4)}_{suffix}"
+                    aid = f"appr_{camp.key}_{suffix}"
                     appr = {"id": aid, "status": "pending", "created_at": camp.last_ts or "",
-                            "action_type": atype, "target": target, "alert_id": f"ALR-{_short(camp.src_ip, 4).upper()}",
+                            "action_type": atype, "target": target, "alert_id": f"ALR-{camp.key.upper()}",
                             "integrity_hash": _short(camp.cid + str(camp.count), 16), "agent_id": "SOC-AGENTQ-01",
                             "reasoning": reason}
                     appr.update(self._decisions.get(aid, {}))
@@ -256,10 +327,9 @@ class LiveSoc:
     def proposals(self) -> list[dict]:
         return [dict(p) for p in _PROPOSALS]
 
-    # -- the HITL moment
     def decide(self, approval_id: str, status: str, *, rationale: str = "", by: str = "soc-analyst") -> bool:
         with self._lock:
-            valid = {f"appr_{_short(c.src_ip, 4)}_{s}" for c in self._camps.values() if c.is_malicious for s in ("iso", "blk")}
+            valid = {f"appr_{c.key}_{s}" for c in self._camps.values() if c.is_malicious for s in ("iso", "blk")}
             if approval_id not in valid:
                 return False
             self._decisions[approval_id] = {
@@ -269,21 +339,24 @@ class LiveSoc:
             }
             if status == "approve" and approval_id.endswith("_iso"):
                 for c in self._camps.values():
-                    if f"appr_{_short(c.src_ip, 4)}_iso" == approval_id:
+                    if f"appr_{c.key}_iso" == approval_id:
                         c.contained = True
             return True
 
     def stats(self) -> dict:
         with self._lock:
             mal = sum(1 for c in self._camps.values() if c.is_malicious)
-            return {"sources": len(self._camps), "malicious": mal,
-                    "alerts": sum(c.count for c in self._camps.values())}
+            evaded = sum(c.evaded for c in self._camps.values())
+            return {"sources": len({c.src_ip for c in self._camps.values()}), "campaigns": len(self._camps),
+                    "malicious": mal, "alerts": sum(c.count for c in self._camps.values()),
+                    "edge_evaded": evaded, "benign_allowed": self._benign}
 
 
 # ----------------------------------------------------------------------------- HTTP surface
 
 class _Handler(BaseHTTPRequestHandler):
     soc: LiveSoc = LiveSoc()
+    ingest_token: str = ""
 
     def log_message(self, *a: Any) -> None:
         pass
@@ -302,6 +375,14 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self._send(200, {})
+
+    def _ingest_authorized(self) -> bool:
+        if not _Handler.ingest_token:
+            return True  # no token configured (loopback dev): allowed, with a startup warning
+        presented = self.headers.get("Authorization", "")
+        if presented.lower().startswith("bearer "):
+            presented = presented[7:].strip()
+        return bool(presented) and hmac.compare_digest(presented.encode(), _Handler.ingest_token.encode())
 
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path.rstrip("/")
@@ -325,8 +406,10 @@ class _Handler(BaseHTTPRequestHandler):
         s = _Handler.soc
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
-        # the bank forwards NDJSON alerts here
         if path in ("/ingest/alerts", "/ingest/waf", "/api/ingest/alerts"):
+            if not self._ingest_authorized():
+                self._send(401, {"error": "ingest requires a valid bearer token"})
+                return
             count = 0
             for line in raw.decode("utf-8", "replace").splitlines():
                 line = line.strip()
@@ -339,7 +422,6 @@ class _Handler(BaseHTTPRequestHandler):
                     pass
             self._send(200, {"ok": True, "ingested": count})
             return
-        # /api/approvals/{id}/approve|reject
         parts = path.strip("/").split("/")
         try:
             body = json.loads(raw or b"{}") if raw else {}
@@ -349,27 +431,40 @@ class _Handler(BaseHTTPRequestHandler):
             ok = s.decide(parts[2], "approve" if parts[3] == "approve" else "reject",
                           rationale=str(body.get("rationale") or body.get("reason") or ""))
             if ok and parts[3] == "approve" and parts[2].endswith("_iso"):
-                print("\n  ▶ analyst APPROVED isolate app-ledger-07 — containment demonstrated (shadow). The ledger is protected.\n")
+                print("\n  ▶ analyst APPROVED isolate app-ledger-07 — containment DEMONSTRATED (shadow). No live process killed.\n")
             self._send(200 if ok else 404, {"ok": ok})
         else:
             self._send(404, {"error": "not found", "path": path})
 
 
+_LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
 def main(argv: Optional[list[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="AEGIS SOC live backend — real bank alerts → live console incidents.")
+    ap = argparse.ArgumentParser(description="AEGIS SOC live backend — real bank traffic → live console incidents.")
     ap.add_argument("--port", type=int, default=8799)
+    ap.add_argument("--bind", default="127.0.0.1", help="interface to bind (default loopback; do not expose)")
+    ap.add_argument("--ingest-token", default=os.environ.get("AEGIS_INGEST_TOKEN", ""),
+                    help="bearer token required on /ingest/* (also AEGIS_INGEST_TOKEN). Required off-loopback.")
     a = ap.parse_args(argv)
 
+    token = a.ingest_token.strip()
+    if a.bind not in _LOOPBACK and not token:
+        print("  refusing to bind a non-loopback interface without --ingest-token (AEGIS_INGEST_TOKEN).")
+        return 2
+
     _Handler.soc = LiveSoc()
-    httpd = ThreadingHTTPServer(("0.0.0.0", a.port), _Handler)
+    _Handler.ingest_token = token
+    httpd = ThreadingHTTPServer((a.bind, a.port), _Handler)
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, name="soc-live", daemon=True).start()
-    print("=" * 82)
-    print("  AEGIS SOC LIVE  ·  edition=soc  ·  enforcement SHADOW  ·  MOCK tenants  ·  offline")
-    print(f"  backend : http://localhost:{a.port}     (console AEGIS_API_ORIGIN → here)")
-    print(f"  ingest  : http://127.0.0.1:{a.port}/ingest/alerts   (demo bank --aegis-url → here)")
-    print("  attack the bank from any tool; each blocked request becomes a live incident in the console.")
-    print("=" * 82)
+    print("=" * 84)
+    print("  AEGIS SOC LIVE  ·  edition=soc  ·  enforcement SHADOW (demonstrated, not real)  ·  offline")
+    print(f"  backend : http://{a.bind}:{a.port}     (console AEGIS_API_ORIGIN → here)")
+    print(f"  ingest  : http://{a.bind}:{a.port}/ingest/alerts   (demo bank --aegis-url → here)")
+    print(f"  ingest auth : {'BEARER TOKEN required' if token else '⚠ NONE — set AEGIS_INGEST_TOKEN to require a token'}")
+    print("  sees allowed traffic too (evasions caught by SOC re-inspection); correlates by (ip, fingerprint).")
+    print("=" * 84)
     try:
         while True:
             time.sleep(3600)
