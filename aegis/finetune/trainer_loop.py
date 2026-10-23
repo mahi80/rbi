@@ -57,6 +57,7 @@ class TrainerConfig:
     epochs: int = 2
     min_new_rows: int = 50
     dashboard: bool = True
+    vllm_register: bool = False                    # after sync, load the promoted LoRA into vLLM so set_model resolves
     train_interval_s: float = DEFAULT_TRAIN_INTERVAL
     sync_interval_s: float = DEFAULT_SYNC_INTERVAL
     subprocess_timeout_s: float = 6 * 3600.0      # a train run can be long; cap it anyway
@@ -82,6 +83,7 @@ class TrainerConfig:
             epochs=_i("AEGIS_TRAINER_EPOCHS", 2),
             min_new_rows=_i("AEGIS_TRAINER_MIN_ROWS", 50),
             dashboard=_truthy(env.get("AEGIS_TRAINER_DASHBOARD", "1")),
+            vllm_register=_truthy(env.get("AEGIS_VLLM_REGISTER", "0")),
             train_interval_s=_f("AEGIS_TRAINER_INTERVAL", DEFAULT_TRAIN_INTERVAL),
             sync_interval_s=_f("AEGIS_TRAINER_SYNC_INTERVAL", DEFAULT_SYNC_INTERVAL),
             subprocess_timeout_s=_f("AEGIS_TRAINER_TIMEOUT", 6 * 3600.0),
@@ -98,15 +100,20 @@ class CycleReport:
     shadow_rc: Optional[int] = None
     propose_rc: Optional[int] = None
     proposed: bool = False
+    registered: str = ""         # on a sync cycle: the vLLM-register action (loaded|already|skipped|error)
     error: str = ""
     seconds: float = 0.0
 
 
 class TrainerLoop:
     def __init__(self, config: TrainerConfig, *, runner: Optional[Runner] = None,
+                 register_fn: Optional[Callable[..., Any]] = None,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
         self.config = config
         self._runner = runner or self._subprocess_runner
+        self._register_fn = register_fn            # inject to test registration without a server
+        self._registry = None
+        self._registered_once = False
         self._clock = clock
         self._sleep = sleep
         self._stop = False
@@ -172,12 +179,15 @@ class TrainerLoop:
                         self.train_cycles, rep.stage, rep.proposed, rep.seconds)
 
     def sync_once(self) -> CycleReport:
-        """Apply any analyst-approved promotion to the pointer (cheap; no GPU)."""
+        """Apply any analyst-approved promotion to the pointer, then (opt-in) load the promoted
+        adapter into vLLM so the SOC's set_model resolves it. Cheap; no GPU work here."""
         rep = CycleReport(kind="sync")
         try:
             rc, _ = self._runner(self._sync_args())
             rep.run_rc = rc
             rep.stage = "synced" if rc == 0 else "sync_failed"
+            if rc == 0 and self.config.vllm_register:
+                rep.registered = self._register_promoted()
         except Exception as exc:  # noqa: BLE001
             rep.error = str(exc)[:200]
             rep.stage = "error"
@@ -187,6 +197,25 @@ class TrainerLoop:
             self.history.append(rep)
             del self.history[:-200]
         return rep
+
+    def _register_promoted(self) -> str:
+        """Register the just-promoted LoRA with vLLM (force once on start — a vLLM restart loses
+        loaded adapters). Never fails the sync: a registration hiccup is logged and retried next cycle."""
+        try:
+            fn = self._register_fn or self._default_register
+            res = fn(force=not self._registered_once)
+            if getattr(res, "ok", False):
+                self._registered_once = True
+            return getattr(res, "action", "error")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[trainer] vLLM register failed: %s", str(exc)[:200])
+            return "error"
+
+    def _default_register(self, *, force: bool):
+        from aegis.finetune.vllm_registry import VLLMAdapterRegistry, register_promoted_adapter
+        if self._registry is None:
+            self._registry = VLLMAdapterRegistry()
+        return register_promoted_adapter(self._registry, force=force)
 
     def stop(self, *_: Any) -> None:
         self._stop = True

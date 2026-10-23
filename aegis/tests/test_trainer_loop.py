@@ -166,3 +166,51 @@ def test_main_refuses_to_daemonize_when_disabled():
 
 def test_cycle_report_defaults():
     assert CycleReport().kind == "train" and CycleReport().proposed is False
+
+
+# -- vLLM registration after sync -------------------------------------------
+
+class FakeRegister:
+    def __init__(self, ok=True, action="loaded", raises=False):
+        self.calls: list[bool] = []
+        self.ok, self.action, self.raises = ok, action, raises
+
+    def __call__(self, *, force):
+        self.calls.append(force)
+        if self.raises:
+            raise RuntimeError("vllm down")
+        return type("R", (), {"ok": self.ok, "action": self.action})()
+
+
+def _reg_loop(register_fn, *, vllm_register=True, sync=(0, "ok")):
+    clk = Clock()
+    cfg = TrainerConfig(runs_dir="/runs", vllm_register=vllm_register)
+    loop = TrainerLoop(cfg, runner=FakeRunner({"sync": sync}), register_fn=register_fn,
+                       clock=clk, sleep=clk.sleep)
+    return loop
+
+
+def test_sync_registers_promoted_adapter_forcing_first_time():
+    fake = FakeRegister()
+    loop = _reg_loop(fake)
+    assert loop.sync_once().registered == "loaded"
+    assert loop.sync_once().registered == "loaded"
+    assert fake.calls == [True, False]          # force once on start, then idempotent
+
+
+def test_sync_does_not_register_when_disabled():
+    fake = FakeRegister()
+    _reg_loop(fake, vllm_register=False).sync_once()
+    assert fake.calls == []
+
+
+def test_sync_failure_skips_registration():
+    fake = FakeRegister()
+    rep = _reg_loop(fake, sync=(1, "boom")).sync_once()
+    assert rep.stage == "sync_failed" and fake.calls == []
+
+
+def test_registration_error_does_not_fail_sync():
+    fake = FakeRegister(raises=True)
+    rep = _reg_loop(fake).sync_once()
+    assert rep.stage == "synced" and rep.registered == "error"   # sync still succeeded
