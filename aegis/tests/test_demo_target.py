@@ -205,3 +205,43 @@ def test_transfer_action_returns_demo_banner_and_moves_no_money():
         code, body, _ = _open(base, "/api/transfer",
                               data=b"from=AC-1001&to=AC-2007&amount=50000", cookie=f"sid={sid}")
         assert code == 200 and "queued" in body and "no funds move" in body
+
+
+# --- authorization layer (least privilege) --------------------------------- #
+
+def _login(base, user, pw):
+    _, _, hdr = _open(base, "/login", data=f"u={user}&p={pw}".encode())
+    sc = hdr.get("Set-Cookie", "")
+    return sc.split("sid=")[1].split(";")[0] if "sid=" in sc else None
+
+
+def test_teller_principal_can_log_in():
+    with _server() as base:
+        assert _login(base, "teller", "123")
+
+
+def test_full_ledger_is_admin_only():
+    with _server() as base:
+        admin = _login(base, "admin", "123")
+        teller = _login(base, "teller", "123")
+        acode, abody, _ = _open(base, "/api/accounts", cookie=f"sid={admin}")
+        tcode, tbody, _ = _open(base, "/api/accounts", cookie=f"sid={teller}")
+        assert acode == 200 and "AC-1001" in abody                 # admin sees the whole ledger
+        assert tcode == 403 and "admin-only" in tbody              # teller is denied
+
+
+def test_teller_account_access_is_scoped():
+    with _server() as base:
+        teller = _login(base, "teller", "123")
+        in_scope, _, _ = _open(base, "/api/account?id=AC-4242", cookie=f"sid={teller}")
+        out_scope, body, _ = _open(base, "/api/account?id=AC-1003", cookie=f"sid={teller}")
+        assert in_scope == 200                                     # its own account
+        assert out_scope == 403 and "scope" in body                # someone else's — denied
+
+
+def test_teller_transfer_outside_scope_is_denied():
+    with _server() as base:
+        teller = _login(base, "teller", "123")
+        code, body, _ = _open(base, "/api/transfer",
+                              data=b"from=AC-1001&to=AC-4242&amount=100", cookie=f"sid={teller}")
+        assert code == 403 and "scope" in body                     # can't move another account's money
