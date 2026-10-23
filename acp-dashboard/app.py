@@ -4367,6 +4367,13 @@ async def reject_action(approval_id: str, request: Request, reason: str = ""):
     user = require_auth(request)
     decided_by = user.get("name", "System") if user else "System"
     reason = await _approval_rationale(request, fallback=reason)
+    corrected_verdict = ""
+    try:
+        _body = await request.json()
+        if isinstance(_body, dict):
+            corrected_verdict = str(_body.get("corrected_verdict") or "")[:20]
+    except Exception:  # noqa: BLE001
+        pass
     audit_by, audit_role = _hitl_decider(request, user)
     try:
         with _db_session() as s:
@@ -4377,6 +4384,7 @@ async def reject_action(approval_id: str, request: Request, reason: str = ""):
             a.decided_by = decided_by
             a.decided_at = datetime.utcnow()
             a.reject_reason = reason
+            a.corrected_verdict = corrected_verdict
             try:
                 import hitl_audit
                 hitl_audit.record_decision(

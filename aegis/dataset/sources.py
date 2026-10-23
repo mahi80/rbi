@@ -131,6 +131,7 @@ def _human_decisions(raw: Iterable[dict]) -> list[HumanDecision]:
             decided_by_role=str(h.get("decided_by_role") or h.get("role") or ""),
             rationale=str(h.get("rationale") or "")[:500],
             decided_at=h.get("decided_at"),
+            corrected_verdict=str(h.get("corrected_verdict") or "")[:20],
         ))
     return out
 

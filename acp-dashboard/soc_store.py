@@ -343,6 +343,7 @@ def _hitl_decisions_for(session, chains: list[SocEvidenceChainModel]) -> dict[st
             "decided_by": a.decided_by or "",
             "decided_by_role": "",
             "rationale": (a.reject_reason or "") if a.status == "rejected" else "",
+            "corrected_verdict": (getattr(a, "corrected_verdict", "") or "") if a.status == "rejected" else "",
             "decided_at": a.decided_at.isoformat() if a.decided_at else None,
             "integrity_hash": str(args.get("integrity_hash") or ""),
         }

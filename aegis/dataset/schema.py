@@ -7,10 +7,14 @@ are plain JSON (one per line in ``records.jsonl``); the SFT views in
 
 Label provenance (``label.source``), strongest first:
 - ``ground_truth`` — curated eval / red-team case with a known verdict
+- ``human_corrected`` — an analyst rejected the action AND gave the verdict it
+  should have been; that corrected verdict becomes the label (a strong signal —
+  the loop learns the right answer, not just that the model was wrong)
 - ``human_confirmed`` — a SOC analyst approved an action the chain asked
   for (dashboard approvals, roadmap 0.2) and rejected none
-- ``human_disputed`` — an analyst rejected a requested action; the model
-  verdict is suspect → ``needs_review``, excluded from SFT by default
+- ``human_disputed`` — an analyst rejected a requested action with no
+  correction; the model verdict is suspect → ``needs_review``, excluded from
+  SFT by default
 - ``model`` — the agent's own verdict, nobody checked (weak label)
 """
 
@@ -28,7 +32,7 @@ from .scrub import IDENTITY_KEYS, VOLATILE_KEYS, Scrubber
 SCHEMA_VERSION = "aegis.triage/1"
 
 KINDS = ("triage", "injection", "verdict_only", "proposal", "attack_profile")
-LABEL_SOURCES = ("ground_truth", "human_confirmed", "human_disputed", "model")
+LABEL_SOURCES = ("ground_truth", "human_corrected", "human_confirmed", "human_disputed", "model")
 SPLITS = ("train", "val", "test")
 
 _EVIDENCE_RAW_CAP = 600        # chars of raw_data JSON kept per evidence item
@@ -141,6 +145,7 @@ class HumanDecision:
     decided_by_role: str = ""
     rationale: str = ""
     decided_at: Optional[str] = None
+    corrected_verdict: str = ""    # on a reject: the verdict the analyst says it should have been
 
 
 @dataclass
@@ -170,7 +175,13 @@ def _label_from_human(model_verdict: str, human: list[HumanDecision]) -> tuple[s
     decided = [h for h in human if h.decision in ("approved", "rejected")]
     if not decided:
         return model_verdict, "model", False
-    if any(h.decision == "rejected" for h in decided):
+    rejected = [h for h in decided if h.decision == "rejected"]
+    if rejected:
+        # A reject that carries the verdict it SHOULD have been teaches the right answer;
+        # a bare reject only says "not this", so the model verdict stays suspect.
+        corrected = next((h.corrected_verdict for h in rejected if h.corrected_verdict), "")
+        if corrected:
+            return corrected, "human_corrected", False
         return model_verdict, "human_disputed", True
     return model_verdict, "human_confirmed", False
 
