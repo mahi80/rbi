@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { Chain, Approval, Proposal, RecommendedAction } from "../lib/types";
 import { VERDICT_RANK } from "../lib/graph";
 import BlastGraph from "./BlastGraph";
@@ -24,6 +25,16 @@ export default function Console({
   session: { user: string; role: string };
   canDecide: boolean;
 }) {
+  const router = useRouter();
+  // In live mode (pointed at a real backend) re-pull server data on a timer so incidents from a
+  // running attack appear without a manual refresh. router.refresh() is a soft refresh, so the
+  // selected incident and local UI state are preserved. Fixtures are static, so skip the poll.
+  useEffect(() => {
+    if (fixtureMode) return;
+    const id = setInterval(() => router.refresh(), 4000);
+    return () => clearInterval(id);
+  }, [router, fixtureMode]);
+
   async function logout() {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
