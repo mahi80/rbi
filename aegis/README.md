@@ -478,7 +478,9 @@ frontier baseline's 32/37.
 
 ## Connecting a bank
 
-The onboarding order, with what the bank provides at each step.
+The onboarding order, with what the bank provides at each step. For an on-prem / air-gapped
+install (editions, hardware and GPU sizing, offline bootstrap, firewall matrix), see
+[`docs/deploy/onprem-bank.md`](../docs/deploy/onprem-bank.md).
 
 **1. Alert sources** — `AEGIS_SOURCES`:
 
