@@ -3,7 +3,15 @@
 import { useState } from "react";
 import type { Proposal } from "../lib/types";
 
-export default function ModelLoopStrip({ proposals, fixtureMode }: { proposals: Proposal[]; fixtureMode: boolean }) {
+export default function ModelLoopStrip({
+  proposals,
+  fixtureMode,
+  canDecide,
+}: {
+  proposals: Proposal[];
+  fixtureMode: boolean;
+  canDecide: boolean;
+}) {
   const [status, setStatus] = useState<Record<string, "accepted" | "rejected">>({});
 
   async function decide(p: Proposal, decision: "accept" | "reject") {
@@ -38,9 +46,13 @@ export default function ModelLoopStrip({ proposals, fixtureMode }: { proposals: 
               {p.change_type === "model_promotion" && p.validation_passed ? " · gate PASS" : ""}
             </span>
             {st === "pending" ? (
-              <button className="mini" onClick={() => decide(p, "accept")}>
-                {p.change_type === "model_promotion" ? "Promote" : "Accept"}
-              </button>
+              canDecide ? (
+                <button className="mini" onClick={() => decide(p, "accept")}>
+                  {p.change_type === "model_promotion" ? "Promote" : "Accept"}
+                </button>
+              ) : (
+                <span className="r">awaiting approval</span>
+              )
             ) : (
               <span className="r">{st}</span>
             )}

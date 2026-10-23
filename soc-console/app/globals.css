@@ -227,3 +227,28 @@ button { font-family: inherit; }
   .link.flow { animation: none; stroke-dasharray: 5 7; }
   .pulse-dot { animation: none; }
 }
+
+/* ---- login ---- */
+.login-wrap { min-height: 100dvh; display: grid; place-items: center;
+  padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); padding-block: 24px; }
+.login-card { width: 100%; max-width: 360px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 28px 26px; box-shadow: var(--shadow); }
+.login-brand { font-weight: 700; letter-spacing: .13em; font-size: 20px; }
+.login-brand b { color: var(--swarm); }
+.login-sub { color: var(--ink-faint); font-size: 13px; margin: 2px 0 22px; }
+.login-form { display: flex; flex-direction: column; gap: 14px; }
+.login-form label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--ink-muted); }
+.login-form input { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; color: var(--ink); font-family: inherit; font-size: 14px; }
+.login-btn { margin-top: 4px; background: var(--swarm); color: var(--bg); border: 0; border-radius: 8px; padding: 11px; font-weight: 600; font-size: 14px; cursor: pointer; }
+.login-btn:disabled { opacity: .6; cursor: default; }
+.login-sso { display: block; text-align: center; background: var(--swarm); color: var(--bg); border-radius: 8px; padding: 12px; font-weight: 600; text-decoration: none; }
+.login-note { color: var(--ink-faint); font-size: 11.5px; margin: 14px 0 0; line-height: 1.5; }
+.login-err { color: var(--v-malicious); font-size: 12.5px; }
+
+/* user chip + logout in the topbar */
+.whoami { display: flex; align-items: center; gap: 9px; margin-left: 14px; }
+.whoami .u { font-size: 12.5px; color: var(--ink-muted); }
+.whoami .u b { color: var(--ink); font-weight: 600; }
+.whoami .role { font-size: 10.5px; color: var(--swarm); border: 1px solid rgba(73,182,255,.4); border-radius: 999px; padding: 2px 8px; }
+.logout { font-family: inherit; font-size: 12px; color: var(--ink-muted); background: transparent; border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; cursor: pointer; }
+.logout:hover { color: var(--ink); border-color: var(--ink-faint); }
+.viewonly { font-size: 11.5px; color: var(--ink-faint); }

@@ -25,11 +25,13 @@ export default function HitlPanel({
   approvals,
   focusKey,
   fixtureMode,
+  canDecide,
 }: {
   chain: Chain;
   approvals: Approval[];
   focusKey: string | null;
   fixtureMode: boolean;
+  canDecide: boolean;
 }) {
   const [decided, setDecided] = useState<Record<string, Decision>>({});
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -120,6 +122,11 @@ export default function HitlPanel({
                     <b>{dec.status === "approved" ? "Approved" : "Rejected"}</b>
                     {dec.note ? ` — ${dec.note}` : ""}
                   </span>
+                </div>
+              ) : !canDecide ? (
+                <div className="foot">
+                  <span className="conf">{Math.round((a.confidence ?? chain.confidence) * 100)}%</span>
+                  <span className="viewonly">Awaiting approval — your role is view-only</span>
                 </div>
               ) : (
                 <>

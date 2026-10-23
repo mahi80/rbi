@@ -34,6 +34,17 @@ AEGIS_API_ORIGIN=https://dashboard.acpgovernance.com npm run dev
 Same-origin `/api/*` calls are proxied to `AEGIS_API_ORIGIN` (see `next.config.mjs`),
 so the browser needs no CORS and no key in client code.
 
+## Auth
+
+The console sits behind a login. Two modes:
+
+| `AEGIS_AUTH_MODE` | Sign-in | For |
+|---|---|---|
+| `demo` (default) | local id + password (`AEGIS_DEMO_USER` / `_PASSWORD` / `_ROLE`) | demos, local dev — not production |
+| `oidc` | single sign-on to the bank IdP (Entra ID / SAML), IdP-group → role via `AEGIS_OIDC_ROLE_MAP` | production |
+
+The session is a signed, httpOnly cookie (`AEGIS_CONSOLE_SECRET` — set a strong value in prod). Roles: `admin` / `cio` / `ciso` / `bu_head` / `analyst`; only the first four may approve a containment action or promote a model. The **backend enforces** every high-impact action and audits who + role + rationale; the console reflects permissions. The OIDC callback's verified `id_token` handling is completed at deployment against the bank's IdP (the route refuses an unverified token path by default).
+
 ## Checks
 
 ```bash

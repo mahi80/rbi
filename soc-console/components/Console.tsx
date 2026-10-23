@@ -13,12 +13,25 @@ export default function Console({
   approvals,
   proposals,
   fixtureMode,
+  session,
+  canDecide,
 }: {
   chains: Chain[];
   approvals: Approval[];
   proposals: Proposal[];
   fixtureMode: boolean;
+  session: { user: string; role: string };
+  canDecide: boolean;
 }) {
+  async function logout() {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      /* fall through to the redirect regardless */
+    }
+    window.location.href = "/login";
+  }
+
   const sorted = useMemo(
     () =>
       [...chains].sort((a, b) => {
@@ -62,6 +75,15 @@ export default function Console({
             <span className="dot" style={{ background: "var(--v-suspicious)" }} /> suspicious <span className="n">{counts.suspicious}</span>
           </span>
         </div>
+        <div className="whoami">
+          <span className="u">
+            <b>{session.user}</b>
+          </span>
+          <span className="role">{session.role}</span>
+          <button className="logout" onClick={logout}>
+            Sign out
+          </button>
+        </div>
       </header>
 
       <div className="cols">
@@ -95,10 +117,12 @@ export default function Console({
           )}
         </section>
 
-        {selected && <HitlPanel chain={selected} approvals={approvals} focusKey={focusKey} fixtureMode={fixtureMode} />}
+        {selected && (
+          <HitlPanel chain={selected} approvals={approvals} focusKey={focusKey} fixtureMode={fixtureMode} canDecide={canDecide} />
+        )}
       </div>
 
-      <ModelLoopStrip proposals={proposals} fixtureMode={fixtureMode} />
+      <ModelLoopStrip proposals={proposals} fixtureMode={fixtureMode} canDecide={canDecide} />
     </div>
   );
 }
