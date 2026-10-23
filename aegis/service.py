@@ -86,6 +86,7 @@ class Pipeline:
     push_server: Any = None             # HTTP push receiver (AEGIS_INGEST_HTTP=1) — Cloudflare Logpush / Firehose / forwarders
     eventhub: Any = None                # Azure Event Hub reader (AEGIS_SOURCES includes eventhub)
     stream: Any = None                  # the shared StreamQueue the receivers feed; the loop wakes on it
+    watchdog: Any = None                # feed-liveness watchdog (AEGIS_FEED_WATCHDOG=1); a silent feed is not "no attacks"
 
     @property
     def swarm_on(self) -> bool:
@@ -102,7 +103,8 @@ class Pipeline:
                 + f" — connectors {self.connectors.mode}"
                 + f" — auto-block {getattr(getattr(self.response, '_autonomy', None), 'mode', 'off')}"
                 + (f" — push receiver {self.push_server.url}" if self.push_server is not None else "")
-                + (" — event hub reader on" if self.eventhub is not None else ""))
+                + (" — event hub reader on" if self.eventhub is not None else "")
+                + (" — feed watchdog on" if self.watchdog is not None else ""))
 
     def close(self) -> None:
         try:
@@ -184,11 +186,13 @@ def build_pipeline(audit_path: Path | str = DEFAULT_AUDIT, *, fresh: bool = Fals
     if "eventhub" in [x.strip().lower() for x in os.environ.get("AEGIS_SOURCES", "").split(",")]:
         from aegis.ingest.eventhub import eventhub_from_env
         eventhub = eventhub_from_env()
+    from aegis.ingest.watchdog import feed_watchdog_from_env
+    watchdog = feed_watchdog_from_env()              # a dead feed must page someone, not hide as silence
     return Pipeline(orch=orch, response=response, audit=audit, audit_path=audit_path, threat_intel=threat_intel,
                     connectors=connectors, receipt_log=receipt_log, persist_sink=persist_sink, governed=governed,
                     rules_report=rules_report, primary_name=primary.name, primary_model=primary.model,
                     investigator=investigator, containment=containment, edition=edition.name,
-                    push_server=push_server, eventhub=eventhub, stream=get_stream())
+                    push_server=push_server, eventhub=eventhub, stream=get_stream(), watchdog=watchdog)
 
 
 @dataclass
@@ -215,10 +219,17 @@ class CycleStats:
                 f"{self.seconds:.1f}s{lag} {v}".rstrip())
 
 
-def _alerts_from_env() -> Iterator[dict]:
+def _alerts_from_env(watchdog: Any = None) -> Iterator[dict]:
     from aegis.ingest import sources_from_env
-    for _name, it in sources_from_env():
-        yield from it
+    for name, it in sources_from_env():
+        if watchdog is None:
+            yield from it
+        else:
+            # attribute each polled alert to its ingest source for liveness; pushed/streamed
+            # vendors are counted from StreamQueue.stats.by_source in the service loop instead
+            for alert in it:
+                watchdog.record(name)
+                yield alert
 
 
 def _stream_alerts(p: Pipeline) -> Iterator[dict]:
@@ -235,7 +246,7 @@ def run_cycle(p: Pipeline, alerts: Iterator[dict] | None = None, *, max_alerts: 
     the dashboard round-trips; the interval cycle still does them."""
     stats = CycleStats()
     t0 = time.time()
-    for alert in (alerts if alerts is not None else _alerts_from_env()):
+    for alert in (alerts if alerts is not None else _alerts_from_env(p.watchdog)):
         if max_alerts and stats.alerts >= max_alerts:
             break
         stats.alerts += 1
@@ -325,6 +336,14 @@ class Service:
             self.history.append(stats)
             del self.history[:-100]
             logger.info("[service] cycle %d: %s", self.cycles, stats.line())
+            if self.p.watchdog is not None:
+                # pushed/streamed vendors are counted from the cumulative queue stats; then
+                # evaluate every armed feed so a source gone quiet raises an alert this cycle
+                try:
+                    self.p.watchdog.sync_stream(stream.stats.by_source if stream is not None else {})
+                    self.p.watchdog.sweep()
+                except Exception as e:  # noqa: BLE001 — watchdog health must never take the SOC down
+                    logger.warning("[service] feed watchdog sweep failed: %s", str(e)[:200])
             if once or (max_cycles and self.cycles >= max_cycles):
                 break
             deadline = time.time() + self.interval

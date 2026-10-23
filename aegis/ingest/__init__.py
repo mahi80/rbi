@@ -19,6 +19,7 @@ from .sentinel import SentinelConfig, SentinelConsumer
 from .waf import WafConsumer, parse_cef, parse_f5_kv
 from .registry import sources_from_env
 from .stream import StreamConsumer, StreamQueue, get_stream
+from .watchdog import FeedAlert, FeedWatchdog, feed_watchdog_from_env
 
 __all__ = [
     "AlertCheckpoint", "BaseConsumer", "severity_to_score",
@@ -26,4 +27,5 @@ __all__ = [
     "WafConsumer", "parse_cef", "parse_f5_kv",
     "sources_from_env",
     "StreamConsumer", "StreamQueue", "get_stream",
+    "FeedWatchdog", "FeedAlert", "feed_watchdog_from_env",
 ]
