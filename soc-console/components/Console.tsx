@@ -1,0 +1,104 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import type { Chain, Approval, Proposal, RecommendedAction } from "../lib/types";
+import { VERDICT_RANK } from "../lib/graph";
+import BlastGraph from "./BlastGraph";
+import IncidentList from "./IncidentList";
+import HitlPanel from "./HitlPanel";
+import ModelLoopStrip from "./ModelLoopStrip";
+
+export default function Console({
+  chains,
+  approvals,
+  proposals,
+  fixtureMode,
+}: {
+  chains: Chain[];
+  approvals: Approval[];
+  proposals: Proposal[];
+  fixtureMode: boolean;
+}) {
+  const sorted = useMemo(
+    () =>
+      [...chains].sort((a, b) => {
+        const r = (VERDICT_RANK[b.verdict] ?? 0) - (VERDICT_RANK[a.verdict] ?? 0);
+        return r !== 0 ? r : b.started_at.localeCompare(a.started_at);
+      }),
+    [chains],
+  );
+  const [selId, setSelId] = useState<string>(sorted[0]?.chain_id ?? "");
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const selected = sorted.find((c) => c.chain_id === selId) ?? sorted[0];
+
+  const counts = useMemo(() => {
+    const c = { malicious: 0, suspicious: 0 };
+    for (const ch of chains) {
+      if (ch.verdict === "malicious") c.malicious++;
+      else if (ch.verdict === "suspicious") c.suspicious++;
+    }
+    return c;
+  }, [chains]);
+
+  const onSelectAction = (a: RecommendedAction) => setFocusKey(`${a.action_type}:${a.target}`);
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="logo">
+            <b>AEGIS</b> SOC
+          </span>
+          <span className="tag">autonomous defense · human-in-the-loop</span>
+        </div>
+        <div className="live">
+          <span className="pulse-dot" aria-hidden /> {fixtureMode ? "sample stream" : "live"}
+        </div>
+        <div className="counts">
+          <span className="chip">
+            <span className="dot" style={{ background: "var(--v-malicious)" }} /> malicious <span className="n">{counts.malicious}</span>
+          </span>
+          <span className="chip">
+            <span className="dot" style={{ background: "var(--v-suspicious)" }} /> suspicious <span className="n">{counts.suspicious}</span>
+          </span>
+        </div>
+      </header>
+
+      <div className="cols">
+        <IncidentList
+          chains={sorted}
+          selectedId={selected?.chain_id}
+          onSelect={(id) => {
+            setSelId(id);
+            setFocusKey(null);
+          }}
+        />
+
+        <section className="stage" aria-label="Blast-radius map">
+          <div className="stage-grid" aria-hidden />
+          {selected && (
+            <>
+              <div className="stage-head">
+                <h1>
+                  {selected.source} · <span className={`v-${selected.verdict}`}>{selected.verdict}</span>
+                </h1>
+                <p className="note">{selected.note}</p>
+              </div>
+              <BlastGraph chain={selected} onSelectAction={onSelectAction} />
+              <div className="legend">
+                <span><i style={{ background: "var(--swarm)" }} /> swarm worker</span>
+                <span><i style={{ background: "var(--v-malicious)" }} /> reached / malicious</span>
+                <span><i className="ring" /> crown-jewel asset</span>
+                <span><i className="cut" /> isolate plan (min-cut)</span>
+              </div>
+            </>
+          )}
+        </section>
+
+        {selected && <HitlPanel chain={selected} approvals={approvals} focusKey={focusKey} fixtureMode={fixtureMode} />}
+      </div>
+
+      <ModelLoopStrip proposals={proposals} fixtureMode={fixtureMode} />
+    </div>
+  );
+}
