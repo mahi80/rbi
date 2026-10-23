@@ -105,8 +105,12 @@ def _inject_into(row: dict, r: random.Random) -> dict:
 
 
 def build_mixed(*, sigma_root: str | Path, mordor_root: str | Path, total: int = 50000, seed: int = 7,
-                shares: dict[str, int] | None = None, val_pct: int = 15, xsoar_pct: int = 20) -> tuple[list[dict], dict]:
-    """Return (rows, stats). ``total`` is the target row count; shares are percentages."""
+                shares: dict[str, int] | None = None, val_pct: int = 15, xsoar_pct: int = 20,
+                cve_calibration=None) -> tuple[list[dict], dict]:
+    """Return (rows, stats). ``total`` is the target row count; shares are percentages.
+
+    ``cve_calibration`` (C3.3, opt-in) is threaded into the synthetic portion's CVE overlay; ``None``
+    keeps the exact default draws."""
     shares = {**DEFAULT_SHARES, **(shares or {})}
     r = random.Random(seed)
     held = _eval_fps()
@@ -126,7 +130,7 @@ def build_mixed(*, sigma_root: str | Path, mordor_root: str | Path, total: int =
     per_sc = max(1, -(-want["mordor"] // max(1, len(scenarios))))
     mordor_rows = generate_mordor(scenarios, seed=seed, variants=per_sc, val_pct=val_pct, xsoar_pct=xsoar_pct)[:want["mordor"]]
 
-    synth_rows = generate_synth(want["synth"], seed=seed, injection_pct=0, val_pct=val_pct)
+    synth_rows = generate_synth(want["synth"], seed=seed, injection_pct=0, val_pct=val_pct, cve_calibration=cve_calibration)
     product_rows = generate_products(want.get("products", 0) + n_prod_inj, seed=seed, val_pct=val_pct, weights=PRODUCT_WEIGHTS)
     r.shuffle(product_rows)
     inject_rows = [_inject_into(row, r) for row in inject_pool] + [_inject_into(row, r) for row in product_rows[:n_prod_inj]]
