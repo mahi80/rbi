@@ -131,7 +131,7 @@ class PausedGuard:
 
 def _eval_alerts(limit: int = 0) -> list[dict]:
     out = []
-    for corpus in ("historical_alerts", "injection_corpus", "agentic_chains", "endpoint_chains"):
+    for corpus in ("historical_alerts", "injection_corpus", "agentic_chains", "endpoint_chains", "tls_chains"):
         p = HERE / corpus / "cases.json"
         if p.exists():
             out += [c["alert"] for c in json.loads(p.read_text(encoding="utf-8")) if isinstance(c.get("alert"), dict)]

@@ -481,3 +481,31 @@ def test_gate_tracks_endpoint_corpus_separately(corpora):
     assert "endpoint" in res.summary() and "agentic" in res.summary() and res.passes()
     rows, st = build_mixed(sigma_root=corpora[0], mordor_root=corpora[1], total=1000, seed=8)
     assert st["by_source"].get("public:endpoint", 0) >= 60
+
+
+# ---------------- TLS / key-identity held-out corpus ----------------
+def test_gate_tracks_tls_corpus_and_holds_it_out_of_training():
+    from aegis.dataset.importers.mix import _eval_fps
+    from aegis.dataset.schema import fingerprint
+    from aegis.eval.run import HERE
+    from aegis.finetune.gate import evaluate
+    tls = json.loads((HERE / "tls_chains" / "cases.json").read_text())
+    assert len(tls) >= 12 and {c["expected_verdict"] for c in tls} == {"benign", "suspicious", "malicious"}
+    # every case carries a tls_identity block (WAF / gateway) or is a CT-log observation — the signals the model must read
+    for c in tls:
+        a = c["alert"]
+        assert isinstance(a.get("tls_identity"), dict) or a.get("source") == "Certificate Transparency Monitor"
+    exp = {}
+    for name in ("historical_alerts", "agentic_chains", "endpoint_chains", "tls_chains"):
+        for c in json.loads((HERE / name / "cases.json").read_text()):
+            exp[c["alert"]["id"]] = c["expected_verdict"]
+    res = evaluate(lambda a: exp.get(a["id"], "suspicious"), actions=lambda a: ["monitor"])
+    assert res.tracked["tls_chains"]["total"] == len(tls) and not res.tracked["tls_chains"]["misses"]
+    assert "tls" in res.summary() and res.passes()                        # tracked only — never part of pass/fail
+    bad = evaluate(lambda a: "benign" if a["id"].startswith("TLS-") else exp.get(a["id"], "suspicious"),
+                   actions=lambda a: ["monitor"])
+    assert len(bad.tracked["tls_chains"]["misses"]) == sum(1 for c in tls if c["expected_verdict"] != "benign")
+    assert bad.passes() == res.passes()                                   # a tracked regression never flips the gate
+    # held out of training by construction: every tls_chains fingerprint is in the eval-exclusion set
+    held = _eval_fps()
+    assert all(fingerprint(c["alert"]) in held for c in tls)
