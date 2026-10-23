@@ -7,6 +7,7 @@ import BlastGraph from "./BlastGraph";
 import IncidentList from "./IncidentList";
 import HitlPanel from "./HitlPanel";
 import ModelLoopStrip from "./ModelLoopStrip";
+import AskAgentQ from "./AskAgentQ";
 
 export default function Console({
   chains,
@@ -123,6 +124,8 @@ export default function Console({
       </div>
 
       <ModelLoopStrip proposals={proposals} fixtureMode={fixtureMode} canDecide={canDecide} />
+
+      <AskAgentQ chain={selected} fixtureMode={fixtureMode} />
     </div>
   );
 }
