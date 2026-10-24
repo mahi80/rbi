@@ -44,7 +44,8 @@ from urllib.parse import unquote, urlparse
 _SEV_RANK = {"critical": 3, "high": 2, "medium": 1, "low": 0, "info": 0}
 _VRANK = {"benign": 0, "suspicious": 1, "malicious": 2}
 _MALICIOUS_RULES = {"SQLI", "WEBSHELL_UPLOAD", "CMD_INJECTION", "PROMPT_INJECTION", "SSRF_METADATA",
-                    "AUTH_BURST", "LEDGER_HARVEST", "AUTHZ_VIOLATION"}
+                    "AUTH_BURST", "LEDGER_HARVEST", "AUTHZ_VIOLATION",
+                    "COOKIE_TAMPER", "TOKEN_FORGERY", "SESSION_FIXATION"}
 _LARGE_TRANSFER = 100_000.0
 
 # Second-pass detection the SOC runs over the FULL request (query + body), multiline-aware (DOTALL),
@@ -69,9 +70,35 @@ _DEEP: list[tuple[str, str, re.Pattern[str]]] = [
 
 
 def deep_inspect(event: dict) -> list[tuple[str, str]]:
-    """Attack findings from the full request (query + body), newline-tolerant. Returns (rule, severity)."""
-    hay = unquote(str(event.get("query", ""))) + "\n" + unquote(str(event.get("body", "")))
+    """Attack findings from the full request (query + body + cookie), newline-tolerant. The cookie is
+    in the haystack because a payload smuggled into a Cookie header evades an edge WAF that only
+    inspects the query and body. Returns (rule, severity)."""
+    hay = "\n".join(unquote(str(event.get(f, ""))) for f in ("query", "body", "cookie"))
     return [(name, sev) for name, sev, pat in _DEEP if pat.search(hay)]
+
+
+# The cookie is a client-controlled trust boundary. A privilege baked into a cookie by a session
+# that the server did not authenticate as admin, or a token that asserts it is unsigned, is tampering
+# the application sees but a payload-only WAF does not. Signal-level, inert — the detector's view.
+_COOKIE_PRIV = re.compile(
+    r"\b(role|is_?admin|isadmin|priv|access_level|user_?type|grp|group)\s*[=:]\s*"
+    r"\"?(admin|administrator|root|superuser|elevated|1|true|yes)\b", re.IGNORECASE)
+_TOKEN_UNSIGNED = re.compile(r"\"alg\"\s*:\s*\"none\"|\balg\s*[=:]\s*none\b", re.IGNORECASE)
+
+
+def cookie_inspect(event: dict) -> list[tuple[str, str]]:
+    """Cookie-layer findings a payload-only WAF cannot see: a privilege claim in a cookie from a
+    session the server did NOT authenticate as admin (role mismatch = client-forged), or a token
+    asserting no signature. Returns (rule, severity)."""
+    cookie = str(event.get("cookie", ""))
+    if not cookie:
+        return []
+    out: list[tuple[str, str]] = []
+    if _COOKIE_PRIV.search(cookie) and str(event.get("role", "")).lower() != "admin":
+        out.append(("COOKIE_TAMPER", "high"))
+    if _TOKEN_UNSIGNED.search(cookie):
+        out.append(("TOKEN_FORGERY", "critical"))
+    return out
 
 
 def behavioral_inspect(event: dict) -> list[tuple[str, str]]:
@@ -458,12 +485,30 @@ class LiveSoc:
         self._decisions: dict[str, dict] = {}
         self._benign = 0
         self._brain = brain                # None → heuristic only; set → real swarm triages each campaign
+        self._anon_sids: set[str] = set()  # session ids first seen unauthenticated (for fixation detection)
+
+    def _session_finding(self, event: dict) -> list[tuple[str, str]]:
+        """Session fixation: a session id presented UNAUTHENTICATED and later presented AUTHENTICATED
+        is one the server failed to rotate at login — the fixation signal. Stateful, so it lives on
+        LiveSoc rather than in a pure inspector. Caller holds the lock."""
+        sid = str(event.get("sid", "")).strip()
+        if not sid:
+            return []
+        authed = str(event.get("principal", "anon")).strip() not in ("", "anon")
+        if not authed:
+            self._anon_sids.add(sid)
+            return []
+        return [("SESSION_FIXATION", "high")] if sid in self._anon_sids else []
 
     def ingest(self, event: dict) -> None:
         src = str(event.get("src_ip") or event.get("source_ip") or "unknown")
         edge_blocked = str(event.get("action")) == "blocked" or bool(event.get("rules")) or bool(event.get("rule"))
-        deep = [] if edge_blocked else deep_inspect(event)
+        # Cookie-layer findings (payload-in-cookie via deep_inspect, forged privilege/token, session
+        # fixation) are evasions the edge WAF's payload view misses — grouped with `deep`.
+        deep = [] if edge_blocked else deep_inspect(event) + cookie_inspect(event)
         behavioral = [] if edge_blocked else behavioral_inspect(event)
+        with self._lock:
+            deep = deep + ([] if edge_blocked else self._session_finding(event))
         if not (edge_blocked or deep or behavioral):
             with self._lock:
                 self._benign += 1          # allowed + clean + ordinary op: counted, no incident

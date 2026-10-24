@@ -139,6 +139,15 @@ privilege attempt) — each tagged with the `principal`. So an authorized harves
 transfer, which carries no attack signature and no WAF can see, still raises an
 incident. (Sign in as `teller` / `123` to watch least-privilege deny the harvest.)
 
+**Beyond signatures — the cookie/session layer.** The bank forwards the request's
+`Cookie`/`sid` to the SOC, and the detector reads that trust boundary a payload-only
+WAF skips: a payload smuggled into a cookie (caught by the same deep re-inspection as
+body/query), a privilege baked into a cookie by a session the server never authenticated
+as admin (`COOKIE_TAMPER`), a token asserting it is unsigned (`TOKEN_FORGERY`), and a
+session id presented *unauthenticated* then re-presented *authenticated* — a login the
+app failed to rotate (`SESSION_FIXATION`). All signal-level and inert; the detector
+recognises the pattern, it does not carry a working exploit.
+
 > **Honest about containment:** it is **shadow/mock** — the isolate is *demonstrated*
 > against a mock tenant; it does not kill a live agent. Real enforcement needs a WAF/
 > SOAR connector. `soc_live.py` correlates traffic and (with `--brain`) runs the real
