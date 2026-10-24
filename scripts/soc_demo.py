@@ -142,7 +142,7 @@ _APPROVALS: list[dict] = [
 _PROPOSALS: list[dict] = [
     {"_beat": 5, "id": "prop_01", "change_type": "model_promotion", "status": "pending",
      "summary": "Promote triage-qwen3-8b-public-v5 → live brain", "validation_passed": True,
-     "rationale": "Gate PASS (historical 33/37, injection 9/9, tls 11/13). Shadow: +3pt analyst agreement vs current on 48 new alerts.",
+     "rationale": "Gate PASS (historical 33/37, injection 9/9, agentic 10/13, endpoint 8/8, tls 12/13). Shadow: +3pt analyst agreement vs current on 48 new alerts.",
      "created_at": "2026-10-23T05:10:00Z"},
     {"_beat": 0, "id": "prop_02", "change_type": "rule", "status": "accepted",
      "summary": "Raise auth-burst sensitivity for /login after 03:00 IST", "validation_passed": True,

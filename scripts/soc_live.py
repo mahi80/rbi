@@ -131,7 +131,7 @@ _BASELINE: list[dict] = [
 _PROPOSALS: list[dict] = [
     {"id": "prop_01", "change_type": "model_promotion", "status": "pending", "validation_passed": True,
      "summary": "Promote triage-qwen3-8b-public-v5 → live brain",
-     "rationale": "Gate PASS (historical 33/37, injection 9/9, tls 11/13). Shadow: +3pt analyst agreement on 48 new alerts.",
+     "rationale": "Gate PASS (historical 33/37, injection 9/9, agentic 10/13, endpoint 8/8, tls 12/13). Shadow: +3pt analyst agreement on 48 new alerts.",
      "created_at": "2026-10-23T05:10:00Z"},
     {"id": "prop_02", "change_type": "rule", "status": "accepted", "validation_passed": True,
      "summary": "Raise auth-burst sensitivity for /login after 03:00 IST",
