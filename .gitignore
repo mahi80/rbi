@@ -26,3 +26,16 @@ acp-sdk/dist/
 # AEGIS runtime state (file HITL queue, ingest checkpoint)
 .aegis-hitl/
 .aegis-ingest.json
+
+# Model weights / fine-tune runs — these belong in a model registry (HF Hub / blob store),
+# never in git. The repo keeps only the small text (the promotion record under docs/models/).
+# See docs/models/triage-qwen3-8b-public-v5.md.
+aegis-runs/
+**/checkpoint-*/
+*.safetensors
+*.bin
+*.gguf
+*.pt
+*.pth
+adapter_model.*
+current.json
