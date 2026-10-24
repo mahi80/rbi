@@ -205,6 +205,8 @@ watchdog turns a silent telemetry source into an alert. Connecting all of it to 
 IdP login, the learning loop and the CVE feeds — is the **[on-prem deployment
 guide](docs/deploy/onprem-bank.md)**.
 
+Where the triage brain is heading — a tiered, always-on brain that watches every endpoint and runs on a few GPUs or CPU-hosted GGUF models, v6 → v10 with a gate per phase: **[`docs/plans/aegis-brain-roadmap.md`](docs/plans/aegis-brain-roadmap.md)**.
+
 Everything about AEGIS — the five-minute offline run, the sandbox that mirrors bank onboarding,
 connecting a bank, every gate and setting: **[`aegis/README.md`](aegis/README.md)**.
 
@@ -284,6 +286,7 @@ clients/              sample governed apps
 |---|---|
 | AEGIS end to end | [`aegis/README.md`](aegis/README.md) |
 | AEGIS step-by-step status and decisions | [`docs/plans/aegis-production-roadmap.md`](docs/plans/aegis-production-roadmap.md) |
+| AEGIS Smart Brain roadmap (v6 → v10) | [`docs/plans/aegis-brain-roadmap.md`](docs/plans/aegis-brain-roadmap.md) |
 | Platform, SDK and scale roadmap | [`docs/roadmap.md`](docs/roadmap.md) |
 | Operating the hosted system | [`docs/operations.md`](docs/operations.md) |
 | Connecting AEGIS to a bank (on-prem) | [`docs/deploy/onprem-bank.md`](docs/deploy/onprem-bank.md) |
