@@ -107,6 +107,28 @@ host IP split into separate incidents, and each reports `distinct_clients_from_i
 AEGIS raises an **isolate** + **block egress** approval; approve → **CONTAINED**.
 The console auto-refreshes in live mode.
 
+**The real brain (`--brain`).** By default `soc_live.py` triages with a fast heuristic.
+Add `--brain` (or `AEGIS_LIVE_BRAIN=1`) and each campaign is handed to the **real AEGIS
+swarm** — `aegis.service.build_pipeline()` → `SwarmOrchestrator.handle()` → a signed
+`EvidenceChain`. The incident then carries the swarm's own verdict, the specialists that
+actually ran, its evidence count and integrity hash, and its reasoning, with `triage:
+"swarm"` and source `AEGIS swarm (live)` in the console (the heuristic shows `triage:
+"heuristic"`). The triage runs in the background so ingest never blocks, and if the swarm
+is slow or fails the heuristic verdict stands — the laptop demo still works with no GPU.
+
+```bash
+# terminal 3a, with the real swarm instead of the heuristic:
+LLM_BACKEND=local AEGIS_LOCAL_4BIT=1 AEGIS_MODEL=mahendra1980/triage-qwen3-8b-public-v5 \
+python3 scripts/soc_live.py --brain          # your RTX 4080 runs the v5 triage adapter
+# no GPU? omit LLM_BACKEND (defaults to mock) — the wiring is identical, verdicts are canned.
+```
+
+The triage model is a **first pass**: it can *escalate* an incident and it supplies the
+investigation, but it never *lowers* a confirmed detection. A webshell upload or a
+`LEDGER_HARVEST` stays **malicious** even if the model under-rates it — a deterministic
+signature/behavioral hit is a floor (matches the model card: "never drops a malicious case
+to benign"). The note says so when the two disagree.
+
 **Beyond signatures — authorized abuse.** The dangerous moves need no payload at
 all: sign in (`admin` / `123`) and read the whole ledger, or move money. The bank
 now has an **authorization layer** (least privilege — the full ledger is admin-only;
@@ -119,10 +141,11 @@ incident. (Sign in as `teller` / `123` to watch least-privilege deny the harvest
 
 > **Honest about containment:** it is **shadow/mock** — the isolate is *demonstrated*
 > against a mock tenant; it does not kill a live agent. Real enforcement needs a WAF/
-> SOAR connector. `soc_live.py` is also a lightweight correlator (loopback-bound,
-> stdlib); for the real LLM brain run `python3 -m aegis.service` and point the console
-> at the production dashboard — same console, same shapes. Scripted walk-through:
-> `scripts/soc_demo.py` ([`soc-demo.md`](./soc-demo.md)).
+> SOAR connector. `soc_live.py` correlates traffic and (with `--brain`) runs the real
+> swarm, but it is still a **laptop demo** — loopback-bound, stdlib HTTP, no persistence;
+> for a full deployment run `python3 -m aegis.service` against the production dashboard
+> (Postgres-backed chains, HITL approvals, rule feed) — same console, same shapes.
+> Scripted walk-through: `scripts/soc_demo.py` ([`soc-demo.md`](./soc-demo.md)).
 
 ### Then: launch the attack
 

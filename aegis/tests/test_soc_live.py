@@ -240,3 +240,106 @@ def test_ingest_rejects_unauthenticated_post_when_token_set():
         assert L._Handler.soc.stats()["malicious"] == 1
     finally:
         httpd.shutdown()
+
+
+# --- the real brain: the live swarm triages each campaign ------------------- #
+
+class _FakeBrain:
+    """Stands in for aegis.service's real swarm: records the alert it was handed and returns a
+    canned EvidenceChain-shaped verdict. The real Brain runs orch.handle() + model_dump; this pins
+    the overlay contract (verdict/specialists/actions/source/triage) without the heavy pipeline."""
+
+    def __init__(self, verdict="malicious", confidence=0.91, specialists=None, actions=None, fail=False):
+        self.verdict, self.confidence = verdict, confidence
+        self.specialists = specialists if specialists is not None else ["perimeter", "ioc_extract", "blast_radius"]
+        self.actions = actions
+        self.fail = fail
+        self.seen = []
+
+    def triage(self, alert):
+        self.seen.append(alert)
+        if self.fail:
+            return None                     # a dead/failed brain → heuristic stands
+        acts = self.actions if self.actions is not None else [
+            {"action_type": "isolate", "target": "app-ledger-07", "requires_hitl": True,
+             "confidence": self.confidence, "reasoning": "swarm says sever the ledger path"}]
+        return {"verdict": self.verdict, "confidence": self.confidence, "specialists": list(self.specialists),
+                "evidence_count": 7, "integrity_hash": "brainhash0000beef", "recommended_actions": acts,
+                "investigated_by": "SwarmOrchestrator", "reasoning": "campaign matches known TTPs",
+                "governance_blocked": False}
+
+
+def _wait_brain(s, key_prefix="chn_live_", timeout=5.0):
+    import time as _t
+    end = _t.time() + timeout
+    while _t.time() < end:
+        live = _live(s)
+        if live and all(c.get("triage") == "swarm" for c in live):
+            return live
+        _t.sleep(0.02)
+    return _live(s)
+
+
+def test_brain_overlay_replaces_the_heuristic_verdict():
+    b = _FakeBrain(verdict="malicious", confidence=0.93, specialists=["perimeter", "log_hunt"])
+    s = L.LiveSoc(brain=b)
+    s.ingest(_blocked(rule="SQLI", rules=["SQLI"], severity="critical"))
+    live = _wait_brain(s)
+    assert b.seen, "the swarm was handed the representative alert"
+    c = live[0]
+    assert c["triage"] == "swarm" and c["source"] == "AEGIS swarm (live)"
+    assert c["verdict"] == "malicious" and c["confidence"] == 0.93
+    assert c["specialists"] == ["perimeter", "log_hunt"] and c["integrity_hash"] == "brainhash0000beef"
+    assert c["evidence_count"] == 7
+    assert "Triaged live by the AEGIS swarm" in c["note"] and "log_hunt" in c["note"]
+
+
+def test_brain_verdict_can_downgrade_a_heuristic_malicious():
+    # heuristic would call 5+ events malicious; the swarm says suspicious and wins
+    b = _FakeBrain(verdict="suspicious", confidence=0.55)
+    s = L.LiveSoc(brain=b)
+    for i in range(6):
+        s.ingest(_blocked(src="198.51.100.9", rule="SCANNER_UA", rules=["SCANNER_UA"], severity="high"))
+    live = _wait_brain(s)
+    c = live[0]
+    assert c["verdict"] == "suspicious" and c["triage"] == "swarm"
+
+
+def test_brain_failure_falls_back_to_heuristic():
+    b = _FakeBrain(fail=True)
+    s = L.LiveSoc(brain=b)
+    s.ingest(_blocked(rule="SQLI", rules=["SQLI"], severity="critical"))
+    # give the background thread a moment; it returns None, so no overlay
+    import time as _t
+    _t.sleep(0.2)
+    c = _live(s)[0]
+    assert c["triage"] == "heuristic" and c["verdict"] == "malicious"   # heuristic still correct
+    assert c["source"] == "Ledger Demo Bank SOC"
+
+
+def test_brain_is_not_called_for_behavioral_only_campaigns():
+    # a clean authorized ledger-harvest has no WAF/signature alert — nothing for the brain to triage
+    b = _FakeBrain()
+    s = L.LiveSoc(brain=b)
+    s.ingest(_op("allowed", "ledger_read_all"))
+    import time as _t
+    _t.sleep(0.2)
+    assert b.seen == []                          # representative_alert() returned None
+    assert _live(s)[0]["triage"] == "heuristic"  # behavioral verdict stands on its own
+
+
+def test_heuristic_mode_has_no_brain_and_sets_triage_heuristic():
+    s = L.LiveSoc()                              # no brain
+    s.ingest(_blocked())
+    c = _live(s)[0]
+    assert c["triage"] == "heuristic" and "chn_live_" in c["chain_id"]
+
+
+def test_representative_alert_picks_the_worst_severity():
+    c = L.Campaign("203.0.113.66", "ua:x")
+    c.add(_blocked(rule="SCANNER_UA", rules=["SCANNER_UA"], severity="low"),
+          edge_blocked=True, deep=[], behavioral=[])
+    c.add(_blocked(rule="WEBSHELL_UPLOAD", rules=["WEBSHELL_UPLOAD"], severity="critical"),
+          edge_blocked=True, deep=[], behavioral=[])
+    rep = c.representative_alert()
+    assert rep is not None and rep["severity"] == "critical"

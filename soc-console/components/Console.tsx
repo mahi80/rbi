@@ -115,6 +115,11 @@ export default function Console({
               <div className="stage-head">
                 <h1>
                   {selected.source} · <span className={`v-${selected.verdict}`}>{selected.verdict}</span>
+                  {selected.triage === "swarm" && (
+                    <span className="triage-badge" title="Investigated by the real AEGIS swarm (aegis.service)">
+                      ⚡ live swarm
+                    </span>
+                  )}
                 </h1>
                 <p className="note">{selected.note}</p>
               </div>
