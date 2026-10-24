@@ -114,6 +114,9 @@ button { font-family: inherit; }
 }
 .stage-head { position: absolute; top: 14px; left: 18px; right: 18px; z-index: 2; pointer-events: none; }
 .stage-head h1 { font-size: 15px; font-weight: 600; }
+.triage-badge { margin-left: 10px; font-size: 10.5px; font-weight: 600; letter-spacing: .04em;
+  color: var(--swarm); border: 1px solid rgba(73, 182, 255, .45); background: rgba(73, 182, 255, .1);
+  border-radius: 999px; padding: 2px 9px; vertical-align: middle; white-space: nowrap; }
 .stage-head .note { color: var(--ink-muted); font-size: 12.5px; margin-top: 3px; max-width: 60ch; }
 .stage svg { width: 100%; height: 100%; display: block; }
 .legend {

@@ -63,6 +63,7 @@ export interface ChainSummary {
   started_at: string;
   completed_at?: string;
   note?: string;
+  triage?: "swarm" | "heuristic"; // "swarm" = investigated by the real AEGIS swarm (soc_live --brain)
 }
 
 // Full chain from GET /api/soc/chains/{id}.

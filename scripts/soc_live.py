@@ -42,6 +42,7 @@ from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
 _SEV_RANK = {"critical": 3, "high": 2, "medium": 1, "low": 0, "info": 0}
+_VRANK = {"benign": 0, "suspicious": 1, "malicious": 2}
 _MALICIOUS_RULES = {"SQLI", "WEBSHELL_UPLOAD", "CMD_INJECTION", "PROMPT_INJECTION", "SSRF_METADATA",
                     "AUTH_BURST", "LEDGER_HARVEST", "AUTHZ_VIOLATION"}
 _LARGE_TRANSFER = 100_000.0
@@ -105,6 +106,69 @@ def fingerprint(event: dict) -> str:
     return "ua:empty"
 
 
+# --------------------------------------------------------------------------- the real brain (opt-in)
+# When --brain is on, soc_live asks the *actual* AEGIS orchestrator/swarm for the verdict instead of
+# the heuristic correlator. Every call is guarded: a brain failure (no aegis, no GPU, a bad alert)
+# falls back to the heuristic so the demo never breaks. soc_live still does correlation + blast radius;
+# the brain supplies the verdict, the specialists that fired, the recommended actions and the reasoning.
+
+_HITL_ACTIONS = {"isolate", "block_egress", "revoke_sessions", "quarantine", "terminate", "disable"}
+
+
+class Brain:
+    """Thin, guarded wrapper over the real AEGIS pipeline (aegis.service.build_pipeline)."""
+
+    def __init__(self) -> None:
+        self._pipe: Any = None
+        self._lock = threading.Lock()
+        self._dead = False
+
+    def _ensure(self) -> Any:
+        if self._pipe is None and not self._dead:
+            # isolate the brain from soc_live's own plumbing: it never needs its own ingest server,
+            # pollers or dashboard — soc_live feeds it alerts directly via orch.handle().
+            os.environ.setdefault("LLM_BACKEND", "mock")     # real GPU run: set LLM_BACKEND=local before start
+            os.environ.setdefault("AEGIS_EDITION", "soc")
+            os.environ.setdefault("AEGIS_INTEL_MOCK", "1")
+            for k in ("AEGIS_INGEST_HTTP", "AEGIS_INGEST_BIND", "AEGIS_SOURCES", "ACP_DASHBOARD_URL"):
+                os.environ.pop(k, None)
+            from aegis.service import build_pipeline      # noqa: PLC0415 — lazy so stdlib-only mode needs no aegis
+            self._pipe = build_pipeline(fresh=True)
+            print(f"  [brain] live — {type(self._pipe.orch).__name__}, backend={os.environ.get('LLM_BACKEND')}")
+        return self._pipe
+
+    def triage(self, alert: dict) -> Optional[dict]:
+        """Run the real orchestrator on one alert → mapped verdict fields, or None on any failure."""
+        try:
+            with self._lock:
+                pipe = self._ensure()
+                if pipe is None:
+                    return None
+                chain = pipe.orch.handle(alert)
+            d = chain.model_dump(mode="json")
+        except Exception as exc:  # noqa: BLE001 — a broken brain must never take the demo down
+            if self._pipe is None:
+                self._dead = True                        # build failed → stop retrying this run
+            print(f"  [brain] falling back to heuristic ({str(exc)[:120]})")
+            return None
+        actions = []
+        for a in d.get("recommended_actions", []):
+            at = a.get("action_type", "monitor")
+            actions.append({"action_type": at, "target": a.get("target") or alert.get("src_ip", ""),
+                            "requires_hitl": bool(a.get("requires_hitl", at in _HITL_ACTIONS)),
+                            "confidence": float(a.get("confidence", d.get("confidence", 0.5))),
+                            "reasoning": str(a.get("reasoning", ""))})
+        reasoning = d.get("reasoning") or []
+        why = ""
+        if reasoning and isinstance(reasoning[-1], dict):
+            why = str(reasoning[-1].get("detail") or reasoning[-1].get("step") or "")
+        return {"verdict": str(d.get("verdict", "uncertain")), "confidence": float(d.get("confidence", 0.5)),
+                "specialists": list(d.get("specialist_invocations", [])), "evidence_count": len(d.get("evidence", [])),
+                "integrity_hash": d.get("integrity_hash"), "recommended_actions": actions,
+                "investigated_by": str(d.get("investigated_by", "SwarmOrchestrator")), "reasoning": why,
+                "governance_blocked": bool((d.get("metadata") or {}).get("governance_blocked", False))}
+
+
 # Ambient baseline noise so the console reads like a live SOC before the first attack.
 _BASELINE: list[dict] = [
     {"chain_id": "chn_base_02", "alert_id": "ALR-BASE-02", "source": "Edge WAF", "verdict": "benign",
@@ -144,6 +208,10 @@ def _short(s: str, n: int = 6) -> str:
     return hashlib.sha256(s.encode()).hexdigest()[:n]
 
 
+def _env_flag(name: str) -> bool:
+    return str(os.environ.get(name, "")).strip().lower() in ("1", "true", "yes", "on")
+
+
 class Campaign:
     """Blocked + evaded requests from one (source, fingerprint), correlated into one incident."""
 
@@ -163,6 +231,17 @@ class Campaign:
         self.first_ts = ""
         self.last_ts = ""
         self.contained = False
+        self.brain: Optional[dict] = None     # real-swarm verdict overlay (when --brain is on)
+        self.brain_at = 0                      # evidence count at the last brain triage
+        self.triaging = False                  # a brain triage is in flight for this campaign
+
+    def representative_alert(self) -> Optional[dict]:
+        """The most severe *attack* event in the campaign — what to hand the orchestrator. Behavioral-
+        only campaigns (no WAF/signature event) return None (the brain triages alerts, not app ops)."""
+        attacks = [e for e in self.events if str(e.get("action")) == "blocked" or e.get("rules") or e.get("rule")]
+        if not attacks:
+            return None
+        return max(attacks, key=lambda e: _SEV_RANK.get(str(e.get("severity", "low")).lower(), 0))
 
     def add(self, event: dict, *, edge_blocked: bool, deep: list[tuple[str, str]],
             behavioral: list[tuple[str, str]]) -> None:
@@ -205,8 +284,26 @@ class Campaign:
         return len(self.events)
 
     @property
+    def _hard_malicious(self) -> bool:
+        # A confirmed deterministic detection — a critical severity or a known-malicious signature/
+        # behavioral rule. This is the floor the triage model may not lower.
+        return self.worst == "critical" or bool(set(self.rules) & _MALICIOUS_RULES)
+
+    @property
+    def _heuristic_malicious(self) -> bool:
+        # Hard detections plus the soft volume rule (many flagged requests from one source).
+        return self._hard_malicious or self.count >= 5
+
+    @property
     def is_malicious(self) -> bool:
-        return self.worst == "critical" or bool(set(self.rules) & _MALICIOUS_RULES) or self.count >= 5
+        # The triage model is a FIRST PASS: it can escalate, and it can quiet the soft volume rule
+        # (noise), but it never lowers a confirmed signature/behavioral hit (the model card's
+        # "never drops a malicious case to benign").
+        if self.brain:
+            if self.brain["verdict"] == "malicious":
+                return True
+            return self._hard_malicious          # brain may downgrade volume noise, not a signature
+        return self._heuristic_malicious
 
     @property
     def verdict(self) -> str:
@@ -214,6 +311,10 @@ class Campaign:
 
     @property
     def confidence(self) -> float:
+        # When the swarm agrees with the reported verdict, use its confidence; when the signature
+        # floor overrode a softer brain call, report the deterministic detector's own confidence.
+        if self.brain and self.brain["verdict"] == self.verdict:
+            return round(float(self.brain["confidence"]), 2)
         if self.is_malicious:
             return round(min(0.97, 0.9 + self.count * 0.004), 2)
         return round(min(0.75, 0.6 + self.count * 0.02), 2)
@@ -235,6 +336,16 @@ class Campaign:
         fp_label = self.fp
         note = (f"{self.count} flagged request(s) from {self.src_ip} [{fp_label}] "
                 f"(top signals: {tops}).")
+        if self.brain:
+            specs = ", ".join(self.brain.get("specialists") or []) or "swarm"
+            bverdict = self.brain["verdict"]
+            note += (f" Triaged live by the AEGIS swarm ({specs}) → {bverdict} "
+                     f"@ {self.brain['confidence']:.0%}.")
+            if _VRANK.get(bverdict, 0) < _VRANK.get(self.verdict, 0):
+                note += (f" A confirmed deterministic detection holds this at {self.verdict} — the triage "
+                         "model is a first pass and never lowers a signature/behavioral hit.")
+            if self.brain.get("reasoning"):
+                note += f" {self.brain['reasoning']}"
         if self.evaded:
             evaded = ", ".join(sorted(self.evaded_rules)) or "payloads"
             note += (f" {self.evaded} bypassed the edge WAF and were caught by SOC re-inspection of the "
@@ -283,23 +394,49 @@ class Campaign:
             {"action_type": "block_egress", "target": self.src_ip, "requires_hitl": True, "confidence": round(self.confidence - 0.01, 2),
              "reasoning": f"Block the attacking source {self.src_ip} at the egress proxy and firewall."},
         ]
+        # Default (heuristic) overlay. When the real swarm has triaged this campaign (--brain),
+        # its verdict, specialists, actions and integrity hash replace the heuristic ones below,
+        # and `triage` flips to "swarm" so the console shows the investigation came from the brain.
+        triage = "heuristic"
+        specialists = ["perimeter"] + (["auth"] if "AUTH_BURST" in self.rules else [])
+        action_types = (["isolate", "block_egress"] if self.is_malicious else ["throttle", "monitor"])
+        evidence_count = self.count
+        integrity_hash = _short(self.cid + str(self.count), 16)
+        source = "Ledger Demo Bank SOC"
+        rec_actions = actions if self.is_malicious else [
+            {"action_type": "monitor", "target": self.src_ip, "requires_hitl": False, "confidence": self.confidence,
+             "reasoning": "Blocked probe; watch for escalation."}]
+        swarm = ["ioc_extract", "intel_enrich", "blast_radius", "log_hunt"]
+        governance_blocked = False
+        if self.brain:
+            # The swarm supplies the INVESTIGATION (who looked, how much evidence, the signed chain,
+            # the reasoning) and can escalate the verdict; the recommended containment still follows the
+            # final (floored) verdict so a malicious incident always offers isolate/block_egress to HITL.
+            triage = "swarm"
+            source = "AEGIS swarm (live)"
+            governance_blocked = bool(self.brain.get("governance_blocked", False))
+            if self.brain.get("specialists"):
+                specialists = list(self.brain["specialists"])
+                swarm = list(self.brain["specialists"])
+            if self.brain.get("evidence_count"):
+                evidence_count = int(self.brain["evidence_count"])
+            if self.brain.get("integrity_hash"):
+                integrity_hash = str(self.brain["integrity_hash"])
         chain = {
             "chain_id": self.cid, "alert_id": f"ALR-{self.key.upper()}",
-            "source": "Ledger Demo Bank SOC", "verdict": self.verdict, "confidence": self.confidence,
-            "specialists": ["perimeter"] + (["auth"] if "AUTH_BURST" in self.rules else []),
-            "action_types": ["isolate", "block_egress"] if self.is_malicious else ["throttle", "monitor"],
-            "evidence_count": self.count, "governance_blocked": False,
+            "source": source, "verdict": self.verdict, "confidence": self.confidence,
+            "specialists": specialists, "triage": triage,
+            "action_types": action_types,
+            "evidence_count": evidence_count, "governance_blocked": governance_blocked,
             "started_at": self.first_ts or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "integrity_hash": _short(self.cid + str(self.count), 16), "note": self._note(distinct_clients),
+            "integrity_hash": integrity_hash, "note": self._note(distinct_clients),
             "client_fingerprint": self.fp, "distinct_clients_from_ip": distinct_clients,
             "edge_blocked": self.blocked, "edge_evaded": self.evaded, "behavioral": self.behavioral,
             "behavioral_rules": sorted(self.behavioral_rules), "principals": sorted(self.principals),
-            "investigation": {"swarm": ["ioc_extract", "intel_enrich", "blast_radius", "log_hunt"],
+            "investigation": {"swarm": swarm,
                               "campaign": {"id": f"camp_{self.key}", "related_alerts": self.count},
                               "blast_radius": self._blast_radius()},
-            "recommended_actions": actions if self.is_malicious else [
-                {"action_type": "monitor", "target": self.src_ip, "requires_hitl": False, "confidence": self.confidence,
-                 "reasoning": "Blocked probe; watch for escalation."}],
+            "recommended_actions": rec_actions,
         }
         if self.is_malicious:
             chain["investigation"]["plan"] = {"steps": [
@@ -314,12 +451,13 @@ class Campaign:
 class LiveSoc:
     """Live SOC state — ingest the full request stream, correlate into incidents, drive HITL. Headless."""
 
-    def __init__(self) -> None:
+    def __init__(self, brain: Optional["Brain"] = None) -> None:
         self._lock = threading.Lock()
         self._camps: dict[tuple[str, str], Campaign] = {}
         self._fps_by_ip: dict[str, set[str]] = {}
         self._decisions: dict[str, dict] = {}
         self._benign = 0
+        self._brain = brain                # None → heuristic only; set → real swarm triages each campaign
 
     def ingest(self, event: dict) -> None:
         src = str(event.get("src_ip") or event.get("source_ip") or "unknown")
@@ -335,6 +473,30 @@ class LiveSoc:
             self._fps_by_ip.setdefault(src, set()).add(fp)
             camp = self._camps.get((src, fp)) or self._camps.setdefault((src, fp), Campaign(src, fp))
             camp.add(event, edge_blocked=edge_blocked, deep=deep, behavioral=behavioral)
+        self._maybe_triage(camp)
+
+    def _maybe_triage(self, camp: Campaign) -> None:
+        """Kick a background real-swarm triage when the brain is on and this campaign has grown.
+        Never blocks ingest; a failed/slow brain leaves the heuristic verdict standing."""
+        if self._brain is None:
+            return
+        with self._lock:
+            if camp.triaging or camp.brain_at >= camp.count:
+                return                      # already triaged at this evidence count, or one in flight
+            alert = camp.representative_alert()
+            if alert is None:
+                return                      # behavioral-only campaign — no alert for the brain to triage
+            camp.triaging = True
+            camp.brain_at = camp.count
+
+        def _run() -> None:
+            result = self._brain.triage(alert) if self._brain else None
+            with self._lock:
+                camp.triaging = False
+                if result is not None:
+                    camp.brain = result     # real swarm's verdict now overlays this campaign's chain
+
+        threading.Thread(target=_run, name=f"triage-{camp.key}", daemon=True).start()
 
     def _distinct(self, src: str) -> int:
         return len(self._fps_by_ip.get(src, set()))
@@ -492,6 +654,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--bind", default="127.0.0.1", help="interface to bind (default loopback; do not expose)")
     ap.add_argument("--ingest-token", default=os.environ.get("AEGIS_INGEST_TOKEN", ""),
                     help="bearer token required on /ingest/* (also AEGIS_INGEST_TOKEN). Required off-loopback.")
+    ap.add_argument("--brain", action="store_true", default=_env_flag("AEGIS_LIVE_BRAIN"),
+                    help="triage each campaign with the REAL aegis swarm (aegis.service.build_pipeline) "
+                         "instead of the heuristic (also AEGIS_LIVE_BRAIN=1). LLM_BACKEND=mock unless set to local.")
     a = ap.parse_args(argv)
 
     token = a.ingest_token.strip()
@@ -499,7 +664,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("  refusing to bind a non-loopback interface without --ingest-token (AEGIS_INGEST_TOKEN).")
         return 2
 
-    _Handler.soc = LiveSoc()
+    brain: Optional[Brain] = Brain() if a.brain else None
+    _Handler.soc = LiveSoc(brain=brain)
     _Handler.ingest_token = token
     httpd = ThreadingHTTPServer((a.bind, a.port), _Handler)
     httpd.daemon_threads = True
@@ -509,6 +675,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"  backend : http://{a.bind}:{a.port}     (console AEGIS_API_ORIGIN → here)")
     print(f"  ingest  : http://{a.bind}:{a.port}/ingest/alerts   (demo bank --aegis-url → here)")
     print(f"  ingest auth : {'BEARER TOKEN required' if token else '⚠ NONE — set AEGIS_INGEST_TOKEN to require a token'}")
+    if brain is not None:
+        print(f"  triage  : REAL AEGIS swarm (LLM_BACKEND={os.environ.get('LLM_BACKEND', 'mock')}) — "
+              "each campaign investigated by aegis.service; heuristic is the fallback.")
+    else:
+        print("  triage  : heuristic (start with --brain or AEGIS_LIVE_BRAIN=1 to use the real swarm).")
     print("  sees allowed traffic too (evasions caught by SOC re-inspection); correlates by (ip, fingerprint).")
     print("=" * 84)
     try:
