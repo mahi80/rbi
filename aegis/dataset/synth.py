@@ -17,8 +17,12 @@ mapping signals -> verdict + policy-correct actions, which is exactly its job; i
 and never sees, a working exploit.
 
 What it covers:
-- eleven domains (ten specialists + supply chain); three verdicts each; parameters randomised per row (IPs from
-  the documentation/TEST-NET ranges, pseudonymous users/hosts, Indian BFSI channels);
+- twelve domains (ten specialists + supply chain + session/cookie layer); three verdicts each; parameters
+  randomised per row (IPs from the documentation/TEST-NET ranges, pseudonymous users/hosts, Indian BFSI channels);
+- a **session/cookie domain**: the trust-boundary classes ``soc_live`` detects — a forged privilege claim in a
+  cookie (role mismatch, T1606.001), a session id that survived login without rotation (fixation, T1539), and a
+  token asserting the ``none`` signing algorithm (T1134) — described by categorical signals (a cookie integrity
+  verdict, a role-match flag, a rotation flag, a signature state), never a raw cookie string;
 - targets consistent with ``ResponseAgent`` policy: benign -> allow/monitor, suspicious -> the
   auto-safe set, malicious -> the always-HITL set with ``requires_hitl=true``;
 - calibration built in: a single strong-but-uncorroborated signal lands ``suspicious``, not
@@ -188,6 +192,51 @@ def _api_abuse(r, v) -> Row:
                ["object-level authorisation bypass", "accessing other customers' objects", "token flagged stolen"],
                [("block", ip), ("revoke_sessions", _u(r))], ["T1190"],
                "Broken-object-level-authorisation abuse reaching other customers' objects with a flagged token — block and revoke.", r.uniform(.88, .96))
+
+
+def _session(r, v) -> Row:
+    """The cookie/session trust boundary — the classes soc_live's cookie_inspect + session tracking
+    detect (COOKIE_TAMPER, SESSION_FIXATION, TOKEN_FORGERY). Abstract categorical signals only:
+    a cookie's integrity verdict, whether the claimed role matches what the server authenticated,
+    whether the id rotated at login, the token's signature state — never a raw cookie string."""
+    u = _u(r)
+    if v == "benign":
+        return Row({"source": "Session Gateway", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "user_id": u, "ip": _ip(r, True), "cookie_integrity": "ok",
+                    "authenticated_role": r.choice(["customer", "teller"]), "claimed_role_matches": True,
+                    "session_rotated_on_login": True, "token_signature": "valid"},
+                   ["authenticated session, cookie integrity intact, role matches, id rotated at login"],
+                   [("allow", "session")], [],
+                   "A normal authenticated session: the cookie verifies, the role matches what the server issued, and the id rotated at login.", r.uniform(.85, .95))
+    if v == "suspicious":
+        return Row({"source": "Session Gateway", "severity": "medium", "anomaly_score": round(r.uniform(.5, .7), 2),
+                    "user_id": u, "ip": _ip(r, False), "cookie_integrity": "ok", "authenticated_role": "customer",
+                    "claimed_role_matches": True, "session_id_seen_from_additional_ip": True,
+                    "token_signature": "valid", "corroborating_signals": 0},
+                   ["same session id presented from a second IP", "cookie otherwise intact, role consistent"],
+                   [("challenge", u), ("monitor", u)], ["T1539"],
+                   "One session id used from a second IP could be roaming or a shared NAT, and nothing else corroborates theft — re-verify rather than revoke.", r.uniform(.55, .72))
+    sub = r.choice(["cookie_tamper", "session_fixation", "token_forgery"])
+    base = {"source": "Session Gateway", "severity": "high", "anomaly_score": round(r.uniform(.85, .97), 2),
+            "user_id": u, "ip": _ip(r, False), "corroborating_signals": r.randint(2, 3)}
+    if sub == "cookie_tamper":
+        base.update({"cookie_integrity": "mismatch", "claimed_role": "admin",
+                     "authenticated_role": r.choice(["customer", "teller"]), "claimed_role_matches": False})
+        sig = ["cookie asserts an admin role the server never issued this session", "integrity check failed"]
+        tech, why = ["T1606.001"], ("The cookie claims an admin role the authenticated session was never granted and "
+                                    "its integrity check fails — a forged privilege claim; revoke and lock.")
+    elif sub == "session_fixation":
+        base.update({"cookie_integrity": "ok", "session_rotated_on_login": False,
+                     "session_id_seen_pre_auth": True, "claimed_role_matches": True})
+        sig = ["a pre-auth session id survived login unchanged", "server did not rotate the id at authentication"]
+        tech, why = ["T1539"], ("A session id that existed before login carried through authentication without "
+                                "rotation — the fixation pattern; revoke the session and force re-login.")
+    else:
+        base.update({"cookie_integrity": "mismatch", "token_signature": "none-alg", "claimed_role_matches": False})
+        sig = ["session token presents signature algorithm 'none'", "signature cannot be verified"]
+        tech, why = ["T1134", "T1606.001"], ("A session token asserts the 'none' signing algorithm, so its claims "
+                                             "are unverifiable and attacker-settable — treat as forged; revoke and lock.")
+    return Row(base, sig, [("revoke_sessions", u), ("lock_account", u)], tech, why, r.uniform(.88, .97))
 
 
 def _transaction(r, v) -> Row:
@@ -378,7 +427,7 @@ def _supply_chain(r, v) -> Row:
 DOMAINS = {
     "perimeter": _perimeter, "auth": _auth, "edr": _edr, "api_abuse": _api_abuse, "transaction": _transaction,
     "cloud_controlplane": _cloud, "dlp": _dlp, "email": _email, "mobile": _mobile, "wireless": _wireless,
-    "supply_chain": _supply_chain,
+    "supply_chain": _supply_chain, "session": _session,
 }
 
 # Domains where a CVE-shaped signal is meaningful (an exploit of a known hole in something deployed).
@@ -572,7 +621,7 @@ def _decorrelate_priority(r, verdict: str, row: Row) -> None:
 
 def generate(n: int, *, seed: int = 7, injection_pct: int = 15, val_pct: int = 15, cve_pct: int = 35,
              cve_calibration: CveCalibration | None = None) -> list[dict]:
-    """Return ``n`` SFT rows: balanced across the 11 domains and 3 verdicts, an injection slice,
+    """Return ``n`` SFT rows: balanced across the 12 domains and 3 verdicts, an injection slice,
     and a CVE-shaped signal overlay on ``cve_pct`` % of the rows in ``CVE_DOMAINS``.
 
     ``cve_calibration`` (C3.3) is threaded into the CVE overlay; ``None`` keeps the exact default

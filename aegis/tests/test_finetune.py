@@ -169,6 +169,27 @@ def test_synth_supply_chain_domain_present_and_tagged():
             assert not (set(t["techniques"]) & {"T1195.002", "AML.T0010"})
 
 
+def test_synth_session_domain_present_and_policy_correct():
+    rows = generate(300, seed=9)
+    sess = [(json.loads(r["messages"][1]["content"]), json.loads(r["messages"][2]["content"]))
+            for r in rows if json.loads(r["messages"][1]["content"]).get("source") == "Session Gateway"]
+    assert len(sess) >= 15
+    saw_mal = False
+    for a, t in sess:
+        # abstract signals only — never a raw cookie/token string smuggled into a field
+        assert "cookie" not in a and "set-cookie" not in a and "authorization" not in a
+        if t["verdict"] == "malicious":
+            saw_mal = True
+            assert set(t["techniques"]) & {"T1606.001", "T1539", "T1134"}
+            types = {x["action_type"] for x in t["recommended_actions"]}
+            assert "revoke_sessions" in types and "lock_account" in types   # always-HITL containment
+            assert all(x["requires_hitl"] for x in t["recommended_actions"])
+        if t["verdict"] == "benign":
+            assert not t["techniques"]
+            assert all(x["action_type"] in ("allow", "monitor") for x in t["recommended_actions"])
+    assert saw_mal
+
+
 def test_synth_cve_overlay_is_policy_consistent_and_never_real_ids():
     rows = generate(400, seed=21, cve_pct=60)
     seen = 0
