@@ -335,6 +335,55 @@ def test_heuristic_mode_has_no_brain_and_sets_triage_heuristic():
     assert c["triage"] == "heuristic" and "chn_live_" in c["chain_id"]
 
 
+# --- cookie / session layer: what a payload-only WAF cannot see --------------- #
+
+def _cookie_evt(cookie="", sid="", principal="anon", role="anon", src="203.0.113.66", ua="agent/1"):
+    return {"action": "allowed", "severity": "info", "src_ip": src, "query": "", "body": "",
+            "user_agent": ua, "cookie": cookie, "sid": sid, "principal": principal, "role": role,
+            "ts": "2026-10-23T05:42:30Z"}
+
+
+def test_payload_smuggled_in_a_cookie_is_caught_by_reinspection():
+    s = L.LiveSoc()
+    s.ingest(_cookie_evt(cookie="sid=abc; pref=1' UNION SELECT card_pan FROM cards--"))
+    c = _live(s)[0]
+    assert "SQLI" in c["note"] and c["edge_evaded"] == 1       # WAF saw no query/body payload; SOC did
+
+def test_forged_privilege_in_a_cookie_from_a_nonadmin_is_tamper():
+    s = L.LiveSoc()
+    s.ingest(_cookie_evt(cookie="sid=xyz; role=admin", principal="teller", role="teller"))
+    c = _live(s)[0]
+    assert "COOKIE_TAMPER" in str(c) and c["verdict"] == "malicious"
+
+def test_a_real_admin_cookie_is_not_flagged():
+    # the bank's own admin session carries only sid=...; no privilege claim, role really is admin
+    s = L.LiveSoc()
+    s.ingest(_cookie_evt(cookie="sid=realadmintoken", principal="admin", role="admin"))
+    assert _live(s) == [] and s.stats()["benign_allowed"] == 1
+
+def test_unsigned_token_in_cookie_is_forgery():
+    assert ("TOKEN_FORGERY", "critical") in L.cookie_inspect(
+        {"cookie": 'jwt={"alg":"none"}.body.', "role": "anon"})
+
+def test_cookie_inspect_is_a_pure_signal_check():
+    assert L.cookie_inspect({"cookie": "role=admin", "role": "teller"}) == [("COOKIE_TAMPER", "high")]
+    assert L.cookie_inspect({"cookie": "role=admin", "role": "admin"}) == []   # the real admin
+    assert L.cookie_inspect({"cookie": "sid=ordinary"}) == []
+    assert L.cookie_inspect({}) == []
+
+def test_session_fixation_when_an_anon_sid_reappears_authenticated():
+    s = L.LiveSoc()
+    s.ingest(_cookie_evt(cookie="sid=FIXED123", sid="FIXED123", principal="anon", role="anon"))
+    s.ingest(_cookie_evt(cookie="sid=FIXED123", sid="FIXED123", principal="teller", role="teller"))
+    assert any("SESSION_FIXATION" in str(c) for c in _live(s))
+
+def test_a_freshly_issued_authenticated_sid_is_not_fixation():
+    # normal login flow: the authed sid was issued at login, never seen anon → no flag
+    s = L.LiveSoc()
+    s.ingest(_cookie_evt(cookie="sid=NEWTOKEN", sid="NEWTOKEN", principal="admin", role="admin"))
+    assert not any("SESSION_FIXATION" in str(c) for c in _live(s))
+
+
 def test_representative_alert_picks_the_worst_severity():
     c = L.Campaign("203.0.113.66", "ua:x")
     c.add(_blocked(rule="SCANNER_UA", rules=["SCANNER_UA"], severity="low"),

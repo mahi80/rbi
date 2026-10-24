@@ -420,6 +420,7 @@ class Handler(BaseHTTPRequestHandler):
             "query": query, "body": body[:4096], "user_agent": hl.get("user-agent", ""),
             "ja3": hl.get("x-demo-ja3", ""), "asset": self.server.state.asset,
             "principal": name or "anon", "role": rec.get("role", "anon"), "op": op,
+            "cookie": hl.get("cookie", "")[:1024], "sid": self._sid() or "",
         }
         if target:
             event["target"] = target
@@ -467,6 +468,7 @@ class Handler(BaseHTTPRequestHandler):
             "url": self.path, "query": query, "body": body[:4096], "user_agent": ua,
             "ja3": headers.get("x-demo-ja3", ""), "asset": self.server.state.asset,
             "principal": name or "anon", "role": rec.get("role", "anon"), "op": "page_view",
+            "cookie": headers.get("cookie", "")[:1024], "sid": self._sid() or "",
         }
         _forward_alert(self.server.state.aegis_url, self.server.state.aegis_token, event)
 
