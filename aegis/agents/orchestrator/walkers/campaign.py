@@ -15,6 +15,7 @@ cheap enough for the hot path (in-memory, O(window)).
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 import time
@@ -357,6 +358,67 @@ def _sequential(endpoints: set[str]) -> bool:
     return sum(1 for d in diffs if 0 < d <= 3) >= len(diffs) * 0.6
 
 
+# Low-and-slow: one client mutating payloads against a single endpoint over a long span,
+# deliberately paced below the retry-after-stop cadence so ``_adaptation`` never counts an attempt
+# as a retry and ``_auth_burst`` never sees a burst. Found by *accumulation* instead of cadence —
+# a long-window count of attack-shaped WAF stops per source IP, grouped by endpoint template.
+LOWSLOW_WINDOW_MIN = int(os.environ.get("AEGIS_LOWSLOW_WINDOW_MIN", "360"))     # 6 h of long memory
+_LOWSLOW_REPORT_MIN = 2                      # attach the signal once a template has this many stops
+_SENSITIVE_HINTS = ("/transfer", "/account", "/card", "/kyc", "/login", "/statement",
+                    "/payment", "/download", "/export", "/beneficiary", "/fund")
+
+
+def _low_and_slow_signal(alert: dict, store: EventStore, now: float | None = None) -> dict | None:
+    """One client grinding a single endpoint, slow enough to stay under burst / retry detection.
+
+    Keyed on the **source IP** (benign clients have their own IPs, so a shared TLS fingerprint or a
+    branch NAT never aggregates here); only attack-shaped WAF stops count, and our own enforcement
+    records are excluded. Events are grouped by endpoint template over ``LOWSLOW_WINDOW_MIN`` and the
+    worst template is reported: its stop count, distinct payloads (the query string carries the
+    mutation), median gap and span. Returns ``None`` unless the request being judged is itself an
+    attack-shaped stop and some template has reached ``_LOWSLOW_REPORT_MIN`` — the *fire* thresholds
+    live in ``orchestrator/low_and_slow.py`` so this stays a measurement, not a verdict."""
+    now = now or time.time()
+    t = _ts(alert, now)
+    ip = _ip(alert)
+    if not ip:
+        return None
+    blocked = alert.get("blocked")
+    sig = str(alert.get("attack_type") or alert.get("waf_rule") or alert.get("rule") or alert.get("signature") or "")
+    current_is_attack_stop = blocked is True or (blocked is None and bool(sig) and sig.lower() != "none")
+    if not current_is_attack_stop:
+        return None
+    seen: dict[str, _Event] = {}
+    for k in _keys(alert):
+        for e in store.recent(k, t, window_min=LOWSLOW_WINDOW_MIN):
+            seen[e.alert_id or f"{e.ts}:{e.endpoint}"] = e
+    evs = [e for e in seen.values() if e.ip == ip and _attack_shaped(e) and "aegis" not in (e.waf_sig or "").lower()]
+    if len(evs) < _LOWSLOW_REPORT_MIN:
+        return None
+    groups: dict[str, list[_Event]] = {}
+    for e in evs:
+        groups.setdefault(_path_key(e.endpoint), []).append(e)
+    best_key, best = max(groups.items(), key=lambda kv: (len(kv[1]), len({x.endpoint for x in kv[1]})))
+    if len(best) < _LOWSLOW_REPORT_MIN:
+        return None
+    stops = sorted(best, key=lambda e: e.ts)
+    gaps = sorted(b.ts - a.ts for a, b in zip(stops, stops[1:]) if b.ts >= a.ts)
+    median_gap = gaps[len(gaps) // 2] if gaps else None
+    sensitive_templates = {k for k in groups if any(h in k.lower() for h in _SENSITIVE_HINTS)}
+    return {
+        "current_is_attack_stop": True,
+        "window_min": LOWSLOW_WINDOW_MIN,
+        "endpoint": best_key,
+        "stops_on_endpoint": len(stops),
+        "distinct_payloads": len({e.endpoint for e in stops}),
+        "sensitive": bool(any(h in best_key.lower() for h in _SENSITIVE_HINTS)),
+        "median_gap_s": round(median_gap, 1) if median_gap is not None else None,
+        "span_minutes": round((stops[-1].ts - stops[0].ts) / 60, 1),
+        "distinct_sensitive_endpoints": len(sensitive_templates),
+        "client_ip": ip,
+    }
+
+
 def attach_campaign_context(alert: dict, store: EventStore, **kw) -> dict:
     """Judge the client's TLS handshake against the browser it claims (``tls_client``, before the
     request teaches the model anything), record the alert, then return a copy carrying
@@ -372,8 +434,15 @@ def attach_campaign_context(alert: dict, store: EventStore, **kw) -> dict:
             alert = {**alert, "tls_client": check.to_dict()}
     store.add(alert)
     summary = campaign_summary(alert, store, **kw)
-    if summary is None:
+    low_slow = _low_and_slow_signal(alert, store, now=kw.get("now"))
+    if summary is None and low_slow is None:
         return alert
+    # low-and-slow is found by accumulation, not a 30-minute burst, so it can fire before the normal
+    # summary has enough events: attach a minimal context carrying just the signal in that case.
+    if summary is None:
+        summary = {"alert_type": "campaign_summary", "events_in_window": 0, "window_minutes": store.window_min}
+    if low_slow is not None:
+        summary = {**summary, "low_and_slow": low_slow}
     return {**alert, "campaign_context": summary}
 
 

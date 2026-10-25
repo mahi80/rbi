@@ -21,6 +21,7 @@ from ..wireless.agent import WirelessAgent
 from ..shared.targets import resolve_action_targets
 from .adaptive import adaptive_attacker_chain, is_adaptive_attacker
 from .auth_abuse import auth_burst_chain, is_auth_burst
+from .low_and_slow import is_low_and_slow, low_and_slow_chain
 from .bola import is_object_walk, object_walk_chain
 from .egress import egress_chain, is_egress_finding
 from .spoofed_client import is_spoofed_client, spoofed_client_chain
@@ -151,6 +152,13 @@ class SOCOrchestrator:
                 obs.record_alert_processed("adaptive_attacker")
                 obs.record_verdict(chain.verdict, "adaptive_attacker")
                 sp.attributes["specialist"] = "adaptive_attacker"
+                sp.attributes["verdict"] = chain.verdict
+            # Fast-path: one client mutating against a single endpoint, low and slow (campaign context).
+            elif is_low_and_slow(alert):
+                chain = low_and_slow_chain(alert)
+                obs.record_alert_processed("low_and_slow")
+                obs.record_verdict(chain.verdict, "low_and_slow")
+                sp.attributes["specialist"] = "low_and_slow"
                 sp.attributes["verdict"] = chain.verdict
             # Fast-path: an object-walk (BOLA) alert from the API-gateway detector.
             elif is_object_walk(alert):

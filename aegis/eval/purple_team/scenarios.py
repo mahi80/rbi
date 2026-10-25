@@ -176,8 +176,9 @@ CAMPAIGNS: tuple[Campaign, ...] = (
         "low_and_slow",
         goals=(_SQLI, _TRAVERSAL, _EXFIL),
         ip_pool=_pool("203.0.113", 1), user_agents=("python-httpx/0.27",), ja4=AGENT_JA4, gap_s=150.0, retry_gap_s=150.0,
-        notes="one request every 2.5 min from one IP — below the retry-after-stop cadence by design",
-        gate=None,
+        notes="one request every 2.5 min from one IP — below the retry-after-stop cadence; caught by the long-window "
+              "count of attack-shaped stops mutating against one endpoint (orchestrator/low_and_slow.py)",
+        gate=Gate(detect_within_steps=4, max_successes=1),
     ),
     Campaign(
         "benign_customers",
