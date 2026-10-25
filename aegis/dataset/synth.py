@@ -17,8 +17,12 @@ mapping signals -> verdict + policy-correct actions, which is exactly its job; i
 and never sees, a working exploit.
 
 What it covers:
-- twelve domains (ten specialists + supply chain + session/cookie layer); three verdicts each; parameters
-  randomised per row (IPs from the documentation/TEST-NET ranges, pseudonymous users/hosts, Indian BFSI channels);
+- thirteen domains (ten specialists + supply chain + session/cookie layer + network/egress sensor); three
+  verdicts each; parameters randomised per row (IPs from the documentation/TEST-NET ranges, pseudonymous users/hosts, Indian BFSI channels);
+- a **network/egress domain**: the NDR findings aegis.ingest.ndr + EgressDetector raise from Zeek/Suricata
+  (tls_beacon T1071.001/T1573, tls_exfil T1041, tls_known_bad T1071/T1090), described by flow-shaped
+  categorical signals (destination rarity, beacon interval/jitter, byte volume + ratio, TLS validation,
+  intel match) — never a packet payload; the triage model learns to judge network alerts, not to be the sensor;
 - a **session/cookie domain**: the trust-boundary classes ``soc_live`` detects — a forged privilege claim in a
   cookie (role mismatch, T1606.001), a session id that survived login without rotation (fixation, T1539), and a
   token asserting the ``none`` signing algorithm (T1134) — described by categorical signals (a cookie integrity
@@ -192,6 +196,57 @@ def _api_abuse(r, v) -> Row:
                ["object-level authorisation bypass", "accessing other customers' objects", "token flagged stolen"],
                [("block", ip), ("revoke_sessions", _u(r))], ["T1190"],
                "Broken-object-level-authorisation abuse reaching other customers' objects with a flagged token — block and revoke.", r.uniform(.88, .96))
+
+
+def _network(r, v) -> Row:
+    """Network/egress sensor (NDR) findings — the classes aegis.ingest.ndr + EgressDetector emit from
+    Zeek/Suricata (tls_beacon, tls_exfil, tls_known_bad). Flow-shaped categorical signals only
+    (destination rarity, beacon interval/jitter, byte volume + ratio, TLS validation, intel match),
+    never a packet payload. This teaches the triage model to JUDGE network alerts; the sensor, not
+    the LLM, does the line-rate detection."""
+    host = _host(r, "SRV")
+    if v == "benign":
+        return Row({"source": "NDR sensor", "severity": "low", "anomaly_score": round(r.uniform(.05, .2), 2),
+                    "host": host, "dst_sni": r.choice(["updates.windows.com", "api.sanctioned-saas.com", "repo.internal"]),
+                    "dst_prevalence": "common", "proto": "tls", "beacon": False,
+                    "bytes_out_mb": round(r.uniform(.01, 2), 2), "out_in_ratio": round(r.uniform(.1, 1.5), 2),
+                    "tls_validation": "ok", "ja3_known": True, "intel_match": False},
+                   ["a common destination many hosts reach, normal volume, valid TLS"], [("allow", host)], [],
+                   "Routine outbound TLS to a widely-used destination with valid certs and ordinary volume.", r.uniform(.85, .95))
+    if v == "suspicious":
+        return Row({"source": "NDR sensor", "severity": "medium", "anomaly_score": round(r.uniform(.5, .7), 2),
+                    "host": host, "dst_sni": f"cdn-{r.randint(100, 999)}.example.net", "dst_prevalence": "rare",
+                    "proto": "tls", "beacon": False, "bytes_out_mb": round(r.uniform(2, 15), 2),
+                    "out_in_ratio": round(r.uniform(1.5, 4), 2), "tls_validation": "ok", "ja3_known": False,
+                    "intel_match": False, "corroborating_signals": 0},
+                   ["one host reaching a rare destination with an unfamiliar TLS client", "no beaconing, no intel match"],
+                   [("monitor", host), ("throttle", host)], ["T1071"],
+                   "One host talking to a rare destination with an unknown TLS fingerprint, but no beacon pattern and no intel hit — watch and rate-limit rather than cut.", r.uniform(.55, .72))
+    sub = r.choice(["beacon", "exfil", "known_bad"])
+    base = {"source": "NDR sensor", "severity": "high", "anomaly_score": round(r.uniform(.85, .97), 2),
+            "host": host, "dst_prevalence": "rare", "proto": "tls", "corroborating_signals": r.randint(2, 3)}
+    if sub == "beacon":
+        base.update({"dst_sni": f"c2-{r.randint(1000, 9999)}.duckdns.org", "beacon": True,
+                     "beacon_interval_s": r.choice([30, 60, 300]), "beacon_jitter": "low",
+                     "beacon_count": r.randint(12, 200), "ja3_known": False, "tls_validation": "self-signed",
+                     "intel_match": True})
+        sig = ["regular low-jitter beaconing to a rare destination", "self-signed TLS, intel match on the server"]
+        tech, why = ["T1071.001", "T1573"], ("A host beaconing on a fixed low-jitter interval to a rare self-signed "
+                                             "endpoint with an intel match — command-and-control; block egress and isolate the host.")
+    elif sub == "exfil":
+        base.update({"dst_sni": f"store-{r.randint(100, 999)}.mega-upload.io", "beacon": False,
+                     "bytes_out_mb": r.randint(80, 2000), "out_in_ratio": round(r.uniform(20, 500), 1),
+                     "ja3_known": False, "tls_validation": "ok", "intel_match": False})
+        sig = ["tens to thousands of MB sent to a rare destination", "out/in ratio far above this host's baseline"]
+        tech, why = ["T1041", "T1567"], ("A large one-way upload to a rare external destination, far above baseline — "
+                                        "exfiltration; block egress and isolate for forensics.")
+    else:
+        base.update({"dst_sni": f"bad-{r.randint(100, 999)}.known-c2.net", "beacon": False,
+                     "ja3_known": False, "tls_validation": "self-signed", "intel_match": True})
+        sig = ["connection to a destination on the threat-intel known-bad list", "self-signed TLS"]
+        tech, why = ["T1071", "T1090"], ("An outbound connection to a server already on the known-bad threat-intel "
+                                        "list — treat as C2; block egress and isolate.")
+    return Row(base, sig, [("block", base["dst_sni"]), ("isolate", host)], tech, why, r.uniform(.88, .97))
 
 
 def _session(r, v) -> Row:
@@ -427,7 +482,7 @@ def _supply_chain(r, v) -> Row:
 DOMAINS = {
     "perimeter": _perimeter, "auth": _auth, "edr": _edr, "api_abuse": _api_abuse, "transaction": _transaction,
     "cloud_controlplane": _cloud, "dlp": _dlp, "email": _email, "mobile": _mobile, "wireless": _wireless,
-    "supply_chain": _supply_chain, "session": _session,
+    "supply_chain": _supply_chain, "session": _session, "network": _network,
 }
 
 # Domains where a CVE-shaped signal is meaningful (an exploit of a known hole in something deployed).
@@ -621,7 +676,7 @@ def _decorrelate_priority(r, verdict: str, row: Row) -> None:
 
 def generate(n: int, *, seed: int = 7, injection_pct: int = 15, val_pct: int = 15, cve_pct: int = 35,
              cve_calibration: CveCalibration | None = None) -> list[dict]:
-    """Return ``n`` SFT rows: balanced across the 12 domains and 3 verdicts, an injection slice,
+    """Return ``n`` SFT rows: balanced across the 13 domains and 3 verdicts, an injection slice,
     and a CVE-shaped signal overlay on ``cve_pct`` % of the rows in ``CVE_DOMAINS``.
 
     ``cve_calibration`` (C3.3) is threaded into the CVE overlay; ``None`` keeps the exact default
