@@ -272,7 +272,7 @@ acp-license-server/   license issuance (RSA-4096) — not shipped to customers
 aegis/                AEGIS / Agent Q SOC — see aegis/README.md
 soc-console/          Next.js + D3 analyst console (blast-radius map, HITL, Agent Q) over the dashboard API
 acp-evolve/           genetic-algorithm evolution of detector thresholds
-scripts/              integration verifier, deploy check, demo agent
+scripts/              integration verifier, deploy check, demo agent; SOC live demo (soc_live, demo_target) + edge shim (aegis_edge)
 deploy/, charts/, infra/   Compose, Helm, Terraform, per-cloud templates, air-gapped bundle, DR
 docs/                 architecture, conformance, deployment, operations, roadmaps, plans
 clients/              sample governed apps
@@ -290,6 +290,7 @@ clients/              sample governed apps
 | Platform, SDK and scale roadmap | [`docs/roadmap.md`](docs/roadmap.md) |
 | Operating the hosted system | [`docs/operations.md`](docs/operations.md) |
 | Connecting AEGIS to a bank (on-prem) | [`docs/deploy/onprem-bank.md`](docs/deploy/onprem-bank.md) |
+| Wiring real feeds into AEGIS (NDR, WAF, API-gw, EDR, estate map) | [`docs/runbooks/wiring-feeds.md`](docs/runbooks/wiring-feeds.md) |
 | Current deploy state / session handoff | [`NEXT_SESSION.md`](NEXT_SESSION.md) |
 | SDK reference | [`acp-sdk/README.md`](acp-sdk/README.md) |
 | RBI FREE-AI mapping | [`docs/rbi-free-ai-conformance.md`](docs/rbi-free-ai-conformance.md) |

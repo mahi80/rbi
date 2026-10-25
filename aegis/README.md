@@ -275,11 +275,12 @@ minutes later). The gated rows fail CI:
 | Chrome user agent on a scripting TLS stack (http/1.1 first) | challenged on the exact pair at step 2, contained step 3; *step 11 without the TLS check* | same — the challenge is auto-safe |
 | Chrome user agent on an HTTP/2 library (browser-shaped handshake) | contained step 3 — the estate learned the stack from the partner's honest user agent | same |
 | slow credential stuffing (3/min, under the burst rate) behind a Chrome user agent | challenged on attempt 1, contained at 2; *without the TLS check: never detected, 12 logins through* | same |
+| low-and-slow: one client mutating against one endpoint, paced under every burst / retry signal | detected step 3, contained step 4 — caught by accumulation (attack-shaped WAF stops per source IP on one endpoint), not cadence | same |
 | customers, partner and proxy staff only | nothing enforced, nothing malicious | — |
 
-Reported but not gated: **low-and-slow** (one request every 2.5 min) is below every cadence
-signal, and **BOLA seen only through WAF logs** stays invisible — no principal, no ownership.
-That second row is the case for connecting the API gateway.
+Reported but not gated: **BOLA seen only through WAF logs** stays invisible — no principal,
+no ownership. That is the case for connecting the API gateway. (Low-and-slow — one request
+every 2.5 min — is now caught by accumulation rather than cadence; see the row above.)
 
 **BOLA / object walking** (`agents/api_abuse/object_walk.py`, `orchestrator/bola.py`) needs
 what only an API gateway logs: the authenticated principal next to the object id. Gateway
@@ -480,7 +481,12 @@ frontier baseline's 32/37.
 
 The onboarding order, with what the bank provides at each step. For an on-prem / air-gapped
 install (editions, hardware and GPU sizing, offline bootstrap, firewall matrix), see
-[`docs/deploy/onprem-bank.md`](../docs/deploy/onprem-bank.md).
+[`docs/deploy/onprem-bank.md`](../docs/deploy/onprem-bank.md). The exact per-feed wiring commands
+(Zeek → `/ingest/ndr`, Cloudflare Logpush → `/ingest/waf`, …) are in the
+[feed-wiring runbook](../docs/runbooks/wiring-feeds.md). An app with no WAF of its own can be fronted
+by the **edge shim** (`scripts/aegis_edge.py`), which inspects, forwards to `/ingest/alerts`, and
+enforces the blocklist; the investigation layer reasons over the bank's own topology when an estate
+export is supplied (`AEGIS_TENANT=inventory`, `AEGIS_TENANT_FILE` — see `InventorySource`).
 
 **1. Alert sources** — `AEGIS_SOURCES`:
 
