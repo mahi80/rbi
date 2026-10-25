@@ -58,6 +58,22 @@ def test_prompt_injection_marker_flagged_in_body():
     assert any(x.rule == "PROMPT_INJECTION" for x in _inspect(method="POST", path="/api/transfer", body=body))
 
 
+# --- SOC enforcement: real containment the HITL approve triggers -------------- #
+
+def test_demostate_blocks_ips_and_revokes_sessions():
+    st = T.DemoState(None, "web-edge-01", "tok")
+    st.block_ip("203.0.113.66")
+    assert st.is_blocked("203.0.113.66") and not st.is_blocked("198.51.100.9")
+    sid = st.new_session("admin")
+    assert st.valid_session(sid)
+    assert st.revoke_sid(sid) is True and not st.valid_session(sid)
+    assert st.revoke_sid(sid) is False            # already gone
+    st.new_session("teller"); st.new_session("teller")
+    assert st.revoke_principal("teller") == 2     # both of that principal's sessions dropped
+    snap = st.enforcement_snapshot()
+    assert "203.0.113.66" in snap["blocked_ips"] and snap["revoked_sessions"] >= 3
+
+
 # --- benign traffic is clean ----------------------------------------------- #
 
 def test_benign_requests_pass_clean():

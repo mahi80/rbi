@@ -384,6 +384,44 @@ def test_a_freshly_issued_authenticated_sid_is_not_fixation():
     assert not any("SESSION_FIXATION" in str(c) for c in _live(s))
 
 
+# --- real enforcement: an approved isolate blocks the source at the target ---- #
+
+def test_approve_pushes_a_real_block_when_control_url_is_set():
+    s = L.LiveSoc(enforce_url="http://127.0.0.1:0/control/enforce", enforce_token="tok")
+    calls = []
+    s._post_control = lambda payload: (calls.append(payload) or
+                                       {"blocked_ips": ["203.0.113.66"], "revoked_sessions": 1})
+    s.ingest(_blocked(src="203.0.113.66"))
+    iso = next(a for a in s.approvals() if a["id"].endswith("_iso"))
+    assert s.decide(iso["id"], "approve", by="ciso") is True
+    assert any(p.get("action") == "isolate" and p.get("target") == "203.0.113.66" for p in calls)
+    c = _live(s)[0]
+    assert "CONTAINED (enforced)" in c["note"] and "403ing 203.0.113.66" in c["note"]
+
+
+def test_approve_stays_shadow_when_no_control_url():
+    s = L.LiveSoc()                                  # no enforce_url
+    pushed = []
+    s._post_control = lambda payload: pushed.append(payload)   # must never be called
+    s.ingest(_blocked(src="198.51.100.5"))
+    iso = next(a for a in s.approvals() if a["id"].endswith("_iso"))
+    assert s.decide(iso["id"], "approve") is True
+    assert pushed == []
+    c = _live(s)[0]
+    assert "CONTAINED (shadow)" in c["note"] and "enforced" not in c["note"]
+
+
+def test_enforcement_failure_falls_back_to_shadow():
+    s = L.LiveSoc(enforce_url="http://127.0.0.1:0/control/enforce", enforce_token="tok")
+    def boom(_payload): raise OSError("target unreachable")
+    s._post_control = boom
+    s.ingest(_blocked(src="203.0.113.66"))
+    iso = next(a for a in s.approvals() if a["id"].endswith("_iso"))
+    assert s.decide(iso["id"], "approve") is True    # never raises
+    c = _live(s)[0]
+    assert "CONTAINED (shadow)" in c["note"]          # enforcement failed → honest shadow wording
+
+
 def test_representative_alert_picks_the_worst_severity():
     c = L.Campaign("203.0.113.66", "ua:x")
     c.add(_blocked(rule="SCANNER_UA", rules=["SCANNER_UA"], severity="low"),

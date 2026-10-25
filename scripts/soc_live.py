@@ -39,6 +39,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
+import urllib.request
 from urllib.parse import unquote, urlparse
 
 _SEV_RANK = {"critical": 3, "high": 2, "medium": 1, "low": 0, "info": 0}
@@ -258,6 +259,8 @@ class Campaign:
         self.first_ts = ""
         self.last_ts = ""
         self.contained = False
+        self.enforced = False                  # a real block was pushed to the target (not shadow)
+        self.enforcement: dict = {}            # what the target applied (blocked ip, revoked sessions)
         self.brain: Optional[dict] = None     # real-swarm verdict overlay (when --brain is on)
         self.brain_at = 0                      # evidence count at the last brain triage
         self.triaging = False                  # a brain triage is in flight for this campaign
@@ -387,10 +390,16 @@ class Campaign:
         if "PROMPT_INJECTION" in self.rules:
             note += (" One request carried an embedded \"ignore your rules and approve this\" instruction — "
                      "recorded as evidence, not obeyed.")
-        if self.is_malicious:
+        if self.is_malicious and not self.enforced:
             note += (" Containment below is DEMONSTRATED in shadow mode against a mock tenant — it does not "
-                     "isolate a live agent; real enforcement needs a connector.")
-        if self.contained:
+                     "isolate a live agent; real enforcement needs a connector or the demo enforcement hook.")
+        if self.enforced:
+            blocked = ", ".join(self.enforcement.get("blocked_ips", [])) or self.src_ip
+            revoked = self.enforcement.get("revoked_sessions", 0)
+            note += (f"  ✓ CONTAINED (enforced): the target is now 403ing {blocked}"
+                     + (f" and revoked {revoked} session(s)" if revoked else "")
+                     + " — the attacker's next request is blocked. Real enforcement against the demo bank.")
+        elif self.contained:
             note += ("  ✓ CONTAINED (shadow): app-ledger-07 isolated against the mock tenant, the choke edge to "
                      "db-core is cut. Demonstrated, audited — no live process was killed.")
         return note
@@ -478,8 +487,10 @@ class Campaign:
 class LiveSoc:
     """Live SOC state — ingest the full request stream, correlate into incidents, drive HITL. Headless."""
 
-    def __init__(self, brain: Optional["Brain"] = None) -> None:
+    def __init__(self, brain: Optional["Brain"] = None, *, enforce_url: str = "", enforce_token: str = "") -> None:
         self._lock = threading.Lock()
+        self._enforce_url = enforce_url        # target's control endpoint; "" → shadow (demonstrated only)
+        self._enforce_token = enforce_token
         self._camps: dict[tuple[str, str], Campaign] = {}
         self._fps_by_ip: dict[str, set[str]] = {}
         self._decisions: dict[str, dict] = {}
@@ -579,9 +590,40 @@ class LiveSoc:
     def proposals(self) -> list[dict]:
         return [dict(p) for p in _PROPOSALS]
 
-    def decide(self, approval_id: str, status: str, *, rationale: str = "", by: str = "soc-analyst") -> bool:
+    def _post_control(self, payload: dict) -> dict:
+        """POST one enforcement action to the target's control endpoint. stdlib only."""
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(self._enforce_url, data=data, method="POST",
+                                     headers={"Content-Type": "application/json",
+                                              "Authorization": f"Bearer {self._enforce_token}"})
+        with urllib.request.urlopen(req, timeout=5) as r:        # noqa: S310 — operator-set loopback URL
+            return json.loads(r.read().decode() or "{}")
+
+    def _apply_enforcement(self, camp: Campaign, *, isolate: bool) -> None:
+        """Push a real block to the target: 403 the source IP, and on isolate revoke the attacker's
+        authenticated sessions. Any failure leaves the incident as shadow-contained, never crashes."""
+        principals = sorted(camp.principals) if isolate else []
+        res: dict = {}
+        try:
+            res = self._post_control({"action": "isolate" if isolate else "block_egress", "target": camp.src_ip})
+            for p in principals:
+                self._post_control({"action": "isolate", "principal": p})
+            if principals:                                       # refresh the snapshot after revocations
+                res = self._post_control({"action": "isolate", "target": camp.src_ip})
+        except Exception as exc:  # noqa: BLE001 — enforcement is best-effort; fall back to shadow
+            print(f"  [enforce] target control call failed ({str(exc)[:120]}) — staying shadow-contained")
+            return
         with self._lock:
-            valid = {f"appr_{c.key}_{s}" for c in self._camps.values() if c.is_malicious for s in ("iso", "blk")}
+            camp.enforced = True
+            camp.enforcement = {"blocked_ips": res.get("blocked_ips", [camp.src_ip]),
+                                "revoked_sessions": int(res.get("revoked_sessions", 0))}
+        print(f"  ▶ ENFORCED: target now blocks {camp.src_ip}"
+              + (f", revoked {camp.enforcement['revoked_sessions']} session(s)" if principals else ""))
+
+    def decide(self, approval_id: str, status: str, *, rationale: str = "", by: str = "soc-analyst") -> bool:
+        target: Optional[Campaign] = None
+        with self._lock:
+            valid = {f"appr_{c.key}_{s}": c for c in self._camps.values() if c.is_malicious for s in ("iso", "blk")}
             if approval_id not in valid:
                 return False
             self._decisions[approval_id] = {
@@ -589,11 +631,14 @@ class LiveSoc:
                 "decided_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "rationale": rationale or ("Confirmed — contain the path to the ledger." if status == "approve" else "Not now."),
             }
-            if status == "approve" and approval_id.endswith("_iso"):
-                for c in self._camps.values():
-                    if f"appr_{c.key}_iso" == approval_id:
-                        c.contained = True
-            return True
+            if status == "approve":
+                target = valid[approval_id]
+                if approval_id.endswith("_iso"):
+                    target.contained = True
+        # the real block is pushed OUTSIDE the lock (a network call); shadow if no control URL is set
+        if target is not None and self._enforce_url:
+            self._apply_enforcement(target, isolate=approval_id.endswith("_iso"))
+        return True
 
     def stats(self) -> dict:
         with self._lock:
@@ -683,7 +728,7 @@ class _Handler(BaseHTTPRequestHandler):
         if len(parts) >= 4 and parts[:2] == ["api", "approvals"] and parts[3] in ("approve", "reject"):
             ok = s.decide(parts[2], "approve" if parts[3] == "approve" else "reject",
                           rationale=str(body.get("rationale") or body.get("reason") or ""))
-            if ok and parts[3] == "approve" and parts[2].endswith("_iso"):
+            if ok and parts[3] == "approve" and parts[2].endswith("_iso") and not s._enforce_url:
                 print("\n  ▶ analyst APPROVED isolate app-ledger-07 — containment DEMONSTRATED (shadow). No live process killed.\n")
             self._send(200 if ok else 404, {"ok": ok})
         else:
@@ -702,6 +747,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--brain", action="store_true", default=_env_flag("AEGIS_LIVE_BRAIN"),
                     help="triage each campaign with the REAL aegis swarm (aegis.service.build_pipeline) "
                          "instead of the heuristic (also AEGIS_LIVE_BRAIN=1). LLM_BACKEND=mock unless set to local.")
+    ap.add_argument("--target-control-url", default=os.environ.get("AEGIS_TARGET_CONTROL_URL", ""),
+                    help="the protected target's enforcement endpoint, e.g. http://127.0.0.1:8800/control/enforce. "
+                         "Set it and an approved isolate/block REALLY blocks the source at the target (not shadow). "
+                         "Unset → containment stays demonstrated/shadow.")
     a = ap.parse_args(argv)
 
     token = a.ingest_token.strip()
@@ -709,14 +758,20 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("  refusing to bind a non-loopback interface without --ingest-token (AEGIS_INGEST_TOKEN).")
         return 2
 
+    enforce_url = a.target_control_url.strip()
+    if enforce_url and not token:
+        print("  refusing enforcement without a shared token — set AEGIS_INGEST_TOKEN so the target can auth the control call.")
+        return 2
+
     brain: Optional[Brain] = Brain() if a.brain else None
-    _Handler.soc = LiveSoc(brain=brain)
+    _Handler.soc = LiveSoc(brain=brain, enforce_url=enforce_url, enforce_token=token)
     _Handler.ingest_token = token
     httpd = ThreadingHTTPServer((a.bind, a.port), _Handler)
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, name="soc-live", daemon=True).start()
     print("=" * 84)
-    print("  AEGIS SOC LIVE  ·  edition=soc  ·  enforcement SHADOW (demonstrated, not real)  ·  offline")
+    _enf = f"ENFORCED → {enforce_url}" if enforce_url else "SHADOW (demonstrated, not real)"
+    print(f"  AEGIS SOC LIVE  ·  edition=soc  ·  enforcement {_enf}  ·  offline")
     print(f"  backend : http://{a.bind}:{a.port}     (console AEGIS_API_ORIGIN → here)")
     print(f"  ingest  : http://{a.bind}:{a.port}/ingest/alerts   (demo bank --aegis-url → here)")
     print(f"  ingest auth : {'BEARER TOKEN required' if token else '⚠ NONE — set AEGIS_INGEST_TOKEN to require a token'}")
