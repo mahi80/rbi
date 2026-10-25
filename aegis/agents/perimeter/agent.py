@@ -59,7 +59,7 @@ class PerimeterAgent:
         user_id = alert.get("user_id")
 
         # Run tools; convert results to evidence items.
-        tool_results = tools.run_all_tools(payload, ip, user_id)
+        tool_results = tools.run_all_tools(payload, ip, user_id, alert=alert)
         for r in tool_results:
             chain.evidence.append(
                 EvidenceItem(
@@ -204,4 +204,12 @@ def _summarize_result(r: tools.ToolResult) -> str:
         return f"similar_past_n={r.data.get('n', 0)}"
     if r.name == "user_baseline":
         return f"baseline_known={r.data.get('baseline') is not None}"
+    if r.name == "ssrf_probe":
+        return f"ssrf_targets={r.data.get('n', 0)}, schemes={r.data.get('dangerous_schemes', [])}"
+    if r.name == "cors_reflection":
+        return f"cors={r.data.get('reason', 'ok')}, allow_credentials={r.data.get('allow_credentials', False)}"
+    if r.name == "mass_assignment":
+        return f"extra_params={r.data.get('extra_params', r.data.get('sensitive_params_posted', []))}"
+    if r.name == "host_header_anomaly":
+        return f"host_anomaly={r.data.get('reasons', r.data.get('reason', 'ok'))}"
     return "tool_result"
