@@ -261,3 +261,56 @@ def test_teller_transfer_outside_scope_is_denied():
         code, body, _ = _open(base, "/api/transfer",
                               data=b"from=AC-1001&to=AC-4242&amount=100", cookie=f"sid={teller}")
         assert code == 403 and "scope" in body                     # can't move another account's money
+
+
+# --- hardening: safety headers, cookie flags, synthetic customer PII -------- #
+
+import os  # noqa: E402
+import pytest  # noqa: E402
+
+
+def test_security_headers_are_set():
+    with _server() as base:
+        code, _, hdr = _open(base, "/login")
+        assert code == 200
+        assert hdr.get("X-Content-Type-Options") == "nosniff"
+        assert hdr.get("Referrer-Policy") == "no-referrer"
+        assert hdr.get("X-Frame-Options") == "DENY"
+        csp = hdr.get("Content-Security-Policy", "")
+        assert "default-src 'self'" in csp and "frame-ancestors 'none'" in csp
+        assert hdr.get("Strict-Transport-Security") is None        # plain HTTP → no HSTS (only under TLS)
+
+
+def test_session_cookie_is_httponly_samesite_not_secure_on_http():
+    with _server() as base:
+        _, _, hdr = _open(base, "/login", data=b"u=admin&p=123")
+        setc = hdr.get("Set-Cookie", "")
+        assert "HttpOnly" in setc and "SameSite=Lax" in setc
+        assert "Secure" not in setc                                # http transport must not claim Secure
+
+
+def test_secure_cookie_flag_follows_tls_state():
+    assert "Secure" in T.DemoState(None, "web-edge-01", secure_cookies=True).session_cookie("abc")
+    assert "Secure" not in T.DemoState(None, "web-edge-01", secure_cookies=False).session_cookie("abc")
+
+
+def test_ledger_carries_synthetic_customer_pii():
+    led = T.Ledger()
+    r = led.lookup("AC-1001")
+    assert r is not None and {"email", "phone", "address", "city", "balance"} <= set(r)
+    assert isinstance(r["balance"], float)                         # coerced to a JSON-safe number
+    assert led.lookup("AC-1001' OR '1'='1") is None                # injection bound as data → no row
+    assert all(a["email"].endswith(".demo") for a in led.all_accounts())   # every row is synthetic
+
+
+def test_password_is_not_stored_in_plaintext():
+    assert all("password" not in rec for rec in T._PRINCIPALS.values())    # only a PBKDF2 hash is kept
+    assert T._verify_login("admin", "123") and not T._verify_login("admin", "nope")
+
+
+@pytest.mark.skipif(not os.environ.get("DEMO_BANK_PG_DSN"), reason="no Postgres DSN (set DEMO_BANK_PG_DSN)")
+def test_pg_ledger_round_trip():
+    led = T.PgLedger(os.environ["DEMO_BANK_PG_DSN"])
+    assert led.lookup("AC-1001") is not None
+    assert led.lookup("AC-1001' OR '1'='1") is None                # parameterized in Postgres too
+    assert len(led.all_accounts()) >= len(T._SEED)
