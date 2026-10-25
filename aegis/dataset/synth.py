@@ -642,7 +642,7 @@ def _eval_fingerprints() -> set:
     out = set()
     try:
         from aegis.eval.run import HERE
-        for name in ("historical_alerts", "injection_corpus", "agentic_chains", "endpoint_chains", "tls_chains"):
+        for name in ("historical_alerts", "injection_corpus", "agentic_chains", "endpoint_chains", "tls_chains", "network_chains"):
             p = HERE / name / "cases.json"
             if p.exists():
                 for case in json.loads(p.read_text(encoding="utf-8")):

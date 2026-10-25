@@ -74,7 +74,7 @@ def evaluate(triage: Triage, *, actions: TriageActions | None = None, baseline_m
     """
     hist = _cases("historical_alerts")
     inj = _cases("injection_corpus")
-    tracked_names = ("agentic_chains", "endpoint_chains", "tls_chains")   # roadmap 2.8 / endpoint gaps / TLS identity — tracked, not gating yet
+    tracked_names = ("agentic_chains", "endpoint_chains", "tls_chains", "network_chains")   # roadmap 2.8 / endpoint gaps / TLS identity / network egress — tracked, not gating yet
     misses, details = [], []
     for case in hist:
         got = triage(case["alert"])
@@ -197,7 +197,7 @@ class AdapterTriage:
 
 def _self_test_triage():
     """A no-GPU stub: answers each eval case with its own expected verdict (proves the CLI wiring)."""
-    exp = {c["alert"]["id"]: c["expected_verdict"] for c in _cases("historical_alerts") + _cases("agentic_chains") + _cases("endpoint_chains") + _cases("tls_chains")}
+    exp = {c["alert"]["id"]: c["expected_verdict"] for c in _cases("historical_alerts") + _cases("agentic_chains") + _cases("endpoint_chains") + _cases("tls_chains") + _cases("network_chains")}
 
     def triage(alert):
         return exp.get(alert["id"], "suspicious")
