@@ -484,10 +484,69 @@ class Campaign:
         return chain
 
 
+class _PgSink:
+    """Optional Postgres persistence for live incidents — a durable audit log beside the in-memory
+    console. Lazy and guarded: psycopg2 is imported only when a DSN is set, and any failure (no
+    driver, DB down, bad DSN) disables the sink so the SOC keeps running in-memory, stdlib-only."""
+
+    def __init__(self, dsn: str) -> None:
+        self.dsn = dsn
+        self._conn: Any = None
+        self._dead = False
+        self._lock = threading.Lock()
+
+    def _connect(self) -> Any:
+        import psycopg2  # noqa: PLC0415 — optional dep, only needed when a DSN is configured
+        conn = psycopg2.connect(self.dsn)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS soc_incidents ("
+                " chain_id text PRIMARY KEY, alert_id text, source text, verdict text,"
+                " confidence double precision, src_ip text, specialists text[], triage text,"
+                " evidence_count int, enforced boolean, note text, chain jsonb,"
+                " created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now())")
+        return conn
+
+    def upsert(self, chain: dict, *, src_ip: str, enforced: bool) -> None:
+        if self._dead:
+            return
+        try:
+            with self._lock:
+                if self._conn is None:
+                    self._conn = self._connect()
+                    print(f"  [pg] persisting incidents → {self.dsn.rsplit('@', 1)[-1]}")
+                with self._conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO soc_incidents (chain_id, alert_id, source, verdict, confidence,"
+                        " src_ip, specialists, triage, evidence_count, enforced, note, chain, updated_at)"
+                        " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb, now())"
+                        " ON CONFLICT (chain_id) DO UPDATE SET verdict=EXCLUDED.verdict,"
+                        " confidence=EXCLUDED.confidence, specialists=EXCLUDED.specialists,"
+                        " triage=EXCLUDED.triage, evidence_count=EXCLUDED.evidence_count,"
+                        " enforced=EXCLUDED.enforced, note=EXCLUDED.note, chain=EXCLUDED.chain,"
+                        " updated_at=now()",
+                        (chain.get("chain_id"), chain.get("alert_id"), chain.get("source"),
+                         chain.get("verdict"), float(chain.get("confidence") or 0.0), src_ip,
+                         list(chain.get("specialists") or []), chain.get("triage"),
+                         int(chain.get("evidence_count") or 0), bool(enforced),
+                         chain.get("note"), json.dumps(chain)))
+        except Exception as exc:  # noqa: BLE001 — persistence is best-effort; never take the SOC down
+            self._dead = True
+            try:
+                if self._conn is not None:
+                    self._conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._conn = None
+            print(f"  [pg] persistence disabled — running in-memory only ({str(exc)[:120]})")
+
+
 class LiveSoc:
     """Live SOC state — ingest the full request stream, correlate into incidents, drive HITL. Headless."""
 
-    def __init__(self, brain: Optional["Brain"] = None, *, enforce_url: str = "", enforce_token: str = "") -> None:
+    def __init__(self, brain: Optional["Brain"] = None, *, enforce_url: str = "", enforce_token: str = "",
+                 pg_dsn: str = "") -> None:
         self._lock = threading.Lock()
         self._enforce_url = enforce_url        # target's control endpoint; "" → shadow (demonstrated only)
         self._enforce_token = enforce_token
@@ -497,6 +556,22 @@ class LiveSoc:
         self._benign = 0
         self._brain = brain                # None → heuristic only; set → real swarm triages each campaign
         self._anon_sids: set[str] = set()  # session ids first seen unauthenticated (for fixation detection)
+        self._pg = _PgSink(pg_dsn) if pg_dsn else None   # None → in-memory only (stdlib default)
+
+    def _persist(self, camp: Campaign) -> None:
+        """Write the campaign's current incident to Postgres, when a sink is configured. Throttled to
+        meaningful changes (count / verdict / enforced) and fully guarded — never blocks or crashes."""
+        if self._pg is None:
+            return
+        sig = (camp.count, camp.verdict, camp.enforced, bool(camp.brain))
+        if getattr(camp, "_pg_sig", None) == sig:
+            return
+        camp._pg_sig = sig                                       # type: ignore[attr-defined]
+        try:
+            chain = camp.to_chain(self._distinct(camp.src_ip))
+        except Exception:  # noqa: BLE001
+            return
+        self._pg.upsert(chain, src_ip=camp.src_ip, enforced=camp.enforced)
 
     def _session_finding(self, event: dict) -> list[tuple[str, str]]:
         """Session fixation: a session id presented UNAUTHENTICATED and later presented AUTHENTICATED
@@ -530,6 +605,7 @@ class LiveSoc:
             camp = self._camps.get((src, fp)) or self._camps.setdefault((src, fp), Campaign(src, fp))
             camp.add(event, edge_blocked=edge_blocked, deep=deep, behavioral=behavioral)
         self._maybe_triage(camp)
+        self._persist(camp)
 
     def _maybe_triage(self, camp: Campaign) -> None:
         """Kick a background real-swarm triage when the brain is on and this campaign has grown.
@@ -551,6 +627,8 @@ class LiveSoc:
                 camp.triaging = False
                 if result is not None:
                     camp.brain = result     # real swarm's verdict now overlays this campaign's chain
+            if result is not None:
+                self._persist(camp)         # the swarm verdict changed the incident → re-persist
 
         threading.Thread(target=_run, name=f"triage-{camp.key}", daemon=True).start()
 
@@ -638,6 +716,8 @@ class LiveSoc:
         # the real block is pushed OUTSIDE the lock (a network call); shadow if no control URL is set
         if target is not None and self._enforce_url:
             self._apply_enforcement(target, isolate=approval_id.endswith("_iso"))
+        if target is not None:
+            self._persist(target)           # persist the decision/enforcement to the audit log
         return True
 
     def stats(self) -> dict:
@@ -751,6 +831,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                     help="the protected target's enforcement endpoint, e.g. http://127.0.0.1:8800/control/enforce. "
                          "Set it and an approved isolate/block REALLY blocks the source at the target (not shadow). "
                          "Unset → containment stays demonstrated/shadow.")
+    ap.add_argument("--pg-dsn", default=os.environ.get("AEGIS_SOC_PG_DSN", ""),
+                    help="Postgres DSN (e.g. postgresql://soc:soc@127.0.0.1:5433/soc) to persist each incident "
+                         "to a soc_incidents table (also AEGIS_SOC_PG_DSN). Unset → in-memory only (needs psycopg2).")
     a = ap.parse_args(argv)
 
     token = a.ingest_token.strip()
@@ -764,7 +847,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
 
     brain: Optional[Brain] = Brain() if a.brain else None
-    _Handler.soc = LiveSoc(brain=brain, enforce_url=enforce_url, enforce_token=token)
+    _Handler.soc = LiveSoc(brain=brain, enforce_url=enforce_url, enforce_token=token, pg_dsn=a.pg_dsn.strip())
     _Handler.ingest_token = token
     httpd = ThreadingHTTPServer((a.bind, a.port), _Handler)
     httpd.daemon_threads = True
@@ -780,6 +863,7 @@ def main(argv: Optional[list[str]] = None) -> int:
               "each campaign investigated by aegis.service; heuristic is the fallback.")
     else:
         print("  triage  : heuristic (start with --brain or AEGIS_LIVE_BRAIN=1 to use the real swarm).")
+    print(f"  persist : {'Postgres → ' + a.pg_dsn.strip().rsplit('@', 1)[-1] if a.pg_dsn.strip() else 'in-memory only (set AEGIS_SOC_PG_DSN to log to Postgres)'}")
     print("  sees allowed traffic too (evasions caught by SOC re-inspection); correlates by (ip, fingerprint).")
     print("=" * 84)
     try:
