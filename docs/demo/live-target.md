@@ -148,6 +148,20 @@ session id presented *unauthenticated* then re-presented *authenticated* — a l
 app failed to rotate (`SESSION_FIXATION`). All signal-level and inert; the detector
 recognises the pattern, it does not carry a working exploit.
 
+**Persisting incidents to Postgres (`--pg-dsn`).** The console serves live from memory; set a DSN
+and every incident is also upserted to a `soc_incidents` table (verdict, confidence, specialists,
+enforced, and the full chain as JSONB) — a durable audit log beside the live view. Opt-in and
+guarded: no DSN, no psycopg2, or the DB down → the SOC runs in-memory exactly as before.
+
+```bash
+# a local Postgres (same image as prod acp-postgres), then point soc_live at it:
+docker run -d --name soc-pg -e POSTGRES_USER=soc -e POSTGRES_PASSWORD=soc -e POSTGRES_DB=soc \
+  -p 5433:5432 postgres:16-alpine
+python3 -m pip install --break-system-packages psycopg2-binary    # once, for the python running soc_live
+AEGIS_SOC_PG_DSN=postgresql://soc:soc@127.0.0.1:5433/soc python3 scripts/soc_live.py --brain
+#   inspect:  docker exec -it soc-pg psql -U soc -c "select src_ip,verdict,enforced from soc_incidents;"
+```
+
 **Real containment against the demo bank (`--target-control-url`).** By default the isolate/
 block approval is *demonstrated* (shadow). Point soc_live at the bank's enforcement endpoint and
 an approved **isolate** or **block egress** really blocks the source — the attacker's next request

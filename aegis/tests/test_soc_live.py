@@ -384,6 +384,46 @@ def test_a_freshly_issued_authenticated_sid_is_not_fixation():
     assert not any("SESSION_FIXATION" in str(c) for c in _live(s))
 
 
+# --- Postgres persistence sink (durable audit log beside the in-memory console) --- #
+
+def test_pg_sink_disables_gracefully_on_a_bad_dsn():
+    sink = L._PgSink("postgresql://nope:nope@127.0.0.1:1/none")   # unreachable / or no driver
+    sink.upsert({"chain_id": "c1", "verdict": "malicious"}, src_ip="203.0.113.66", enforced=False)
+    assert sink._dead is True                                     # it never raises; it disables itself
+
+
+def test_livesoc_without_dsn_is_in_memory_only():
+    s = L.LiveSoc()
+    assert s._pg is None
+    s.ingest(_blocked())                                          # works with no sink
+    assert _live(s)
+
+
+class _FakeSink:
+    def __init__(self): self.rows = []
+    def upsert(self, chain, *, src_ip, enforced): self.rows.append((chain["chain_id"], src_ip, chain["verdict"], enforced))
+
+
+def test_incidents_are_persisted_and_throttled_to_changes():
+    s = L.LiveSoc()
+    fake = _FakeSink(); s._pg = fake
+    s.ingest(_blocked(src="203.0.113.66", rule="SQLI", rules=["SQLI"]))
+    assert fake.rows and fake.rows[-1][1] == "203.0.113.66" and fake.rows[-1][2] == "malicious"
+    n = len(fake.rows)
+    s.ingest(_blocked(src="203.0.113.66", rule="SQLI", rules=["SQLI"]))   # count changed → re-persist
+    assert len(fake.rows) > n
+
+
+def test_enforcement_is_persisted():
+    s = L.LiveSoc(enforce_url="http://127.0.0.1:0/control/enforce", enforce_token="t")
+    fake = _FakeSink(); s._pg = fake
+    s._post_control = lambda payload: {"blocked_ips": ["203.0.113.66"], "revoked_sessions": 0}
+    s.ingest(_blocked(src="203.0.113.66"))
+    iso = next(a for a in s.approvals() if a["id"].endswith("_iso"))
+    s.decide(iso["id"], "approve")
+    assert any(enforced for (_cid, _ip, _v, enforced) in fake.rows)   # a row recorded with enforced=True
+
+
 # --- real enforcement: an approved isolate blocks the source at the target ---- #
 
 def test_approve_pushes_a_real_block_when_control_url_is_set():
