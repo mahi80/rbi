@@ -10,7 +10,8 @@ Reports, per campaign and response mode: when the attacker was first called mali
 it was contained, how many requests reached the application (and how many after detection),
 sensitive endpoints reached, collateral on benign customers, and pipeline cost per event.
 Gated campaigns fail the process (CI) when a threshold in ``scenarios.Gate`` is missed; the
-known-gap campaigns (low-and-slow, BOLA, credential stuffing) are reported only.
+remaining known-gap campaign (the same BOLA walk seen through WAF logs only, with no principal
+or ownership map) is reported only — the case for why API-gateway logs are required.
 """
 
 from .harness import Attacker, Attempt, CampaignResult, Harness, render, run_all
