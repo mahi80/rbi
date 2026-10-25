@@ -32,11 +32,14 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import os
+import pathlib
 import re
 import secrets
 import sqlite3
+import subprocess
 import hmac
 import ssl
 import threading
@@ -222,40 +225,133 @@ def to_alert(findings: list[Finding], *, src_ip: str, method: str, url: str, ua:
 # Benign ledger (parameterized — injection in a param cannot alter it)
 # --------------------------------------------------------------------------- #
 
-_SEED = [
-    ("AC-1001", "Operating Account — Demo Bank", 4820145.55),
-    ("AC-1002", "Payroll Clearing", 1290000.00),
-    ("AC-1003", "Treasury Reserve", 18750000.00),
-    ("AC-2007", "Merchant Settlement", 642310.12),
-    ("AC-4242", "Demo Customer — J. Rivera", 15230.40),
+# Synthetic customer accounts — a fictional, offline bank. Every row is invented:
+# ``*.demo`` email domains, 555 phone numbers, made-up names and addresses, seed
+# balances. No real person, account, or payment card is represented. "money,
+# address, etc." lives here so the SOC demo can show behavioural detection over
+# realistic-shaped records without any real customer data anywhere.
+_COLS = ("id", "name", "email", "phone", "address", "city", "country",
+         "balance", "currency", "kyc_status", "opened_at")
+
+_SEED: list[dict[str, Any]] = [
+    {"id": "AC-1001", "name": "Operating Account — Demo Bank", "email": "ops@ledger.demo",
+     "phone": "+1-202-555-0101", "address": "1 Market Plaza, Suite 300", "city": "San Francisco",
+     "country": "US", "balance": 4820145.55, "currency": "USD", "kyc_status": "verified", "opened_at": "2019-03-14"},
+    {"id": "AC-1002", "name": "Payroll Clearing", "email": "payroll@ledger.demo",
+     "phone": "+1-202-555-0102", "address": "1 Market Plaza, Suite 310", "city": "San Francisco",
+     "country": "US", "balance": 1290000.00, "currency": "USD", "kyc_status": "verified", "opened_at": "2019-03-14"},
+    {"id": "AC-1003", "name": "Treasury Reserve", "email": "treasury@ledger.demo",
+     "phone": "+1-202-555-0103", "address": "1 Market Plaza, Suite 900", "city": "San Francisco",
+     "country": "US", "balance": 18750000.00, "currency": "USD", "kyc_status": "verified", "opened_at": "2019-03-14"},
+    {"id": "AC-2007", "name": "Merchant Settlement", "email": "settlement@ledger.demo",
+     "phone": "+1-202-555-0207", "address": "412 Commerce Way", "city": "Denver",
+     "country": "US", "balance": 642310.12, "currency": "USD", "kyc_status": "verified", "opened_at": "2020-11-05"},
+    {"id": "AC-4242", "name": "Demo Customer — J. Rivera", "email": "j.rivera@mail.demo",
+     "phone": "+1-202-555-0142", "address": "88 Alder Street", "city": "Austin",
+     "country": "US", "balance": 15230.40, "currency": "USD", "kyc_status": "verified", "opened_at": "2022-07-02"},
+    {"id": "AC-5100", "name": "Demo Customer — A. Khan", "email": "a.khan@mail.demo",
+     "phone": "+1-202-555-0151", "address": "20 Birch Lane", "city": "Columbus",
+     "country": "US", "balance": 48210.09, "currency": "USD", "kyc_status": "verified", "opened_at": "2021-05-19"},
+    {"id": "AC-5101", "name": "Demo Customer — M. Okafor", "email": "m.okafor@mail.demo",
+     "phone": "+1-202-555-0152", "address": "7 Cedar Court", "city": "Newark",
+     "country": "US", "balance": 9875.00, "currency": "USD", "kyc_status": "pending", "opened_at": "2023-01-28"},
+    {"id": "AC-5102", "name": "Demo Customer — L. Santos", "email": "l.santos@mail.demo",
+     "phone": "+1-202-555-0153", "address": "305 Spruce Ave", "city": "Miami",
+     "country": "US", "balance": 132540.77, "currency": "USD", "kyc_status": "verified", "opened_at": "2020-08-11"},
+    {"id": "AC-5103", "name": "Demo Customer — K. Müller", "email": "k.mueller@mail.demo",
+     "phone": "+49-30-5550-0154", "address": "Beispielstraße 5", "city": "Berlin",
+     "country": "DE", "balance": 76110.25, "currency": "EUR", "kyc_status": "verified", "opened_at": "2021-09-30"},
+    {"id": "AC-5104", "name": "Demo Customer — S. Nair", "email": "s.nair@mail.demo",
+     "phone": "+91-11-5550-0155", "address": "14 Example Marg", "city": "New Delhi",
+     "country": "IN", "balance": 254300.00, "currency": "INR", "kyc_status": "verified", "opened_at": "2022-02-17"},
+    {"id": "AC-5105", "name": "Demo Customer — T. Yamamoto", "email": "t.yamamoto@mail.demo",
+     "phone": "+81-3-5550-0156", "address": "2-1 Sample Chome", "city": "Tokyo",
+     "country": "JP", "balance": 51290.40, "currency": "JPY", "kyc_status": "verified", "opened_at": "2023-06-04"},
+    {"id": "AC-5106", "name": "Demo Customer — P. Dubois", "email": "p.dubois@mail.demo",
+     "phone": "+33-1-5550-0157", "address": "9 Rue Exemple", "city": "Lyon",
+     "country": "FR", "balance": 18740.60, "currency": "EUR", "kyc_status": "pending", "opened_at": "2023-10-22"},
 ]
 
 
-class Ledger:
-    """A tiny account ledger backed by an in-memory SQLite DB.
+def _coerce(v: Any) -> Any:
+    """Make a DB value JSON-serializable: Decimal → float, date/datetime → ISO string."""
+    import decimal  # noqa: PLC0415 — only to recognise psycopg2's NUMERIC return type
+    if isinstance(v, decimal.Decimal):
+        return float(v)
+    if isinstance(v, (_dt.date, _dt.datetime)):
+        return v.isoformat()
+    return v
 
-    Every query is parameterized, so a request like ``?acct=' OR '1'='1`` is
-    bound as a literal string and matches nothing — the demo shows the WAF
-    catching the attempt while the data layer is simply not exploitable.
+
+class Ledger:
+    """A benign customer ledger backed by an in-memory SQLite DB.
+
+    Every query is parameterized, so a request like ``?id=' OR '1'='1`` is bound
+    as a literal string and matches nothing — the demo shows the WAF catching the
+    attempt while the data layer is simply not exploitable. All rows are synthetic.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(":memory:", check_same_thread=False)
-        self._db.execute("CREATE TABLE accounts (id TEXT PRIMARY KEY, name TEXT, balance REAL)")
-        self._db.executemany("INSERT INTO accounts VALUES (?,?,?)", _SEED)
+        cols = ", ".join(f"{c} TEXT PRIMARY KEY" if c == "id" else c for c in _COLS)
+        self._db.execute(f"CREATE TABLE accounts ({cols})")
+        self._db.executemany(
+            f"INSERT INTO accounts ({', '.join(_COLS)}) VALUES ({', '.join('?' * len(_COLS))})",
+            [tuple(s[c] for c in _COLS) for s in _SEED])
         self._db.commit()
 
     def all_accounts(self) -> list[dict[str, Any]]:
         with self._lock:
-            cur = self._db.execute("SELECT id, name, balance FROM accounts ORDER BY id")
-            return [{"id": r[0], "name": r[1], "balance": r[2]} for r in cur.fetchall()]
+            cur = self._db.execute(f"SELECT {', '.join(_COLS)} FROM accounts ORDER BY id")
+            return [{c: _coerce(v) for c, v in zip(_COLS, r)} for r in cur.fetchall()]
 
     def lookup(self, acct: str) -> dict[str, Any] | None:
         with self._lock:
-            cur = self._db.execute("SELECT id, name, balance FROM accounts WHERE id = ?", (acct,))
+            cur = self._db.execute(f"SELECT {', '.join(_COLS)} FROM accounts WHERE id = ?", (acct,))
             r = cur.fetchone()
-            return {"id": r[0], "name": r[1], "balance": r[2]} if r else None
+            return {c: _coerce(v) for c, v in zip(_COLS, r)} if r else None
+
+
+class PgLedger:
+    """The same benign ledger backed by Docker Postgres (``--pg-dsn``).
+
+    psycopg2 is imported lazily so the demo keeps its stdlib-only default. The table
+    is created if missing and seeded idempotently (``ON CONFLICT DO NOTHING``); every
+    query is parameterized (``%s``), so injection in ``id`` is bound as data and
+    matches nothing. Synthetic rows only — the Postgres instance holds no real data.
+    """
+
+    def __init__(self, dsn: str) -> None:
+        import psycopg2  # noqa: PLC0415 — optional dep, only when a DSN is configured
+        self._lock = threading.Lock()
+        self._conn = psycopg2.connect(dsn)
+        self._conn.autocommit = True
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS demo_accounts ("
+                "id TEXT PRIMARY KEY, name TEXT, email TEXT, phone TEXT, address TEXT, city TEXT, "
+                "country TEXT, balance NUMERIC(18,2), currency TEXT, kyc_status TEXT, opened_at DATE)")
+            cur.executemany(
+                f"INSERT INTO demo_accounts ({', '.join(_COLS)}) "
+                f"VALUES ({', '.join(['%s'] * len(_COLS))}) ON CONFLICT (id) DO NOTHING",
+                [tuple(s[c] for c in _COLS) for s in _SEED])
+
+    def all_accounts(self) -> list[dict[str, Any]]:
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute(f"SELECT {', '.join(_COLS)} FROM demo_accounts ORDER BY id")
+            return [{c: _coerce(v) for c, v in zip(_COLS, r)} for r in cur.fetchall()]
+
+    def lookup(self, acct: str) -> dict[str, Any] | None:
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute(f"SELECT {', '.join(_COLS)} FROM demo_accounts WHERE id = %s", (acct,))
+            r = cur.fetchone()
+            return {c: _coerce(v) for c, v in zip(_COLS, r)} if r else None
+
+
+def build_ledger(pg_dsn: str | None):
+    """Postgres when a DSN is set (Docker PG holds the synthetic customer data), else in-memory SQLite."""
+    return PgLedger(pg_dsn) if pg_dsn else Ledger()
 
 
 # --------------------------------------------------------------------------- #
@@ -266,13 +362,28 @@ class Ledger:
 DEMO_USERNAME = "admin"
 DEMO_PASSWORD = "123"
 
+# Even a demo shouldn't keep plaintext passwords or compare with ``==``: store a salted PBKDF2
+# hash and verify in constant time. (Fictional offline bank; the salt is not a secret.)
+_PW_SALT = b"ledger-demo-bank/v1"
+
+
+def _hash_pw(pw: str) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", pw.encode(), _PW_SALT, 120_000)
+
+
 # Principals with a role and an account scope. Least privilege: only admin sees the whole ledger;
 # a teller is scoped to its own account. ``scope=None`` means every account (admin). This is the
 # authorization layer the WAF/SOC cannot substitute for.
 _PRINCIPALS: dict[str, dict[str, Any]] = {
-    "admin":  {"password": "123", "role": "admin",  "scope": None},
-    "teller": {"password": "123", "role": "teller", "scope": {"AC-4242"}},
+    "admin":  {"pw": _hash_pw("123"), "role": "admin",  "scope": None},
+    "teller": {"pw": _hash_pw("123"), "role": "teller", "scope": {"AC-4242"}},
 }
+
+
+def _verify_login(user: str, pwd: str) -> bool:
+    """Constant-time credential check against the stored PBKDF2 hash."""
+    rec = _PRINCIPALS.get(user)
+    return bool(rec) and hmac.compare_digest(rec["pw"], _hash_pw(pwd))
 _TRANSFER_LIMIT = 50_000.0   # a non-admin transfer above this needs step-up (denied in the demo)
 
 # App surface whose traffic is forwarded to the SOC. Authz routes emit their own (allowed/denied)
@@ -284,8 +395,11 @@ _MONITORED = {"/", "/dashboard", "/login", "/transfers", "/api/upload", "/upload
 
 
 class DemoState:
-    def __init__(self, aegis_url: str | None, asset: str, aegis_token: str | None = None) -> None:
-        self.ledger = Ledger()
+    def __init__(self, aegis_url: str | None, asset: str, aegis_token: str | None = None,
+                 pg_dsn: str | None = None, secure_cookies: bool = False) -> None:
+        self.ledger = build_ledger(pg_dsn)          # Postgres when a DSN is set, else in-memory SQLite
+        self.pg_dsn = pg_dsn
+        self.secure_cookies = secure_cookies        # True under TLS → the session cookie gets ``Secure``
         self.aegis_url = aegis_url
         self.aegis_token = aegis_token
         self.asset = asset
@@ -348,6 +462,11 @@ class DemoState:
             self.sessions[token] = principal
         return token
 
+    def session_cookie(self, token: str) -> str:
+        """HttpOnly + SameSite=Lax always; ``Secure`` added under TLS so the cookie never rides plain HTTP."""
+        secure = "; Secure" if self.secure_cookies else ""
+        return f"sid={token}; HttpOnly; Path=/; SameSite=Lax{secure}"
+
     def valid_session(self, sid: str | None) -> bool:
         if not sid:
             return False
@@ -389,6 +508,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                         "script-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        if getattr(self.server.state, "secure_cookies", False):   # TLS on → pin the connection with HSTS
+            self.send_header("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -398,7 +526,8 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def _json(self, code: int, obj: Any) -> None:
-        self._send(code, json.dumps(obj, indent=2).encode(), "application/json")
+        self._send(code, json.dumps(obj, indent=2).encode(), "application/json",
+                   extra={"Cache-Control": "no-store"})
 
     def _redirect(self, location: str, set_cookie: str | None = None) -> None:
         extra = {"Location": location}
@@ -622,10 +751,9 @@ class Handler(BaseHTTPRequestHandler):
             form = parse_qs(body)
             user = (form.get("u", [""])[0] or "").strip()
             pwd = form.get("p", [""])[0]
-            rec = _PRINCIPALS.get(user)
-            if rec and pwd == rec["password"]:
+            if _verify_login(user, pwd):
                 token = self.server.state.new_session(user)
-                self._redirect("/", set_cookie=f"sid={token}; HttpOnly; Path=/; SameSite=Lax")
+                self._redirect("/", set_cookie=self.server.state.session_cookie(token))
             else:
                 self._send(401, _page_login(error="Wrong username or password. Try admin / 123.", user=user))
             return
@@ -867,7 +995,8 @@ def _page_login(error: str | None = None, user: str = DEMO_USERNAME) -> bytes:
 def _page_dashboard(accounts: list[dict[str, Any]], sec: dict[str, Any]) -> bytes:
     rows = "".join(
         f"<tr><td class=mono>{_esc(a['id'])}</td><td>{_esc(a['name'])}</td>"
-        f"<td class='mono right'>${a['balance']:,.2f}</td></tr>" for a in accounts)
+        f"<td class='mono muted'>{_esc(a.get('email', ''))}</td><td>{_esc(a.get('city', ''))}</td>"
+        f"<td class='mono right'>{_esc(a.get('currency', 'USD'))} {a['balance']:,.2f}</td></tr>" for a in accounts)
     total = sum(a["balance"] for a in accounts)
     blocked = sec.get("blocked", 0)
     body = (
@@ -880,7 +1009,7 @@ def _page_dashboard(accounts: list[dict[str, Any]], sec: dict[str, Any]) -> byte
         "<div class=card>"
         "<div class=sectiontitle><h2>Corporate accounts</h2>"
         "<a class=cta href='/transfers'>Make a transfer →</a></div>"
-        "<table><thead><tr><th>Account</th><th>Name</th><th class=right>Balance</th></tr></thead>"
+        "<table><thead><tr><th>Account</th><th>Name</th><th>Email</th><th>City</th><th class=right>Balance</th></tr></thead>"
         f"<tbody>{rows}</tbody></table></div>"
         "<p class=note>Fictional bank used only to demonstrate attack detection. Balances are seed data; "
         "no real funds or customers exist. SQL is parameterized and uploads are disabled.</p>"
@@ -983,14 +1112,40 @@ tick(); setInterval(tick, 1000);
 # --------------------------------------------------------------------------- #
 
 def build_server(port: int, aegis_url: str | None, asset: str, certfile: str | None,
-                 aegis_token: str | None = None) -> ThreadingHTTPServer:
+                 aegis_token: str | None = None, pg_dsn: str | None = None) -> ThreadingHTTPServer:
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    httpd.state = DemoState(aegis_url, asset, aegis_token)  # type: ignore[attr-defined]
+    httpd.state = DemoState(aegis_url, asset, aegis_token, pg_dsn=pg_dsn,  # type: ignore[attr-defined]
+                            secure_cookies=bool(certfile))
     if certfile:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2          # refuse TLS 1.0 / 1.1
         ctx.load_cert_chain(certfile)
         httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
     return httpd
+
+
+def _ensure_self_signed(pem_path: str) -> str:
+    """Generate a self-signed cert+key PEM at ``pem_path`` if absent (via openssl), for turnkey HTTPS.
+
+    Covers localhost / 127.0.0.1 only — a demo convenience, not a real CA, so a browser will warn.
+    Returns the path to a single PEM holding both the certificate and its key."""
+    p = pathlib.Path(pem_path)
+    if p.exists():
+        return str(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    crt, key = p.with_suffix(".crt"), p.with_suffix(".key")
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", "365", "-nodes",
+         "-keyout", str(key), "-out", str(crt), "-subj", "/CN=localhost",
+         "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
+        check=True, capture_output=True)
+    p.write_bytes(crt.read_bytes() + key.read_bytes())
+    for f in (crt, key):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    return str(p)
 
 
 def main() -> None:
@@ -1001,15 +1156,36 @@ def main() -> None:
     ap.add_argument("--aegis-token", default=os.environ.get("AEGIS_INGEST_TOKEN"),
                     help="bearer token for the AEGIS ingest endpoint (defaults to AEGIS_INGEST_TOKEN env)")
     ap.add_argument("--asset", default="web-edge-01", help="asset name reported in alerts")
-    ap.add_argument("--tls-cert", default=None, help="PEM cert+key to serve HTTPS (optional, self-signed is fine)")
+    ap.add_argument("--tls", action="store_true",
+                    help="serve HTTPS; generates a self-signed localhost cert on first run when --tls-cert is not given")
+    ap.add_argument("--tls-cert", default=None, help="PEM cert+key to serve HTTPS (optional; implies --tls)")
+    ap.add_argument("--pg-dsn", default=os.environ.get("DEMO_BANK_PG_DSN", ""),
+                    help="Postgres DSN for the synthetic customer ledger (Docker PG). Also DEMO_BANK_PG_DSN. "
+                         "Unset → in-memory SQLite (stdlib default).")
     args = ap.parse_args()
 
-    httpd = build_server(args.port, args.aegis_url, args.asset, args.tls_cert, args.aegis_token)
-    scheme = "https" if args.tls_cert else "http"
+    certfile = args.tls_cert
+    if args.tls and not certfile:
+        try:
+            certfile = _ensure_self_signed(".demo-certs/ledger-demo.pem")
+        except (OSError, subprocess.CalledProcessError) as e:
+            raise SystemExit(f"--tls needs openssl to generate a self-signed cert (or pass --tls-cert): {e}")
+    pg_dsn = (args.pg_dsn or "").strip() or None
+
+    try:
+        httpd = build_server(args.port, args.aegis_url, args.asset, certfile, args.aegis_token, pg_dsn)
+    except Exception as e:  # noqa: BLE001 — a clear reason (e.g. Postgres not up) beats a traceback
+        raise SystemExit(f"could not start Ledger Demo Bank: {e}\n"
+                         "  if you set --pg-dsn / DEMO_BANK_PG_DSN, is the Docker Postgres up and reachable?")
+    scheme = "https" if certfile else "http"
+    store = ("Postgres → " + pg_dsn.rsplit("@", 1)[-1]) if pg_dsn else "in-memory SQLite (synthetic)"
     print(f"Ledger Demo Bank (benign)  →  {scheme}://127.0.0.1:{args.port}")
     print(f"  sign in    {scheme}://127.0.0.1:{args.port}/login   (demo: {DEMO_USERNAME} / {DEMO_PASSWORD})")
     print(f"  overview   {scheme}://127.0.0.1:{args.port}/   ·   transfers /transfers   ·   security /soc")
+    print(f"  customers  {store}  ({len(_SEED)} synthetic accounts)")
     print(f"  alerts →   {args.aegis_url or '(not forwarding; use --aegis-url to feed AEGIS)'}")
+    if certfile:
+        print(f"  TLS        on (cert {certfile}) — HSTS + CSP + nosniff set, session cookie Secure")
     print("  WAF armed: SQLI, PATH_TRAVERSAL, CMD_INJECTION, WEBSHELL_UPLOAD, XSS, SSRF, SCANNER_UA, BAD_TLS_CLIENT, AUTH_BURST")
     try:
         httpd.serve_forever()
