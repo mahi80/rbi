@@ -12,9 +12,11 @@ Every answer is a list of ``Edge``; a source that cannot answer a question retur
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import random
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 from .graph import Edge
 
@@ -166,4 +168,109 @@ class MockTenant:
         return self._edges(account, "linked_to", [("acct", "bank_account")], 1 if r.random() < .5 else 0, r, "transaction")
 
 
-__all__ = ["MockTenant", "TelemetrySource"]
+# method name -> the edge relation it answers. This is the vocabulary MockTenant emits and the graph
+# scores by ``b_type``; a real estate export in the same shape drops straight in, walkers unchanged.
+_RELATION = {
+    "sessions_for_user": "holds_session", "devices_for_user": "logged_on_from",
+    "groups_and_roles": "member_of", "consented_apps": "consented",
+    "process_children": "spawned", "lateral_from": "lateral_to", "hosts_for_user": "logged_on",
+    "files_written": "wrote", "flows_from": "connected_to", "dns_from": "resolved",
+    "rules_touched_by": "modified_rule", "keys_and_roles": "assumed", "resources_touched": "touched",
+    "tables_queried": "queried", "downloads": "downloaded_from", "beneficiaries": "sent_to",
+    "fan_in": "received_from", "linked_accounts": "linked_to",
+}
+# an executed containment action severs a node's outgoing edges (same set MockTenant honours)
+_CONTAIN_ACTIONS = {"revoke_sessions", "lock_account", "isolate", "block", "kill_process",
+                    "rotate_credential", "hold", "block_export", "force_logout"}
+
+
+class InventorySource:
+    """A real ``TelemetrySource`` backed by an estate export, not a random world.
+
+    The bank (or the sandbox) supplies the graph its walkers reason over — host↔host lateral
+    reach, user↔device↔session, principal↔cloud-role/bucket, account↔beneficiary — as a flat list
+    of edges in the same vocabulary MockTenant emits::
+
+        {"edges": [
+            {"a": "host-ws-14", "relation": "lateral_to", "b": "SRV-finance-02", "b_type": "server",
+             "ts": "2026-10-01T08:31:00Z", "confidence": 0.9, "source": "edr"},
+            ...]}
+
+    ``b_type`` uses the graph's sensitivity vocabulary (``core_banking_db``, ``domain_controller``,
+    ``server``, ``host``, ``storage_bucket_pii`` …) so the blast graph, min-cut planner and
+    containment loop behave exactly as on the mock. In production the estate is produced from CMDB +
+    EDR + IAM + CBS exports on a schedule; here it is a static file so the investigation layer can
+    reason over a *real* topology with no live API. ``window_min`` is accepted but not yet used for
+    time-slicing (the export is treated as the current picture); that is a later refinement.
+
+    Accepts a path to a JSON file, or an already-parsed ``dict``/``list`` (for tests)."""
+
+    name = "inventory"
+
+    def __init__(self, source: Any) -> None:
+        self.contained: set[str] = set()
+        self._index: dict[tuple[str, str], list[Edge]] = {}
+        for rec in _load_estate(source):
+            try:
+                e = Edge(a=str(rec["a"]), relation=str(rec["relation"]), b=str(rec["b"]),
+                         ts=str(rec.get("ts", "")), confidence=float(rec.get("confidence", 1.0)),
+                         source=str(rec.get("source", "")), b_type=str(rec.get("b_type", "unknown")))
+            except (KeyError, TypeError, ValueError):
+                continue                                    # a malformed row is skipped, never fatal
+            self._index.setdefault((e.a, e.relation), []).append(e)
+
+    def mark_contained(self, action_type: str, target: str) -> None:
+        if action_type in _CONTAIN_ACTIONS:
+            self.contained.add(str(target))
+
+    def _q(self, subject: str, method: str) -> list[Edge]:
+        if str(subject) in self.contained:
+            return []
+        return list(self._index.get((str(subject), _RELATION[method]), ()))
+
+    # identity
+    def sessions_for_user(self, user, window_min): return self._q(user, "sessions_for_user")
+    def devices_for_user(self, user, window_min): return self._q(user, "devices_for_user")
+    def groups_and_roles(self, user): return self._q(user, "groups_and_roles")
+    def consented_apps(self, user, window_min): return self._q(user, "consented_apps")
+    # endpoint
+    def process_children(self, host, window_min): return self._q(host, "process_children")
+    def lateral_from(self, host, window_min): return self._q(host, "lateral_from")
+    def hosts_for_user(self, user, window_min): return self._q(user, "hosts_for_user")
+    def files_written(self, host, window_min): return self._q(host, "files_written")
+    # network
+    def flows_from(self, host_or_ip, window_min): return self._q(host_or_ip, "flows_from")
+    def dns_from(self, host_or_ip, window_min): return self._q(host_or_ip, "dns_from")
+    def rules_touched_by(self, principal, window_min): return self._q(principal, "rules_touched_by")
+    # cloud
+    def keys_and_roles(self, principal, window_min): return self._q(principal, "keys_and_roles")
+    def resources_touched(self, principal, window_min): return self._q(principal, "resources_touched")
+    # data
+    def tables_queried(self, user, window_min): return self._q(user, "tables_queried")
+    def downloads(self, user, window_min): return self._q(user, "downloads")
+    # transaction
+    def beneficiaries(self, account, window_min): return self._q(account, "beneficiaries")
+    def fan_in(self, account, window_min): return self._q(account, "fan_in")
+    def linked_accounts(self, account): return self._q(account, "linked_accounts")
+
+
+def _load_estate(source: Any) -> list[dict]:
+    doc = source if isinstance(source, (dict, list)) else json.load(open(source, encoding="utf-8"))
+    edges = doc.get("edges", []) if isinstance(doc, dict) else doc
+    if not isinstance(edges, list):
+        raise ValueError('estate must be a list of edge dicts, or {"edges": [...]}')
+    return edges
+
+
+def tenant_from_env() -> TelemetrySource:
+    """``AEGIS_TENANT=inventory`` + ``AEGIS_TENANT_FILE=<estate.json>`` → the real estate graph;
+    anything else → the deterministic ``MockTenant`` (``AEGIS_MOCK_SPREAD``). Default is unchanged."""
+    if os.environ.get("AEGIS_TENANT", "mock").strip().lower() in ("inventory", "file"):
+        path = os.environ.get("AEGIS_TENANT_FILE", "").strip()
+        if not path:
+            raise ValueError("AEGIS_TENANT=inventory requires AEGIS_TENANT_FILE=<estate.json>")
+        return InventorySource(path)
+    return MockTenant(spread=float(os.environ.get("AEGIS_MOCK_SPREAD", "0.5")))
+
+
+__all__ = ["MockTenant", "TelemetrySource", "InventorySource", "tenant_from_env"]

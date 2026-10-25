@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional
 from ...shared.evidence_chain import EvidenceChain, EvidenceItem, ReasoningStep
 from .mitigation import attach_plan, plan_mitigation
 from .twin import run_twin
-from .sources import MockTenant, TelemetrySource
+from .sources import MockTenant, TelemetrySource, tenant_from_env
 from .walk import DEFAULT_WALKERS, run_walkers
 
 logger = logging.getLogger("aegis.investigation")
@@ -145,7 +145,7 @@ def investigator_from_env(*, guard: Any = None, record: Any = None, llm: Any = N
     on = lambda k, d="0": os.environ.get(k, d).strip().lower() in {"1", "true", "yes", "on"}  # noqa: E731
     if not on("AEGIS_INVESTIGATE"):
         return None
-    return Investigator(MockTenant(spread=float(os.environ.get("AEGIS_MOCK_SPREAD", "0.5"))), guard=guard, record=record,
+    return Investigator(tenant_from_env(), guard=guard, record=record,
                         max_seconds=float(os.environ.get("AEGIS_INVESTIGATE_MAX_SECONDS", "10")),
                         max_workers=int(os.environ.get("AEGIS_INVESTIGATE_WORKERS", "2")),
                         twin=on("AEGIS_TWIN"), twin_personas=int(os.environ.get("AEGIS_TWIN_PERSONAS", "60")),
