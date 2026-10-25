@@ -37,6 +37,7 @@ import os
 import re
 import secrets
 import sqlite3
+import hmac
 import ssl
 import threading
 import urllib.error
@@ -292,7 +293,42 @@ class DemoState:
         self.clients: dict[str, ClientState] = defaultdict(ClientState)
         self.totals = defaultdict(int)              # rule -> count
         self.sessions: dict[str, str] = {}          # token -> principal name
+        self.blocked_ips: set[str] = set()          # SOC-contained sources — their requests get 403ed
+        self.revoked_sids: set[str] = set()         # sessions the SOC revoked (for reporting)
         self._lock = threading.Lock()
+
+    # -- SOC enforcement (real containment, not shadow) ------------------- #
+    def block_ip(self, ip: str) -> None:
+        if ip:
+            with self._lock:
+                self.blocked_ips.add(ip)
+
+    def is_blocked(self, ip: str | None) -> bool:
+        if not ip:
+            return False
+        with self._lock:
+            return ip in self.blocked_ips
+
+    def revoke_sid(self, sid: str | None) -> bool:
+        if not sid:
+            return False
+        with self._lock:
+            existed = self.sessions.pop(sid, None) is not None
+            self.revoked_sids.add(sid)
+        return existed
+
+    def revoke_principal(self, principal: str) -> int:
+        """Drop every live session for a principal (e.g. revoke the attacker's logins)."""
+        with self._lock:
+            sids = [s for s, p in self.sessions.items() if p == principal]
+            for s in sids:
+                self.sessions.pop(s, None)
+                self.revoked_sids.add(s)
+        return len(sids)
+
+    def enforcement_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {"blocked_ips": sorted(self.blocked_ips), "revoked_sessions": len(self.revoked_sids)}
 
     def record(self, alert: dict[str, Any]) -> None:
         with self._lock:
@@ -472,8 +508,53 @@ class Handler(BaseHTTPRequestHandler):
         }
         _forward_alert(self.server.state.aegis_url, self.server.state.aegis_token, event)
 
+    # -- SOC containment + control --------------------------------------- #
+    def _contained(self) -> bool:
+        """A source the SOC has blocked gets a hard 403 before anything else runs — this is the
+        real enforcement the HITL 'isolate'/'block egress' approval triggers (not shadow)."""
+        if self.server.state.is_blocked(self._client_ip()):
+            self._json(403, {"error": "blocked by SOC containment", "source": self._client_ip()})
+            return True
+        return False
+
+    def _control_authorized(self) -> bool:
+        """Control calls (SOC → bank enforcement) require the shared bearer token. No token
+        configured → control is disabled (enforcement stays shadow), so this is safe by default."""
+        tok = self.server.state.aegis_token
+        if not tok:
+            return False
+        presented = self.headers.get("Authorization", "")
+        if presented.lower().startswith("bearer "):
+            presented = presented[7:].strip()
+        return bool(presented) and hmac.compare_digest(presented.encode(), tok.encode())
+
+    def _handle_control(self, body: str) -> None:
+        if not self._control_authorized():
+            self._json(401, {"error": "control requires the shared bearer token (AEGIS_INGEST_TOKEN)"})
+            return
+        try:
+            req = json.loads(body or "{}")
+        except ValueError:
+            req = {}
+        action = str(req.get("action", ""))
+        ip = str(req.get("target") or req.get("ip") or "")
+        sid = str(req.get("sid") or "")
+        principal = str(req.get("principal") or "")
+        applied: dict[str, Any] = {"action": action}
+        if action in ("isolate", "block_egress", "block_ip") and ip:
+            self.server.state.block_ip(ip)
+            applied["blocked_ip"] = ip
+        if sid:
+            applied["session_revoked"] = self.server.state.revoke_sid(sid)
+        if principal:
+            applied["principal_sessions_revoked"] = self.server.state.revoke_principal(principal)
+        applied["ok"] = any(k for k in applied if k not in ("action", "ok"))
+        self._json(200, {**applied, **self.server.state.enforcement_snapshot()})
+
     # -- routes ------------------------------------------------------------ #
     def do_GET(self) -> None:
+        if self._contained():
+            return
         if self._guard("GET"):
             return
         parts = urlsplit(self.path)
@@ -528,10 +609,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         body = self._read_body()
-        if self._guard("POST", body):
-            return
         parts = urlsplit(self.path)
         route = parts.path
+        if route == "/control/enforce":           # SOC → bank enforcement (token-gated, pre-WAF, no telemetry noise)
+            self._handle_control(body)
+            return
+        if self._contained():
+            return
+        if self._guard("POST", body):
+            return
         if route == "/login":
             form = parse_qs(body)
             user = (form.get("u", [""])[0] or "").strip()

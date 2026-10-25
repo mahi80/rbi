@@ -148,13 +148,28 @@ session id presented *unauthenticated* then re-presented *authenticated* — a l
 app failed to rotate (`SESSION_FIXATION`). All signal-level and inert; the detector
 recognises the pattern, it does not carry a working exploit.
 
-> **Honest about containment:** it is **shadow/mock** — the isolate is *demonstrated*
-> against a mock tenant; it does not kill a live agent. Real enforcement needs a WAF/
-> SOAR connector. `soc_live.py` correlates traffic and (with `--brain`) runs the real
-> swarm, but it is still a **laptop demo** — loopback-bound, stdlib HTTP, no persistence;
-> for a full deployment run `python3 -m aegis.service` against the production dashboard
-> (Postgres-backed chains, HITL approvals, rule feed) — same console, same shapes.
-> Scripted walk-through: `scripts/soc_demo.py` ([`soc-demo.md`](./soc-demo.md)).
+**Real containment against the demo bank (`--target-control-url`).** By default the isolate/
+block approval is *demonstrated* (shadow). Point soc_live at the bank's enforcement endpoint and
+an approved **isolate** or **block egress** really blocks the source — the attacker's next request
+gets a `403`, and on isolate its sessions are revoked:
+
+```bash
+# soc_live, wired to enforce at the bank (shared AEGIS_INGEST_TOKEN authenticates the control call):
+AEGIS_TARGET_CONTROL_URL=http://127.0.0.1:8800/control/enforce \
+AEGIS_INGEST_TOKEN=$TOKEN python3 scripts/soc_live.py --brain
+```
+
+The bank's `POST /control/enforce` is token-gated and pre-WAF; no token set → control is disabled
+and containment stays shadow (safe default). This is the defender blocking an attacking source —
+the SOC commanding a control point it owns — not an offensive action. When enforced, the incident
+note says `✓ CONTAINED (enforced): the target is now 403ing <ip>` instead of the shadow wording.
+
+> **Honest about the rest:** the enforcement above is real *against this demo bank* (soc_live owns
+> its control endpoint). It is **not** production enforcement — a real estate needs a WAF/SOAR
+> connector with a live tenant in the request path. And `soc_live.py` is still a **laptop demo**:
+> loopback-bound, stdlib HTTP, no persistence. For a full deployment run `python3 -m aegis.service`
+> against the production dashboard (Postgres-backed chains, HITL approvals, rule feed) — same
+> console, same shapes. Scripted walk-through: `scripts/soc_demo.py` ([`soc-demo.md`](./soc-demo.md)).
 
 ### Then: launch the attack
 
