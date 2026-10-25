@@ -27,10 +27,10 @@ from .graph import BlastGraph, Edge, Node
 from .investigation import Investigator, investigate
 from .loop import ContainmentLoop, LoopEntry
 from .mitigation import Plan, attach_plan, plan_mitigation
-from .sources import MockTenant, TelemetrySource
+from .sources import InventorySource, MockTenant, TelemetrySource, tenant_from_env
 from .twin import Persona, TwinReport, run_twin, simulate
 from .walk import DEFAULT_WALKERS, Walker, run_walkers
 
-__all__ = ["BlastGraph", "ContainmentLoop", "DEFAULT_WALKERS", "Edge", "EventStore", "Investigator", "LoopEntry", "MockTenant", "Node", "TelemetrySource",
+__all__ = ["BlastGraph", "ContainmentLoop", "DEFAULT_WALKERS", "Edge", "EventStore", "Investigator", "InventorySource", "LoopEntry", "MockTenant", "Node", "TelemetrySource", "tenant_from_env",
            "attach_campaign_context", "campaign_summary",
            "Persona", "Plan", "TwinReport", "Walker", "attach_plan", "investigate", "plan_mitigation", "run_twin", "run_walkers", "simulate"]
