@@ -190,6 +190,27 @@ def test_synth_session_domain_present_and_policy_correct():
     assert saw_mal
 
 
+def test_synth_network_domain_present_and_policy_correct():
+    rows = generate(320, seed=9)
+    net = [(json.loads(r["messages"][1]["content"]), json.loads(r["messages"][2]["content"]))
+           for r in rows if json.loads(r["messages"][1]["content"]).get("source") == "NDR sensor"]
+    assert len(net) >= 15
+    saw_mal = False
+    for a, t in net:
+        # flow-shaped categorical signals only — never a raw packet payload / pcap field
+        assert "payload" not in a and "pcap" not in a and "packet_hex" not in a
+        if t["verdict"] == "malicious":
+            saw_mal = True
+            assert set(t["techniques"]) & {"T1071", "T1071.001", "T1573", "T1041", "T1567", "T1090"}
+            types = {x["action_type"] for x in t["recommended_actions"]}
+            assert "block" in types and "isolate" in types          # always-HITL egress containment
+            assert all(x["requires_hitl"] for x in t["recommended_actions"])
+        if t["verdict"] == "benign":
+            assert not t["techniques"]
+            assert all(x["action_type"] in ("allow", "monitor") for x in t["recommended_actions"])
+    assert saw_mal
+
+
 def test_synth_cve_overlay_is_policy_consistent_and_never_real_ids():
     rows = generate(400, seed=21, cve_pct=60)
     seen = 0
