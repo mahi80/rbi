@@ -369,7 +369,12 @@ def registry_from_env(on_receipt: Iterable[Callable[[str, Receipt], Any]] = ()) 
 
     - ``AEGIS_WAF_VENDOR``  = imperva | f5 | cloudflare | aws | azure | mock | mock-<cloud> → WAF connector (block / challenge / throttle on IPs)
     - ``AEGIS_SOAR_VENDOR`` = xsoar | sentinel | mock → playbook connector for the actions in ``AEGIS_SOAR_PLAYBOOKS``
+    - ``AEGIS_EDR_VENDOR``  = crowdstrike | mock → Falcon host contain (isolate) + RTR kill_process (both HITL)
+    - ``AEGIS_SWG_VENDOR``  = zscaler | mock → ZIA egress block (block_egress on a destination URL/IP)
     - ``AEGIS_ENFORCEMENT_MODE`` = shadow (default) | live — shadow makes every vendor connector dry-run
+
+    Registration order (WAF, SOAR, EDR, SWG) gives the SOAR playbook connector priority for
+    ``isolate`` when a playbook is configured; the direct EDR connector catches it otherwise.
 
     Anything not routed falls to the logging connector. ``mock`` vendors are the in-process
     fakes (``mock_vendor.py``) behind the real connector classes."""
@@ -388,6 +393,20 @@ def registry_from_env(on_receipt: Iterable[Callable[[str, Receipt], Any]] = ()) 
             connectors.append(soar)
     except Exception as e:  # noqa: BLE001
         logger.warning("[connectors] SOAR connector not built: %s", str(e)[:160])
+    try:
+        from .edr import crowdstrike_from_env
+        edr = crowdstrike_from_env()
+        if edr is not None:
+            connectors.append(edr)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[connectors] EDR connector not built: %s", str(e)[:160])
+    try:
+        from .swg import zscaler_from_env
+        swg = zscaler_from_env()
+        if swg is not None:
+            connectors.append(swg)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[connectors] SWG connector not built: %s", str(e)[:160])
     reg = ConnectorRegistry(connectors, on_receipt=on_receipt)
     if connectors:
         logger.info("[connectors] %s mode: %s", reg.mode, ", ".join(f"{c.name}({'dry-run' if c.dry_run else 'LIVE'})" for c in connectors))

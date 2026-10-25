@@ -18,6 +18,7 @@ from __future__ import annotations
 import itertools
 import re
 from typing import Optional
+from urllib.parse import parse_qsl
 
 from .http import HttpResult
 
@@ -184,4 +185,80 @@ class MockLogicApp(_MockBase):
         return HttpResult(202, "", {"x-ms-workflow-run-id": run_id})
 
 
-__all__ = ["MockImperva", "MockF5", "MockXsoar", "MockLogicApp"]
+class MockZscaler(_MockBase):
+    """Zscaler ZIA: PUT /zia/api/v1/urlCategories/{id}?action=ADD_TO_LIST|REMOVE_FROM_LIST."""
+
+    _CAT = re.compile(r"/zia/api/v1/urlCategories/(?P<cat>[^/?]+)$")
+
+    def __init__(self, token: str = "mock"):
+        super().__init__()
+        self.token = token
+        self.categories: dict[str, set[str]] = {}
+
+    def handle(self, method: str, url: str, body: dict, headers: dict) -> HttpResult:
+        if headers.get("Authorization") != f"Bearer {self.token}":
+            return HttpResult(401, {"message": "authentication failed"})
+        path, _, q = url.partition("?")
+        m = self._CAT.search(path)
+        if not m:
+            return HttpResult(404, {"message": "unknown endpoint"})
+        action = dict(parse_qsl(q)).get("action", "")
+        cur = self.categories.setdefault(m.group("cat"), set())
+        urls = [str(u) for u in (body.get("urls") or [])]
+        if method == "PUT" and action == "ADD_TO_LIST":
+            cur.update(urls)
+            return HttpResult(200, {"id": m.group("cat"), "configuredName": body.get("configuredName"), "urls": sorted(cur)})
+        if method == "PUT" and action == "REMOVE_FROM_LIST":
+            cur.difference_update(urls)
+            return HttpResult(200, {"id": m.group("cat"), "urls": sorted(cur)})
+        return HttpResult(400, {"message": "action must be ADD_TO_LIST or REMOVE_FROM_LIST"})
+
+    def blocked(self) -> set[str]:
+        out: set[str] = set()
+        for s in self.categories.values():
+            out |= s
+        return out
+
+
+class MockCrowdStrike(_MockBase):
+    """CrowdStrike Falcon: OAuth token, hostname→device query, contain/lift, RTR kill."""
+
+    def __init__(self, token: str = "mock-cs-token", hosts: Optional[dict[str, str]] = None):
+        super().__init__()
+        self.token = token
+        self.hosts = hosts or {"app-ledger-07": "a" * 32, "db-core": "b" * 32}   # hostname → aid
+        self.contained: set[str] = set()
+        self.kills: list[dict] = []
+
+    def handle(self, method: str, url: str, body: dict, headers: dict) -> HttpResult:
+        path, _, q = url.partition("?")
+        params = dict(parse_qsl(q))
+        if path.endswith("/oauth2/token") and method == "POST":
+            return HttpResult(201, {"access_token": self.token, "expires_in": 1799})
+        if headers.get("Authorization") != f"Bearer {self.token}":
+            return HttpResult(401, {"errors": [{"message": "access denied"}]})
+        if path.endswith("/devices/queries/devices/v1") and method == "GET":
+            host = params.get("filter", "").split("hostname:'")[-1].rstrip("'")
+            aid = self.hosts.get(host)
+            return HttpResult(200, {"resources": [aid] if aid else []})
+        if path.endswith("/devices/entities/devices-actions/v2") and method == "POST":
+            ids = body.get("ids") or []
+            action = params.get("action_name")
+            if action == "contain":
+                self.contained.update(ids)
+            elif action == "lift_containment":
+                self.contained.difference_update(ids)
+            else:
+                return HttpResult(400, {"errors": [{"message": f"unknown action_name {action!r}"}]})
+            return HttpResult(202, {"resources": [{"id": i} for i in ids]})
+        if path.endswith("/real-time-response/combined/batch-init-session/v1") and method == "POST":
+            bid = f"batch-{next(self._ids)}"
+            return HttpResult(201, {"batch_id": bid, "resources": {h: {"session_id": f"sess-{next(self._ids)}"}
+                                                                   for h in (body.get("host_ids") or [])}})
+        if path.endswith("/real-time-response/combined/batch-command/v1") and method == "POST":
+            self.kills.append(body)
+            return HttpResult(201, {"batch_id": body.get("batch_id"), "combined": {"resources": {}}})
+        return HttpResult(404, {"errors": [{"message": "unknown endpoint"}]})
+
+
+__all__ = ["MockImperva", "MockF5", "MockXsoar", "MockLogicApp", "MockZscaler", "MockCrowdStrike"]
