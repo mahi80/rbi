@@ -109,7 +109,7 @@ def test_default_preset_is_gemma_4b():
 def test_gate_perfect_triage_passes():
     cases = {}
     from aegis.eval.run import HERE
-    for name in ("historical_alerts", "agentic_chains", "endpoint_chains", "tls_chains"):
+    for name in ("historical_alerts", "agentic_chains", "endpoint_chains", "tls_chains", "network_chains"):
         for c in json.loads((HERE / name / "cases.json").read_text()):
             cases[c["alert"]["id"]] = c["expected_verdict"]
     res = evaluate(lambda a: cases[a["id"]], actions=lambda a: ["monitor"])
@@ -146,6 +146,26 @@ def test_gate_cli_self_test_passes(capsys):
     from aegis.finetune.gate import main
     assert main(["--self-test"]) == 0
     assert "PASS" in capsys.readouterr().out
+
+
+def test_network_eval_suite_is_tracked_and_held_out():
+    from aegis.eval.run import HERE
+    from aegis.dataset.schema import fingerprint
+    cases = json.loads((HERE / "network_chains" / "cases.json").read_text())
+    # balanced held-out set across the three verdicts
+    assert len(cases) >= 10
+    verdicts = {c["expected_verdict"] for c in cases}
+    assert verdicts == {"benign", "suspicious", "malicious"}
+    assert len({c["alert"]["id"] for c in cases}) == len(cases)      # unique ids
+    # the gate reports a network number as a tracked suite (perfect triage → all held)
+    exp = {c["alert"]["id"]: c["expected_verdict"] for c in cases}
+    res = evaluate(lambda a: exp.get(a["id"], "suspicious"), actions=lambda a: ["monitor"])
+    assert res.tracked["network_chains"]["total"] == len(cases)
+    assert res.tracked["network_chains"]["misses"] == []
+    # truly held out: no synthetic training row collides with a network eval fingerprint
+    held = {fingerprint(c["alert"]) for c in cases}
+    for r in generate(300, seed=5):
+        assert fingerprint(json.loads(r["messages"][1]["content"])) not in held
 
 
 def test_gate_cli_without_adapter_falls_back(capsys):
