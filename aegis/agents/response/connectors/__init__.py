@@ -23,6 +23,8 @@ from .base import (
 from .soar import SentinelPlaybookConnector, XsoarConnector, parse_playbook_map, soar_from_env
 from .cloud_waf import AwsWafConnector, AzureWafConnector, CloudflareWafConnector
 from .waf import F5WafConnector, ImpervaWafConnector, waf_from_env
+from .edr import CrowdStrikeConnector, crowdstrike_from_env
+from .swg import ZscalerConnector, zscaler_from_env
 
 __all__ = [
     "Connector", "ConnectorError", "ConnectorRegistry", "LoggingConnector", "Receipt",
@@ -30,4 +32,5 @@ __all__ = [
     "ImpervaWafConnector", "F5WafConnector", "waf_from_env",
     "CloudflareWafConnector", "AwsWafConnector", "AzureWafConnector",
     "XsoarConnector", "SentinelPlaybookConnector", "parse_playbook_map", "soar_from_env",
+    "CrowdStrikeConnector", "crowdstrike_from_env", "ZscalerConnector", "zscaler_from_env",
 ]
