@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""AEGIS Edge Shim — put the SOC in front of *any* local HTTP app, no app changes.
+
+AEGIS is a detection+response brain, not an inline proxy: to protect a site it needs
+to *see* its traffic and have a way to *enforce*. This shim is both seams in one small
+stdlib reverse proxy you drop in front of an app:
+
+    browser ──▶  aegis_edge (this)  ──▶  your app (--upstream)
+                      │  every request, inspected
+                      ├──▶ AEGIS  /ingest/alerts     (eyes: telemetry the SOC triages)
+                      └──◀ AEGIS  /ingest/blocklist  (hands: who to deny at the edge)
+
+It reuses the Ledger Demo Bank's signature inspection (``demo_target.inspect`` /
+``to_alert``) so the SOC sees the same alert shape, forwards every request as telemetry,
+and polls the SOC's active blocklist. A source the SOC has called malicious (auto-block,
+or a human-approved containment) lands on that blocklist and its next request is denied
+here — never reaching the app.
+
+Two modes (``--mode``):
+    shadow  (default)  everything is forwarded upstream; a block is logged as "would deny"
+                       so you can confirm zero collateral before arming it.
+    live               blocked sources get 403 at the edge.
+
+This is the *defender* side only. The app behind it is unchanged and not made vulnerable;
+no attack traffic is generated here. Drive your own testing against the shim's address.
+
+stdlib only. Example:
+
+    export AEGIS_INGEST_TOKEN=... ; python3 scripts/aegis_edge.py \
+        --listen 127.0.0.1:9000 --upstream http://127.0.0.1:3000 \
+        --aegis-url http://127.0.0.1:8787/ingest/alerts --mode shadow
+"""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+import hmac
+import urllib.error
+import urllib.request
+
+# Reuse the demo bank's signature engine + AEGIS alert shape + forwarder, so the SOC sees
+# one consistent alert contract whether traffic hits the demo bank or a shimmed third app.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import demo_target as dt  # noqa: E402
+
+# Hop-by-hop headers never forwarded across a proxy (RFC 7230 §6.1) + ones we set ourselves.
+_HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
+               "trailer", "transfer-encoding", "upgrade", "host", "content-length"}
+_MAX_BODY = 2 * 1024 * 1024
+_ENFORCE_ACTIONS = {"block"}            # a plain HTTP edge can hard-deny; challenge/throttle are advisory here
+
+
+def _blocklist_url(aegis_url: str) -> str:
+    """Derive the blocklist endpoint from the alerts URL (same host, /ingest/blocklist)."""
+    u = urlsplit(aegis_url)
+    return f"{u.scheme}://{u.netloc}/ingest/blocklist"
+
+
+class Blocklist:
+    """The SOC's active enforcement set, pulled from ``GET /ingest/blocklist`` and pushed to via
+    ``/control/enforce``. Membership is by IP or CIDR; expired entries (TTL'd blocks) fall off.
+
+    Only ``block`` is hard-denied at this layer — a plain reverse proxy cannot issue a managed
+    challenge or a true rate-limit, so ``challenge`` / ``throttle`` are kept as advisory and logged.
+    """
+
+    def __init__(self, url: str | None, token: str | None, poll_s: float = 2.0) -> None:
+        self._url = url
+        self._token = token
+        self._poll_s = max(0.5, poll_s)
+        self._lock = threading.Lock()
+        self._nets: list[tuple[Any, float | None]] = []    # (ip_network, expires_at|None) from the SOC poll
+        self._pushed: dict[str, float | None] = {}         # target -> expires_at|None from /control/enforce
+        self._last_ok = 0.0
+
+    def start(self) -> "Blocklist":
+        if self._url:
+            threading.Thread(target=self._loop, name="aegis-edge-blocklist", daemon=True).start()
+        return self
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                self._poll_once()
+            except Exception:  # noqa: BLE001 — a transient SOC outage must never take the edge down
+                pass
+            time.sleep(self._poll_s)
+
+    def _poll_once(self) -> None:
+        req = urllib.request.Request(self._url, method="GET")
+        if self._token:
+            req.add_header("Authorization", f"Bearer {self._token}")
+        with urllib.request.urlopen(req, timeout=3.0) as r:
+            payload = json.loads(r.read().decode("utf-8", "replace"))
+        nets: list[tuple[Any, float | None]] = []
+        for row in payload.get("ips", []):
+            if str(row.get("action", "")).lower() not in _ENFORCE_ACTIONS:
+                continue
+            try:
+                nets.append((ipaddress.ip_network(str(row["target"]), strict=False), row.get("expires_at")))
+            except (KeyError, ValueError):
+                continue
+        with self._lock:
+            self._nets = nets
+            self._last_ok = time.time()
+
+    def push(self, target: str, expires_at: float | None) -> bool:
+        try:
+            ipaddress.ip_network(target, strict=False)
+        except ValueError:
+            return False
+        with self._lock:
+            self._pushed[target] = expires_at
+        return True
+
+    def is_blocked(self, ip: str | None) -> bool:
+        if not ip:
+            return False
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        now = time.time()
+        with self._lock:
+            for net, exp in self._nets:
+                if (exp is None or exp > now) and addr in net:
+                    return True
+            for target, exp in list(self._pushed.items()):
+                if exp is not None and exp <= now:
+                    self._pushed.pop(target, None)
+                    continue
+                try:
+                    if addr in ipaddress.ip_network(target, strict=False):
+                        return True
+                except ValueError:
+                    continue
+        return False
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {"soc_nets": [str(n) for n, _ in self._nets], "pushed": sorted(self._pushed),
+                    "last_poll_ok_s_ago": round(time.time() - self._last_ok, 1) if self._last_ok else None}
+
+
+class EdgeState:
+    def __init__(self, *, upstream: str, aegis_url: str | None, token: str | None, asset: str,
+                 mode: str, inline_waf: bool, blocklist: Blocklist) -> None:
+        self.upstream = upstream.rstrip("/")
+        self.aegis_url = aegis_url
+        self.token = token
+        self.asset = asset
+        self.mode = mode                      # "shadow" | "live"
+        self.inline_waf = inline_waf
+        self.blocklist = blocklist
+        self.clients: dict[str, dt.ClientState] = {}
+        self.denied = 0
+        self.forwarded = 0
+        self._lock = threading.Lock()
+
+    def client_state(self, ip: str) -> dt.ClientState:
+        with self._lock:
+            st = self.clients.get(ip)
+            if st is None:
+                st = self.clients[ip] = dt.ClientState()
+            return st
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "AegisEdge/1.0"
+
+    @property
+    def state(self) -> "EdgeState":
+        return self.server.state  # type: ignore[attr-defined] — set on the server in build_server
+
+    def log_message(self, *_a: Any) -> None:
+        pass
+
+    # -- identity: the real peer IP, or X-Demo-Src for a scripted demo (demo convenience only) --
+    def _client_ip(self) -> str:
+        return self.headers.get("X-Demo-Src") or self.client_address[0]
+
+    def _headers_lc(self) -> dict[str, str]:
+        return {k.lower(): v for k, v in self.headers.items()}
+
+    def _read_body(self) -> bytes:
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            n = 0
+        return self.rfile.read(min(n, _MAX_BODY)) if n > 0 else b""
+
+    def _reply(self, code: int, body: bytes, ctype: str, extra: dict[str, str] | None = None) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except BrokenPipeError:
+            pass
+
+    def _json(self, code: int, obj: Any) -> None:
+        self._reply(code, json.dumps(obj).encode(), "application/json", {"Cache-Control": "no-store"})
+
+    # -- SOC → edge push enforcement (token-gated), mirrors demo_target /control/enforce -------- #
+    def _control_authorized(self) -> bool:
+        tok = self.state.token
+        if not tok:
+            return False
+        got = self.headers.get("Authorization", "")
+        if got.lower().startswith("bearer "):
+            got = got[7:].strip()
+        return bool(got) and hmac.compare_digest(got.encode(), tok.encode())
+
+    def _handle_control(self, body: bytes) -> None:
+        if not self._control_authorized():
+            self._json(401, {"error": "control requires the shared bearer token (AEGIS_INGEST_TOKEN)"})
+            return
+        try:
+            req = json.loads(body or b"{}")
+        except ValueError:
+            req = {}
+        action = str(req.get("action", ""))
+        target = str(req.get("target") or req.get("ip") or "")
+        applied = {"action": action, "target": target}
+        if action in ("isolate", "block_egress", "block_ip", "block") and target:
+            applied["accepted"] = self.state.blocklist.push(target, req.get("expires_at"))
+        else:
+            applied["accepted"] = False
+        self._json(200, {**applied, **self.state.blocklist.snapshot()})
+
+    # -- routing ------------------------------------------------------------------------------- #
+    def do_GET(self) -> None:
+        self._dispatch()
+
+    def do_POST(self) -> None:
+        self._dispatch()
+
+    def do_PUT(self) -> None:
+        self._dispatch()
+
+    def do_DELETE(self) -> None:
+        self._dispatch()
+
+    def do_PATCH(self) -> None:
+        self._dispatch()
+
+    def _dispatch(self) -> None:
+        route = urlsplit(self.path).path
+        if route == "/control/enforce" and self.command == "POST":
+            self._handle_control(self._read_body())
+            return
+        if route == "/__edge/health":
+            self._json(200, {"ok": True, "mode": self.state.mode, "upstream": self.state.upstream,
+                             "denied": self.state.denied, "forwarded": self.state.forwarded,
+                             "blocklist": self.state.blocklist.snapshot()})
+            return
+        self._proxy()
+
+    # -- the proxy + SOC seams ----------------------------------------------------------------- #
+    def _proxy(self) -> None:
+        parts = urlsplit(self.path)
+        ip = self._client_ip()
+        hl = self._headers_lc()
+        ua = hl.get("user-agent", "")
+        body = self._read_body()
+
+        # HANDS: a source the SOC has blocked is denied here before anything reaches the app.
+        if self.state.blocklist.is_blocked(ip):
+            if self.state.mode == "live":
+                self.state.denied += 1
+                self._forward("blocked", parts, ua, ip, body, extra={"op": "soc_block", "severity": "high"})
+                self._json(403, {"error": "blocked by SOC containment", "source": ip})
+                return
+            # shadow: record that we *would* have denied, then let it through so nothing breaks
+            self._forward("would_block", parts, ua, ip, body, extra={"op": "soc_block_shadow", "severity": "high"})
+
+        # EYES: inspect with the shared signature engine; forward what we see to the SOC. URL-encoding
+        # is normalized first (as a real WAF does) so an encoded payload is caught like a plain one.
+        findings = dt.inspect(self.command, unquote(parts.path), unquote(parts.query), hl,
+                              unquote(body.decode("utf-8", "replace")), state=self.state.client_state(ip))
+        if findings:
+            alert = dt.to_alert(findings, src_ip=ip, method=self.command, url=self.path, ua=ua, asset=self.state.asset)
+            dt._forward_alert(self.state.aegis_url, self.state.token, alert)
+            self.state.forwarded += 1
+            if self.state.inline_waf and self.state.mode == "live":
+                # optional belt-and-suspenders edge WAF (off by default; the SOC is the decider)
+                self.state.denied += 1
+                self._json(403, {"error": "request blocked at edge (inline WAF)", "rules": alert["rules"]})
+                return
+        else:
+            self._forward("allowed", parts, ua, ip, body)
+
+        self._forward_upstream(parts, body, ip)
+
+    def _forward(self, action: str, parts: Any, ua: str, ip: str, body: bytes, *,
+                 extra: dict[str, Any] | None = None) -> None:
+        """Send one telemetry event to AEGIS so the SOC sees the full request stream, not only blocks."""
+        if not self.state.aegis_url:
+            return
+        event = {
+            "id": f"edge-{uuid.uuid4().hex[:10]}", "source": "waf", "ts": dt._now_iso(),
+            "action": action, "severity": "info" if action == "allowed" else "high",
+            "src_ip": ip, "method": self.command, "url": self.path, "query": parts.query,
+            "body": body[:4096].decode("utf-8", "replace"), "user_agent": ua,
+            "ja3": self.headers.get("X-Demo-JA3", ""), "asset": self.state.asset, "op": "page_view",
+        }
+        if extra:
+            event.update(extra)
+        dt._forward_alert(self.state.aegis_url, self.state.token, event)
+
+    def _forward_upstream(self, parts: Any, body: bytes, ip: str) -> None:
+        url = f"{self.state.upstream}{parts.path}" + (f"?{parts.query}" if parts.query else "")
+        fwd_headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_BY_HOP}
+        up = urlsplit(self.state.upstream).netloc
+        fwd_headers["Host"] = up
+        fwd_headers["X-Forwarded-For"] = ip
+        fwd_headers["X-Forwarded-Proto"] = "http"
+        fwd_headers["X-Real-IP"] = ip
+        req = urllib.request.Request(url, data=(body or None), method=self.command, headers=fwd_headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15.0) as r:
+                self._relay(r.status, r.read(), r.headers)
+        except urllib.error.HTTPError as e:                # upstream 4xx/5xx is a real response — relay it
+            self._relay(e.code, e.read(), e.headers)
+        except (urllib.error.URLError, OSError) as e:
+            self._json(502, {"error": "upstream unreachable", "upstream": self.state.upstream, "detail": str(e)[:200]})
+
+    def _relay(self, code: int, body: bytes, headers: Any) -> None:
+        ctype = headers.get("Content-Type") or "application/octet-stream"
+        passthru = {k: v for k, v in headers.items()
+                    if k.lower() not in _HOP_BY_HOP and k.lower() != "content-type"}
+        self._reply(code, body, ctype, passthru)
+
+
+def build_server(listen: str, state: EdgeState) -> ThreadingHTTPServer:
+    host, _, port = listen.partition(":")
+    httpd = ThreadingHTTPServer((host or "127.0.0.1", int(port or 9000)), Handler)
+    httpd.daemon_threads = True
+    httpd.state = state  # type: ignore[attr-defined] — the handler reads self.server.state
+    return httpd
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="AEGIS Edge Shim — front any local HTTP app with the SOC")
+    ap.add_argument("--listen", default="127.0.0.1:9000", help="host:port the shim listens on")
+    ap.add_argument("--upstream", required=True, help="the app to protect, e.g. http://127.0.0.1:3000")
+    ap.add_argument("--aegis-url", default=os.environ.get("AEGIS_ALERTS_URL"),
+                    help="AEGIS alerts ingest, e.g. http://127.0.0.1:8787/ingest/alerts (blocklist derived from it)")
+    ap.add_argument("--token", default=os.environ.get("AEGIS_INGEST_TOKEN"),
+                    help="shared bearer token for AEGIS ingest + /control/enforce (AEGIS_INGEST_TOKEN)")
+    ap.add_argument("--asset", default="edge-shim-01", help="asset name reported in alerts")
+    ap.add_argument("--mode", choices=["shadow", "live"], default="shadow",
+                    help="shadow: forward everything, log 'would deny'; live: 403 blocked sources at the edge")
+    ap.add_argument("--poll-interval", type=float, default=2.0, help="seconds between blocklist polls")
+    ap.add_argument("--inline-waf", action="store_true",
+                    help="also hard-block local signature hits at the edge (off by default; the SOC is the decider)")
+    args = ap.parse_args()
+
+    bl = Blocklist(_blocklist_url(args.aegis_url) if args.aegis_url else None, args.token, args.poll_interval).start()
+    state = EdgeState(upstream=args.upstream, aegis_url=args.aegis_url, token=args.token, asset=args.asset,
+                      mode=args.mode, inline_waf=args.inline_waf, blocklist=bl)
+    httpd = build_server(args.listen, state)
+    print(f"AEGIS Edge Shim  →  http://{args.listen}   (mode: {args.mode})")
+    print(f"  protecting   {args.upstream}")
+    print(f"  SOC alerts → {args.aegis_url or '(none; set --aegis-url to feed the SOC)'}")
+    print(f"  blocklist  ← {_blocklist_url(args.aegis_url) if args.aegis_url else '(none)'}")
+    print("  the app behind the shim is untouched; drive your own traffic at the shim's address")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nbye")
+
+
+if __name__ == "__main__":
+    main()
