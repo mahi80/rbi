@@ -14,3 +14,6 @@ trl>=0.11
 datasets>=3.0
 bitsandbytes>=0.44 ; platform_system == "Linux"
 accelerate>=1.0
+# Pin the hub: the standalone `hf` CLI pulls huggingface-hub 2.x, but transformers (<5.x deps)
+# and unsloth require <2.0 — an out-of-range hub makes `import transformers` fail at load.
+huggingface-hub>=1.5.0,<2.0
