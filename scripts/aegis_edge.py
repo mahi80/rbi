@@ -44,7 +44,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 import hmac
 import urllib.error
 import urllib.request
@@ -282,33 +282,75 @@ class Handler(BaseHTTPRequestHandler):
         if self.state.blocklist.is_blocked(ip):
             if self.state.mode == "live":
                 self.state.denied += 1
-                self._forward("blocked", parts, ua, ip, body, extra={"op": "soc_block", "severity": "high"})
+                self._forward("blocked", parts, ua, ip, body, hl, extra={"op": "soc_block", "severity": "high"})
                 self._json(403, {"error": "blocked by SOC containment", "source": ip})
                 return
             # shadow: record that we *would* have denied, then let it through so nothing breaks
-            self._forward("would_block", parts, ua, ip, body, extra={"op": "soc_block_shadow", "severity": "high"})
+            self._forward("would_block", parts, ua, ip, body, hl, extra={"op": "soc_block_shadow", "severity": "high"})
 
-        # EYES: inspect with the shared signature engine; forward what we see to the SOC. URL-encoding
-        # is normalized first (as a real WAF does) so an encoded payload is caught like a plain one.
+        # EYES: inspect with the shared signature engine. URL-encoding is normalized first (as a real
+        # WAF does) so an encoded payload is caught like a plain one.
         findings = dt.inspect(self.command, unquote(parts.path), unquote(parts.query), hl,
                               unquote(body.decode("utf-8", "replace")), state=self.state.client_state(ip))
-        if findings:
+
+        # inline WAF hard-block short-circuits before the app is ever hit (no upstream response to attach)
+        if findings and self.state.inline_waf and self.state.mode == "live":
             alert = dt.to_alert(findings, src_ip=ip, method=self.command, url=self.path, ua=ua, asset=self.state.asset)
+            alert.update(self._raw_fields(parts, ip, hl, body, None))
             dt._forward_alert(self.state.aegis_url, self.state.token, alert)
             self.state.forwarded += 1
-            if self.state.inline_waf and self.state.mode == "live":
-                # optional belt-and-suspenders edge WAF (off by default; the SOC is the decider)
-                self.state.denied += 1
-                self._json(403, {"error": "request blocked at edge (inline WAF)", "rules": alert["rules"]})
-                return
+            self.state.denied += 1
+            self._json(403, {"error": "request blocked at edge (inline WAF)", "rules": alert["rules"]})
+            return
+
+        # Forward to the app FIRST so telemetry can carry the response headers (CORS etc.), then send
+        # ONE enriched event per request: the shim's own WAF verdict (if any) PLUS the raw request/
+        # response, so the SOC's perimeter scorers evaluate what the edge signature rules missed.
+        resp = self._forward_upstream(parts, body, ip)
+        if findings:
+            event = dt.to_alert(findings, src_ip=ip, method=self.command, url=self.path, ua=ua, asset=self.state.asset)
+            self.state.forwarded += 1
         else:
-            self._forward("allowed", parts, ua, ip, body)
+            event = {
+                "id": f"edge-{uuid.uuid4().hex[:10]}", "source": "waf", "ts": dt._now_iso(),
+                "action": "allowed", "severity": "info", "op": "page_view",
+                "src_ip": ip, "method": self.command, "url": self.path, "query": parts.query,
+                "body": body[:4096].decode("utf-8", "replace"), "user_agent": ua,
+                "ja3": self.headers.get("X-Demo-JA3", ""), "asset": self.state.asset,
+            }
+        event.update(self._raw_fields(parts, ip, hl, body, resp))
+        if self.state.aegis_url:
+            dt._forward_alert(self.state.aegis_url, self.state.token, event)
 
-        self._forward_upstream(parts, body, ip)
+    def _raw_fields(self, parts: Any, ip: str, hl: dict[str, str], body: bytes,
+                    resp: "tuple[int, dict[str, str]] | None") -> dict[str, Any]:
+        """The request (and, once forwarded, response) data the SOC's perimeter scorers read:
+        payload / source_ip / request_headers / host / body_params / response_headers. Without
+        these the scorers scan empty strings and never fire on shim traffic, and the triage brain
+        never sees the attack string."""
+        body_text = body.decode("utf-8", "replace")
+        payload = (unquote(parts.query) + ((" " + body_text) if body_text else ""))[:8192]
+        fields: dict[str, Any] = {
+            "payload": payload,            # scan surface for the brain + decode_payload / ssrf_probe
+            "source_ip": ip,               # the perimeter specialist reads source_ip, not src_ip
+            "request_headers": dict(hl),
+            "host": hl.get("host", ""),
+        }
+        if body_text and "application/x-www-form-urlencoded" in hl.get("content-type", ""):
+            try:
+                fields["body_params"] = {k: (v[0] if v else "")
+                                         for k, v in parse_qs(body_text, keep_blank_values=True).items()}
+            except Exception:  # noqa: BLE001 — not a form body; mass_assignment falls back to the payload
+                pass
+        if resp is not None:
+            fields["response_status"], fields["response_headers"] = resp
+        return fields
 
-    def _forward(self, action: str, parts: Any, ua: str, ip: str, body: bytes, *,
+    def _forward(self, action: str, parts: Any, ua: str, ip: str, body: bytes, hl: dict[str, str], *,
+                 resp: "tuple[int, dict[str, str]] | None" = None,
                  extra: dict[str, Any] | None = None) -> None:
-        """Send one telemetry event to AEGIS so the SOC sees the full request stream, not only blocks."""
+        """Send one telemetry event to AEGIS so the SOC sees the full request stream, not only blocks —
+        carrying the raw request/response so the perimeter scorers can evaluate it."""
         if not self.state.aegis_url:
             return
         event = {
@@ -318,11 +360,14 @@ class Handler(BaseHTTPRequestHandler):
             "body": body[:4096].decode("utf-8", "replace"), "user_agent": ua,
             "ja3": self.headers.get("X-Demo-JA3", ""), "asset": self.state.asset, "op": "page_view",
         }
+        event.update(self._raw_fields(parts, ip, hl, body, resp))
         if extra:
             event.update(extra)
         dt._forward_alert(self.state.aegis_url, self.state.token, event)
 
-    def _forward_upstream(self, parts: Any, body: bytes, ip: str) -> None:
+    def _forward_upstream(self, parts: Any, body: bytes, ip: str) -> tuple[int, dict[str, str]] | None:
+        """Relay to the app and return (status, response_headers) so telemetry can carry the
+        response (CORS reflection etc.). None when the upstream was unreachable."""
         url = f"{self.state.upstream}{parts.path}" + (f"?{parts.query}" if parts.query else "")
         fwd_headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_BY_HOP}
         up = urlsplit(self.state.upstream).netloc
@@ -333,11 +378,16 @@ class Handler(BaseHTTPRequestHandler):
         req = urllib.request.Request(url, data=(body or None), method=self.command, headers=fwd_headers)
         try:
             with urllib.request.urlopen(req, timeout=15.0) as r:
+                rhdrs = {k.lower(): v for k, v in r.headers.items()}
                 self._relay(r.status, r.read(), r.headers)
+                return r.status, rhdrs
         except urllib.error.HTTPError as e:                # upstream 4xx/5xx is a real response — relay it
+            rhdrs = {k.lower(): v for k, v in e.headers.items()}
             self._relay(e.code, e.read(), e.headers)
+            return e.code, rhdrs
         except (urllib.error.URLError, OSError) as e:
             self._json(502, {"error": "upstream unreachable", "upstream": self.state.upstream, "detail": str(e)[:200]})
+            return None
 
     def _relay(self, code: int, body: bytes, headers: Any) -> None:
         ctype = headers.get("Content-Type") or "application/octet-stream"

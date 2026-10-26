@@ -191,3 +191,43 @@ def test_inline_waf_opt_in_hard_blocks_a_signature_at_the_edge():
         code, body, _ = _req(base, f"/api/account?{q}", src="203.0.113.7")
         assert code == 403 and "edge" in body.lower()
         assert up.hits == []                                     # inline WAF kept it off the app
+
+
+# -- enriched telemetry: the raw request/response the SOC's perimeter scorers read ------------- #
+
+def test_enriched_event_carries_request_and_response_fields():
+    with _serve(_Upstream, hits=[]) as (_up, upbase), \
+         _serve(_Aegis, alerts=[], blocklist_payload={"ips": [], "fingerprints": []}) as (ag, agbase), \
+         _edge(upbase, aegis_base=agbase, mode="shadow") as (base, _s, _bl):
+        code, _b, _ = _req(base, "/fetch.php?url=http://169.254.169.254/latest/", src="203.0.113.7")
+        assert code == 200
+        assert _wait(lambda: any(a.get("payload") for a in ag.alerts))
+        ev = next(a for a in ag.alerts if a.get("payload"))
+        assert "169.254.169.254" in ev["payload"]                # the attack is in `payload` now
+        assert ev["source_ip"] == "203.0.113.7"                  # the field the perimeter reads
+        assert isinstance(ev.get("request_headers"), dict) and ev.get("host")
+        assert "response_headers" in ev and ev.get("response_status") == 200   # captured from upstream (CORS)
+
+
+def test_post_form_populates_body_params():
+    with _serve(_Upstream, hits=[]) as (_up, upbase), \
+         _serve(_Aegis, alerts=[], blocklist_payload={"ips": [], "fingerprints": []}) as (ag, agbase), \
+         _edge(upbase, aegis_base=agbase, mode="shadow") as (base, _s, _bl):
+        _req(base, "/profile.php", method="POST", data=b"name=Mahi&role=admin&credit_score=999",
+             extra={"Content-Type": "application/x-www-form-urlencoded"}, src="203.0.113.7")
+        assert _wait(lambda: any(a.get("body_params") for a in ag.alerts))
+        ev = next(a for a in ag.alerts if a.get("body_params"))
+        assert ev["body_params"].get("role") == "admin" and "credit_score" in ev["body_params"]
+
+
+def test_enriched_event_actually_fires_the_perimeter_scorers():
+    # the whole point of the wiring: shim telemetry → the SOC scorers fire, instead of scanning ""
+    from aegis.agents.perimeter import tools
+    with _serve(_Upstream, hits=[]) as (_up, upbase), \
+         _serve(_Aegis, alerts=[], blocklist_payload={"ips": [], "fingerprints": []}) as (ag, agbase), \
+         _edge(upbase, aegis_base=agbase, mode="shadow") as (base, _s, _bl):
+        _req(base, "/fetch.php?url=http://meta:8000/token", src="45.155.205.233")
+        assert _wait(lambda: any(a.get("payload") for a in ag.alerts))
+        ev = next(a for a in ag.alerts if a.get("payload"))
+        results = {r.name: r for r in tools.run_all_tools(ev["payload"], ev.get("source_ip", ""), None, alert=ev)}
+        assert results["ssrf_probe"].weight == "high"            # SSRF detected straight off shim telemetry
