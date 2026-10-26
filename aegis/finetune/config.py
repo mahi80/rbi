@@ -43,6 +43,8 @@ PRESETS: list[Preset] = [
            "8B alternative; gated repo, needs HF access"),
     Preset("gemma3-12b", "google/gemma-3-12b-it", 16, 1536, 1, 16, 16, 32,
            "largest that fits a 16 GB laptop (RTX 4090 mobile), tight"),
+    Preset("mistral-7b-v0.3", "mistralai/Mistral-7B-Instruct-v0.3", 12, 2048, 2, 8, 16, 32,
+           "Apache-2.0, ungated; 32k vocab = light logits; independent family for the judge/voter"),
 ]
 
 DEFAULT = "gemma3-4b"

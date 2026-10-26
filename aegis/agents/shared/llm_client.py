@@ -1437,7 +1437,9 @@ def get_voter_client(
 
     Resolution order:
       1. If AEGIS_VOTER_BACKEND env is set, honor it (operators
-         override).
+         override). The voter's model comes from AEGIS_VOTER_MODEL when
+         set, so it can load a DIFFERENT adapter/model than the primary
+         (AEGIS_MODEL); otherwise the backend's own default applies.
       2. If avoid_family is "anthropic" or unset, prefer Gemma if
          available; fall back to Anthropic with a different model id
          (sonnet vs opus); fall back to MockClient.
@@ -1448,7 +1450,13 @@ def get_voter_client(
     """
     pref = os.environ.get("AEGIS_VOTER_BACKEND", "").lower()
     if pref:
-        return get_client(prefer=pref, budget=budget)
+        # Without AEGIS_VOTER_MODEL, a local/vllm voter would fall back to
+        # AEGIS_MODEL — i.e. reuse the first-pass model and collapse the two
+        # independent signals into one. Passing it keeps the voter a distinct
+        # family (e.g. Mistral voter over a Qwen primary). AEGIS_LOCAL_4BIT
+        # governs the local load for both roles.
+        voter_model = os.environ.get("AEGIS_VOTER_MODEL", "").strip() or None
+        return get_client(prefer=pref, budget=budget, model=voter_model)
 
     avoid = (avoid_family or "anthropic").lower()
     inner: LLMClient
