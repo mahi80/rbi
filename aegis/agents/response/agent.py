@@ -22,8 +22,9 @@ import ipaddress
 import os
 
 from ..shared.evidence_chain import EvidenceChain, RecommendedAction
+from ..shared.netguard import enforcement_refused
 from .autonomy import AutonomyPolicy
-from .connectors import ConnectorRegistry, Receipt, registry_from_env
+from .connectors import ConnectorRegistry, Receipt, STATUS_REFUSED, registry_from_env
 
 
 _AUTO_SAFE_ACTIONS = {
@@ -214,6 +215,12 @@ class ResponseAgent:
 
     @staticmethod
     def _from_receipt(action: RecommendedAction, receipt: Receipt, *, prefix: str) -> ExecutedAction:
+        if receipt.status == STATUS_REFUSED:
+            # never-block guard refused it — terminal, do not re-queue for a human
+            return ExecutedAction(
+                action=action, status="skipped", receipt=receipt,
+                note=f"[{prefix}:never-block] {receipt.error or 'refused: own/infra target'}",
+            )
         if receipt.active:
             return ExecutedAction(
                 action=action, status="executed", receipt=receipt,
@@ -258,6 +265,12 @@ class ResponseAgent:
     def approve(self, action: RecommendedAction, approver: str,
                 source_alert_id: Optional[str] = None,
                 second_approver: Optional[str] = None) -> ExecutedAction:
+        # Never-block guard, ahead of everything (incl. the self-heal/isolate branch that
+        # bypasses the connector registry): a human approval can't block loopback/own infra.
+        refuse, why = enforcement_refused(action.action_type, str(action.target))
+        if refuse:
+            return ExecutedAction(action=action, status="skipped",
+                                  note=f"never-block guard refused {action.action_type} on {action.target}: {why}")
         if self._high_impact_counter >= self._high_impact_max:
             return ExecutedAction(
                 action=action, status="skipped",
