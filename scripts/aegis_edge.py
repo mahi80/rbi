@@ -61,6 +61,25 @@ _MAX_BODY = 2 * 1024 * 1024
 _ENFORCE_ACTIONS = {"block"}            # a plain HTTP edge can hard-deny; challenge/throttle are advisory here
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A transparent proxy must NOT follow 3xx itself. urllib's default opener auto-follows
+    redirects: on an auth flow (login POST -> 302 + Set-Cookie -> dashboard) it would chase the
+    Location with no cookie jar, swallow the Set-Cookie, and report the *followed* final status.
+    That (a) breaks the real client's session — the attacker/scanner can't authenticate through
+    the shim, so a whole stream silently measures nothing — and (b) collapses two app hits into
+    one distorted event. Returning None relays the 3xx verbatim (its Location + Set-Cookie go to
+    the real client, which follows it), so every client request is exactly one upstream hit and
+    one telemetry event carrying the true status."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        return None
+
+
+#: Shared opener that relays redirects instead of following them (see _NoRedirect). A non-followed
+#: 3xx surfaces as urllib.error.HTTPError and is relayed by _forward_upstream's existing handler.
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _blocklist_url(aegis_url: str) -> str:
     """Derive the blocklist endpoint from the alerts URL (same host, /ingest/blocklist)."""
     u = urlsplit(aegis_url)
@@ -377,7 +396,9 @@ class Handler(BaseHTTPRequestHandler):
         fwd_headers["X-Real-IP"] = ip
         req = urllib.request.Request(url, data=(body or None), method=self.command, headers=fwd_headers)
         try:
-            with urllib.request.urlopen(req, timeout=15.0) as r:
+            # _OPENER relays 3xx instead of following them — the real client handles the redirect,
+            # keeping its cookie/session and making every request exactly one hit + one event.
+            with _OPENER.open(req, timeout=15.0) as r:
                 rhdrs = {k.lower(): v for k, v in r.headers.items()}
                 self._relay(r.status, r.read(), r.headers)
                 return r.status, rhdrs
