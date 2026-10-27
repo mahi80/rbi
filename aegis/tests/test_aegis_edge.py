@@ -231,3 +231,61 @@ def test_enriched_event_actually_fires_the_perimeter_scorers():
         ev = next(a for a in ag.alerts if a.get("payload"))
         results = {r.name: r for r in tools.run_all_tools(ev["payload"], ev.get("source_ip", ""), None, alert=ev)}
         assert results["ssrf_probe"].weight == "high"            # SSRF detected straight off shim telemetry
+
+
+# -- redirects are relayed, not followed: keeps the client's session + one event per request --- #
+
+class _RedirectUpstream(BaseHTTPRequestHandler):
+    """Auth flow: /login 302s to /dashboard and sets a session cookie; /dashboard is the target."""
+
+    def log_message(self, *a):  # noqa: ANN002
+        pass
+
+    def _handle(self):
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        self.rfile.read(n)
+        self.server.hits.append((self.command, self.path))  # type: ignore[attr-defined]
+        if self.path.startswith("/login"):
+            self.send_response(302)
+            self.send_header("Location", "/dashboard")
+            self.send_header("Set-Cookie", "session=abc123; Path=/; HttpOnly")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        out = b'{"page": "dashboard"}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    do_GET = do_POST = _handle
+
+
+def _req_no_follow(base, path, method="GET", data=None, src=None):
+    class _NR(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    opener = urllib.request.build_opener(_NR)
+    req = urllib.request.Request(base + path, data=data, method=method)
+    if src:
+        req.add_header("X-Demo-Src", src)
+    try:
+        r = opener.open(req, timeout=5)
+        return r.status, r.read().decode(), r.headers
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(), e.headers
+
+
+def test_shim_relays_redirect_without_following_and_emits_one_true_event():
+    with _serve(_RedirectUpstream, hits=[]) as (up, upbase), \
+         _serve(_Aegis, alerts=[], blocklist_payload={"ips": [], "fingerprints": []}) as (ag, agbase), \
+         _edge(upbase, aegis_base=agbase, mode="shadow") as (base, _s, _bl):
+        code, _b, hdrs = _req_no_follow(base, "/login.php", method="POST", data=b"u=a&p=b", src="203.0.113.7")
+        assert code == 302                                       # relayed to the client, not followed
+        assert "session=" in (hdrs.get("Set-Cookie") or "")     # the session cookie reached the real client
+        assert all(p != "/dashboard" for _m, p in up.hits)      # shim did NOT chase the Location itself
+        assert up.hits == [("POST", "/login.php")]              # exactly one upstream hit
+        # exactly one telemetry event, and it carries the real 302 (not a followed 200)
+        assert _wait(lambda: any(a.get("response_status") == 302 for a in ag.alerts))
+        assert len([a for a in ag.alerts if a.get("source_ip") == "203.0.113.7"]) == 1
