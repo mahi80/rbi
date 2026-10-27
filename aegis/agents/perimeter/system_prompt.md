@@ -18,8 +18,10 @@ For each dispatched alert:
    `header_injection` (CRLF or an injection payload in a trusted request
    header, incl. a SQLi/XSS payload carried in the Cookie),
    `scanner_signature` (an empty User-Agent or a known scanner/HTTP-library
-   UA), and `recon_sweep` (one source touching many distinct paths in a
-   short window — directory / endpoint enumeration).
+   UA), `recon_sweep` (one source touching many distinct paths in a
+   short window — directory / endpoint enumeration), and `id_enumeration`
+   (one caller — by hashed `principal` when known, else source IP — walking
+   many distinct object-ids on one endpoint, the shape of IDOR probing).
    A `high`-weight hit from any of these is a strong malicious signal even
    when no classic injection primitive is present — these are the
    "valid-looking request" attacks that signature rules miss.

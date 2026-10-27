@@ -218,4 +218,6 @@ def _summarize_result(r: tools.ToolResult) -> str:
         return f"scanner={r.data.get('scanner') or r.data.get('tool') or r.data.get('reason', 'none')}"
     if r.name == "recon_sweep":
         return f"distinct_paths={r.data.get('distinct_paths', 0)} in {r.data.get('window_sec', 0)}s"
+    if r.name == "id_enumeration":
+        return f"distinct_ids={r.data.get('distinct_ids', 0)} on {r.data.get('param', '-')}@{r.data.get('path', '-')}"
     return "tool_result"

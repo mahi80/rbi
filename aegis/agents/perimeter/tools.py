@@ -466,6 +466,73 @@ def recon_sweep(source_ip: str, alert: dict, *, now: Optional[float] = None) -> 
     return ToolResult(name="recon_sweep", data={"distinct_paths": n}, weight="low")
 
 
+# ---- Tool: object-id enumeration (IDOR probing, per-actor) -------------
+
+#: parameter names that typically carry a direct object reference. Walking many distinct values
+#: of one of these on a single endpoint is the shape of IDOR exploitation / enumeration.
+_ID_PARAMS = {"id", "user_id", "userid", "uid", "account", "account_id", "accountid", "acct",
+              "customer_id", "customerid", "cust_id", "order_id", "orderid", "invoice_id",
+              "doc_id", "file_id", "record_id", "txn_id", "transaction_id", "ref", "pid",
+              "object_id", "obj_id", "profile_id", "msg_id", "message_id", "card_id", "stmt_id"}
+_IDENUM_WINDOW_SEC = int(os.environ.get("AEGIS_IDENUM_WINDOW_SEC", "120"))
+_IDENUM_HIGH = int(os.environ.get("AEGIS_IDENUM_HIGH", "15"))
+_IDENUM_MED = int(os.environ.get("AEGIS_IDENUM_MED", "6"))
+_idenum_lock = threading.Lock()
+_idenum_seen: "dict[tuple, collections.deque]" = collections.defaultdict(collections.deque)
+
+
+def _id_params_from(alert: dict, raw_payload: str) -> "list[tuple[str, str]]":
+    pairs: list = []
+    q = urllib.parse.urlsplit(str(alert.get("url") or "")).query
+    if q:
+        pairs += urllib.parse.parse_qsl(q, keep_blank_values=False)
+    bp = alert.get("body_params")
+    if isinstance(bp, dict):
+        pairs += [(k, v) for k, v in bp.items()]
+    if not pairs and raw_payload:
+        try:
+            pairs += urllib.parse.parse_qsl(raw_payload, keep_blank_values=False)
+        except Exception:  # noqa: BLE001, S110 — not form-encoded; nothing to enumerate
+            pass
+    return [(str(k).lower(), str(v).strip()) for k, v in pairs
+            if str(k).lower() in _ID_PARAMS and str(v).strip()]
+
+
+def id_enumeration(source_ip: str, alert: dict, raw_payload: str = "", *,
+                   now: Optional[float] = None) -> ToolResult:
+    """Object-id enumeration / IDOR probing: one actor requesting many DISTINCT values of an
+    object-id parameter on one endpoint in a window — walking ``/account?id=1,2,3…``. Keyed by
+    the shim-supplied ``principal`` when present (so authenticated sessions are told apart even
+    behind one IP / a loopback lab), else the source IP. Stateful, windowed, thread-safe."""
+    actor = str(alert.get("principal") or source_ip or "").strip()
+    ids = _id_params_from(alert, raw_payload)
+    if not actor or not ids:
+        return ToolResult(name="id_enumeration", data={"applicable": False}, weight="low")
+    path = urllib.parse.urlsplit(str(alert.get("url") or "")).path or "/"
+    ts = now if now is not None else time.time()
+    cutoff = ts - _IDENUM_WINDOW_SEC
+    best, best_param = 0, ""
+    with _idenum_lock:
+        for key, value in ids:
+            dq = _idenum_seen[(actor, path, key)]
+            dq.append((ts, value))
+            while dq and dq[0][0] < cutoff:
+                dq.popleft()
+            n = len({v for _t, v in dq})
+            if n > best:
+                best, best_param = n, key
+        if len(_idenum_seen) > _RECON_MAX_IPS:
+            for k in [k for k, v in _idenum_seen.items() if not v or v[-1][0] < cutoff]:
+                _idenum_seen.pop(k, None)
+    data = {"actor": actor[:40], "path": path, "param": best_param,
+            "distinct_ids": best, "window_sec": _IDENUM_WINDOW_SEC}
+    if best >= _IDENUM_HIGH:
+        return ToolResult(name="id_enumeration", data=data, weight="high")
+    if best >= _IDENUM_MED:
+        return ToolResult(name="id_enumeration", data=data, weight="medium")
+    return ToolResult(name="id_enumeration", data=data, weight="low")
+
+
 # ---- Helpers -----------------------------------------------------------
 
 def run_all_tools(raw_payload: str, source_ip: str, user_id: Optional[str],
@@ -483,4 +550,5 @@ def run_all_tools(raw_payload: str, source_ip: str, user_id: Optional[str],
         header_injection(alert),
         scanner_signature(alert),
         recon_sweep(source_ip, alert),
+        id_enumeration(source_ip, alert, raw_payload),
     ]
