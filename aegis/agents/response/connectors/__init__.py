@@ -17,7 +17,7 @@ stateful in-process fakes of those tenants (``AEGIS_*_VENDOR=mock``).
 """
 
 from .base import (
-    Connector, ConnectorError, ConnectorRegistry, LoggingConnector, Receipt,
+    Connector, ConnectorError, ConnectorRegistry, LoggingConnector, Receipt, STATUS_REFUSED,
     enforcement_mode, registry_from_env,
 )
 from .soar import SentinelPlaybookConnector, XsoarConnector, parse_playbook_map, soar_from_env
@@ -27,7 +27,7 @@ from .edr import CrowdStrikeConnector, crowdstrike_from_env
 from .swg import ZscalerConnector, zscaler_from_env
 
 __all__ = [
-    "Connector", "ConnectorError", "ConnectorRegistry", "LoggingConnector", "Receipt",
+    "Connector", "ConnectorError", "ConnectorRegistry", "LoggingConnector", "Receipt", "STATUS_REFUSED",
     "enforcement_mode", "registry_from_env",
     "ImpervaWafConnector", "F5WafConnector", "waf_from_env",
     "CloudflareWafConnector", "AwsWafConnector", "AzureWafConnector",

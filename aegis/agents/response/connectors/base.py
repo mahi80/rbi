@@ -31,6 +31,8 @@ import uuid
 from dataclasses import asdict, dataclass
 from typing import Any, Callable, Iterable, Optional
 
+from aegis.agents.shared.netguard import enforcement_refused
+
 logger = logging.getLogger("aegis.connectors")
 
 DEFAULT_TTL_SEC = 3600
@@ -44,6 +46,7 @@ STATUS_ROLLED_BACK = "rolled_back"
 STATUS_EXPIRED = "expired"
 STATUS_FAILED = "failed"
 STATUS_UNSUPPORTED = "unsupported"
+STATUS_REFUSED = "refused"           # never-block guard: enforcing this would risk own/lab infra
 ACTIVE_STATUSES = (STATUS_APPLIED, STATUS_DRY_RUN, STATUS_RENEWED)
 
 
@@ -336,6 +339,19 @@ class ConnectorRegistry:
         return typed[0] if typed else self.fallback
 
     def apply(self, action: Any, **ctx: Any) -> Receipt:
+        # Never-block guard: a connectivity-severing action against loopback / reserved /
+        # operator-listed space is refused before any vendor call — auto, auto-approved or
+        # human-approved alike. In a loopback lab every source is 127.0.0.1 (the SOC's own
+        # ingest, the shim's sink, every agent), so an un-gated block would blind the SOC.
+        refuse, why = enforcement_refused(str(action.action_type), str(action.target))
+        if refuse:
+            return self._emit("apply", Receipt(
+                receipt_id=_rid(), connector="never-block-guard",
+                action_type=str(action.action_type), target=str(action.target),
+                idempotency_key="never-block", status=STATUS_REFUSED, dry_run=True,
+                applied_at=time.time(), expires_at=None,
+                alert_id=str(ctx.get("alert_id", "")), approver=str(ctx.get("approver", "")),
+                error=why, detail=f"never-block guard refused {action.action_type} on {action.target}"))
         return self._emit("apply", self.route_action(action).apply(action, **ctx))
 
     def preview(self, action: Any, **ctx: Any) -> Receipt:
