@@ -38,6 +38,16 @@ def _summarize(r: tools.ToolResult) -> str:
         return f"ioc_hits={r.data.get('n', 0)}"
     if r.name == "file_integrity":
         return f"drifted={r.data.get('drifted')} tracked={r.data.get('tracked')}"
+    if r.name == "autostart_persistence":
+        return f"new_autostart={r.data.get('n', 0)} hot_path={r.data.get('hot_path')}"
+    if r.name == "webshell_drop":
+        return f"in_webroot={r.data.get('in_webroot')} tokens={r.data.get('webshell_tokens')}"
+    if r.name == "beacon_periodicity":
+        return f"regular={r.data.get('regular')} interval={r.data.get('mean_interval_s')}s hits={r.data.get('hits')}"
+    if r.name == "tcc_grant":
+        return f"service={r.data.get('service')} trusted={r.data.get('trusted')}"
+    if r.name == "ssh_key_added":
+        return f"known={r.data.get('known')} uid={r.data.get('uid')}"
     return "tool_result"
 
 
