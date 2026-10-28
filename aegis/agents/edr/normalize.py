@@ -61,7 +61,8 @@ def from_sysmon(evt: dict) -> dict:
     :class:`BeaconAggregator` to build ``egress_connect_times``.
     """
     eid = _int(evt.get("event_id"))
-    base = {"source": "sysmon", "host": evt.get("host") or evt.get("Computer")}
+    base = {"source": "sysmon", "host": evt.get("host") or evt.get("Computer"),
+            "host_class": evt.get("host_class")}
     if eid == 1:  # ProcessCreate
         return {**base,
                 "parent_process": _basename(evt.get("ParentImage")),
@@ -94,7 +95,8 @@ _PERSIST_QUERIES = {
 
 def from_osquery(query: str, row: dict) -> dict:
     """Map one osquery result row (from a named pack query) to a partial alert."""
-    base = {"source": f"osquery:{query}", "host": row.get("_host") or row.get("hostIdentifier")}
+    base = {"source": f"osquery:{query}", "host": row.get("_host") or row.get("hostIdentifier"),
+            "host_class": row.get("host_class")}
     if query in _PERSIST_QUERIES:
         name = row.get("name") or row.get("id") or row.get("label") or row.get("command")
         path = (row.get("path") or row.get("program") or row.get("fragment_path")

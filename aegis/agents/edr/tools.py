@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .baselines import HOST_BASELINES, norm_autostart
+
 
 @dataclass
 class ToolResult:
@@ -222,12 +224,14 @@ def autostart_persistence(entries: list[dict] | None,
     launchd, cron, systemd, login items (T1547 / T1543 / T1053)."""
     if not entries:
         return ToolResult(name="autostart_persistence", data={"verdict": "no_data"}, weight="low")
-    base = baseline if baseline is not None else _AUTOSTART_BASELINE
+    base_raw = baseline if baseline is not None else _AUTOSTART_BASELINE
+    base = {norm_autostart(n, p) for (n, p) in base_raw}
     new_entries, hot = [], False
     for e in entries:
-        if (e.get("name", ""), e.get("path", "")) in base:
+        raw_path = e.get("path", "") or ""
+        if norm_autostart(e.get("name", ""), raw_path) in base:
             continue
-        is_hot = any(d in (e.get("path", "") or "").lower() for d in _HOT_AUTOSTART_DIRS)
+        is_hot = any(d in raw_path.lower() for d in _HOT_AUTOSTART_DIRS)
         hot = hot or is_hot
         new_entries.append({"name": e.get("name"), "path": e.get("path"),
                             "source": e.get("source"), "hot_path": is_hot})
@@ -343,6 +347,7 @@ def ssh_key_added(fingerprint: str | None, uid: str | None = None,
 
 
 def run_all_tools(alert: dict) -> list[ToolResult]:
+    hc = alert.get("host_class")  # per-host-class baseline / allowlist; None -> safe default
     return [
         parent_process_tree(alert.get("parent_process"), alert.get("child_process"), alert.get("cmdline")),
         lateral_movement_check(
@@ -354,9 +359,11 @@ def run_all_tools(alert: dict) -> list[ToolResult]:
         ioc_match(alert.get("file_hash"), alert.get("dest_domain"), alert.get("dest_ip")),
         file_integrity_diff(alert.get("file_path"), alert.get("file_hash_current")),
         dns_exfil_check(alert.get("dns_queries"), alert.get("dns_query_count_5min")),
-        autostart_persistence(alert.get("autostart_entries")),
+        autostart_persistence(alert.get("autostart_entries"), HOST_BASELINES.autostart(hc)),
         webshell_drop(alert.get("file_path"), alert.get("file_content_tokens")),
         beacon_periodicity(alert.get("egress_connect_times"), alert.get("dest_ip")),
-        tcc_grant(alert.get("tcc_service"), alert.get("tcc_client"), alert.get("tcc_allowed")),
-        ssh_key_added(alert.get("ssh_key_fingerprint"), alert.get("ssh_key_uid")),
+        tcc_grant(alert.get("tcc_service"), alert.get("tcc_client"), alert.get("tcc_allowed"),
+                  HOST_BASELINES.tcc_allowlist(hc)),
+        ssh_key_added(alert.get("ssh_key_fingerprint"), alert.get("ssh_key_uid"),
+                      HOST_BASELINES.ssh_keys(hc)),
     ]

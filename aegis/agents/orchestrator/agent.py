@@ -25,6 +25,7 @@ from .low_and_slow import is_low_and_slow, low_and_slow_chain
 from .bola import is_object_walk, object_walk_chain
 from .egress import egress_chain, is_egress_finding
 from .spoofed_client import is_spoofed_client, spoofed_client_chain
+from .host_endpoint import host_route
 from ..shared.audit import AuditLog
 from ..shared.evidence_chain import (
     EvidenceChain,
@@ -230,8 +231,17 @@ class SOCOrchestrator:
     def _handle_inner(self, alert: dict, span_record) -> EvidenceChain:
         from ..shared import observability as obs
 
-        # Triage with primary LLM.
-        triage = self._triage(alert)
+        # Deterministic route: host/endpoint telemetry (Sysmon / osquery, or the host
+        # scorers' own signal fields) goes to the EDR specialist without spending an LLM
+        # triage call. The verdict + independent-voter check still run below.
+        deterministic = host_route(alert, self._edr is not None)
+        if deterministic:
+            triage = {"next": deterministic,
+                      "reason": "Host/endpoint telemetry routed to EDR specialist",
+                      "_triage_metadata": {"route": "deterministic:host_endpoint"}}
+        else:
+            # Triage with primary LLM.
+            triage = self._triage(alert)
 
         if triage["next"] == "auto_close":
             chain = self._build_auto_close_chain(alert, triage)

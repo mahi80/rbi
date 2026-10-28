@@ -42,7 +42,7 @@ Example for a clearly benign alert:
 
 - Web-layer signatures (SQLi, XSS, RCE, traversal, scanner UA): dispatch_perimeter.
 - Auth signals (login from new geo, MFA burst, impossible travel, new device): dispatch_auth.
-- Host signals (unusual process tree, lateral movement, IOC match, file integrity drift): dispatch_edr.
+- Host signals (unusual process tree, lateral movement, IOC match, file-integrity drift, new persistence/autostart entry, web-shell dropped in a web root, regular-interval C2 beacon, sensitive macOS TCC grant, new SSH authorized key): dispatch_edr.
 - Cloud control-plane signals (eventName / operationName / userIdentity / requestParameters — CloudTrail, Azure Activity, Panorama/Checkpoint audit): dispatch_cloud_controlplane.
 - Honeytoken / decoy hits: respond directly — these are very high confidence.
 - Low anomaly score + baseline-matching user behavior: auto_close.
