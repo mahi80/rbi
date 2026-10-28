@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .baselines import HOST_BASELINES, norm_autostart
+
 
 @dataclass
 class ToolResult:
@@ -205,7 +207,147 @@ def dns_exfil_check(dns_queries: list[str] | None,
     }, weight=weight)
 
 
+# ---- Persistence: new autostart entry ---------------------------------
+
+# Stand-in baseline of known-good autostart entries (name, path). Production:
+# seeded per golden image by the Inventory agent, refreshed on change-control.
+_AUTOSTART_BASELINE = {
+    ("OneDrive", "C:\\Users\\mahi\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe"),
+}
+_HOT_AUTOSTART_DIRS = ("\\temp", "/tmp", "public", "programdata",
+                       "appdata\\local\\temp", "/users/shared")
+
+
+def autostart_persistence(entries: list[dict] | None,
+                          baseline: set | None = None) -> ToolResult:
+    """New autostart/persistence entry not in the host baseline — Run keys, services,
+    launchd, cron, systemd, login items (T1547 / T1543 / T1053)."""
+    if not entries:
+        return ToolResult(name="autostart_persistence", data={"verdict": "no_data"}, weight="low")
+    base_raw = baseline if baseline is not None else _AUTOSTART_BASELINE
+    base = {norm_autostart(n, p) for (n, p) in base_raw}
+    new_entries, hot = [], False
+    for e in entries:
+        raw_path = e.get("path", "") or ""
+        if norm_autostart(e.get("name", ""), raw_path) in base:
+            continue
+        is_hot = any(d in raw_path.lower() for d in _HOT_AUTOSTART_DIRS)
+        hot = hot or is_hot
+        new_entries.append({"name": e.get("name"), "path": e.get("path"),
+                            "source": e.get("source"), "hot_path": is_hot})
+    if not new_entries:
+        return ToolResult(name="autostart_persistence", data={"new_entries": [], "n": 0}, weight="low")
+    return ToolResult(
+        name="autostart_persistence",
+        data={"new_entries": new_entries, "n": len(new_entries), "hot_path": hot},
+        weight="high" if hot else "medium",
+    )
+
+
+# ---- Webshell drop in a web root --------------------------------------
+
+_WEBROOTS = ("/var/www/", "/inetpub/wwwroot/", "\\inetpub\\wwwroot\\",
+             "/usr/share/nginx/", "/srv/www/")
+_WEBSHELL_EXT = (".php", ".phtml", ".jsp", ".jspx", ".aspx", ".asp", ".cfm")
+_WEBSHELL_TOKENS = {"eval", "base64_decode", "system", "shell_exec", "passthru",
+                    "assert", "proc_open", "popen", "runtime.getruntime",
+                    "processbuilder", "request.getparameter", "cmd.exe", "/bin/sh"}
+
+
+def webshell_drop(file_path: str | None,
+                  content_tokens: list[str] | None = None) -> ToolResult:
+    """New server-side script written into a web root — confirms a landed webshell
+    after the perimeter catches the upload/RCE attempt (T1505.003)."""
+    if not file_path:
+        return ToolResult(name="webshell_drop", data={"verdict": "no_data"}, weight="low")
+    low = file_path.lower()
+    in_webroot = any(r in low for r in _WEBROOTS)
+    is_script = low.endswith(_WEBSHELL_EXT)
+    if not (in_webroot and is_script):
+        return ToolResult(name="webshell_drop",
+                          data={"path": file_path, "in_webroot": in_webroot, "is_script": is_script},
+                          weight="low")
+    hit = sorted({t.lower() for t in (content_tokens or [])} & _WEBSHELL_TOKENS)
+    return ToolResult(
+        name="webshell_drop",
+        data={"path": file_path, "in_webroot": True, "is_script": True, "webshell_tokens": hit},
+        weight="high" if hit else "medium",
+    )
+
+
+# ---- Egress beacon periodicity ----------------------------------------
+
+def beacon_periodicity(connect_times: list[float] | None, dest: str | None = None,
+                       min_hits: int = 6, max_jitter: float = 0.25) -> ToolResult:
+    """Regular-interval outbound connections to one destination — C2 beaconing
+    (T1071). Stateless: callers pass the connect timestamps for one (host, dest)."""
+    times = sorted(t for t in (connect_times or []) if t is not None)
+    if len(times) < min_hits:
+        return ToolResult(name="beacon_periodicity",
+                          data={"dest": dest, "hits": len(times), "verdict": "insufficient_data"},
+                          weight="low")
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    mean = sum(gaps) / len(gaps)
+    if mean <= 0:
+        return ToolResult(name="beacon_periodicity", data={"dest": dest, "verdict": "degenerate"}, weight="low")
+    jitter = (max(gaps) - min(gaps)) / mean
+    regular = jitter <= max_jitter
+    return ToolResult(
+        name="beacon_periodicity",
+        data={"dest": dest, "hits": len(times), "mean_interval_s": round(mean, 1),
+              "jitter": round(jitter, 3), "regular": regular},
+        weight="high" if regular else "low",
+    )
+
+
+# ---- macOS TCC sensitive grant ----------------------------------------
+
+_TCC_SENSITIVE = {"kTCCServiceCamera", "kTCCServiceMicrophone", "kTCCServiceScreenCapture",
+                  "kTCCServiceSystemPolicyAllFiles", "kTCCServiceAccessibility"}
+# Production: allowlist of expected clients per service, seeded per golden image.
+_TCC_ALLOWLIST = ("com.apple.", "/System/", "/Applications/zoom.us.app",
+                  "/Applications/Microsoft Teams.app")
+
+
+def tcc_grant(service: str | None, client: str | None, allowed: object = None,
+              allowlist=None) -> ToolResult:
+    """Sensitive macOS privacy grant (mic/camera/screen/full-disk/accessibility) to a
+    non-allowlisted client — a surveillance/spyware tell (T1123 / T1113)."""
+    if not service or service not in _TCC_SENSITIVE or not allowed:
+        return ToolResult(name="tcc_grant", data={"service": service, "applicable": False}, weight="low")
+    al = allowlist if allowlist is not None else _TCC_ALLOWLIST
+    trusted = any((client or "").startswith(p) for p in al)
+    return ToolResult(
+        name="tcc_grant",
+        data={"service": service, "client": client, "trusted": trusted},
+        weight="low" if trusted else "high",
+    )
+
+
+# ---- New SSH authorized key -------------------------------------------
+
+# Stand-in baseline of known key fingerprints. Production: per-host inventory.
+_SSH_KEY_BASELINE: set = set()
+
+
+def ssh_key_added(fingerprint: str | None, uid: str | None = None,
+                  baseline: set | None = None) -> ToolResult:
+    """SSH authorized_keys entry not in the host baseline — persistence / lateral
+    access (T1098.004)."""
+    if not fingerprint:
+        return ToolResult(name="ssh_key_added", data={"verdict": "no_data"}, weight="low")
+    base = baseline if baseline is not None else _SSH_KEY_BASELINE
+    if fingerprint in base:
+        return ToolResult(name="ssh_key_added", data={"fingerprint": fingerprint, "known": True}, weight="low")
+    return ToolResult(
+        name="ssh_key_added",
+        data={"fingerprint": fingerprint, "uid": uid, "known": False},
+        weight="high",
+    )
+
+
 def run_all_tools(alert: dict) -> list[ToolResult]:
+    hc = alert.get("host_class")  # per-host-class baseline / allowlist; None -> safe default
     return [
         parent_process_tree(alert.get("parent_process"), alert.get("child_process"), alert.get("cmdline")),
         lateral_movement_check(
@@ -217,4 +359,11 @@ def run_all_tools(alert: dict) -> list[ToolResult]:
         ioc_match(alert.get("file_hash"), alert.get("dest_domain"), alert.get("dest_ip")),
         file_integrity_diff(alert.get("file_path"), alert.get("file_hash_current")),
         dns_exfil_check(alert.get("dns_queries"), alert.get("dns_query_count_5min")),
+        autostart_persistence(alert.get("autostart_entries"), HOST_BASELINES.autostart(hc)),
+        webshell_drop(alert.get("file_path"), alert.get("file_content_tokens")),
+        beacon_periodicity(alert.get("egress_connect_times"), alert.get("dest_ip")),
+        tcc_grant(alert.get("tcc_service"), alert.get("tcc_client"), alert.get("tcc_allowed"),
+                  HOST_BASELINES.tcc_allowlist(hc)),
+        ssh_key_added(alert.get("ssh_key_fingerprint"), alert.get("ssh_key_uid"),
+                      HOST_BASELINES.ssh_keys(hc)),
     ]
