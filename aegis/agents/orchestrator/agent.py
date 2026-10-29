@@ -26,6 +26,7 @@ from .bola import is_object_walk, object_walk_chain
 from .egress import egress_chain, is_egress_finding
 from .spoofed_client import is_spoofed_client, spoofed_client_chain
 from .host_endpoint import host_route
+from .pxe_firmware import is_pxe_firmware_finding, pxe_firmware_chain
 from ..shared.audit import AuditLog
 from ..shared.evidence_chain import (
     EvidenceChain,
@@ -174,6 +175,13 @@ class SOCOrchestrator:
                 obs.record_alert_processed("egress")
                 obs.record_verdict(chain.verdict, "egress")
                 sp.attributes["specialist"] = "egress"
+                sp.attributes["verdict"] = chain.verdict
+            # Fast-path: hostile ICMP during a PXE network boot (CVE-2026-97631 firmware vector).
+            elif is_pxe_firmware_finding(alert):
+                chain = pxe_firmware_chain(alert)
+                obs.record_alert_processed("pxe_firmware")
+                obs.record_verdict(chain.verdict, "pxe_firmware")
+                sp.attributes["specialist"] = "pxe_firmware"
                 sp.attributes["verdict"] = chain.verdict
             # Fast-path: one client submitting an auth form at machine rate (credential stuffing).
             elif is_auth_burst(alert):

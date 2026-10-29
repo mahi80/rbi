@@ -15,12 +15,27 @@ shadow-mode posture.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 
 _DATA = pathlib.Path(__file__).parent / "host_baselines.json"
 _DEFAULT_CLASS = "_default"
 _USER_SEG = re.compile(r"\\users\\[^\\]+\\")
+
+
+def _merge_profiles(base: dict, extra: dict) -> dict:
+    """Additive merge of per-host-class profiles: autostart / tcc_allow / ssh_keys lists are
+    extended, not replaced."""
+    out = {k: dict(v) for k, v in base.items() if isinstance(v, dict)}
+    for host_class, prof in (extra or {}).items():
+        if not isinstance(prof, dict):
+            continue
+        dst = out.setdefault(host_class, {})
+        for key in ("autostart", "tcc_allow", "ssh_keys"):
+            if key in prof:
+                dst[key] = list(dst.get(key, [])) + list(prof[key])
+    return out
 
 
 def norm_autostart(name: str | None, path: str | None) -> tuple[str, str]:
@@ -39,9 +54,22 @@ class HostBaselines:
     @classmethod
     def load(cls) -> "HostBaselines":
         try:
-            return cls(json.loads(_DATA.read_text(encoding="utf-8")))
+            data = json.loads(_DATA.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return cls({})
+            data = {}
+        inst = cls(data)
+        # Optional override exported by the Inventory agent (path in AEGIS_HOST_BASELINES).
+        override = os.environ.get("AEGIS_HOST_BASELINES")
+        if override:
+            try:
+                inst.update(json.loads(pathlib.Path(override).read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                pass
+        return inst
+
+    def update(self, profiles: dict) -> None:
+        """Merge inventory-provided per-host-class profiles over the loaded baselines."""
+        self._data = _merge_profiles(self._data, profiles or {})
 
     def _profile(self, host_class: str | None) -> dict:
         base = self._data.get(_DEFAULT_CLASS, {})
@@ -66,3 +94,10 @@ class HostBaselines:
 
 
 HOST_BASELINES = HostBaselines.load()
+
+
+def feed_inventory_baselines(profiles: dict) -> None:
+    """Inventory-agent hook: merge per-host-class known-good profiles into the live baseline at
+    runtime. ``profiles`` = ``{host_class: {autostart: [[name, path], ...], tcc_allow: [...],
+    ssh_keys: [...]}}`` — the agent's current export. Extends, never replaces."""
+    HOST_BASELINES.update(profiles)
