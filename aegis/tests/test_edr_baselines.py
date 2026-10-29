@@ -70,3 +70,21 @@ def test_run_all_tools_uses_host_class():
         "autostart_entries": [{"name": "nginx.service", "path": "/lib/systemd/system/nginx.service",
                                "source": "persistence_systemd"}]})}
     assert clean["autostart_persistence"].weight == "low"
+
+
+# ---- inventory-agent feed ---------------------------------------------------
+def test_update_extends_profile_additively():
+    from aegis.agents.edr.baselines import HostBaselines, norm_autostart
+    hb = HostBaselines({"linux-web": {"autostart": [["nginx.service", "/lib/systemd/system/nginx.service"]]}})
+    hb.update({"linux-web": {"autostart": [["myapp.service", "/opt/myapp.service"]]}})
+    aset = hb.autostart("linux-web")
+    assert norm_autostart("nginx.service", "/lib/systemd/system/nginx.service") in aset
+    assert norm_autostart("myapp.service", "/opt/myapp.service") in aset  # both kept
+
+
+def test_feed_inventory_baselines_hook(monkeypatch):
+    from aegis.agents.edr import baselines as B
+    fresh = B.HostBaselines({"linux-web": {"autostart": []}})
+    monkeypatch.setattr(B, "HOST_BASELINES", fresh)   # don't mutate the shared singleton
+    B.feed_inventory_baselines({"linux-web": {"ssh_keys": ["SHA256:fed-in-deploy-key"]}})
+    assert "SHA256:fed-in-deploy-key" in B.HOST_BASELINES.ssh_keys("linux-web")
