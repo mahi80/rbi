@@ -105,7 +105,10 @@ _IOC_HASHES = {
     "9b8c1bdc1f3f3e6c9e4b8c1bdc1f3f3e": "Cobalt Strike beacon (sample)",
 }
 _IOC_DOMAINS = {"evil.example.com", "c2.attacker.test"}
-_IOC_IPS = {"203.0.113.66", "198.51.100.99"}
+_IOC_IPS = {"203.0.113.66", "198.51.100.99",
+            # HF/ModelScope model-loader cryptominer campaign (AEGIS-TI-2026-HF-LOADER):
+            # reverse shell, exfil, and wave-1 C2 — catches post-exploitation of a slipped model load.
+            "212.32.253.3", "2.28.9.199", "8.137.187.63"}
 
 
 def ioc_match(file_hash: str | None, dest_domain: str | None, dest_ip: str | None) -> ToolResult:
