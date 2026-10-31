@@ -117,11 +117,12 @@ class SOCOrchestrator:
     ):
         self._primary = primary_llm
         self._voter = voter_llm
-        # Full reviewer panel: the primary voter plus any extra (ideally different
-        # model families). Used by vote_best() when AEGIS_ENSEMBLE_VOTE is on and
-        # there are >=2 live voters; otherwise the single-voter path runs. Kept as
-        # a list so swarm.py re-votes with the same panel.
-        self._voters = [v for v in ([voter_llm] + list(extra_voters or [])) if v is not None]
+        # Extra reviewers (ideally different model families) beyond the primary
+        # voter. The full panel is built live at vote time as [self._voter, *extras]
+        # so a voter swapped in after construction (tests, fault injection) is
+        # honored. vote_best() runs the ensemble only when AEGIS_ENSEMBLE_VOTE is on
+        # and >=2 live voters remain; otherwise the single-voter path runs.
+        self._extra_voters = [v for v in list(extra_voters or []) if v is not None]
         self._perimeter = perimeter
         self._auth = auth
         self._edr = edr
@@ -282,7 +283,7 @@ class SOCOrchestrator:
             # ensemble reviewers concur) keeps confidence and skips forced HITL; any
             # split or dissent caps confidence and routes the irreversible actions to
             # an analyst.
-            v = vote_best(self._voters, chain)
+            v = vote_best([self._voter, *self._extra_voters], chain)
             chain.metadata["vote_concur"] = v.concur
             chain.metadata["vote_reason"] = v.reason
             chain.metadata["vote_tally"] = f"{v.n_concur}/{v.n_voters}"

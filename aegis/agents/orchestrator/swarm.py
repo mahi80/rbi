@@ -322,12 +322,10 @@ class SwarmOrchestrator:
         self._ioc_store = ioc_store
         self._voter = voter if voter is not None else getattr(orchestrator, "_voter", None)
         # Re-vote with the same reviewer panel the orchestrator uses (ensemble when
-        # AEGIS_ENSEMBLE_VOTE is on). An explicitly passed `voter` overrides the panel.
-        if voter is not None:
-            self._voters = [voter]
-        else:
-            self._voters = list(getattr(orchestrator, "_voters", None) or
-                                ([self._voter] if self._voter is not None else []))
+        # AEGIS_ENSEMBLE_VOTE is on). An explicitly passed `voter` overrides the panel;
+        # otherwise inherit the orchestrator's extras. The panel is assembled live at
+        # vote time so a voter swapped in after construction is honored.
+        self._extra_voters = [] if voter is not None else list(getattr(orchestrator, "_extra_voters", None) or [])
         self._pool = ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="aegis-swarm")
         self._lock = threading.Lock()
         self.runs: list[dict] = []
@@ -444,9 +442,10 @@ class SwarmOrchestrator:
             chain.specialist_invocations.extend(f"swarm.{r.worker}" for r in results if r.ok)
             # independent re-vote on the enriched chain
             vote_note = ""
-            if self._voters and added:
+            panel = [v for v in [self._voter, *self._extra_voters] if v is not None]
+            if panel and added:
                 try:
-                    v = vote_best(self._voters, chain)
+                    v = vote_best(panel, chain)
                     vote_note = v.reason
                     if v.final_confidence > chain.confidence:
                         chain.confidence = min(1.0, v.final_confidence)
