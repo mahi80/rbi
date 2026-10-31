@@ -5,6 +5,7 @@ import type { Chain } from "../lib/types";
 import { answerLocally, greeting, SUGGESTED } from "../lib/ask";
 
 type Msg = { role: "you" | "q"; text: string };
+type AutoAsk = { q: string; nonce: number };
 
 /** Agent Q — an original sentinel mark: a Q inside a shield, with a live scanning eye. */
 function QMark({ size = 26 }: { size?: number }) {
@@ -23,19 +24,40 @@ function QMark({ size = 26 }: { size?: number }) {
   );
 }
 
-export default function AskAgentQ({ chain, fixtureMode }: { chain?: Chain; fixtureMode: boolean }) {
-  const [open, setOpen] = useState(false);
+export default function AskAgentQ({
+  chain,
+  fixtureMode,
+  open,
+  onOpenChange,
+  autoAsk,
+}: {
+  chain?: Chain;
+  fixtureMode: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  autoAsk?: AutoAsk;
+}) {
+  const setOpen = (o: boolean) => onOpenChange(o);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const lastAuto = useRef(0);
 
   // seed the conversation with a context-aware greeting the first time it opens
   useEffect(() => {
     if (open && msgs.length === 0) setMsgs([{ role: "q", text: greeting(chain) }]);
     if (open) setTimeout(() => inputRef.current?.focus(), 60);
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // when the console asks a question for the analyst (e.g. "Ask Agent Q why"), send it once
+  useEffect(() => {
+    if (open && autoAsk && autoAsk.nonce > lastAuto.current) {
+      lastAuto.current = autoAsk.nonce;
+      ask(autoAsk.q);
+    }
+  }, [open, autoAsk]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -131,7 +153,7 @@ export default function AskAgentQ({ chain, fixtureMode }: { chain?: Chain; fixtu
 
       <button
         className={`aq-fab ${open ? "on" : ""}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => setOpen(!open)}
         aria-label={open ? "Close Agent Q" : "Ask Agent Q about this detection"}
         title="Ask Agent Q"
       >

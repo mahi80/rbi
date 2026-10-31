@@ -31,8 +31,16 @@ export async function listChains(): Promise<ChainSummary[]> {
 
 export async function getChain(id: string): Promise<Chain | null> {
   if (USE_FIXTURES) return CHAINS.find((c) => c.chain_id === id) ?? CHAINS[0] ?? null;
-  const live = await backend<Chain | null>(`/api/soc/chains/${encodeURIComponent(id)}`, null);
-  return live;
+  // The detail endpoint returns the summary fields at the top level plus the full
+  // stored chain (recommended_actions, investigation, evidence) under `chain`.
+  // Flatten so the UI and Agent Q see one Chain with evidence present.
+  const live = await backend<(Chain & { chain?: Partial<Chain> }) | null>(
+    `/api/soc/chains/${encodeURIComponent(id)}`,
+    null,
+  );
+  if (!live) return null;
+  const { chain: inner, ...top } = live;
+  return { ...top, ...(inner ?? {}) } as Chain;
 }
 
 export async function listApprovals(): Promise<Approval[]> {

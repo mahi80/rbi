@@ -13,6 +13,17 @@
     "completed_at": "2026-10-23T05:42:49Z",
     "note": "A go-http client posing as Chrome reached /api/transfer unblocked; lateral path opening toward the core ledger DB.",
     "integrity_hash": "f2a1c0de4b7788aa",
+    "evidence": [
+      { "source": "perimeter", "signal": "User-Agent claims Chrome 128 but the JA3 TLS fingerprint is Go net/http — the client lied about what it is", "weight": "high" },
+      { "source": "perimeter", "signal": "Unauthenticated POST /api/transfer returned 200 — that endpoint must require a bearer token", "weight": "high" },
+      { "source": "ioc_extract", "signal": "Bearer token presented is not signed by the org IdP (unknown key id) — forged", "weight": "high" },
+      { "source": "intel_enrich", "signal": "Source 203.0.113.77 on 2 threat-intel feeds as a forged-token C2, first seen 6h ago", "weight": "high" },
+      { "source": "blast_radius", "signal": "Lateral path traced edge-waf -> api-gw-01 -> app-ledger-07, one hop from db-core (ledger)", "weight": "high" },
+      { "source": "log_hunt", "signal": "svc-acct-pay authenticated from app-ledger-07 at 05:41Z — that identity has never logged in from that host", "weight": "medium" },
+      { "source": "perimeter", "signal": "Request rate from the source is ~40x the per-client baseline for /api/*", "weight": "medium" },
+      { "source": "intel_enrich", "signal": "Correlated to campaign camp_17 — 2 sibling alerts in 20 min from the same ASN", "weight": "medium" },
+      { "source": "deception_check", "signal": "No honeytoken touched yet — this is exposure-stage; the ledger DB is not confirmed reached", "weight": "low" }
+    ],
     "investigation": {
       "swarm": ["ioc_extract", "intel_enrich", "blast_radius", "log_hunt", "deception_check"],
       "campaign": { "id": "camp_17", "related_alerts": 3 },
@@ -61,6 +72,15 @@
     "completed_at": "2026-10-23T05:38:40Z",
     "note": "Regular beacon with matching JA3 to a known-bad TLS cert; periodic exfil-sized uploads.",
     "integrity_hash": "9b33aa21ce0045fd",
+    "evidence": [
+      { "source": "perimeter", "signal": "Outbound TLS to 203.0.113.9 every 60s +/-3s — beacon-regular, not human traffic", "weight": "high" },
+      { "source": "intel_enrich", "signal": "Destination JA3 hash matches a known Cobalt-Strike-family TLS cert on 3 feeds", "weight": "high" },
+      { "source": "ioc_extract", "signal": "Destination cert is self-signed, issued 9 days ago, matches the known-bad fingerprint", "weight": "high" },
+      { "source": "log_hunt", "signal": "4-6 MB uploads every ~15 min from wks-fin-212, outside business hours — exfil-sized", "weight": "medium" },
+      { "source": "blast_radius", "signal": "wks-fin-212 holds an SMB mount to fileshare-fin (finance crown-jewel), not yet accessed", "weight": "medium" },
+      { "source": "perimeter", "signal": "No matching inbound connection — host-initiated, consistent with an implant beacon", "weight": "medium" },
+      { "source": "intel_enrich", "signal": "Destination ASN previously flagged for bulletproof hosting", "weight": "low" }
+    ],
     "investigation": {
       "swarm": ["ioc_extract", "intel_enrich", "blast_radius", "log_hunt"],
       "blast_radius": {
@@ -103,6 +123,12 @@
     "completed_at": "2026-10-23T05:31:20Z",
     "note": "Many usernames from one source at a moderate rate, blocked — a probe, not yet a compromise.",
     "integrity_hash": "41d7e0b9a1227c6e",
+    "evidence": [
+      { "source": "auth", "signal": "142 distinct usernames tried from 198.51.100.88 in 5 min — credential-stuffing pattern", "weight": "high" },
+      { "source": "auth", "signal": "Every attempt was blocked by the F5 ASM rate rule — 0 successful authentications", "weight": "medium" },
+      { "source": "perimeter", "signal": "Rate is moderate (~0.5/s), below the aggressive-bot threshold — reads as a slow probe", "weight": "low" },
+      { "source": "intel_enrich", "signal": "Source IP is on no threat-intel feed; residential ASN", "weight": "low" }
+    ],
     "investigation": {
       "swarm": ["ioc_extract", "intel_enrich"],
       "blast_radius": {
@@ -134,6 +160,11 @@
     "completed_at": "2026-10-23T05:21:26Z",
     "note": "Odd TLS stack explained by the corporate Zscaler inspection proxy; blocked scanner noise.",
     "integrity_hash": "d0c0ffee11223344",
+    "evidence": [
+      { "source": "perimeter", "signal": "The unusual TLS stack resolves to the corporate Zscaler inspection proxy egress range (10.20.4.0/24)", "weight": "high" },
+      { "source": "ioc_extract", "signal": "The blocked request was a generic /.env scanner probe — 404, no data returned", "weight": "medium" },
+      { "source": "intel_enrich", "signal": "Source is internal and matches a known proxy egress; no external IOC", "weight": "low" }
+    ],
     "investigation": {
       "swarm": ["ioc_extract"],
       "blast_radius": {
