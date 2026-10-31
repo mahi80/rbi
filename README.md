@@ -260,13 +260,9 @@ clients/              sample governed apps
 
 | Need | Read |
 |---|---|
-| AEGIS end to end | [`aegis/README.md`](aegis/README.md) |
-| AEGIS step-by-step status and decisions | [`docs/plans/aegis-production-roadmap.md`](docs/plans/aegis-production-roadmap.md) |
-| AEGIS Smart Brain roadmap (v6 → v10) | [`docs/plans/aegis-brain-roadmap.md`](docs/plans/aegis-brain-roadmap.md) |
+| AEGIS (autonomous SOC) — end to end, roadmap, on-prem deploy, feed wiring | moved to [`mahi80/BlueDefence`](https://github.com/mahi80/BlueDefence) |
 | Platform, SDK and scale roadmap | [`docs/roadmap.md`](docs/roadmap.md) |
 | Operating the hosted system | [`docs/operations.md`](docs/operations.md) |
-| Connecting AEGIS to a bank (on-prem) | [`docs/deploy/onprem-bank.md`](docs/deploy/onprem-bank.md) |
-| Wiring real feeds into AEGIS (NDR, WAF, API-gw, EDR, estate map) | [`docs/runbooks/wiring-feeds.md`](docs/runbooks/wiring-feeds.md) |
 | Current deploy state / session handoff | [`NEXT_SESSION.md`](NEXT_SESSION.md) |
 | SDK reference | [`acp-sdk/README.md`](acp-sdk/README.md) |
 | RBI FREE-AI mapping | [`docs/rbi-free-ai-conformance.md`](docs/rbi-free-ai-conformance.md) |
