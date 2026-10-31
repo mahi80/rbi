@@ -2,7 +2,7 @@
 
 A self-contained twin of "one slice of a bank's stack" so every claim in the CISO
 assessment can be shown without a bank. Proof plan (scenario ↔ claim):
-[`docs/plans/aegis-sandbox-proof-plan.md`](../../../docs/plans/aegis-sandbox-proof-plan.md).
+the AEGIS sandbox proof plan in [`mahi80/BlueDefence`](https://github.com/mahi80/BlueDefence) (`docs/plans/aegis-sandbox-proof-plan.md`).
 
 **What it builds:** a dedicated resource group (`rg-aegis-sandbox`) with a VNet; Log Analytics
 + **Microsoft Sentinel** (the alert hub); **Front Door Standard + WAF** in front of an OWASP

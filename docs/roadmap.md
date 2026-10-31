@@ -1,7 +1,7 @@
 # ACP roadmap — platform, SDK and scale
 
-Moved out of the root README. AEGIS (the SOC) has its own step-by-step roadmap and decision log in
-`docs/plans/aegis-production-roadmap.md`; the current deploy state is in `NEXT_SESSION.md`.
+Moved out of the root README. AEGIS (the SOC) now lives in `mahi80/BlueDefence`, with its own
+step-by-step roadmap and decision log there; the current deploy state is in `NEXT_SESSION.md`.
 
 ## Platform
 

@@ -184,7 +184,7 @@ which stay here as the contract between the two repos. See the BlueDefence READM
 architecture, how to run it, and its roadmap.
 
 Everything about AEGIS — the five-minute offline run, the sandbox that mirrors bank onboarding,
-connecting a bank, every gate and setting: **[`aegis/README.md`](aegis/README.md)**.
+connecting a bank, every gate and setting — is in **[`mahi80/BlueDefence`](https://github.com/mahi80/BlueDefence)**.
 
 ---
 
@@ -245,10 +245,9 @@ The hosted instance (dashboard, license server, demo) and how to operate it:
 acp-sdk/              Python SDK: 37 controls, 9 framework adapters, scanner, apply, IaC scanners
 acp-dashboard/        FastAPI backend + React 19 frontend; alembic migrations; Q (rogue detectors, chat)
 acp-license-server/   license issuance (RSA-4096) — not shipped to customers
-aegis/                AEGIS / Agent Q SOC — see aegis/README.md
-soc-console/          Next.js + D3 analyst console (blast-radius map, HITL, Agent Q) over the dashboard API
 acp-evolve/           genetic-algorithm evolution of detector thresholds
-scripts/              integration verifier, deploy check, demo agent; SOC live demo (soc_live, demo_target) + edge shim (aegis_edge)
+scripts/              integration verifier, deploy check, demo agent
+                      (AEGIS / Agent Q SOC + its console moved to mahi80/BlueDefence)
 deploy/, charts/, infra/   Compose, Helm, Terraform, per-cloud templates, air-gapped bundle, DR
 docs/                 architecture, conformance, deployment, operations, roadmaps, plans
 clients/              sample governed apps
