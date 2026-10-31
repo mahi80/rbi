@@ -83,15 +83,6 @@ export default function HitlPanel({
         </div>
       </div>
       <div className="panel-body">
-        <div className="why">
-          <div className="k">Why AEGIS escalated</div>
-          <div className="v">
-            Verdict <b className={`v-${chain.verdict}`}>{chain.verdict}</b> at {Math.round(chain.confidence * 100)}% ·{" "}
-            {chain.specialists.join(", ") || "orchestrator"} · {chain.evidence_count} pieces of evidence
-            {chain.governance_blocked ? " · governance-blocked" : ""}.
-          </div>
-        </div>
-
         {actions.length === 0 && <div className="empty">No recommended actions on this chain.</div>}
 
         {actions.map((a) => {

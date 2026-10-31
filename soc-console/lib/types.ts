@@ -11,6 +11,17 @@ export interface RecommendedAction {
   reasoning?: string;
 }
 
+// One signal the swarm recorded on the chain. Mirrors the backend EvidenceItem
+// (aegis.agents.shared.evidence_chain.EvidenceItem): source, human-readable signal,
+// weight. This is what Agent Q cites when an analyst asks "why?".
+export type Weight = "low" | "medium" | "high";
+export interface EvidenceItem {
+  source: string; // which specialist/worker observed it (e.g. perimeter, intel_enrich)
+  signal: string; // the finding, in plain language
+  weight: Weight;
+  raw_data?: Record<string, unknown>;
+}
+
 // One asset in the blast radius the swarm mapped.
 export interface BlastNode {
   id: string;
@@ -70,6 +81,7 @@ export interface ChainSummary {
 export interface Chain extends ChainSummary {
   investigation?: Investigation;
   recommended_actions: RecommendedAction[];
+  evidence?: EvidenceItem[]; // the signals behind the verdict — what Agent Q cites
   integrity_hash: string;
 }
 

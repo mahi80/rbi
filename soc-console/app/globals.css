@@ -1,28 +1,28 @@
 :root {
-  /* base — deep navy, not tinted-black */
-  --bg: #0b1220;
-  --bg-2: #0e1729;
-  --surface: #121c33;
-  --surface-2: #17233f;
-  --line: #243350;
-  --line-soft: #1b2740;
-  --ink: #e6ecf8;
-  --ink-muted: #8695b5;
-  --ink-faint: #5b6a8c;
+  /* base — light, clean, high-contrast on white */
+  --bg: #f4f6fb;        /* page */
+  --bg-2: #ffffff;      /* rails / panels */
+  --surface: #ffffff;   /* cards */
+  --surface-2: #eef1f7; /* insets, hollow nodes, pressed */
+  --line: #d6deea;
+  --line-soft: #e8ecf4;
+  --ink: #111a2e;
+  --ink-muted: #4a5878;
+  --ink-faint: #8591aa;
 
-  /* verdict semantics — color carries meaning, used everywhere */
-  --v-malicious: #ff5d73;
-  --v-suspicious: #ffb64d;
-  --v-benign: #35d6a4;
-  --v-uncertain: #7e8cab;
-  --swarm: #49b6ff; /* AEGIS / agent */
-  --crit: #f5c451; /* crown-jewel ring */
+  /* verdict semantics — color carries meaning, chosen to read on white */
+  --v-malicious: #d92d4b;
+  --v-suspicious: #c2410c;
+  --v-benign: #0f9d6b;
+  --v-uncertain: #64748b;
+  --swarm: #2563eb; /* AEGIS / agent */
+  --crit: #c08a00; /* crown-jewel ring */
 
   --radius: 10px;
   --radius-sm: 7px;
   --sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "SF Mono", monospace;
-  --shadow: 0 18px 40px -22px rgba(0, 0, 0, 0.8);
+  --shadow: 0 16px 40px -24px rgba(16, 24, 48, 0.30);
 }
 
 * { box-sizing: border-box; }
@@ -30,7 +30,7 @@ html, body { height: 100%; }
 body {
   margin: 0;
   background:
-    radial-gradient(1100px 620px at 72% -8%, rgba(73, 182, 255, 0.07), transparent 60%),
+    radial-gradient(1100px 620px at 72% -8%, rgba(37, 99, 235, 0.06), transparent 60%),
     var(--bg);
   color: var(--ink);
   font-family: var(--sans);
@@ -73,13 +73,22 @@ button { font-family: inherit; }
 
 .cols {
   display: grid;
-  grid-template-columns: 290px minmax(0, 1fr) 360px;
+  grid-template-columns: 290px minmax(0, 1fr) 430px;
   min-height: 0;
 }
-.rail, .panel { min-height: 0; overflow: auto; background: var(--bg-2); }
-.rail { border-right: 1px solid var(--line); }
-.panel { border-left: 1px solid var(--line); }
-.stage { position: relative; min-width: 0; min-height: 0; }
+.rail { min-height: 0; overflow: auto; background: var(--bg-2); border-right: 1px solid var(--line); }
+
+/* center column = the decision (the hero) */
+.decide { min-height: 0; overflow: auto; background: var(--bg); padding: 16px 18px 26px; display: flex; flex-direction: column; gap: 14px; }
+.decide > * { flex: none; } /* keep natural height; the column scrolls, children never shrink to fit */
+.decide .panel { background: transparent; min-width: 0; }
+
+/* right column = the calm attack-path map (a supporting glance, not the centerpiece) */
+.map-rail { min-height: 0; overflow: hidden; background: var(--bg-2); border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+.map-rail-head { padding: 13px 16px 10px; border-bottom: 1px solid var(--line-soft); }
+.map-rail-head h2 { font-size: 13px; font-weight: 600; }
+.map-rail-head .sub { color: var(--ink-faint); font-size: 11.5px; margin-top: 2px; }
+.map-box { position: relative; flex: 1; min-height: 280px; padding: 8px; }
 
 /* ---- incident rail ---- */
 .rail-head, .panel-head {
@@ -105,53 +114,64 @@ button { font-family: inherit; }
 .incident .conf { font-family: var(--mono); font-size: 12px; color: var(--ink-muted); }
 .incident .acts { color: var(--ink-faint); font-size: 11px; margin-top: 4px; }
 
-/* ---- stage (map) ---- */
-.stage-grid {
-  position: absolute; inset: 0;
-  background-image: linear-gradient(var(--line-soft) 1px, transparent 1px), linear-gradient(90deg, var(--line-soft) 1px, transparent 1px);
-  background-size: 34px 34px; opacity: 0.25; pointer-events: none;
-  mask-image: radial-gradient(70% 70% at 50% 45%, #000 55%, transparent 100%);
-}
-.stage-head { position: absolute; top: 14px; left: 18px; right: 18px; z-index: 2; pointer-events: none; }
-.stage-head h1 { font-size: 15px; font-weight: 600; }
-.triage-badge { margin-left: 10px; font-size: 10.5px; font-weight: 600; letter-spacing: .04em;
-  color: var(--swarm); border: 1px solid rgba(73, 182, 255, .45); background: rgba(73, 182, 255, .1);
-  border-radius: 999px; padding: 2px 9px; vertical-align: middle; white-space: nowrap; }
-.stage-head .note { color: var(--ink-muted); font-size: 12.5px; margin-top: 3px; max-width: 60ch; }
-.stage svg { width: 100%; height: 100%; display: block; }
-.legend {
-  position: absolute; bottom: 14px; left: 18px; z-index: 2;
-  display: flex; flex-wrap: wrap; gap: 6px 14px; max-width: 70%;
-  color: var(--ink-muted); font-size: 11.5px; pointer-events: none;
-}
+/* ---- incident banner: the decision-first hero header ---- */
+.incident-banner { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: 14px 16px; box-shadow: var(--shadow); }
+.banner-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.vpill { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 4px 12px; border-radius: 999px; color: #fff; }
+.vpill.v-malicious { background: var(--v-malicious); }
+.vpill.v-suspicious { background: var(--v-suspicious); }
+.vpill.v-benign { background: var(--v-benign); }
+.vpill.v-uncertain { background: var(--v-uncertain); }
+.banner-src { font-size: 16px; font-weight: 600; }
+.triage-badge { font-size: 10.5px; font-weight: 600; letter-spacing: .04em;
+  color: var(--swarm); border: 1px solid rgba(37, 99, 235, .4); background: rgba(37, 99, 235, .09);
+  border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+.banner-conf { margin-left: auto; display: flex; align-items: center; gap: 9px; }
+.confmeter { width: 120px; height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.confmeter > i { display: block; height: 100%; border-radius: 999px; }
+.confval { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+.banner-why { color: var(--ink-muted); font-size: 13px; margin-top: 9px; line-height: 1.5; }
+.banner-why b { color: var(--ink); }
+
+/* ---- evidence: why Agent Q reached this verdict ---- */
+.evidence { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+.evidence-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 14px; border-bottom: 1px solid var(--line-soft); }
+.evidence-head h3 { font-size: 13px; font-weight: 600; }
+.evidence-head .sub { color: var(--ink-faint); font-size: 11.5px; margin-top: 1px; }
+.ask-q { font-family: inherit; font-size: 12px; color: var(--swarm); background: rgba(37, 99, 235, .08);
+  border: 1px solid rgba(37, 99, 235, .3); border-radius: 999px; padding: 6px 12px; cursor: pointer; white-space: nowrap; }
+.ask-q:hover { background: rgba(37, 99, 235, .15); }
+.ev-item { display: grid; grid-template-columns: 58px 1fr; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line-soft); align-items: start; }
+.ev-item:first-child { border-top: 0; }
+.ev-w { font-size: 9.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; text-align: center; padding: 3px 0; border-radius: 6px; }
+.ev-w.high { color: #fff; background: var(--v-malicious); }
+.ev-w.medium { color: #fff; background: var(--v-suspicious); }
+.ev-w.low { color: var(--ink-muted); background: var(--surface-2); }
+.ev-sig { font-size: 13px; line-height: 1.45; }
+.ev-src { color: var(--ink-faint); font-size: 11px; font-family: var(--mono); margin-top: 2px; }
+.ev-empty { padding: 14px; color: var(--ink-faint); font-size: 12.5px; }
+
+/* ---- attack-path map: calm, deterministic, no physics ---- */
+.pathmap { width: 100%; height: 100%; display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 10px 16px; border-top: 1px solid var(--line-soft); color: var(--ink-muted); font-size: 11.5px; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
-.legend i.ring { background: transparent; border: 2px solid var(--crit); }
-.legend i.cut { width: 16px; height: 0; border-top: 2px dashed var(--v-malicious); border-radius: 0; }
+.legend i.reached { background: var(--v-malicious); }
+.legend i.ring { background: transparent; border: 2px solid var(--crit); border-radius: 50%; }
+.legend i.cut { width: 16px; height: 0; border-top: 2px dashed var(--v-benign); border-radius: 0; }
 
-/* graph marks */
-.link { stroke: var(--line); stroke-width: 1.4; }
-.link.attack, .link.lateral, .link.exfil { stroke: var(--v-malicious); stroke-opacity: 0.55; }
-.link.swarm { stroke: var(--swarm); stroke-opacity: 0.5; stroke-dasharray: 2 4; }
-.link.flow { stroke-dasharray: 5 7; animation: march 1.1s linear infinite; }
-.link.choke { stroke: var(--v-malicious); stroke-width: 2.4; stroke-dasharray: 7 6; stroke-opacity: 0.95; }
-.node circle { stroke: var(--bg); stroke-width: 2; }
-.node.reached circle { filter: drop-shadow(0 0 7px currentColor); }
-.node.crit .ring { fill: none; stroke: var(--crit); stroke-width: 2; }
-.node .glyph { fill: var(--bg); font-size: 11px; font-weight: 700; }
-.node text.lbl { fill: var(--ink); font-size: 11.5px; font-family: var(--mono); }
-.node .shield { fill: var(--swarm); }
-.node { cursor: pointer; }
-.node[aria-selected="true"] circle { stroke: var(--ink); }
-
-.tooltip {
-  position: absolute; z-index: 5; pointer-events: none; max-width: 240px;
-  padding: 8px 10px; border-radius: var(--radius-sm);
-  background: rgba(8, 13, 24, 0.96); border: 1px solid var(--line);
-  box-shadow: var(--shadow); font-size: 12px;
-}
-.tooltip .t-name { font-family: var(--mono); font-weight: 600; }
-.tooltip .t-row { color: var(--ink-muted); margin-top: 2px; }
+.pm-link { stroke: var(--v-malicious); stroke-opacity: .5; stroke-width: 1.6; }
+.pm-link.seed { stroke: var(--ink-faint); stroke-opacity: .5; stroke-width: 1.2; stroke-dasharray: 2 4; }
+.pm-link.cut { stroke: var(--v-benign); stroke-width: 2.6; stroke-dasharray: 7 6; stroke-opacity: .95; }
+.pm-node .dot { stroke-width: 2.2; }
+.pm-node.reached .dot { filter: drop-shadow(0 1px 2px rgba(16, 24, 48, .22)); }
+.pm-node .ring { fill: none; stroke: var(--crit); stroke-width: 2.4; }
+.pm-node .glyph { fill: var(--ink); font-size: 10.5px; font-weight: 700; font-family: var(--sans); }
+.pm-node.filled .glyph { fill: #fff; }
+.pm-node .lbl { fill: var(--ink); font-size: 11px; font-family: var(--mono); }
+.pm-node .shield { fill: var(--swarm); stroke: var(--bg-2); stroke-width: 1.5; }
+.pm-node.act { cursor: pointer; }
+.pm-node.act:hover .dot { stroke: var(--swarm); }
 
 /* ---- HITL panel ---- */
 .panel-body { padding: 14px 16px 22px; display: flex; flex-direction: column; gap: 12px; }
@@ -170,7 +190,7 @@ button { font-family: inherit; }
 .action-card .reason { color: var(--ink-muted); font-size: 12.5px; margin-top: 7px; }
 .action-card .foot { display: flex; align-items: center; justify-content: space-between; margin-top: 11px; gap: 8px; }
 .action-card .conf { font-family: var(--mono); font-size: 12px; color: var(--ink-muted); }
-.hitl-tag { font-size: 10.5px; color: var(--crit); border: 1px solid rgba(245, 196, 81, 0.4); padding: 2px 7px; border-radius: 999px; }
+.hitl-tag { font-size: 10.5px; color: #92600a; border: 1px solid rgba(192, 138, 0, 0.45); background: rgba(192, 138, 0, 0.08); padding: 2px 7px; border-radius: 999px; }
 .btns { display: flex; gap: 8px; }
 .btn {
   border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
@@ -178,10 +198,10 @@ button { font-family: inherit; }
   transition: border-color 0.12s, background 0.12s;
 }
 .btn:hover { border-color: var(--ink-faint); }
-.btn-approve { border-color: rgba(53, 214, 164, 0.5); color: #bdf6e2; background: rgba(53, 214, 164, 0.1); }
-.btn-approve:hover { background: rgba(53, 214, 164, 0.18); }
-.btn-reject { border-color: rgba(255, 93, 115, 0.45); color: #ffc6cf; background: rgba(255, 93, 115, 0.09); }
-.btn-reject:hover { background: rgba(255, 93, 115, 0.16); }
+.btn-approve { border-color: rgba(15, 157, 107, 0.5); color: #0a6b49; background: rgba(15, 157, 107, 0.1); }
+.btn-approve:hover { background: rgba(15, 157, 107, 0.18); }
+.btn-reject { border-color: rgba(217, 45, 75, 0.45); color: #a4142f; background: rgba(217, 45, 75, 0.08); }
+.btn-reject:hover { background: rgba(217, 45, 75, 0.15); }
 .decided { font-size: 12px; color: var(--ink-muted); }
 .decided b { color: var(--v-benign); font-weight: 600; }
 .decided.rej b { color: var(--v-malicious); }
@@ -224,7 +244,9 @@ button { font-family: inherit; }
 @media (max-width: 1040px) {
   .cols { grid-template-columns: 1fr; grid-auto-rows: minmax(260px, auto); overflow: auto; }
   .app { grid-template-rows: 56px 1fr auto; height: auto; min-height: 100dvh; }
-  .rail, .panel { border: 0; border-bottom: 1px solid var(--line); }
+  .rail, .map-rail { border: 0; border-bottom: 1px solid var(--line); }
+  .decide { overflow: visible; }
+  .map-box { min-height: 320px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .link.flow { animation: none; stroke-dasharray: 5 7; }

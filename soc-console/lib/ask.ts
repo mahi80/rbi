@@ -4,18 +4,37 @@
 // question can be forwarded to the real LLM-backed Q (see app/api/ask/route.ts); this is both the
 // offline answerer and that route's fallback.
 
-import type { Chain, BlastNode } from "./types";
+import type { Chain, BlastNode, EvidenceItem } from "./types";
 
 export const SUGGESTED = [
-  "Why did you flag this?",
+  "Why is this suspicious?",
+  "Show me the evidence",
   "What's at risk?",
   "What should I do?",
   "How confident are you?",
-  "Who investigated it?",
 ] as const;
 
 const pct = (n: number) => `${Math.round((n ?? 0) * 100)}%`;
 const list = (xs: string[]) => (xs.length ? xs.join(", ") : "none");
+const WEIGHT_RANK: Record<string, number> = { high: 3, medium: 2, low: 1 };
+
+/** The concrete signals behind the verdict — strongest first. This is what an
+ *  analyst means by "why do you think so?": show the evidence, not a summary. */
+function evidence(chain: Chain): string {
+  const items = [...(chain.evidence ?? [])].sort(
+    (a, b) => (WEIGHT_RANK[b.weight] ?? 0) - (WEIGHT_RANK[a.weight] ?? 0),
+  );
+  if (!items.length) {
+    return `I recorded ${chain.evidence_count} piece${chain.evidence_count === 1 ? "" : "s"} of evidence for this ${chain.verdict} verdict${chain.note ? `: ${chain.note}` : "."} The detailed signals aren't attached to this chain copy — open the evidence chain (${chain.integrity_hash?.slice(0, 12) || "n/a"}…) for the full list.`;
+  }
+  const lead = `Here's what led me to call ${chain.source} ${chain.verdict} (${pct(chain.confidence)} confidence) — ${items.length} signal${items.length === 1 ? "" : "s"}, strongest first:`;
+  const lines = items.map((e) => `  • [${e.weight}] ${e.signal} (${e.source})`);
+  const strong = items.filter((e) => e.weight === "high").length;
+  const tail = strong
+    ? `\nThe ${strong} high-weight signal${strong === 1 ? "" : "s"} are the ones carrying the verdict; the rest corroborate.`
+    : `\nNothing here is high-weight on its own — that's why the verdict is ${chain.verdict} and not confirmed-malicious, and why the stronger actions still want your sign-off.`;
+  return `${lead}\n${lines.join("\n")}${tail}`;
+}
 
 function blast(chain: Chain): string {
   const inv = chain.investigation;
@@ -65,10 +84,10 @@ function whoInvestigated(chain: Chain): string {
 }
 
 function why(chain: Chain): string {
-  let s = `I flagged ${chain.source} as ${chain.verdict} at ${pct(chain.confidence)} confidence.`;
-  if (chain.note) s += ` ${chain.note}`;
-  s += ` ${chain.specialists?.length ? chain.specialists.join(", ") : "The orchestrator"} investigated across ${chain.evidence_count} piece${chain.evidence_count === 1 ? "" : "s"} of evidence.`;
-  if (chain.governance_blocked) s += " Note: ACP governance blocked at least one proposed action — it's recorded in the audit chain.";
+  // "Why?" means show the evidence — lead with the one-line reason, then the signals.
+  const headline = chain.note ? `${chain.note}\n` : "";
+  let s = `${headline}${evidence(chain)}`;
+  if (chain.governance_blocked) s += "\nNote: ACP governance blocked at least one proposed action — it's recorded in the audit chain.";
   return s;
 }
 
@@ -92,8 +111,7 @@ const RULES: Array<[RegExp, (c: Chain) => string]> = [
     : "No governance block on this chain — every proposed action passed the ACP controls."],
   [/\b(audit|integrity|hash|tamper|proof|evidence chain)\b/i, (c) =>
     `This detection is an immutable evidence chain (integrity hash ${c.integrity_hash?.slice(0, 12) || "n/a"}…). Every reasoning step, signal and proposed action is hash-linked, so it can't be altered after the fact.`],
-  [/\b(evidence|signal|indicator|ioc)\b/i, (c) =>
-    `${c.evidence_count} piece${c.evidence_count === 1 ? "" : "s"} of evidence back this verdict${c.note ? `: ${c.note}` : "."} Ask "what's at risk?" to see where the swarm traced it.`],
+  [/\b(evidence|signal|indicator|ioc|proof|why.*(suspicious|malicious|flag)|basis|how do you know|justif)\b/i, evidence],
   [/\b(campaign|related|other alert|coordinat)\b/i, (c) => {
     const cm = c.investigation?.campaign;
     return cm?.related_alerts

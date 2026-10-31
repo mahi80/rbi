@@ -1,12 +1,23 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import * as d3 from "d3";
+import { useMemo } from "react";
 import type { Chain, GraphNode, RecommendedAction } from "../lib/types";
 import { chainToGraph } from "../lib/graph";
 
-type SimNode = GraphNode & d3.SimulationNodeDatum;
-type SimLink = d3.SimulationLinkDatum<SimNode> & { kind?: string; choke?: boolean };
+/**
+ * Calm attack-path map (decision-first redesign).
+ *
+ * The old view was a D3 force-directed graph: nodes drifted, you had to drag them
+ * to read labels, and the swarm fan-out animated in. Great demo, hard to read under
+ * pressure. This replaces it with a deterministic left→right layered layout computed
+ * once — seed on the left, then each hop of the attack, crown-jewel assets ringed on
+ * the right. The min-cut "isolate plan" edges are drawn as a distinct dashed cut, and
+ * any asset AEGIS proposes a containment action on is badged and clickable to jump to
+ * that action in the decision panel. No physics, nothing to drag, no animation.
+ *
+ * Pure SVG — no d3. Swarm/worker nodes are intentionally dropped here; this map is the
+ * attack path an analyst reasons about, not the orchestrator's internal fan-out.
+ */
 
 const VCOLOR: Record<string, string> = {
   malicious: "var(--v-malicious)",
@@ -14,176 +25,168 @@ const VCOLOR: Record<string, string> = {
   benign: "var(--v-benign)",
   uncertain: "var(--v-uncertain)",
 };
-const GLYPH: Record<string, string> = { alert: "!", host: "H", service: "S", identity: "ID", data: "DB", worker: "" };
+const GLYPH: Record<string, string> = { alert: "!", host: "H", service: "S", identity: "ID", data: "DB" };
 
 function nodeColor(n: GraphNode): string {
-  if (n.kind === "worker") return "var(--swarm)";
   return VCOLOR[n.verdict ?? "uncertain"] ?? "var(--v-uncertain)";
 }
 function nodeRadius(n: GraphNode): number {
-  if (n.kind === "alert") return 19;
-  if (n.kind === "worker") return n.id === "__aegis" ? 15 : 9;
-  return (n.critical ? 17 : 13);
+  if (n.kind === "alert") return 18;
+  return n.critical ? 16 : 12;
+}
+
+type Placed = GraphNode & { x: number; y: number; hop: number };
+
+// Geometry (SVG user units; the <svg> scales to its container via viewBox).
+const MARGIN_X = 70;
+const MARGIN_Y = 44;
+const COL_GAP = 168;
+const ROW_GAP = 92;
+
+/** Assign each asset a hop (column) by walking the attack edges forward from the
+ *  roots (nodes nothing points at), then fill any stragglers undirected. Deterministic. */
+function layout(chain: Chain): { placed: Placed[]; edges: { a: Placed; b: Placed; choke: boolean; implicit: boolean }[]; cols: number; w: number; h: number } {
+  const graph = chainToGraph(chain);
+  const assets = graph.nodes.filter((n) => n.kind !== "worker");
+  const assetIds = new Set(assets.map((n) => n.id));
+  const alert = assets.find((n) => n.kind === "alert");
+  const flow = graph.edges.filter(
+    (e) => e.kind !== "swarm" && e.source !== e.target && assetIds.has(e.source) && assetIds.has(e.target),
+  );
+
+  const fwd = new Map<string, string[]>();
+  const undirected = new Map<string, string[]>();
+  const indeg = new Map<string, number>();
+  for (const n of assets) {
+    fwd.set(n.id, []);
+    undirected.set(n.id, []);
+    indeg.set(n.id, 0);
+  }
+  for (const e of flow) {
+    fwd.get(e.source)!.push(e.target);
+    undirected.get(e.source)!.push(e.target);
+    undirected.get(e.target)!.push(e.source);
+    indeg.set(e.target, (indeg.get(e.target) ?? 0) + 1);
+  }
+
+  // roots = asset nodes nothing points at (excluding the alert marker)
+  const roots = assets.filter((n) => n.kind !== "alert" && (indeg.get(n.id) ?? 0) === 0).map((n) => n.id);
+  const hop = new Map<string, number>();
+  const q: string[] = [];
+  for (const r of roots.length ? roots : assets.filter((n) => n.kind !== "alert").map((n) => n.id)) {
+    hop.set(r, 1);
+    q.push(r);
+  }
+  while (q.length) {
+    const id = q.shift()!;
+    for (const nx of fwd.get(id) ?? []) {
+      if (!hop.has(nx)) {
+        hop.set(nx, (hop.get(id) ?? 1) + 1);
+        q.push(nx);
+      }
+    }
+  }
+  // stragglers (no forward path reached them) — place undirected-adjacent, else hop 1
+  for (const n of assets) {
+    if (n.kind === "alert" || hop.has(n.id)) continue;
+    const near = (undirected.get(n.id) ?? []).map((x) => hop.get(x)).filter((v): v is number => v != null);
+    hop.set(n.id, near.length ? Math.max(...near) + 1 : 1);
+  }
+  if (alert) hop.set(alert.id, 0);
+
+  // group by column, place rows evenly
+  const byCol = new Map<number, GraphNode[]>();
+  for (const n of assets) {
+    const h = hop.get(n.id) ?? 1;
+    byCol.set(h, [...(byCol.get(h) ?? []), n]);
+  }
+  const cols = Math.max(...byCol.keys(), 0) + 1;
+  const maxRows = Math.max(...[...byCol.values()].map((c) => c.length), 1);
+  const w = MARGIN_X * 2 + (cols - 1) * COL_GAP;
+  const h = MARGIN_Y * 2 + (maxRows - 1) * ROW_GAP + 40;
+
+  const pos = new Map<string, Placed>();
+  for (const [c, group] of byCol) {
+    group.forEach((n, i) => {
+      const x = MARGIN_X + c * COL_GAP;
+      const y = MARGIN_Y + (group.length === 1 ? (maxRows - 1) * ROW_GAP * 0.5 : i * ((maxRows - 1) * ROW_GAP) / Math.max(1, group.length - 1));
+      pos.set(n.id, { ...n, x, y, hop: c });
+    });
+  }
+
+  const edges = flow
+    .map((e) => ({ a: pos.get(e.source)!, b: pos.get(e.target)!, choke: !!e.choke, implicit: false }))
+    .filter((e) => e.a && e.b);
+  // link the seed to the attack roots so the path reads from one origin
+  if (alert) {
+    const seed = pos.get(alert.id)!;
+    for (const r of roots) {
+      const rp = pos.get(r);
+      if (rp) edges.push({ a: seed, b: rp, choke: false, implicit: true });
+    }
+  }
+  return { placed: [...pos.values()], edges, cols, w, h };
 }
 
 export default function BlastGraph({ chain, onSelectAction }: { chain: Chain; onSelectAction?: (a: RecommendedAction, nodeId: string) => void }) {
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const [tip, setTip] = useState<{ x: number; y: number; n: GraphNode } | null>(null);
-  const graph = useMemo(() => chainToGraph(chain), [chain]);
-  const reduceMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-
-  useEffect(() => {
-    const svgEl = svgRef.current;
-    const wrap = wrapRef.current;
-    if (!svgEl || !wrap) return;
-
-    const nodes: SimNode[] = graph.nodes.map((n) => ({ ...n }));
-    const byId = new Map(nodes.map((n) => [n.id, n]));
-    const links: SimLink[] = graph.edges
-      .filter((e) => byId.has(e.source) && byId.has(e.target))
-      .map((e) => ({ source: e.source, target: e.target, kind: e.kind, choke: e.choke }));
-
-    const svg = d3.select(svgEl);
-    svg.selectAll("*").remove();
-    const root = svg.append("g");
-    const linkSel = root.append("g").attr("class", "links");
-    const nodeSel = root.append("g").attr("class", "nodes");
-
-    const reachedFlow = (l: SimLink) => (l.kind === "attack" || l.kind === "lateral" || l.kind === "exfil");
-    const link = linkSel
-      .selectAll("line")
-      .data(links)
-      .join("line")
-      .attr("class", (l) => `link ${l.kind ?? ""} ${l.choke ? "choke" : ""} ${!l.choke && !reduceMotion && reachedFlow(l) ? "flow" : ""}`);
-
-    const g = nodeSel
-      .selectAll<SVGGElement, SimNode>("g.node")
-      .data(nodes, (d) => d.id)
-      .join("g")
-      .attr("class", (d) => `node${d.reached ? " reached" : ""}${d.critical ? " crit" : ""}`)
-      .attr("tabindex", 0)
-      .style("color", (d) => nodeColor(d))
-      .on("click", (_e, d) => {
-        if (d.action && onSelectAction) onSelectAction(d.action, d.id);
-      })
-      .on("mousemove", (e, d) => {
-        const r = wrap.getBoundingClientRect();
-        setTip({ x: e.clientX - r.left + 12, y: e.clientY - r.top + 12, n: d });
-      })
-      .on("mouseleave", () => setTip(null));
-
-    g.filter((d) => !!d.critical).append("circle").attr("class", "ring").attr("r", (d) => nodeRadius(d) + 5);
-    g.append("circle").attr("r", (d) => nodeRadius(d)).attr("fill", (d) => nodeColor(d));
-    g.append("text")
-      .attr("class", "glyph")
-      .attr("text-anchor", "middle")
-      .attr("dy", "0.34em")
-      .text((d) => GLYPH[d.kind] ?? "");
-    // containment-action shield badge
-    g.filter((d) => !!d.action)
-      .append("circle")
-      .attr("class", "shield")
-      .attr("r", 5)
-      .attr("cx", (d) => nodeRadius(d) - 2)
-      .attr("cy", (d) => -nodeRadius(d) + 2);
-    g.append("text")
-      .attr("class", "lbl")
-      .attr("text-anchor", "middle")
-      .attr("dy", (d) => nodeRadius(d) + 14)
-      .text((d) => (d.kind === "worker" && d.id === "__aegis" ? "AEGIS" : d.label));
-
-    // one orchestrated motion: swarm workers scale in, staggered
-    if (!reduceMotion) {
-      g.filter((d) => d.kind === "worker" && d.id !== "__aegis")
-        .attr("opacity", 0)
-        .transition()
-        .delay((_d, i) => 120 * i)
-        .duration(420)
-        .attr("opacity", 1);
-    }
-
-    const sim = d3
-      .forceSimulation<SimNode>(nodes)
-      .force(
-        "link",
-        d3
-          .forceLink<SimNode, SimLink>(links)
-          .id((d) => d.id)
-          .distance((l) => (l.kind === "swarm" ? 58 : 108))
-          .strength((l) => (l.kind === "swarm" ? 0.6 : 0.35)),
-      )
-      .force("charge", d3.forceManyBody().strength(-260))
-      .force("collide", d3.forceCollide<SimNode>().radius((d) => nodeRadius(d) + 14))
-      .force("x", d3.forceX<SimNode>().strength(0.05))
-      .force("y", d3.forceY<SimNode>().strength(0.07));
-
-    const fit = () => {
-      const w = wrap.clientWidth || 800;
-      const h = wrap.clientHeight || 600;
-      svg.attr("viewBox", `0 0 ${w} ${h}`);
-      sim.force("center", d3.forceCenter(w / 2, h / 2));
-      const alert = byId.get("__alert");
-      if (alert) {
-        alert.fx = w * 0.16;
-        alert.fy = h * 0.5;
-      }
-      sim.alpha(0.9).restart();
-    };
-    fit();
-    const ro = new ResizeObserver(fit);
-    ro.observe(wrap);
-
-    sim.on("tick", () => {
-      link
-        .attr("x1", (l) => (l.source as SimNode).x ?? 0)
-        .attr("y1", (l) => (l.source as SimNode).y ?? 0)
-        .attr("x2", (l) => (l.target as SimNode).x ?? 0)
-        .attr("y2", (l) => (l.target as SimNode).y ?? 0);
-      g.attr("transform", (d) => `translate(${d.x ?? 0},${d.y ?? 0})`);
-    });
-
-    const drag = d3
-      .drag<SVGGElement, SimNode>()
-      .on("start", (e, d) => {
-        if (!e.active) sim.alphaTarget(0.25).restart();
-        d.fx = d.x;
-        d.fy = d.y;
-      })
-      .on("drag", (e, d) => {
-        d.fx = e.x;
-        d.fy = e.y;
-      })
-      .on("end", (e, d) => {
-        if (!e.active) sim.alphaTarget(0);
-        if (d.id !== "__alert") {
-          d.fx = null;
-          d.fy = null;
-        }
-      });
-    g.call(drag);
-
-    return () => {
-      sim.stop();
-      ro.disconnect();
-    };
-  }, [graph, onSelectAction, reduceMotion]);
+  const { placed, edges, w, h } = useMemo(() => layout(chain), [chain]);
 
   return (
-    <div ref={wrapRef} style={{ position: "absolute", inset: 0 }}>
-      <svg ref={svgRef} role="img" aria-label="Swarm blast-radius and isolate plan" />
-      {tip && (
-        <div className="tooltip" style={{ left: tip.x, top: tip.y }}>
-          <div className="t-name">{tip.n.id === "__aegis" ? "AEGIS orchestrator" : tip.n.label}</div>
-          <div className="t-row">
-            {tip.n.kind}
-            {tip.n.verdict ? ` · ${tip.n.verdict}` : ""}
-            {tip.n.critical ? " · crown-jewel" : ""}
-            {tip.n.reached ? " · reached" : ""}
-          </div>
-          {tip.n.action && <div className="t-row">proposed: {tip.n.action.action_type} — click to review</div>}
-        </div>
-      )}
-    </div>
+    <svg
+      className="pathmap"
+      viewBox={`0 0 ${w} ${h}`}
+      preserveAspectRatio="xMidYMid meet"
+      role="img"
+      aria-label="Attack path from the alert to crown-jewel assets, with the proposed isolate plan"
+    >
+      <defs>
+        <marker id="pm-arrow" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
+          <path d="M0,0 L7,3.5 L0,7 z" fill="var(--ink-faint)" />
+        </marker>
+      </defs>
+
+      {edges.map((e, i) => (
+        <line
+          key={i}
+          x1={e.a.x}
+          y1={e.a.y}
+          x2={e.b.x}
+          y2={e.b.y}
+          className={`pm-link${e.choke ? " cut" : ""}${e.implicit ? " seed" : ""}`}
+          markerEnd={e.implicit ? undefined : "url(#pm-arrow)"}
+        />
+      ))}
+
+      {placed.map((n) => {
+        const r = nodeRadius(n);
+        const clickable = !!n.action && !!onSelectAction;
+        const filled = n.reached || n.kind === "alert";
+        return (
+          <g
+            key={n.id}
+            className={`pm-node${n.reached ? " reached" : ""}${filled ? " filled" : ""}${n.critical ? " crit" : ""}${clickable ? " act" : ""}`}
+            style={{ color: nodeColor(n) }}
+            transform={`translate(${n.x},${n.y})`}
+            tabIndex={clickable ? 0 : -1}
+            onClick={clickable ? () => onSelectAction!(n.action!, n.id) : undefined}
+            onKeyDown={clickable ? (ev) => { if (ev.key === "Enter" || ev.key === " ") onSelectAction!(n.action!, n.id); } : undefined}
+          >
+            <title>
+              {(n.id === "__alert" ? "alert" : n.label)}
+              {` — ${n.kind}`}
+              {n.verdict ? ` · ${n.verdict}` : ""}
+              {n.critical ? " · crown-jewel" : ""}
+              {n.reached ? " · reached" : ""}
+              {n.action ? ` · proposed: ${n.action.action_type} (click to review)` : ""}
+            </title>
+            {n.critical && <circle className="ring" r={r + 5} />}
+            <circle className="dot" r={r} fill={filled ? nodeColor(n) : "var(--surface-2)"} stroke={nodeColor(n)} />
+            <text className="glyph" textAnchor="middle" dy="0.34em">{GLYPH[n.kind] ?? ""}</text>
+            {n.action && <circle className="shield" r={5} cx={r - 2} cy={-r + 2} />}
+            <text className="lbl" textAnchor="middle" dy={r + 15}>{n.id === "__alert" ? "alert" : n.label}</text>
+          </g>
+        );
+      })}
+    </svg>
   );
 }
