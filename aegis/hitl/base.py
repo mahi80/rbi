@@ -108,6 +108,7 @@ class BaseHITL:
         self._loaded = False
         self._jlock = threading.Lock()
         self.restored = 0
+        self._timeout_noted: set[str] = set()   # approvals already shadow-logged / escalated by the timeout policy
 
     # ---- journal
     def _journal_dir(self) -> Optional[Path]:
@@ -237,25 +238,56 @@ class BaseHITL:
         logger.info("[hitl:%s] approval %s filed for %s on alert %s", self.name, approval_id, key[1], key[0])
         return approval_id
 
-    def sync(self, response_agent: Any, *, max_age_sec: Optional[float] = None) -> list[Decision]:
+    def sync(self, response_agent: Any, *, max_age_sec: Optional[float] = None,
+             timeout_policy: Any = None) -> list[Decision]:
+        """Pull decisions and act on them.
+
+        A human decision always wins. ``timeout_policy`` (opt-in; default off) is the
+        few-analyst fallback for an approval nobody has decided: an eligible reversible
+        action past its wait window auto-executes, everything else is held (and escalated
+        on hard expiry). With no ``timeout_policy`` the behaviour is byte-identical to
+        before — ``max_age_sec`` still expires an old approval outright.
+        """
         self._ensure_loaded()
         made: list[Decision] = []
         now = time.time()
         for approval_id, p in list(self._pending.items()):
-            if max_age_sec is not None and now - p.requested_at > max_age_sec:
+            age = now - p.requested_at
+            expired = max_age_sec is not None and age > max_age_sec
+            # Preserve the original path exactly when the timeout policy is not in use.
+            if expired and timeout_policy is None:
                 made.append(self._settle(p, "expired", "", f"no decision within {int(max_age_sec)} s")); continue
+            # 1) a human decision always wins
             try:
                 res = self._poll(p)
             except Exception as e:  # noqa: BLE001
-                logger.debug("[hitl:%s] poll failed for %s: %s", self.name, approval_id, str(e)[:120]); continue
-            if not res:
-                continue
-            status, decided_by, reason = res
-            if status == "approved":
-                executed = response_agent.approve(p.action, approver=decided_by or self.name, source_alert_id=p.alert_id)
-                made.append(self._settle(p, "approved", decided_by or self.name, "", executed=executed))
-            elif status == "rejected":
-                made.append(self._settle(p, "rejected", decided_by or self.name, reason))
+                logger.debug("[hitl:%s] poll failed for %s: %s", self.name, approval_id, str(e)[:120])
+                res = None
+            if res:
+                status, decided_by, reason = res
+                if status == "approved":
+                    executed = response_agent.approve(p.action, approver=decided_by or self.name, source_alert_id=p.alert_id)
+                    made.append(self._settle(p, "approved", decided_by or self.name, "", executed=executed)); continue
+                if status == "rejected":
+                    made.append(self._settle(p, "rejected", decided_by or self.name, reason)); continue
+            # 2) no human decision — timeout auto-execute policy (opt-in)
+            if timeout_policy is not None:
+                decision, why = timeout_policy.evaluate(p.action, p.chain, age_sec=age)
+                if decision == "execute":
+                    executed = response_agent.approve(p.action, approver="aegis:hitl-timeout", source_alert_id=p.alert_id)
+                    logger.warning("[hitl:%s] timeout auto-execute: %s on alert %s — %s",
+                                   self.name, p.action.action_type, p.alert_id, why)
+                    made.append(self._settle(p, "approved", "aegis:hitl-timeout", why, executed=executed)); continue
+                if decision == "shadow" and approval_id not in self._timeout_noted:
+                    self._timeout_noted.add(approval_id)
+                    logger.info("[hitl:%s] timeout-shadow: would auto-execute %s on alert %s — %s",
+                                self.name, p.action.action_type, p.alert_id, why)
+                if expired:
+                    if approval_id not in self._timeout_noted:
+                        self._timeout_noted.add(approval_id)
+                        logger.warning("[hitl:%s] timeout-hold: %s on alert %s expired with no human decision — %s",
+                                       self.name, p.action.action_type, p.alert_id, why)
+                    made.append(self._settle(p, "expired", "", f"no decision within {int(max_age_sec)} s")); continue
         return made
 
     def attach_investigation(self, alert_id: str, card: Optional[dict]) -> int:
@@ -287,6 +319,7 @@ class BaseHITL:
     def _settle(self, p: PendingApproval, status: str, decided_by: str, reason: str, executed: Any = None) -> Decision:
         self._pending.pop(p.approval_id, None)
         self._by_key.pop((p.alert_id, str(p.action.action_type), str(p.action.target)), None)
+        self._timeout_noted.discard(p.approval_id)
         self._journal_append({"op": "settled", "approval_id": p.approval_id, "status": status})
         d = Decision(approval_id=p.approval_id, alert_id=p.alert_id, action_type=str(p.action.action_type), target=str(p.action.target),
                      status=status, decided_by=decided_by, reason=reason, executed=executed)
