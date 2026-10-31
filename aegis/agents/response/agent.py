@@ -24,6 +24,7 @@ import os
 from ..shared.evidence_chain import EvidenceChain, RecommendedAction
 from ..shared.netguard import enforcement_refused
 from .autonomy import AutonomyPolicy
+from .hitl_timeout import HitlTimeoutPolicy
 from .connectors import ConnectorRegistry, Receipt, STATUS_REFUSED, registry_from_env
 
 
@@ -103,7 +104,8 @@ class ResponseAgent:
                  connectors: Optional[ConnectorRegistry] = None,
                  protected_targets: Optional[list[str]] = None,
                  two_person_actions: Optional[set[str]] = None,
-                 autonomy: Optional[AutonomyPolicy] = None):
+                 autonomy: Optional[AutonomyPolicy] = None,
+                 hitl_timeout: Optional[HitlTimeoutPolicy] = None):
         self._mtd = mtd
         self._self_healing = self_healing
         self._hitl_stream = hitl_stream
@@ -122,6 +124,10 @@ class ResponseAgent:
         # Tiered autonomy: short self-expiring blocks on narrow external targets run without
         # waiting for a human when the evidence is strong (autonomy.py). AEGIS_AUTO_BLOCK=0 → off.
         self._autonomy = autonomy if autonomy is not None else AutonomyPolicy.from_env()
+        # Timeout fallback for pending HITL approvals (hitl_timeout.py). With few analysts,
+        # a reversible action nobody has decided on auto-executes once past its wait window;
+        # irreversible actions and split votes hold for a human. AEGIS_HITL_TIMEOUT=off → off.
+        self._hitl_timeout = hitl_timeout if hitl_timeout is not None else HitlTimeoutPolicy.from_env()
         # Per-minute rate limit for high-impact actions; bounds blast radius
         # if the agent is itself compromised. Counters reset by external scheduler in prod.
         self._high_impact_counter = 0
@@ -169,6 +175,7 @@ class ResponseAgent:
         ``approve()``, rejections are recorded. Returns the decisions made."""
         if self._hitl is None:
             return []
+        kwargs.setdefault("timeout_policy", self._hitl_timeout)
         return self._hitl.sync(self, **kwargs)
 
     # ---- decision logic ------------------------------------------------
