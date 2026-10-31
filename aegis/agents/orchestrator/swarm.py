@@ -41,7 +41,7 @@ from typing import Any, Callable, Optional
 
 from ..shared.evidence_chain import EvidenceChain, EvidenceItem, ReasoningStep, RecommendedAction
 from ..shared.injection_defense import wrap_untrusted
-from .voting import vote
+from .voting import vote_best
 
 logger = logging.getLogger("aegis.swarm")
 
@@ -321,6 +321,11 @@ class SwarmOrchestrator:
         self._guard = guard
         self._ioc_store = ioc_store
         self._voter = voter if voter is not None else getattr(orchestrator, "_voter", None)
+        # Re-vote with the same reviewer panel the orchestrator uses (ensemble when
+        # AEGIS_ENSEMBLE_VOTE is on). An explicitly passed `voter` overrides the panel;
+        # otherwise inherit the orchestrator's extras. The panel is assembled live at
+        # vote time so a voter swapped in after construction is honored.
+        self._extra_voters = [] if voter is not None else list(getattr(orchestrator, "_extra_voters", None) or [])
         self._pool = ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="aegis-swarm")
         self._lock = threading.Lock()
         self.runs: list[dict] = []
@@ -437,13 +442,16 @@ class SwarmOrchestrator:
             chain.specialist_invocations.extend(f"swarm.{r.worker}" for r in results if r.ok)
             # independent re-vote on the enriched chain
             vote_note = ""
-            if self._voter is not None and added:
+            panel = [v for v in [self._voter, *self._extra_voters] if v is not None]
+            if panel and added:
                 try:
-                    v = vote(self._voter, chain)
+                    v = vote_best(panel, chain)
                     vote_note = v.reason
                     if v.final_confidence > chain.confidence:
                         chain.confidence = min(1.0, v.final_confidence)
                     chain.metadata["swarm_vote_concur"] = v.concur
+                    chain.metadata["swarm_vote_tally"] = f"{v.n_concur}/{v.n_voters}"
+                    chain.metadata["swarm_vote_unanimous"] = v.unanimous
                 except Exception as e:  # noqa: BLE001
                     vote_note = f"re-vote failed: {str(e)[:100]}"
             chain.reasoning.append(ReasoningStep(

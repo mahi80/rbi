@@ -2,15 +2,33 @@
 
 For high-impact decisions, a single LLM agent's verdict is not enough —
 prompt injection or hallucination in one agent should not be sufficient
-to take an irreversible action. This module asks a SECOND agent (ideally
-a different model family) to independently review the proposed verdict
-and either concur or dissent.
+to take an irreversible action. This module asks one or more INDEPENDENT
+reviewer agents (ideally different model families) to review the proposed
+verdict and either concur or dissent.
 
-Dissent demotes the verdict's confidence and forces HITL.
+Two modes:
+  - vote()          one reviewer. Dissent demotes confidence and forces HITL.
+  - vote_ensemble() N reviewers, majority vote. The point, for a shop with
+                    few analysts, is that UNANIMITY buys autonomy and a SPLIT
+                    buys a human:
+                      * all concur      -> keep confidence, no HITL forced
+                      * split           -> cap 0.75, not unanimous -> HITL
+                      * all/maj dissent -> cap 0.6,  not unanimous -> HITL
+                    So the clear cases auto-act and only genuine disagreement
+                    on an irreversible call reaches an analyst.
+
+Detection is NOT done here — the deterministic scorers, fast-paths and
+policy modules detect. This harness only guards the judgment on the
+irreversible response actions.
+
+vote_best() picks single vs ensemble from the AEGIS_ENSEMBLE_VOTE flag and
+the number of configured voters, so both call sites share one gate. The flag
+defaults OFF: a one-voter deployment behaves exactly as before.
 """
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 
 from ..shared.evidence_chain import EvidenceChain
@@ -22,9 +40,12 @@ logger = logging.getLogger("aegis.voter")
 
 @dataclass
 class VoteResult:
-    concur: bool
+    concur: bool                 # the (majority) decision
     reason: str
     final_confidence: float
+    n_concur: int = 1            # how many reviewers concurred
+    n_voters: int = 1            # how many reviewers actually voted
+    unanimous: bool = True       # all reviewers agreed; drives the HITL gate
 
 
 _VOTER_SYSTEM = """\
@@ -46,7 +67,12 @@ Return ONLY this JSON:
 """
 
 
-def vote(voter_llm: LLMClient, chain: EvidenceChain) -> VoteResult:
+def _ensemble_enabled() -> bool:
+    """Majority-vote ensemble is gated behind an env flag (default OFF)."""
+    return os.getenv("AEGIS_ENSEMBLE_VOTE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _vote_user_msg(chain: EvidenceChain) -> str:
     summary = (
         f"verdict={chain.verdict} confidence={chain.confidence}\n"
         f"evidence_count={len(chain.evidence)}\n"
@@ -54,24 +80,80 @@ def vote(voter_llm: LLMClient, chain: EvidenceChain) -> VoteResult:
         f"requires_hitl={[a.requires_hitl for a in chain.recommended_actions]}\n"
     )
     wrapped = wrap_untrusted("primary_verdict", summary)
-    user_msg = (
+    return (
         "Vote on this verdict from the primary agent.\n\n"
         f"{wrapped.wrapped}\n\n"
         "Concur or dissent?"
     )
+
+
+def _single_vote(voter_llm: LLMClient, chain: EvidenceChain, user_msg: str) -> tuple[bool, str]:
+    """One reviewer's concur/dissent. A failed or unreachable voter is a
+    dissent, not a dropped verdict — fail safe toward HITL."""
     try:
         resp = voter_llm.complete(_VOTER_SYSTEM, user_msg, max_tokens=256)
         parsed = parse_json(resp.text)
-        concur = bool(parsed.get("concur", False))
-        reason = str(parsed.get("reason", ""))
-    except Exception as exc:  # noqa: BLE001 — a failed or unreachable voter is a dissent, not a dropped verdict
+        return bool(parsed.get("concur", False)), str(parsed.get("reason", ""))
+    except Exception as exc:  # noqa: BLE001
         logger.warning("[voter] no usable vote for alert %s (%s: %s); defaulting to dissent",
                        getattr(chain, "alert_id", "?"), type(exc).__name__, str(exc)[:120])
-        concur = False
-        reason = f"Voter unavailable or produced no valid JSON ({type(exc).__name__}); defaulting to dissent"
+        return False, f"Voter unavailable or produced no valid JSON ({type(exc).__name__}); defaulting to dissent"
 
-    if concur:
-        final_conf = chain.confidence
+
+def vote(voter_llm: LLMClient, chain: EvidenceChain) -> VoteResult:
+    """Single independent reviewer (original behavior). unanimous == concur."""
+    concur, reason = _single_vote(voter_llm, chain, _vote_user_msg(chain))
+    final_conf = chain.confidence if concur else min(chain.confidence, 0.6)
+    return VoteResult(concur=concur, reason=reason, final_confidence=final_conf,
+                      n_concur=1 if concur else 0, n_voters=1, unanimous=concur)
+
+
+def vote_ensemble(voters: list[LLMClient], chain: EvidenceChain) -> VoteResult:
+    """Majority vote across N independent reviewers.
+
+    Autonomy is bought by unanimity, not by majority: only when every reviewer
+    concurs does confidence stay intact and HITL stay un-forced. A split — even
+    a concurring majority with one dissenter — is treated as 'not unanimous', so
+    the orchestrator forces HITL on the irreversible actions. This keeps the
+    analyst queue to genuine disagreement."""
+    live = [v for v in voters if v is not None]
+    if not live:
+        return VoteResult(concur=False, reason="no voter configured",
+                          final_confidence=min(chain.confidence, 0.6),
+                          n_concur=0, n_voters=0, unanimous=False)
+    if len(live) == 1:
+        return vote(live[0], chain)
+
+    user_msg = _vote_user_msg(chain)
+    votes = [_single_vote(v, chain, user_msg) for v in live]
+    n_voters = len(votes)
+    n_concur = sum(1 for c, _ in votes if c)
+    unanimous_concur = n_concur == n_voters
+    majority_concur = n_concur * 2 > n_voters      # strict majority; a tie is NOT a concur
+
+    if unanimous_concur:
+        final_conf = chain.confidence                       # clear case -> full autonomy
+    elif majority_concur:
+        final_conf = min(chain.confidence, 0.75)            # split, leaning concur
     else:
-        final_conf = min(chain.confidence, 0.6)
-    return VoteResult(concur=concur, reason=reason, final_confidence=final_conf)
+        final_conf = min(chain.confidence, 0.6)             # tie or majority dissent
+
+    concurring = "; ".join(r for c, r in votes if c) or "(none)"
+    dissenting = "; ".join(r for c, r in votes if not c) or "(none)"
+    reason = (f"{n_concur}/{n_voters} reviewers concur. "
+              f"Concur: {concurring}. Dissent: {dissenting}.")
+    return VoteResult(concur=majority_concur, reason=reason, final_confidence=final_conf,
+                      n_concur=n_concur, n_voters=n_voters, unanimous=unanimous_concur)
+
+
+def vote_best(voters: list[LLMClient], chain: EvidenceChain) -> VoteResult:
+    """Pick single vs ensemble by the AEGIS_ENSEMBLE_VOTE flag and voter count.
+    One shared gate for every call site; flag OFF or <2 voters -> single-voter path."""
+    live = [v for v in (voters or []) if v is not None]
+    if len(live) >= 2 and _ensemble_enabled():
+        return vote_ensemble(live, chain)
+    if live:
+        return vote(live[0], chain)
+    return VoteResult(concur=False, reason="no voter configured",
+                      final_confidence=min(chain.confidence, 0.6),
+                      n_concur=0, n_voters=0, unanimous=False)

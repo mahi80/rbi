@@ -36,7 +36,7 @@ from ..shared.evidence_chain import (
 )
 from ..shared.injection_defense import SYSTEM_PROMPT_PREAMBLE, wrap_untrusted
 from ..shared.llm_client import LLMClient, complete_for_json, parse_json
-from .voting import vote
+from .voting import vote_best
 from ...dataset import capture as dataset_capture
 
 
@@ -113,9 +113,16 @@ class SOCOrchestrator:
         email: Optional[EmailAgent] = None,
         mobile: Optional[MobileAgent] = None,
         wireless: Optional[WirelessAgent] = None,
+        extra_voters: Optional[list[LLMClient]] = None,
     ):
         self._primary = primary_llm
         self._voter = voter_llm
+        # Extra reviewers (ideally different model families) beyond the primary
+        # voter. The full panel is built live at vote time as [self._voter, *extras]
+        # so a voter swapped in after construction (tests, fault injection) is
+        # honored. vote_best() runs the ensemble only when AEGIS_ENSEMBLE_VOTE is on
+        # and >=2 live voters remain; otherwise the single-voter path runs.
+        self._extra_voters = [v for v in list(extra_voters or []) if v is not None]
         self._perimeter = perimeter
         self._auth = auth
         self._edr = edr
@@ -270,16 +277,24 @@ class SOCOrchestrator:
             obs.record_verdict(chain.verdict, specialist.name)
             span_record.attributes["specialist"] = specialist.name
             span_record.attributes["verdict"] = chain.verdict
-            # Multi-agent vote on the specialist's verdict.
-            v = vote(self._voter, chain)
+            # Multi-agent vote on the specialist's verdict. vote_best() runs the
+            # majority-vote panel when AEGIS_ENSEMBLE_VOTE is on and >=2 voters are
+            # configured, else the single reviewer. Unanimity (single concur, or all
+            # ensemble reviewers concur) keeps confidence and skips forced HITL; any
+            # split or dissent caps confidence and routes the irreversible actions to
+            # an analyst.
+            v = vote_best([self._voter, *self._extra_voters], chain)
             chain.metadata["vote_concur"] = v.concur
             chain.metadata["vote_reason"] = v.reason
+            chain.metadata["vote_tally"] = f"{v.n_concur}/{v.n_voters}"
+            chain.metadata["vote_unanimous"] = v.unanimous
             chain.confidence = v.final_confidence
-            if not v.concur:
+            if not v.unanimous:
                 chain.reasoning.append(
                     ReasoningStep(
                         step=len(chain.reasoning) + 1,
-                        action="Independent reviewer dissented",
+                        action=("Independent reviewer dissented" if v.n_voters <= 1
+                                else f"Reviewer panel split ({v.n_concur}/{v.n_voters} concur)"),
                         observation=v.reason,
                         conclusion="Confidence capped; HITL forced on any high-impact action.",
                     )
