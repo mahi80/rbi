@@ -1,7 +1,7 @@
 # ACP Governance Platform — Session Context
 
 ## Primary Repository
-- **Repo**: `mahi80/rbi` (private) — the **only** repo for all ACP work
+- **Repo**: `mahi80/rbi` (private) — the ACP governance platform (SDK, dashboard, license server). **The SOC subsystem (`aegis/` + `soc-console/`) was carved out to `mahi80/BlueDefence` on 2026-10-31** and no longer lives here. BlueDefence consumes `acp-sdk` as a pinned package and reaches the dashboard over HTTP; the dashboard's `/api/soc/*` + `/api/approvals` endpoints and `acp-dashboard/seed/ai_threat_intel.json` stay here as the contract. For any AEGIS/SOC/Agent-Q/soc-console work, use the `mahi80/BlueDefence` repo, not this one.
 - **Branch**: `main` — acp-sdk **0.8.3**, alembic head **053** (`soc_ai_usage`, AEGIS shadow-AI → `/ai-registry`), SDK 700 + dashboard 866 + AEGIS 373 pytest green (2026-10-22), 8 frameworks verified, Scope D complete
 - **Loan app**: `mahi80/loanapp` — LEN-LOA-01 LangGraph app, ACP-governed on `main` since loanapp PR #1 (2026-10-20, env-gated via `ACP_DASHBOARD_URL`)
 - **Public repo `mahi80/AgentControl`**: being deleted, will rebuild after credit card agent is done
@@ -22,7 +22,7 @@ Six squash-merged PRs; prod still runs `v60.27-monolith` built before them → *
 - `acp-dashboard/` — FastAPI backend + React 19 frontend (32 pages, 0 TS errors)
 - `acp-license-server/` — License generation (RSA-4096), NOT shared with clients
 - `acp-evolve/` — Genetic algorithm evolution (on feat/evolution-ui branch, not merged)
-- `aegis/` — Agent Q autonomous-SOC subsystem (on `main` since 2026-10-21): orchestrator + 10 specialists + `agents/orchestrator/swarm.py` (fan-out), `governance.py` (ACP-governed), `edition.py` (`AEGIS_EDITION=external|soc|full`), `hitl/` (dashboard | ServiceNow | file | stdout transports), `persist/` (chains → dashboard), `ingest/` (Sentinel, Splunk, ACP governance events, WAF: Imperva / F5 / Cloudflare / AWS / Azure), `agents/response/connectors/` (enforcement contract, shadow mode; Imperva / F5 / Cloudflare / AWS WAF / Azure WAF + XSOAR / Sentinel SOAR connectors with mock tenants), `agents/orchestrator/adaptive.py` + `agents/response/autonomy.py` (client-fingerprint following, retry-after-stop fast path, tiered auto-block `AEGIS_AUTO_BLOCK` default shadow), `evolve/` (accepted proposals applied at runtime), `meta_agent/` (self-evolving proposals), `dataset/` (training-set capture + export), `shadow/` (receipts vs. analyst decisions), `eval/` (CI gates: historical + injection, investigation quality, fault injection, property tests). Roadmap: `docs/plans/aegis-production-roadmap.md`; reader docs `aegis/README.md`, `docs/operations.md`, `docs/roadmap.md`
+- **`aegis/` + `soc-console/` — MOVED to `mahi80/BlueDefence` (2026-10-31).** The Agent Q autonomous-SOC brain and its analyst console are no longer in this repo. Governance is consumed there via the `acp-sdk` package (pinned); persistence/HITL is over HTTP to this dashboard's `/api/soc/*` + `/api/approvals`. Work on the SOC product in `mahi80/BlueDefence`.
 - `scripts/verify_acp_integration.py` — Scope D verifier (8 frameworks end-to-end)
 - `.github/workflows/acp-verifier.yml` — CI gate (pytest + 8-framework matrix)
 
@@ -114,7 +114,7 @@ The cutover ran 2026-04-26 16:17–16:18 UTC, ~60 s downtime window:
 1. Build + deploy `acpgovernance/acp:v60.28-monolith` from `main` (needs user login) — until then nothing from the 2026-10-20 session is live.
 2. Merge loanapp PR #2 (CI `test` fixes), add loanapp secret `GH_READ_TOKEN`, deploy the governed loan app with `ACP_DASHBOARD_URL` + `ACP_API_KEY`.
 3. Q37: move allowlist / attack filter from observe to strict per agent once `allowed_destinations` is known.
-4. Agent Q / AEGIS autonomous-SOC build — **step-by-step plan with status: `docs/plans/aegis-production-roadmap.md`** (read it to resume); design narrative in the Claude Doc "Agent Q — Autonomous SOC Architecture". **Phase 0, 1.1, 2.1, 3.1, 3.2 complete 2026-10-21; `aegis/` lives on `main`** (governed SOC agent `SOC-AGENTQ-01`, HITL via dashboard approvals, chains persisted, Sentinel + WAF consumers, connector contract in shadow mode, swarm, live rule feed, dataset export; CI gate `aegis-ci.yml`). Open: 1.2/1.3 vendor connectors (need WAF tenant + SOAR key), 1.5 shadow comparison, 3.3 fine-tune (needs accumulated data). **Learning strategy decided 2026-10-21** (roadmap Phase 3 "Learning sequence"): no detection model — triage first pass only; 3.5 retrain pipeline with eval gate + human-approved promotion; 3.4 reframed PPO → DPO from the approvals queue (`aegis/rl/` research only).
+4. Agent Q / AEGIS autonomous-SOC build — **now lives in `mahi80/BlueDefence`** (carved out 2026-10-31), roadmap + reader docs moved there. Open items carried over: 1.2/1.3 vendor connectors (need WAF tenant + SOAR key), 1.5 shadow comparison, 3.3 fine-tune, 3.5 retrain pipeline, 3.4 DPO from the approvals queue. Ensemble vote (`AEGIS_ENSEMBLE_VOTE`) + HITL-timeout policy (`AEGIS_HITL_TIMEOUT`) landed before the carve-out; the ensemble still needs its extra voters wired into `build_pipeline` to be reachable.
 5. Credit Card Agent — separate new repo (LangGraph Supervisor pattern), governed via `govern()` or the onboarding portal; license validated, dashboard ready for heartbeats.
 
 ## Local dev

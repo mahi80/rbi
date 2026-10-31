@@ -10,6 +10,7 @@ cannot send customer data out of their perimeter:
 - **AEGIS (Agent Q SOC)** — an autonomous security-operations agent that reads the bank's existing
   alerts (SIEM, WAF, EDR, identity, core banking), triages them with a fine-tuned model,
   investigates, plans the smallest containment, and puts it on an approval card for a human.
+  Now its own repo: **[`mahi80/BlueDefence`](https://github.com/mahi80/BlueDefence)** (governed by this platform).
   It can be bought on its own: nothing of ours goes into the customer's code.
 
 ```python
@@ -175,37 +176,12 @@ acp-apply report.json --bu lending --budget 5.0 --tier TIER_2
 
 ## AEGIS — the autonomous SOC
 
-`aegis/` reads alerts from Sentinel, Splunk, Imperva / F5 WAF and the ACP governance feed, and for
-each one:
-
-- **decides fast where it can** — honeytokens and per-stack canaries (a decoy source map, bundle key
-  or admin route) and control-plane facts (a Q37 block) are verdicts without a model;
-- **triages** with a fine-tuned 8B model trained on a corroboration rule (two independent strong
-  signals for `malicious`), then a domain specialist (perimeter, auth, EDR, API abuse, transaction,
-  cloud, DLP, email, mobile, wireless) and an independent second-model vote;
-- **investigates** with a swarm of short-lived workers and an asynchronous tier that walks the blast
-  radius, plans the **minimum cut** that protects the crown jewels, and simulates attackers to show
-  how many futures the plan stops — all on the approval card;
-- **responds** through WAF / SOAR connectors in shadow mode until the receipts prove an action safe;
-  containment always waits for a human;
-- **learns** from approved and rejected cards *and from the CVE database* (CISA-KEV / NVD / EPSS,
-  abstract statistics only — never a real CVE id in training data) through a retrain loop: a candidate
-  must pass a hard gate and beat the current model in shadow, a human approves the promotion, and the
-  live model **hot-reloads with no restart**.
-
-Held-out results: the fine-tuned triage model scores 33/37 historical and 9/9 injection, against the
-frontier baseline's 32/37. A fault-injection gate runs the whole pipeline with each dependency
-failing in turn: no alert is dropped and nothing is auto-closed by a broken model.
-
-The analyst works all of this in a **Next.js + D3 command console** (`soc-console/`) — the live
-blast-radius map, the approve/reject queue, and **Agent Q**, a copilot that answers questions about
-any detection from the evidence chain itself. The triage model is served privately (vLLM); the
-self-evolving trainer runs beside the SOC and promotes only through the human gate; a feed-liveness
-watchdog turns a silent telemetry source into an alert. Connecting all of it to a bank — endpoints,
-IdP login, the learning loop and the CVE feeds — is the **[on-prem deployment
-guide](docs/deploy/onprem-bank.md)**.
-
-Where the triage brain is heading — a tiered, always-on brain that watches every endpoint and runs on a few GPUs or CPU-hosted GGUF models, v6 → v10 with a gate per phase: **[`docs/plans/aegis-brain-roadmap.md`](docs/plans/aegis-brain-roadmap.md)**.
+AEGIS — the Agent Q autonomous-SOC brain and its Next.js + D3 analyst console — **now lives in its
+own repository, [`mahi80/BlueDefence`](https://github.com/mahi80/BlueDefence)** (carved out
+2026-10-31). It consumes `acp-sdk` from this repo as a pinned package, and talks to this dashboard
+over HTTP: its persistence and HITL run through the `/api/soc/*` and `/api/approvals` endpoints,
+which stay here as the contract between the two repos. See the BlueDefence README for the SOC
+architecture, how to run it, and its roadmap.
 
 Everything about AEGIS — the five-minute offline run, the sandbox that mirrors bank onboarding,
 connecting a bank, every gate and setting: **[`aegis/README.md`](aegis/README.md)**.
