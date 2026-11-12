@@ -18,6 +18,7 @@ Usage:
     python acp_scanner.py /path/to/project
     python acp_scanner.py /path/to/project -o scan_report.json
     python acp_scanner.py /path/to/project --diff previous_report.json
+    python acp_scanner.py /path/to/project --skills        # also scan agent skills / plugins (needs SkillSpector)
 
 Requirements: Python 3.8+ (stdlib only — zero external dependencies)
 Output: JSON report with NO source code (only metadata: paths, line numbers, patterns)
@@ -107,6 +108,8 @@ class ScanReport:
     workflow_edges: List[Dict[str, Any]] = field(default_factory=list)
     workflow_nodes: List[str] = field(default_factory=list)
     multi_agent: Dict[str, Any] = field(default_factory=dict)
+    # Agent skills / plugins found in the project and their pre-install scan (populated with --skills)
+    skills: Dict[str, Any] = field(default_factory=dict)
     # Diff fields (populated when --diff is used)
     diff: Optional[Dict[str, Any]] = None
 
@@ -1334,6 +1337,7 @@ def main() -> None:
     project_path = sys.argv[1]
     output_file = None
     diff_file = None
+    with_skills = False
 
     i = 2
     while i < len(sys.argv):
@@ -1343,6 +1347,9 @@ def main() -> None:
         elif sys.argv[i] == "--diff" and i + 1 < len(sys.argv):
             diff_file = sys.argv[i + 1]
             i += 2
+        elif sys.argv[i] == "--skills":
+            with_skills = True
+            i += 1
         else:
             i += 1
 
@@ -1354,6 +1361,15 @@ def main() -> None:
     report = scanner.scan()
 
     print_report(report)
+
+    if with_skills:
+        from scanners.scan_skills import report_dict, scan_skills
+        scans = scan_skills(project_path, root_is_skill=False)
+        report.skills = report_dict(project_path, scans)
+        sm = report.skills["summary"]
+        print(f"   Agent skills: {sm['skills']} found — {sm['safe']} safe, {sm['caution']} caution, "
+              f"{sm['do_not_install']} do-not-install, {sm['unscanned']} not scanned")
+        print()
 
     if diff_file and os.path.exists(diff_file):
         diff_reports(report, diff_file)
