@@ -67,7 +67,11 @@ PII_PATTERNS = [
      "description": "Potential Bank Account (9-18 digits, low confidence)"},
 
     # Global PII
-    {"name": "EMAIL", "pattern": r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b",
+    # Linear by construction: it can only start at the beginning of a run of address characters (the
+    # lookbehind) and every part is bounded. The earlier `[a-zA-Z0-9._%+-]+@...` retried from every position
+    # inside a long run, so 32 KB of "a.a.a." cost ~5 s per scan — a stall on attacker-chosen text.
+    {"name": "EMAIL", "pattern": (r"(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9-]{1,63}"
+                                  r"(?:\.[a-zA-Z0-9-]{1,63}){0,8}\.[a-zA-Z]{2,24}\b"),
      "region": "GLOBAL", "severity": 0.6, "description": "Email Address"},
     {"name": "PHONE_INTL", "pattern": r"\b\+\d{1,3}[-.\s]?\d{4,14}\b",
      "region": "GLOBAL", "severity": 0.5, "description": "International Phone Number"},
