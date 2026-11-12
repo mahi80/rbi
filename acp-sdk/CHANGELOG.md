@@ -1,5 +1,13 @@
 # acp-sdk changelog
 
+## 0.8.5 — 2026-11-12
+
+### Added — pre-install scanning of agent skills and plugins
+- `scanners/scan_skills.py` and the `acp-scan-skills` command: find every agent skill (`SKILL.md`) and plugin (`.claude-plugin/plugin.json`) in a project and scan it with **SkillSpector** (NVIDIA, Apache-2.0), an optional tool the operator installs. Each skill gets a 0-100 risk score and `SAFE` / `CAUTION` / `DO_NOT_INSTALL`. `--fail-on` makes it a CI gate. `acp-scan --skills` attaches the same results to the project report.
+- SkillSpector is called as a program, not imported or bundled. It runs with `--no-llm` (nothing leaves the machine) and without this process's credentials. A skill that could not be scanned (tool missing, crash, timeout, incomplete scan) is never reported as safe.
+- **Q36 `MCPServerTrust.set_scan_verdict(url, recommendation)`**: a `DO_NOT_INSTALL` verdict blocks that MCP server in strict and tofu modes, allowlisted or not (`MCPServerBlocked.reason == "scan_verdict"`); observe mode records it. A later `SAFE` / `CAUTION` lifts the block.
+- Tests: `tests/test_scan_skills.py` (26), replaying two real SkillSpector 2.12 reports.
+
 ## 0.8.4 — 2026-11-12
 
 ### Fixed — two patterns that stalled on text an attacker can choose

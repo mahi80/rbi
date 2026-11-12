@@ -20,7 +20,7 @@ Full control:
     guard.pre_tool_call("tool", args={...})
 """
 
-__version__ = "0.8.4"
+__version__ = "0.8.5"
 
 from .config import (
     ACPConfig,

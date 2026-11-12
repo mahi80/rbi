@@ -98,7 +98,7 @@ class MCPServerBlocked(Exception):
 
     ``reason`` is a short machine-readable tag:
     ``not_on_allowlist`` / ``fingerprint_drift`` / ``manifest_drift`` /
-    ``malformed_url`` / ``missing_manifest``.
+    ``malformed_url`` / ``missing_manifest`` / ``scan_verdict``.
     """
 
     def __init__(self, mcp_url: str, reason: str, details: str = ""):
@@ -137,6 +137,7 @@ class MCPServerTrust:
         }
         self.guard = guard
         self._records: dict[tuple[str, str], MCPServerRecord] = {}
+        self._scan_verdicts: dict[str, dict[str, Any]] = {}      # mcp_url -> pre-install scan verdict
 
     # ── Mode control (hot-reload support) ──────────────────────
 
@@ -183,6 +184,24 @@ class MCPServerTrust:
 
     # ── Main entry point ──────────────────────────────────────
 
+    # ── Pre-install scan verdicts (scanners/scan_skills.py, SkillSpector) ──
+
+    def set_scan_verdict(self, mcp_url: str, recommendation: str, *, risk_score: int | None = None,
+                         tool: str = "skillspector") -> None:
+        """Record what a pre-install scan said about an MCP server or the skill that ships it.
+        ``DO_NOT_INSTALL`` blocks every later ``check_connection`` for that URL (strict and tofu); ``SAFE`` or
+        ``CAUTION`` is kept for the record and lifts an earlier block."""
+        rec = str(recommendation or "").upper()
+        if rec not in ("SAFE", "CAUTION", "DO_NOT_INSTALL"):
+            raise ValueError("recommendation must be SAFE, CAUTION or DO_NOT_INSTALL")
+        self._scan_verdicts[mcp_url] = {"recommendation": rec, "risk_score": risk_score, "tool": tool,
+                                        "recorded_at": time.time()}
+        self._emit_audit(action="scan_verdict", agent_id="", bu="", mcp_url=mcp_url, reason=rec.lower())
+
+    def scan_verdict(self, mcp_url: str) -> dict[str, Any] | None:
+        v = self._scan_verdicts.get(mcp_url)
+        return dict(v) if v else None
+
     def check_connection(
         self,
         *,
@@ -216,6 +235,23 @@ class MCPServerTrust:
             if self.mode == "observe":
                 return self._record_or_create(agent_id, bu, mcp_url or "", status="blocked")
             raise MCPServerBlocked(mcp_url or "", "malformed_url", "URL must start with http:// or https://")
+
+        # A pre-install scan said DO_NOT_INSTALL: no mode trusts it, an allowlist entry included. Observe mode
+        # records the block and lets the call through, as it does for every other violation.
+        verdict = self._scan_verdicts.get(mcp_url)
+        if verdict and verdict.get("recommendation") == "DO_NOT_INSTALL":
+            detail = f"{verdict.get('tool', 'scan')} risk score {verdict.get('risk_score')}"
+            rec = self._record_or_create(agent_id, bu, mcp_url, status="blocked")
+            rec.status = "blocked"
+            rec.notes = f"pre-install scan: DO_NOT_INSTALL ({detail})"
+            rec.last_seen_at = time.time()
+            if not rec.first_seen_at:
+                rec.first_seen_at = rec.last_seen_at
+            self._emit_audit(action="block", agent_id=agent_id, bu=bu, mcp_url=mcp_url, reason="scan_verdict")
+            if self.mode == "observe":
+                return rec
+            self._page_incident(agent_id, bu, mcp_url, "MCP_SERVER_UNTRUSTED", f"pre-install scan: DO_NOT_INSTALL ({detail})")
+            raise MCPServerBlocked(mcp_url, "scan_verdict", f"pre-install scan says DO_NOT_INSTALL ({detail})")
 
         key = (agent_id, mcp_url)
         record = self._records.get(key)

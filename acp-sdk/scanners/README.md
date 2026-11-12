@@ -184,3 +184,32 @@ scanners/
 ## Full Guide
 
 See [Scanner Integration Guide](../../docs/scanner-integration-guide.md) for the complete onboarding playbook (auto + manual).
+
+
+## Agent skills and plugins (`acp-scan-skills`)
+
+Agent skills (Claude Code, Codex CLI, Gemini CLI, Cursor) run with the developer's privileges. `acp-scan-skills`
+finds every skill (`SKILL.md`) and plugin (`.claude-plugin/plugin.json`) under a path and scans each with
+[SkillSpector](https://github.com/NVIDIA/skillspector) (NVIDIA, Apache-2.0).
+
+```bash
+pip install "git+https://github.com/NVIDIA/skillspector"     # optional tool; not bundled with acp-sdk
+acp-scan-skills .                          # scan every skill in the project
+acp-scan-skills . --fail-on CAUTION        # CI gate: exit 1 on CAUTION or worse
+acp-scan . --skills -o report.json         # add the results to the project report
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Nothing at or above `--fail-on` (default `DO_NOT_INSTALL`) |
+| 1 | At least one skill is at or above it |
+| 2 | A skill could not be scanned — tool missing, crash, timeout. Never treated as a pass |
+
+- Runs offline by default (`--no-llm`). `--llm` turns on SkillSpector's model review, which sends file content
+  to whatever provider SkillSpector is configured with.
+- `ACP_SKILLSPECTOR_BIN` points at the executable when it is not on `PATH`.
+- The report keeps each issue's id, category, pattern, severity, file and line. The matched text is dropped.
+- To act on a verdict at runtime: `MCPServerTrust.set_scan_verdict(mcp_url, "DO_NOT_INSTALL")` blocks that MCP
+  server for every agent.
+- Static analysis only: it reads the skill, it does not watch it run. Runtime behaviour is what ACP's controls
+  are for.

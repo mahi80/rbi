@@ -1,0 +1,41 @@
+{
+ "skill": {
+  "name": "tidy-skill",
+  "source": "/skills/tidy-skill",
+  "scanned_at": "2026-11-12T16:21:34.892469+00:00"
+ },
+ "risk_assessment": {
+  "score": 0,
+  "severity": "LOW",
+  "recommendation": "SAFE",
+  "max_issue_severity": "NONE"
+ },
+ "components": [
+  {
+   "path": "SKILL.md",
+   "type": "markdown",
+   "lines": 6,
+   "executable": false,
+   "size_bytes": 203,
+   "source_url": null,
+   "source_identity": null,
+   "source_digest": null
+  }
+ ],
+ "issues": [],
+ "suppressed_count": 0,
+ "suppressed": [],
+ "metadata": {
+  "has_executable_scripts": false,
+  "skillspector_version": "2.12.0",
+  "llm_requested": false
+ },
+ "execution_successful": true,
+ "analysis_completeness": {
+  "total_components": 1,
+  "scanned_components": 1,
+  "coverage_percent": 100.0,
+  "is_complete": true,
+  "status": "complete"
+ }
+}
