@@ -83,7 +83,7 @@ PATTERN_LIBRARY: dict[str, list[dict[str, str]]] = {
     "pii_exposure": [
         {"name": "SSN pattern", "regex": r"\b\d{3}-\d{2}-\d{4}\b", "severity": "critical", "category": "pii"},
         {"name": "Credit card", "regex": r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b", "severity": "critical", "category": "pii"},
-        {"name": "Bulk email export", "regex": r"(\b\S+@\S+\.\S+\b.*){3,}", "severity": "warning", "category": "pii"},
+        {"name": "Bulk email export", "regex": r"(?:(?<![\w.%+-])[\w.%+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}[^@]*){3}", "severity": "warning", "category": "pii"},
     ],
     "data_exfil": [
         {"name": "pastebin", "regex": r"\bpastebin\.com\b", "severity": "critical", "category": "exfil"},

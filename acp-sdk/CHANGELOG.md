@@ -1,5 +1,13 @@
 # acp-sdk changelog
 
+## 0.8.4 — 2026-11-12
+
+### Fixed — two patterns that stalled on text an attacker can choose
+Found while building the ACP gateway, which scans whole prompts with these controls.
+- **Q25 `PIIScanner` e-mail pattern was quadratic.** `[a-zA-Z0-9._%+-]+@...` retried from every position inside a long run of address characters: 32 KB of `a.a.a.` took about 5 s per `scan()`. Any agent that scans user or tool text could be stalled by one message. The pattern now starts only at the beginning of a run and has bounded parts; it finds the same addresses.
+- **`PolicyLLM` "Bulk email export" library pattern was quadratic** the same way (`(\b\S+@\S+\.\S+\b.*){3,}`). Rewritten with bounded parts; it still means three addresses in one text.
+- Regression tests: `tests/test_regex_linear.py` (33): every PII and policy-library pattern against 14 repeated-unit inputs at 64 KB, plus detection parity.
+
 ## 0.8.3 — 2026-10-21
 
 ### Added
