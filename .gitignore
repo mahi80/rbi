@@ -42,3 +42,6 @@ aegis-runs/
 *.pth
 adapter_model.*
 current.json
+
+# graphify code graph (rebuilt locally, never committed)
+graphify-out/
