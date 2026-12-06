@@ -301,6 +301,11 @@ Exact versions: [`acp-sdk/pyproject.toml`](acp-sdk/pyproject.toml),
 
 ## License and contact
 
+The code in this repository is licensed under the [Apache License, Version 2.0](LICENSE); see
+[`NOTICE`](NOTICE) for the copyright notice.
+
+Product editions (a license key is separate from the code license above):
+
 **Embedded PRO** (default): 50 agents, all 37 controls, works offline, no key needed.
 **Enterprise**: unlimited agents, signed license from the license server.
 
