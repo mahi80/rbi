@@ -7,7 +7,7 @@ name = "acp-evolve"
 version = "0.1.0"
 description = "ACP Evolution Engine — DSPy + evolveRL + RLHF for self-evolving agents"
 readme = "../README.md"
-license = "MIT"
+license = "Apache-2.0"
 requires-python = ">=3.10"
 dependencies = [
     "acp-sdk>=0.1.0",
