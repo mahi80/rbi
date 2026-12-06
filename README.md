@@ -1,5 +1,13 @@
 # ACP — AI governance and an autonomous SOC for regulated industries
 
+https://github.com/user-attachments/assets/a8e31d14-5e75-404f-9d8c-ffbeb1785d49
+
+*A narrated overview in two and a half minutes: why agents that can act need runtime control, what
+RBI's FREE-AI report expects of a regulated entity, the one-line `govern()` wrap and its 37
+in-process controls, the checks around every tool call and the hash-chained audit log, Q and the
+423 pause, human approvals and onboarding, the FREE-AI mapping, and deployment inside your own
+perimeter. The dashboard and data shown in the video are illustrative.*
+
 ACP is two products on one platform, built for Indian banks and other regulated entities that
 cannot send customer data out of their perimeter:
 
@@ -38,8 +46,9 @@ agent = govern(agent, "loan-originator", bu="lending", budget=5.0)   # all 37 co
 7. [RBI FREE-AI](#rbi-free-ai)
 8. [Deploy](#deploy)
 9. [Repository layout](#repository-layout)
-10. [Documentation map](#documentation-map)
-11. [License and contact](#license-and-contact)
+10. [Tech stack](#tech-stack)
+11. [Documentation map](#documentation-map)
+12. [License and contact](#license-and-contact)
 
 ---
 
@@ -252,6 +261,26 @@ deploy/, charts/, infra/   Compose, Helm, Terraform, per-cloud templates, air-ga
 docs/                 architecture, conformance, deployment, operations, roadmaps, plans
 clients/              sample governed apps
 ```
+
+---
+
+## Tech stack
+
+| Layer | Built with |
+|---|---|
+| SDK (`acp-sdk`) | Python 3.10+, Pydantic 2, OpenTelemetry, httpx; optional extras for LangGraph, CrewAI, Langfuse, mem0 and Azure AI Inference; optional Cython build for binary distribution; CLIs `acp-scan`, `acp-apply`, `acp-scan-skills` |
+| Dashboard backend | FastAPI on Uvicorn, SQLAlchemy 2.0 and Alembic on PostgreSQL 16, Redis 7, APScheduler for Q's detectors and scans, Authlib (OAuth) and python3-saml (SSO), `cryptography` for the RSA-signed audit chain and signed reports, ReportLab and python-docx for regulator packs, PyGithub for the `acp/govern-<code>` pull requests, Docker SDK for sandbox runs |
+| Dashboard frontend | React 19, TypeScript, Vite, Ant Design 6 and Ant Design Charts, TanStack Query, Zustand, React Router 7, React Flow (`@xyflow/react`) with dagre for the governance map, three.js through react-three-fiber for the 3D simulation |
+| Q (analyst) | Gemma served by Ollama on the same host, Groq optional; detector thresholds tuned by `acp-evolve` (genetic search); embeddings for recalling similar past alerts |
+| License server | FastAPI, RSA-4096 signatures, SQLAlchemy on PostgreSQL |
+| Observability | Prometheus metrics and alert rules, Alertmanager, Grafana dashboards, Langfuse traces |
+| Packaging and deploy | One image (Node 20 build stage, Python 3.12 runtime, supervisord); Docker Compose, Helm, Terraform (Azure, AWS, GCP, Databricks, on-prem), Bicep for Azure Container Apps, App Runner and Cloud Run templates, air-gapped image bundle |
+| CI | GitHub Actions: the `acp-sdk` test suite plus one end-to-end verifier job per agent framework |
+
+Exact versions: [`acp-sdk/pyproject.toml`](acp-sdk/pyproject.toml),
+[`acp-dashboard/requirements.txt`](acp-dashboard/requirements.txt),
+[`acp-dashboard/frontend/package.json`](acp-dashboard/frontend/package.json) and the
+[`Dockerfile`](Dockerfile).
 
 ---
 
